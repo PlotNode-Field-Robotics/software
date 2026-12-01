@@ -295,6 +295,8 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
           permission-pull-requests: write
+          # Merging a PR that changes .github/workflows needs this (GitHub 403 otherwise).
+          permission-workflows: write
 
       - name: Merge, pinned to the judged sha
         env:

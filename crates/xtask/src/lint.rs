@@ -352,6 +352,21 @@ fn lint_steps(
             .map(str::to_string)
             .unwrap_or_else(|| format!("#{}", i + 1));
         let mut serr = |m: String| err(format!("{scope} step {label}: {m}"));
+        // R7 (2026-12-01, PR #3): an App token narrowed to `permission-contents: write`
+        // cannot merge changes to workflow files (GitHub answers 403), so guard cards
+        // touching .github/workflows could never land. Require workflows: write with it.
+        if key(step, "uses")
+            .and_then(Yaml::as_str)
+            .is_some_and(|u| u.starts_with("actions/create-github-app-token@"))
+        {
+            let with = key(step, "with");
+            let perm = |k: &str| with.and_then(|w| key(w, k)).and_then(Yaml::as_str);
+            if perm("permission-contents") == Some("write")
+                && perm("permission-workflows") != Some("write")
+            {
+                serr("app token with `permission-contents: write` must also request `permission-workflows: write` (else merges touching workflow files fail with 403)".into());
+            }
+        }
         if let Some(run) = key(step, "run").and_then(Yaml::as_str) {
             for e in expressions(run) {
                 if tainted_expression(&e) {
@@ -1051,6 +1066,33 @@ mod tests {
             lint_workflow("w.yml", &t, None)
                 .iter()
                 .any(|m| m.contains("job b"))
+        );
+    }
+
+    #[test]
+    fn app_token_with_contents_write_needs_workflows_write() {
+        let step = |extra: &str| {
+            good().replace(
+                "    runs-on: ubuntu-24.04\n",
+                &format!("    runs-on: ubuntu-24.04\n"),
+            ) + &format!(
+                "  t:\n    runs-on: ubuntu-24.04\n    permissions: {{}}\n    steps:\n      - id: token\n        uses: actions/create-github-app-token@{}\n        with:\n          permission-contents: write\n{extra}",
+                "a".repeat(40)
+            )
+        };
+        let bad = lint_workflow("w.yml", &step(""), None);
+        assert!(
+            bad.iter().any(|m| m.contains("permission-workflows")),
+            "{bad:?}"
+        );
+        let ok = lint_workflow(
+            "w.yml",
+            &step("          permission-workflows: write\n"),
+            None,
+        );
+        assert!(
+            !ok.iter().any(|m| m.contains("permission-workflows")),
+            "{ok:?}"
         );
     }
 
