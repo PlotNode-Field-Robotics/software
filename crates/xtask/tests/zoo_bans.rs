@@ -211,11 +211,12 @@ impl Repo {
                 .iter()
                 .map(|(n, _)| format!(r#"{{"name":"{n}","file":"{LIB}","span":{{"start":{{"line":5,"column":5}}}}}}"#))
                 .collect();
-            let outcomes: Vec<String> = ms
-                .iter()
-                .zip(&list)
-                .map(|((_, s), m)| format!(r#"{{"scenario":{{"Mutant":{m}}},"summary":"{s}"}}"#))
-                .collect();
+            let mut outcomes = vec![r#"{"scenario":"Baseline","summary":"Success"}"#.to_string()];
+            outcomes.extend(
+                ms.iter().zip(&list).map(|((_, s), m)| {
+                    format!(r#"{{"scenario":{{"Mutant":{m}}},"summary":"{s}"}}"#)
+                }),
+            );
             let missed = ms.iter().any(|(_, s)| *s == "MissedMutant");
             std::fs::write(
                 d.join(format!("mutants-{run}.exit")),
@@ -230,7 +231,7 @@ impl Repo {
             std::fs::write(
                 d.join(format!("mutants-{run}.json")),
                 format!(
-                    r#"{{"end_time":"2026-12-01T00:00:00Z","outcomes":[{{"scenario":"Baseline","summary":"Success"}},{}]}}"#,
+                    r#"{{"end_time":"2026-12-01T00:00:00Z","outcomes":[{}]}}"#,
                     outcomes.join(",")
                 ),
             )
