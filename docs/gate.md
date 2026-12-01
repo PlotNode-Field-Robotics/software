@@ -94,6 +94,17 @@ workflow:
 - job `container:` images are exactly the `locks/toolbox.lock` image, and
   service images are pinned by digest.
 
+R7 guard: GAMES and the judge's `tests` job run `xtask check-ignored`, which
+fails if any tracked file matches the repository's own ignore rules
+(`git ls-files -ci --exclude-standard` must be empty).
+
+Commit identities: `privacy-gate meta` checks every author and committer
+against `privacy/identities.txt`. That file includes the SAILER bot
+(`plotnode-sailer[bot]`) and GitHub's web-flow committer, which is used for
+API merges. `privacy/commit-exceptions.toml` lists exact historical SHAs that
+skip only the identity check; message and literal scans still apply. In a
+full-history run, an entry that matches no commit fails the gate.
+
 Gate-protected paths (`locks/protected-paths.txt`) are the gate's own code and
 config plus every build input:
 - the gate: `.github/`, `crates/xtask/`, `crates/privacy-gate/`, `locks/`,
@@ -132,6 +143,6 @@ config plus every build input:
     runs.
   - The SAILER App and the rulesets are created by a human. The `sailer`
     environment already exists: `main` only, admin bypass off.
-  - `privacy/identities.txt` has a TODO line for the SAILER bot identity
-    (`<id>+plotnode-sailer[bot]@users.noreply.github.com`), to fill in once
-    the App id is known.
+  - The SAILER App exists (App ID 6012624, bot user id 363653888). Its merge
+    identity is in `privacy/identities.txt`. The web-flow committer of API
+    merges is to be confirmed on the first real merge.

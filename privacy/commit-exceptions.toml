@@ -1,0 +1,37 @@
+# Historical commits whose author/committer identity is excepted from the
+# privacy/identities.txt check. Exact full SHAs only; every entry needs a
+# reason. Content scans (commit message, canaries, private ids) still apply.
+# In full-history runs (`meta --commits <rev>`), an entry that matches no
+# commit fails the gate, like allow.toml.
+
+[[exception]]
+sha = "d9145f85ccbe11023af92f7a7ff7b9adfae353cc"
+reason = "stage-0 bootstrap cherry-picks before the committer config was fixed"
+
+[[exception]]
+sha = "810e101e0308c3938e9a94a26010af41bd6a22c4"
+reason = "stage-0 bootstrap cherry-picks before the committer config was fixed"
+
+[[exception]]
+sha = "24109f3da3cf83f44a27d33af2d933fd0a20fc15"
+reason = "stage-0 bootstrap cherry-picks before the committer config was fixed"
+
+[[exception]]
+sha = "475dc8b11be1664a0321736365c012ae5a8de667"
+reason = "stage-0 bootstrap cherry-picks before the committer config was fixed"
+
+[[exception]]
+sha = "4ff74ee1604fd4f51e8cb188eabd07ce46e8a4bf"
+reason = "stage-0 bootstrap cherry-picks before the committer config was fixed"
+
+[[exception]]
+sha = "3162c02626c9550d2b0ea7ba0b89b9ef88f5d0ff"
+reason = "stage-0 bootstrap cherry-picks before the committer config was fixed"
+
+[[exception]]
+sha = "8931e2fe98f79ac2085227e733d4c1c9f7f7c2a0"
+reason = "stage-0 bootstrap cherry-picks before the committer config was fixed"
+
+[[exception]]
+sha = "1e27fc87e909b9c830f4230e83c753d7d6ebf7de"
+reason = "stage-0 bootstrap cherry-picks before the committer config was fixed"

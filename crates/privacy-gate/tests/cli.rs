@@ -372,3 +372,69 @@ fn self_scan_of_this_repo_is_clean() {
     let o = run(&root, &["scan", "--tree"], "");
     assert_eq!(o.code, 0, "{}", o.text);
 }
+
+fn commit_as(d: &Path, msg: &str, committer: (&str, &str)) -> String {
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(d)
+        .args(["commit", "-q", "--allow-empty", "-m", msg])
+        .env("GIT_AUTHOR_NAME", "Test Person")
+        .env("GIT_AUTHOR_EMAIL", "12345+test@users.noreply.github.com")
+        .env("GIT_COMMITTER_NAME", committer.0)
+        .env("GIT_COMMITTER_EMAIL", committer.1)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    git(d, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn commit_exceptions_skip_identity_only_and_unused_fails_in_full_history() {
+    let (d, base) = repo();
+    let odd = ("Bootstrap Bot", "bot@example.com");
+    let excepted = commit_as(&d, "bootstrap", odd);
+    let other = commit_as(&d, "not excepted", odd);
+    let write_exc = |shas: &[&str]| {
+        let body: String = shas
+            .iter()
+            .map(|s| format!("[[exception]]\nsha = \"{s}\"\nreason = \"test\"\n"))
+            .collect();
+        fs::write(d.join("privacy/commit-exceptions.toml"), body).unwrap();
+    };
+    write_exc(&[&excepted]);
+    // Only the non-excepted commit's committer is flagged.
+    let o = run(&d, &["meta", "--commits", &format!("{base}..HEAD")], "");
+    assert_eq!(o.code, 1, "{}", o.text);
+    assert!(o.text.contains(&format!("commit:{}", &other[..12])));
+    assert!(!o.text.contains(&format!("commit:{}", &excepted[..12])));
+    // Content scans still apply to an excepted commit.
+    write_exc(&[&excepted, &other]);
+    assert_eq!(run(&d, &["meta", "--commits", "HEAD"], "").code, 0);
+    let msg_hit = commit_as(&d, &format!("call {}", phone()), odd);
+    write_exc(&[&excepted, &other, &msg_hit]);
+    let o = run(&d, &["meta", "--commits", "HEAD~1..HEAD"], "");
+    assert!(o.code == 1 && o.text.contains("phone") && !o.text.contains("meta-committer"));
+    // An unused entry fails a full-history run, but not a range run.
+    git(&d, &["reset", "-q", "--hard", &other]);
+    let unused = "0123456789abcdef0123456789abcdef01234567";
+    write_exc(&[&excepted, &other, unused]);
+    let o = run(&d, &["meta", "--commits", "HEAD"], "");
+    assert!(
+        o.code == 1 && o.text.contains("commit-exception-unused"),
+        "{}",
+        o.text
+    );
+    assert_eq!(
+        run(&d, &["meta", "--commits", &format!("{base}..HEAD")], "").code,
+        0
+    );
+    // Malformed file is a config error.
+    fs::write(
+        d.join("privacy/commit-exceptions.toml"),
+        "[[exception]]\nsha = \"abc\"\nreason = \"x\"\n",
+    )
+    .unwrap();
+    assert_eq!(run(&d, &["meta", "--commits", "HEAD"], "").code, 2);
+}

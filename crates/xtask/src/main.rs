@@ -29,6 +29,7 @@ const USAGE: &str = "usage: xtask <command> [options]
   check-merge-request --comments COMMENTS.json --bot LOGIN --bot-id N --sha SHA --pushed-at UNIX_SECONDS
                 (prints the id of the accepted comment)
   check-tests --list LIST.json --junit JUNIT.xml
+  check-ignored [--repo .]   (R7: no tracked file may be gitignored)
   derezz-plan --graphql REFS.json --now YYYY-MM-DDTHH:MM:SSZ --max-age-days N --delete-out F --stale-out F";
 
 struct Args {
@@ -332,6 +333,23 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             let id =
                 github::check_merge_request(&comments, &bot, &a.sha("sha")?, a.num("pushed-at")?)?;
             println!("{id}");
+        }
+        "check-ignored" => {
+            usage(a.only(&["repo"], 0))?;
+            let hits = gitscan::ignored_tracked(a.get_or("repo", "."))?;
+            if !hits.is_empty() {
+                let mut errs = vec![format!(
+                    "R7: {} tracked file(s) are gitignored; remove them from git:",
+                    hits.len()
+                )];
+                errs.extend(
+                    hits.iter()
+                        .take(50)
+                        .map(|h| format!("  {}", truncate(h, 200))),
+                );
+                return Err(Fail::Check(errs));
+            }
+            println!("check-ignored: ok");
         }
         "check-tests" => {
             usage(a.only(&["list", "junit"], 0))?;

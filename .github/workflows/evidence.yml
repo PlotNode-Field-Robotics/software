@@ -65,6 +65,13 @@ jobs:
           "$RUNNER_TEMP/gate/xtask" lint-workflows --actions-lock locks/actions.lock --toolbox-lock locks/toolbox.lock
           echo "exit=$?" >> "$GITHUB_OUTPUT"
 
+      - name: R7 no tracked file is gitignored
+        id: r7
+        run: |
+          set +e
+          "$RUNNER_TEMP/gate/xtask" check-ignored --repo .
+          echo "exit=$?" >> "$GITHUB_OUTPUT"
+
       - name: List tests (ignored included, so they can be reported as skipped)
         run: |
           cargo nextest list --workspace --locked --message-format json --run-ignored all \
@@ -136,6 +143,7 @@ jobs:
       - name: Verdict (fast feedback only; DUMONT decides)
         env:
           LINT_EXIT: ${{ steps.lint.outputs.exit }}
+          R7_EXIT: ${{ steps.r7.outputs.exit }}
           TEST_EXIT: ${{ steps.tests.outputs.exit }}
           PRIVACY_AVAILABLE: ${{ steps.privacy.outputs.available }}
           SCAN_EXIT: ${{ steps.privacy.outputs.scan_exit }}
@@ -143,6 +151,7 @@ jobs:
         run: |
           fail=0
           [ "$LINT_EXIT" = "0" ] || { echo "::error::workflow lint failed"; fail=1; }
+          [ "$R7_EXIT" = "0" ] || { echo "::error::R7: tracked files are gitignored"; fail=1; }
           [ "$TEST_EXIT" = "0" ] || { echo "::error::tests failed (nextest exit $TEST_EXIT)"; fail=1; }
           if [ "$PRIVACY_AVAILABLE" = "true" ]; then
             [ "$SCAN_EXIT" = "0" ] || { echo "::error::privacy-gate scan failed"; fail=1; }

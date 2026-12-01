@@ -30,6 +30,7 @@ pub mod ids {
     pub const META_COMMITTER: &str = "meta-committer";
     pub const ALLOW_UNUSED: &str = "allow-unused";
     pub const IMAGES_UNUSED: &str = "images-unused";
+    pub const COMMIT_EXCEPTION_UNUSED: &str = "commit-exception-unused";
 
     /// Rules that allow.toml may except. Canary and private-id hits can never be excepted.
     pub const ALLOWABLE: [&str; 6] = [VIN, CARD, COORDS, PHONE, EMAIL, IPV4];

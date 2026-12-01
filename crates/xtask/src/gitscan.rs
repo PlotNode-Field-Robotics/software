@@ -134,9 +134,69 @@ pub fn prepare(git_dir: &str, base_ref: &str, head: &str, out_dir: &str) -> Resu
     Ok(base)
 }
 
+/// R7: tracked files that the repo's own ignore rules say should not be
+/// tracked (`git ls-files -ci --exclude-standard -z` output -> paths).
+pub fn parse_ignored_tracked(raw: &[u8]) -> Vec<String> {
+    raw.split(|&b| b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| String::from_utf8_lossy(p).into_owned())
+        .collect()
+}
+
+/// R7 guard over a work tree: every tracked file that is also gitignored.
+/// Global/system git config (core.excludesFile) is ignored on purpose, so
+/// only the repository's own `.gitignore` files and `.git/info/exclude` count.
+pub fn ignored_tracked(work_tree: &str) -> Result<Vec<String>, String> {
+    let args: Vec<String> = [
+        "-C",
+        work_tree,
+        "-c",
+        "core.hooksPath=/dev/null",
+        "ls-files",
+        "-z",
+        "--cached",
+        "--ignored",
+        "--exclude-standard",
+    ]
+    .map(String::from)
+    .to_vec();
+    Ok(parse_ignored_tracked(&git("ls-files", &args)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_ignored_tracked_splits_nul() {
+        assert!(parse_ignored_tracked(b"").is_empty());
+        assert_eq!(
+            parse_ignored_tracked(b"target/x\0a b.log\0"),
+            vec!["target/x", "a b.log"]
+        );
+    }
+
+    #[test]
+    fn ignored_tracked_finds_force_added_files() {
+        let d = std::env::temp_dir().join(format!("xtask-r7-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("target")).unwrap();
+        let dir = d.to_str().unwrap();
+        let g = |args: &[&str]| {
+            let mut a: Vec<String> = vec!["-C".into(), dir.into()];
+            a.extend(args.iter().map(|s| s.to_string()));
+            git("test", &a).unwrap();
+        };
+        g(&["init", "-q"]);
+        std::fs::write(d.join(".gitignore"), "target/\n").unwrap();
+        std::fs::write(d.join("keep.rs"), "x\n").unwrap();
+        std::fs::write(d.join("target/out.bin"), "y\n").unwrap();
+        g(&["add", ".gitignore", "keep.rs"]);
+        assert!(ignored_tracked(dir).unwrap().is_empty());
+        g(&["add", "-f", "target/out.bin"]);
+        assert_eq!(ignored_tracked(dir).unwrap(), vec!["target/out.bin"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn base_args_disable_hooks_and_drivers() {

@@ -13,6 +13,9 @@ pub struct Scanner {
     pub matchers: Matchers,
     findings: Vec<Finding>,
     used_images: HashSet<String>,
+    used_commit_exceptions: HashSet<String>,
+    /// Set by a `meta --commits` run over a bare revision (every reachable commit).
+    full_history: bool,
 }
 
 /// Stand-in label when a finding is about a path's own text: the path may itself be the leak.
@@ -25,6 +28,8 @@ impl Scanner {
             matchers,
             findings: Vec::new(),
             used_images: HashSet::new(),
+            used_commit_exceptions: HashSet::new(),
+            full_history: false,
         }
     }
 
@@ -120,15 +125,23 @@ impl Scanner {
         Ok(())
     }
 
+    /// Commit metadata. A range without `..` is a full-history run: then
+    /// commit exceptions that match nothing are findings too.
     pub fn scan_commits(&mut self, repo: &Path, range: &str) -> Result<(), String> {
+        self.full_history = !range.contains("..");
         for c in git::log_commits(repo, range)? {
             let label = format!("commit:{}", &c.sha[..c.sha.len().min(12)]);
-            if !self.cfg.identity_ok(&c.author_name, &c.author_email) {
+            // Exact-sha historical exceptions skip only the identity check.
+            let excepted = self.cfg.commit_exceptions.iter().any(|e| e.sha == c.sha);
+            if excepted {
+                self.used_commit_exceptions.insert(c.sha.clone());
+            }
+            if !excepted && !self.cfg.identity_ok(&c.author_name, &c.author_email) {
                 let mut f = Finding::new(&label, 0, ids::META_AUTHOR);
                 f.detail = Some("author name+email not in privacy/identities.txt".into());
                 self.findings.push(f);
             }
-            if !self.cfg.identity_ok(&c.committer_name, &c.committer_email) {
+            if !excepted && !self.cfg.identity_ok(&c.committer_name, &c.committer_email) {
                 let mut f = Finding::new(&label, 0, ids::META_COMMITTER);
                 f.detail = Some("committer name+email not in privacy/identities.txt".into());
                 self.findings.push(f);
@@ -166,6 +179,12 @@ impl Scanner {
                     kept.push(f);
                 }
             }
+        }
+        if self.full_history {
+            kept.extend(allow::unused_commit_exceptions(
+                &self.cfg.commit_exceptions,
+                &self.used_commit_exceptions,
+            ));
         }
         kept.sort_by(|a, b| (&a.path, a.line, a.rule).cmp(&(&b.path, b.line, b.rule)));
         kept.dedup();

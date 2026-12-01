@@ -467,6 +467,7 @@ mod tests {
             "crates/a/build.rs",
             "build.rs",
             "privacy/allow.toml",
+            "privacy/commit-exceptions.toml",
             "locks/toolbox.lock",
             ".github/workflows/x.yml",
             "crates/xtask/src/main.rs",

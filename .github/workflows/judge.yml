@@ -199,6 +199,15 @@ jobs:
           git -c core.hooksPath=/dev/null checkout -q --force --detach "$HEAD_SHA"
           git clean -ffdxq
 
+      - name: R7 no tracked file is gitignored (main's xtask, before PR code runs)
+        env:
+          DIGESTS: ${{ steps.build.outputs.digests }}
+        run: |
+          J="$RUNNER_TEMP/judge-bin"
+          (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) \
+            || { echo "::error::judge binaries changed since build"; exit 1; }
+          "$J/xtask" check-ignored --repo .
+
       - name: Run the PR's tests (PR code runs from here on)
         id: tests
         run: |

@@ -1,4 +1,5 @@
-//! Repo-level configuration under `privacy/`: allow.toml, images.txt, identities.txt.
+//! Repo-level configuration under `privacy/`: allow.toml, images.txt, identities.txt,
+//! commit-exceptions.toml.
 
 use crate::{Finding, ids};
 use serde::Deserialize;
@@ -20,6 +21,22 @@ pub struct AllowEntry {
     pub reason: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommitExceptionFile {
+    #[serde(default)]
+    exception: Vec<CommitException>,
+}
+
+/// A historical commit whose author/committer identity is excepted from the
+/// identities check (content scans of its message still apply).
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct CommitException {
+    pub sha: String,
+    pub reason: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct Identity {
     pub name: String,
@@ -32,6 +49,7 @@ pub struct Config {
     /// Allowed binary images: (path, line number in images.txt).
     pub images: Vec<(String, usize)>,
     pub identities: Vec<Identity>,
+    pub commit_exceptions: Vec<CommitException>,
 }
 
 pub fn parse_allow(text: &str) -> Result<Vec<AllowEntry>, String> {
@@ -51,6 +69,35 @@ pub fn parse_allow(text: &str) -> Result<Vec<AllowEntry>, String> {
         }
     }
     Ok(f.allow)
+}
+
+/// `commit-exceptions.toml`: `[[exception]]` entries with a full 40-hex
+/// lowercase `sha` and a non-empty `reason`; no duplicates.
+pub fn parse_commit_exceptions(text: &str) -> Result<Vec<CommitException>, String> {
+    let f: CommitExceptionFile =
+        toml::from_str(text).map_err(|e| format!("commit-exceptions.toml: {}", e.message()))?;
+    let mut seen = std::collections::HashSet::new();
+    for (i, e) in f.exception.iter().enumerate() {
+        let n = i + 1;
+        let full_sha = e.sha.len() == 40
+            && e.sha
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if !full_sha {
+            return Err(format!(
+                "commit-exceptions.toml entry {n}: sha must be a full 40-hex lowercase commit id"
+            ));
+        }
+        if e.reason.trim().is_empty() {
+            return Err(format!(
+                "commit-exceptions.toml entry {n}: reason must be non-empty"
+            ));
+        }
+        if !seen.insert(e.sha.as_str()) {
+            return Err(format!("commit-exceptions.toml entry {n}: duplicate sha"));
+        }
+    }
+    Ok(f.exception)
 }
 
 pub fn parse_images(text: &str) -> Vec<(String, usize)> {
@@ -104,10 +151,14 @@ impl Config {
         let identities = read_opt(&dir.join("identities.txt"))?
             .map(|t| parse_identities(&t))
             .transpose()?;
+        let commit_exceptions = read_opt(&dir.join("commit-exceptions.toml"))?
+            .map(|t| parse_commit_exceptions(&t))
+            .transpose()?;
         Ok(Config {
             allow: allow.unwrap_or_default(),
             images: images.unwrap_or_default(),
             identities: identities.unwrap_or_default(),
+            commit_exceptions: commit_exceptions.unwrap_or_default(),
         })
     }
 
@@ -157,9 +208,65 @@ pub fn unused_findings(entries: &[AllowEntry], used: &[bool]) -> Vec<Finding> {
         .collect()
 }
 
+/// Findings for commit exceptions that matched no commit (full-history runs only).
+pub fn unused_commit_exceptions(
+    entries: &[CommitException],
+    used: &std::collections::HashSet<String>,
+) -> Vec<Finding> {
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| !used.contains(&e.sha))
+        .map(|(i, e)| {
+            let mut f = Finding::new(
+                "privacy/commit-exceptions.toml",
+                0,
+                ids::COMMIT_EXCEPTION_UNUSED,
+            );
+            f.detail = Some(format!(
+                "entry {} (sha {}) matches no commit in the scanned history",
+                i + 1,
+                e.sha
+            ));
+            f
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const S1: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn commit_exceptions_parse_and_validate() {
+        let ok = format!("[[exception]]\nsha = '{S1}'\nreason = 'bootstrap'\n");
+        assert_eq!(parse_commit_exceptions(&ok).unwrap().len(), 1);
+        assert!(parse_commit_exceptions("").unwrap().is_empty());
+        for bad in [
+            "[[exception]]\nsha = '0123456'\nreason = 'r'\n".to_string(),
+            format!(
+                "[[exception]]\nsha = '{}'\nreason = 'r'\n",
+                S1.to_uppercase()
+            ),
+            format!("[[exception]]\nsha = '{S1}'\nreason = ' '\n"),
+            format!("[[exception]]\nsha = '{S1}'\nreason = 'r'\nextra = 1\n"),
+            format!("{ok}{ok}"),
+        ] {
+            assert!(parse_commit_exceptions(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn unused_commit_exceptions_are_findings() {
+        let e = parse_commit_exceptions(&format!("[[exception]]\nsha = '{S1}'\nreason = 'r'\n"))
+            .unwrap();
+        let mut used = std::collections::HashSet::new();
+        assert_eq!(unused_commit_exceptions(&e, &used).len(), 1);
+        used.insert(S1.to_string());
+        assert!(unused_commit_exceptions(&e, &used).is_empty());
+    }
 
     #[test]
     fn parse_and_validate_allow() {
