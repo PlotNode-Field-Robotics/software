@@ -1,6 +1,6 @@
 # FLYNN KEY allowed signers (ssh-keygen ALLOWED SIGNERS format, strict subset).
 # Guard cards and the MIRACLE verify against this file AS IT IS ON MAIN.
-# One line per key: `<principal> namespaces="grid-guard" <sk-ecdsa key type> <base64>`
-# (no comment field). Only the namespaces= option is accepted.
+# One line per key, no comment field; only the namespaces= option is accepted:
+#   flynn namespaces="grid-guard" sk-ecdsa-sha2-nistp256@openssh.com <base64 key>
 # No key yet: until the FLYNN KEY line is added (and the MIRACLE re-signed),
 # every guard card and the MIRACLE check fail closed.

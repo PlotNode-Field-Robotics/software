@@ -30,3 +30,13 @@ reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com) i
 path = "crates/flynn/tests/fixtures/selftest/locks/miracle.toml"
 rule = "email"
 reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com) in a synthetic test-key line, not an address"
+
+[[allow]]
+path = "locks/allowed_signers"
+rule = "email"
+reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com) in the FLYNN KEY public key line, not an address"
+
+[[allow]]
+path = "locks/miracle.toml"
+rule = "email"
+reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com) naming the FLYNN KEY type, not an address"
