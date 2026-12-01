@@ -1,0 +1,123 @@
+# Builds and publishes the pinned toolbox image that every gate job runs in.
+# Per-arch native builds (free ubuntu-24.04-arm runner: no QEMU, much faster),
+# then one job stitches the multi-arch manifest and reports its digest.
+name: toolbox
+
+on:
+  push:
+    branches: [main, wip/toolbox]
+    paths: ["toolbox/**", ".github/workflows/toolbox.yml"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: toolbox-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/plotnode-field-robotics/toolbox
+
+jobs:
+  build:
+    name: build-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write # push the per-arch image to GHCR; this job only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build (loaded locally for the smoke test)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: toolbox
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          tags: toolbox:smoke
+          cache-from: type=gha,scope=toolbox-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=toolbox-${{ matrix.arch }}
+      - name: Smoke test (every tool, --version)
+        run: |
+          set -euo pipefail
+          docker run --rm toolbox:smoke bash -euo pipefail -c '
+            echo "user: $(id -un) uid=$(id -u)"
+            rustc --version
+            cargo --version
+            rustfmt --version
+            cargo clippy --version
+            echo "targets: $(rustup target list --installed | tr "\n" " ")"
+            cargo nextest --version | head -1
+            cargo deny --version
+            cargo audit --version
+            cargo mutants --version
+            gitleaks version
+            git --version
+            test "$(rustc --version | cut -d" " -f2)" = "1.97.0"
+            rustup target list --installed | sort | tr "\n" " " | grep -qx "aarch64-unknown-linux-gnu wasm32-wasip2 x86_64-unknown-linux-gnu "
+            cd "$(mktemp -d)" && cargo init --lib t -q && cd t \
+              && cargo build -q --target wasm32-wasip2 \
+              && cargo build -q --target x86_64-unknown-linux-gnu \
+              && cargo build -q --target aarch64-unknown-linux-gnu
+            echo "cross-target builds ok"
+          ' 2>&1 | tee smoke.txt
+          { echo "### smoke ${{ matrix.arch }}"; echo '```'; cat smoke.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push per-arch image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: toolbox
+          platforms: linux/${{ matrix.arch }}
+          push: true
+          provenance: false
+          tags: ${{ env.IMAGE }}:sha-${{ github.sha }}-${{ matrix.arch }}
+          cache-from: type=gha,scope=toolbox-${{ matrix.arch }}
+
+  manifest:
+    name: manifest
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write # publish the multi-arch manifest tag
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Create multi-arch manifest and report digest
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create \
+            -t "${IMAGE}:sha-${GITHUB_SHA}" \
+            "${IMAGE}:sha-${GITHUB_SHA}-amd64" \
+            "${IMAGE}:sha-${GITHUB_SHA}-arm64"
+          digest="$(docker buildx imagetools inspect "${IMAGE}:sha-${GITHUB_SHA}" --format '{{json .Manifest}}' | jq -r .digest)"
+          echo "${IMAGE}@${digest}"
+          docker buildx imagetools inspect "${IMAGE}@${digest}" | grep -E 'Platform:' | sort -u
+          {
+            echo "### toolbox image"
+            echo '```'
+            echo "${IMAGE}@${digest}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
