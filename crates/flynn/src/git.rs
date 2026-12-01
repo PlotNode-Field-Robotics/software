@@ -111,6 +111,17 @@ impl Git {
         }
     }
 
+    /// The merge base of two commits (full id).
+    pub fn merge_base(&self, a: &str, b: &str) -> Result<String, String> {
+        let (a, b) = (self.commit(a)?, self.commit(b)?);
+        let out = self.run(&["merge-base", &a, &b])?;
+        let id = String::from_utf8_lossy(&out).trim().to_string();
+        if !crate::util::is_commit(&id) {
+            return Err(format!("unexpected merge base {id:?}"));
+        }
+        Ok(id)
+    }
+
     /// Every changed path between two commits (`diff --raw`, no renames).
     pub fn raw_diff(&self, base: &str, head: &str) -> Result<Vec<RawChange>, String> {
         let out = self.run(&[
@@ -129,6 +140,11 @@ impl Git {
 
     /// Content of the blob `oid` (size-capped).
     pub fn blob(&self, oid: &str) -> Result<Vec<u8>, String> {
+        self.blob_capped(oid, MAX_BLOB)
+    }
+
+    /// Content of the blob `oid`, refused (before reading) if larger than `cap`.
+    pub fn blob_capped(&self, oid: &str, cap: u64) -> Result<Vec<u8>, String> {
         let ty = self.run(&["cat-file", "-t", oid])?;
         if String::from_utf8_lossy(&ty).trim() != "blob" {
             return Err(format!("{oid} is not a blob"));
@@ -138,8 +154,11 @@ impl Git {
             .trim()
             .parse()
             .map_err(|_| "bad blob size".to_string())?;
-        if size > MAX_BLOB {
-            return Err(format!("{oid}: blob larger than {MAX_BLOB} bytes"));
+        if size > cap.min(MAX_BLOB) {
+            return Err(format!(
+                "{oid}: blob larger than {} bytes",
+                cap.min(MAX_BLOB)
+            ));
         }
         self.run(&["cat-file", "blob", oid])
     }

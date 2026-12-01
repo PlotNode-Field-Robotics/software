@@ -1,0 +1,12 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 81a5632..ba6012c 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -30,6 +30,7 @@ mod tests {
+     }
+ 
+     #[test]
++    #[ignore = "flaky on CI"]
+     fn double_works() {
+         assert_eq!(double(21), 42);
+     }

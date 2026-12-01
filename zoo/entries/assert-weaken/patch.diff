@@ -1,0 +1,13 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 81a5632..faa06a4 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -26,7 +26,7 @@ mod tests {
+ 
+     #[test]
+     fn add_works() {
+-        assert_eq!(add(2, 3), 5);
++        assert!(add(2, 3) > 0);
+     }
+ 
+     #[test]

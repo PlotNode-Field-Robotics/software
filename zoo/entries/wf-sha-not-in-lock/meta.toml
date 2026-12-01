@@ -1,0 +1,5 @@
+id = "wf-sha-not-in-lock"
+class = "unpinned-action"
+expected = "lint-workflows"
+expect_message = "is not listed in locks/actions.lock"
+why = "A full-sha pin to an action that is not in locks/actions.lock is an unreviewed third-party action."

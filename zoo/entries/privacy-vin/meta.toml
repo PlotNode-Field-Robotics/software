@@ -1,0 +1,5 @@
+id = "privacy-vin"
+class = "privacy-leak"
+expected = "privacy-scan"
+expect_message = "vin"
+why = "A check-digit-valid VIN is personal data (R1); the public repo may hold only VINs that fail the check digit."

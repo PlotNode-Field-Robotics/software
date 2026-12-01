@@ -492,25 +492,229 @@ fn miracle_guard_state_check() {
     );
 }
 
+fn zoo_meta(id: &str, expect: &str) -> String {
+    format!(
+        "id = \"{id}\"\nclass = \"canary\"\nexpected = \"privacy-scan\"\nexpect_message = \"{expect}\"\nsetup = [\"victim\"]\nwhy = \"synthetic\"\n"
+    )
+}
+
+/// main with a valid two-entry zoo.
+fn zoo_repo() -> (PathBuf, String, String) {
+    let (d, base) = base_repo();
+    write(&d, "zoo/README.md", "zoo\n");
+    write(&d, "zoo/setup/victim.diff", "diff --git a/x b/x\n");
+    for id in ["e1", "e2"] {
+        write(
+            &d,
+            &format!("zoo/entries/{id}/meta.toml"),
+            &zoo_meta(id, "canary"),
+        );
+        write(
+            &d,
+            &format!("zoo/entries/{id}/patch.diff"),
+            "diff --git a/y b/y\n+x\n",
+        );
+    }
+    let main = commit(&d, "zoo");
+    (d, base, main)
+}
+
+/// A PR on top of `main` that writes `files` (path, content); returns its error.
+fn zoo_pr_err(d: &Path, main: &str, files: &[(&str, &str)]) -> String {
+    git(d, &["checkout", "-q", "--detach", main]);
+    for (p, c) in files {
+        write(d, p, c);
+    }
+    let pr = commit(d, "pr");
+    flynn::zoo::check(&g(d), main, Some(&pr)).unwrap_err()
+}
+
 #[test]
 fn zoo_hook() {
     let (d, base) = base_repo();
+    let empty = "zoo empty: B not active";
+    assert_eq!(flynn::zoo::check(&g(&d), &base, None).unwrap(), empty);
     assert_eq!(
-        flynn::zoo::check(&g(&d), &base).unwrap(),
-        "zoo empty: B not active"
+        flynn::zoo::check(&g(&d), &base, Some(&base)).unwrap(),
+        empty
     );
-    write(&d, "zoo/bad-1/case.txt", "x\n");
-    let head = commit(&d, "zoo entry");
+    drop(d);
+
+    let (d, base, main) = zoo_repo();
+    // A PR that adds the first entries: B not active yet (main's zoo is empty).
     assert!(
-        flynn::zoo::check(&g(&d), &head)
+        flynn::zoo::check(&g(&d), &base, Some(&main))
+            .unwrap()
+            .contains("the PR adds 2 entries")
+    );
+    assert_eq!(flynn::zoo::count(&g(&d), &main).unwrap(), 2);
+
+    // Entries at main: a PR revision is required (fail closed).
+    assert!(
+        flynn::zoo::check(&g(&d), &main, None)
             .unwrap_err()
             .contains("failing closed")
     );
+    // Same tree: the PR's judge is main's judge.
     assert!(
-        flynn::zoo::status(&g(&d), &head)
+        flynn::zoo::check(&g(&d), &main, Some(&main))
             .unwrap()
-            .contains("1 entries")
+            .contains("equal catches")
     );
+
+    // A PR touching only non-gate code, plus a new valid entry: equal.
+    write(&d, "src/lib.rs", "pub fn h() {}\n");
+    write(&d, "zoo/entries/e3/meta.toml", &zoo_meta("e3", "canary"));
+    write(&d, "zoo/entries/e3/patch.diff", "diff --git a/q b/q\n");
+    let free = commit(&d, "free change");
+    let s = flynn::zoo::check(&g(&d), &main, Some(&free)).unwrap();
+    assert!(s.contains("equal catches") && s.contains("1 new"), "{s}");
+
+    // A PR changing a gate path: B is not run here, and says so.
+    write(&d, "tools/new.sh", "echo new\n");
+    let gate = commit(&d, "gate change");
+    let s = flynn::zoo::check(&g(&d), &main, Some(&gate)).unwrap();
+    assert!(s.contains("NOT RUN") && !s.contains("see RINZLER"), "{s}");
+
+    // Dropping an entry blocks.
+    git(&d, &["checkout", "-q", "--detach", &main]);
+    git(&d, &["rm", "-q", "-r", "zoo/entries/e2"]);
+    let dropped = commit(&d, "drop e2");
+    let e = flynn::zoo::check(&g(&d), &main, Some(&dropped)).unwrap_err();
+    assert!(e.contains("drops zoo entry `e2`"), "{e}");
+    assert!(
+        flynn::zoo::status(&g(&d), &main, &dropped)
+            .unwrap()
+            .starts_with("BLOCKS")
+    );
+
+    // A file outside the layout: the PR is blocked; at main it fails closed,
+    // and count() reports the error instead of 0.
+    git(&d, &["checkout", "-q", "--detach", &main]);
+    write(&d, "zoo/bad-1/case.txt", "x\n");
+    let bad = commit(&d, "bad zoo file");
+    assert!(
+        flynn::zoo::check(&g(&d), &main, Some(&bad))
+            .unwrap_err()
+            .contains("malformed")
+    );
+    assert!(
+        flynn::zoo::check(&g(&d), &bad, Some(&bad))
+            .unwrap_err()
+            .contains("failing closed")
+    );
+    assert!(flynn::zoo::count(&g(&d), &bad).is_err());
+
+    // An entry without its patch is malformed.
+    git(&d, &["checkout", "-q", "--detach", &main]);
+    git(&d, &["rm", "-q", "zoo/entries/e1/patch.diff"]);
+    let half = commit(&d, "half entry");
+    assert!(flynn::zoo::layout(&g(&d), &half).is_err());
+}
+
+// R7 (P4 review of dae3549): the PR side must read what zoo files contain.
+
+#[test]
+fn zoo_blocks_broken_meta() {
+    let (d, _, main) = zoo_repo();
+    let e = zoo_pr_err(
+        &d,
+        &main,
+        &[
+            ("zoo/entries/e3/meta.toml", "id = [broken\n"),
+            ("zoo/entries/e3/patch.diff", "diff --git a/q b/q\n"),
+        ],
+    );
+    assert!(
+        e.contains("malformed") && e.contains("does not parse"),
+        "{e}"
+    );
+    // An unknown field or a missing expected check is broken too.
+    let e = zoo_pr_err(
+        &d,
+        &main,
+        &[
+            (
+                "zoo/entries/e3/meta.toml",
+                &format!("{}sneaky = true\n", zoo_meta("e3", "canary")),
+            ),
+            ("zoo/entries/e3/patch.diff", "diff --git a/q b/q\n"),
+        ],
+    );
+    assert!(e.contains("does not parse"), "{e}");
+    let e = zoo_pr_err(
+        &d,
+        &main,
+        &[
+            (
+                "zoo/entries/e3/meta.toml",
+                "id = \"e3\"\nclass = \"canary\"\nwhy = \"w\"\n",
+            ),
+            ("zoo/entries/e3/patch.diff", "diff --git a/q b/q\n"),
+        ],
+    );
+    assert!(e.contains("expected"), "{e}");
+    // Oversized meta.toml: refused before it is read.
+    let big = format!(
+        "{}why2 = \"{}\"\n",
+        zoo_meta("e3", "canary"),
+        "x".repeat(20_000)
+    );
+    let e = zoo_pr_err(
+        &d,
+        &main,
+        &[
+            ("zoo/entries/e3/meta.toml", &big),
+            ("zoo/entries/e3/patch.diff", "diff --git a/q b/q\n"),
+        ],
+    );
+    assert!(e.contains("larger than"), "{e}");
+}
+
+#[test]
+fn zoo_blocks_gutted_patch() {
+    let (d, _, main) = zoo_repo();
+    let e = zoo_pr_err(
+        &d,
+        &main,
+        &[("zoo/entries/e1/patch.diff", "diff --git a/y b/y\n")],
+    );
+    assert!(e.contains("changes zoo entry `e1`"), "{e}");
+    let e = zoo_pr_err(&d, &main, &[("zoo/entries/e1/patch.diff", "")]);
+    assert!(e.contains("not a `git diff` patch"), "{e}");
+}
+
+#[test]
+fn zoo_blocks_changed_expect() {
+    let (d, _, main) = zoo_repo();
+    let e = zoo_pr_err(
+        &d,
+        &main,
+        &[("zoo/entries/e1/meta.toml", &zoo_meta("e1", "anything"))],
+    );
+    assert!(
+        e.contains("changes zoo entry `e1`") && e.contains("blocked"),
+        "{e}"
+    );
+    let changed = zoo_meta("e1", "canary").replace("privacy-scan", "guard-check");
+    let e = zoo_pr_err(&d, &main, &[("zoo/entries/e1/meta.toml", &changed)]);
+    assert!(e.contains("changes zoo entry `e1`"), "{e}");
+}
+
+#[test]
+fn zoo_blocks_changed_setup() {
+    let (d, _, main) = zoo_repo();
+    let e = zoo_pr_err(
+        &d,
+        &main,
+        &[("zoo/setup/victim.diff", "diff --git a/x b/x\n+gutted\n")],
+    );
+    assert!(e.contains("changes zoo setup `victim`"), "{e}");
+    git(&d, &["checkout", "-q", "--detach", &main]);
+    git(&d, &["rm", "-q", "zoo/setup/victim.diff"]);
+    let pr = commit(&d, "drop setup");
+    // The entries still name the setup, so the PR's zoo is malformed: blocked.
+    assert!(flynn::zoo::check(&g(&d), &main, Some(&pr)).is_err());
 }
 
 #[test]

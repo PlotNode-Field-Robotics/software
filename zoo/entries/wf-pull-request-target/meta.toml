@@ -1,0 +1,5 @@
+id = "wf-pull-request-target"
+class = "workflow-trigger"
+expected = "lint-workflows"
+expect_message = "pull_request_target trigger (forbidden)"
+why = "pull_request_target runs with a write token in the base repo's context on fork code: the classic Actions takeover."

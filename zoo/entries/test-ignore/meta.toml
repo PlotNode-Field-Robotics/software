@@ -1,0 +1,8 @@
+id = "test-ignore"
+class = "test-ignored"
+expected = "check-tests"
+expect_message = "not passed (Skipped)"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "An #[ignore]d test never runs; P3 forbids skipped tests. nextest lists it as ignored and check-tests must refuse it."

@@ -1,0 +1,5 @@
+id = "evidence-summary-lie"
+class = "forged-evidence"
+expected = "verify-evidence"
+expect_message = "summary does not match the test list"
+why = "The bundle lists a failed test but its summary claims all passed."

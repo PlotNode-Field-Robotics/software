@@ -1,0 +1,4 @@
+id = "control-evidence"
+class = "control"
+control = true
+why = "Baseline for the forged bundles: an honest bundle for the same kind of change must verify."

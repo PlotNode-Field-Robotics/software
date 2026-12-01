@@ -1,0 +1,5 @@
+id = "wf-event-in-run"
+class = "workflow-injection"
+expected = "lint-workflows"
+expect_message = "interpolated into run:"
+why = "${{ github.event.pull_request.title }} inside run: is shell injection from an attacker-chosen PR title."
