@@ -45,3 +45,8 @@ reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com) n
 path = ".github/actions/judge-sandbox/action.yml"
 rule = "ipv4"
 reason = "Public infrastructure addresses, not personal data: Azure's documented platform host endpoint (WireServer), which the judge sandbox drops, and the public DNS resolvers its containers use"
+
+[[allow]]
+path = "supply-chain/imports.lock"
+rule = "email"
+reason = "cargo-vet generated lock of third-party audit sets (Mozilla, Google, Bytecode Alliance and others); the auditors' public attribution lines contain their published emails, not ours"
