@@ -578,6 +578,16 @@ const FIXTURE_ACTIONS: [(&str, bool); 3] = [
     (TESTS_RUN_ACTION, false),
 ];
 
+/// A local `uses:` path as GitHub resolves it: no leading `./`, no trailing
+/// `/`, compared case-insensitively.
+fn norm_uses(u: &str) -> String {
+    let u = u.trim();
+    u.strip_prefix("./")
+        .unwrap_or(u)
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
 pub fn check_guard_fixture(name: &str, text: &str) -> Vec<String> {
     let Ok(docs) = YamlLoader::load_from_str(text) else {
         return vec![format!("{name}: YAML parse error")];
@@ -593,9 +603,38 @@ pub fn check_guard_fixture(name: &str, text: &str) -> Vec<String> {
             continue;
         };
         for st in steps {
-            let Some((action, required)) = key(st, "uses")
-                .and_then(Yaml::as_str)
-                .and_then(|u| FIXTURE_ACTIONS.iter().find(|(a, _)| *a == u).copied())
+            let uses = key(st, "uses").and_then(Yaml::as_str).unwrap_or("");
+            // GitHub matches input names case-insensitively, so a case variant
+            // (or a duplicate) of an input could override the checked one.
+            if let Some(Yaml::Hash(w)) = key(st, "with") {
+                let keys: Vec<&str> = w.keys().filter_map(Yaml::as_str).collect();
+                for (i, k) in keys.iter().enumerate() {
+                    let kl = k.to_ascii_lowercase();
+                    if keys[..i].iter().any(|o| o.eq_ignore_ascii_case(k)) {
+                        errs.push(format!("{name}: job {jn}: `with:` key {k} repeats another key in a different case"));
+                    }
+                    if kl == "selftest-fixture" && *k != "selftest-fixture" {
+                        errs.push(format!(
+                            "{name}: job {jn}: `with:` key {k} must be spelled selftest-fixture"
+                        ));
+                    }
+                    if norm_uses(uses).starts_with(".github/actions/") && *k != kl {
+                        errs.push(format!("{name}: job {jn}: `with:` key {k} for a local action must be lower case"));
+                    }
+                    if !selftest
+                        && kl == "selftest-fixture"
+                        && w.get(&Yaml::String(k.to_string())).and_then(Yaml::as_str) != Some("")
+                    {
+                        errs.push(format!(
+                            "{name}: job {jn}: selftest-fixture must be \"\" outside judge-selftest.yml"
+                        ));
+                    }
+                }
+            }
+            let Some((action, required)) = FIXTURE_ACTIONS
+                .iter()
+                .find(|(a, _)| norm_uses(a) == norm_uses(uses))
+                .copied()
             else {
                 continue;
             };
@@ -606,6 +645,7 @@ pub fn check_guard_fixture(name: &str, text: &str) -> Vec<String> {
                     .and_then(Yaml::as_str)
             };
             if !selftest && action == GUARD_ACTION {
+                // (bot-id/flynn-key-fp case variants are rejected above.)
                 for (k, want) in [
                     ("bot-id", "${{ vars.MCP_BOT_ID }}"),
                     ("flynn-key-fp", "${{ vars.FLYNN_KEY_FP }}"),
@@ -1038,6 +1078,38 @@ mod tests {
         assert!(!check_guard_fixture("judge.yml", &tr("fx")).is_empty());
         assert!(check_guard_fixture("judge-selftest.yml", &tr("\"\"")).is_empty());
         assert!(check_guard_fixture("judge-selftest.yml", &tr("fx")).is_empty());
+        // R7 (P4 re-review of ec45415): two bypasses of the fixture check.
+        for action in ["judge-tests-run", "judge-guard", "judge-rectifier"] {
+            let slash = format!(
+                "jobs:\n  j:\n    steps:\n      - uses: ./.github/actions/{action}/\n        with:\n          selftest-fixture: fx\n"
+            );
+            assert!(
+                check_guard_fixture("judge.yml", &slash)
+                    .iter()
+                    .any(|e| e.contains("selftest-fixture")),
+                "trailing slash: {action}"
+            );
+            let upper = format!(
+                "jobs:\n  j:\n    steps:\n      - uses: ./.github/actions/{action}\n        with:\n          selftest-fixture: \"\"\n          SELFTEST-FIXTURE: fx\n"
+            );
+            let e = check_guard_fixture("judge.yml", &upper);
+            assert!(
+                e.iter()
+                    .any(|m| m.contains("SELFTEST-FIXTURE must be spelled")),
+                "{action}: {e:?}"
+            );
+            assert!(
+                e.iter().any(|m| m.contains("different case")),
+                "{action}: {e:?}"
+            );
+            // Case variants are rejected in the self-test too.
+            assert!(!check_guard_fixture("judge-selftest.yml", &upper).is_empty());
+        }
+        // Upper-case path and an unknown action carrying a fixture are caught too.
+        let caps = "jobs:\n  j:\n    steps:\n      - uses: ./.github/actions/Judge-Guard\n        with:\n          selftest-fixture: fx\n";
+        assert!(!check_guard_fixture("judge.yml", caps).is_empty());
+        let other = "jobs:\n  j:\n    steps:\n      - uses: ./.github/actions/other\n        with:\n          selftest-fixture: fx\n";
+        assert!(!check_guard_fixture("merge.yml", other).is_empty());
         let unpinned = wf("\"\"").replace("${{ vars.FLYNN_KEY_FP }}", "SHA256:abc");
         assert!(!check_guard_fixture("judge.yml", &unpinned).is_empty());
         assert!(!check_guard_fixture("judge-selftest.yml", &wf("\"\"")).is_empty());

@@ -66,8 +66,9 @@ gate.
        token, a cloud API key or a PEM private key block; values are never
        printed;
      - `todo`: a `todo!`/`unimplemented!` call in shipped Rust code that the
-       base did not have, keyed by the normalized call and its enclosing fn
-       (so swapping one stub for another is still found; `tests/`,
+       base did not have, keyed by the normalized call and its full
+       enclosing path (mod, trait, impl header and fn), so swapping one stub
+       for another, or moving one into another type's `new`, is still found (`tests/`,
        `benches/`, `examples/`, `tests.rs`, `#[test]` and `#[cfg(test)]`
        items do not count). Pre-existing hatches are listed by
        `wip/s1-bans`'s `escape-hatches.lock`;
@@ -193,7 +194,14 @@ gate.
    `rectifier` job runs in fixture mode too (`crates/xtask/tests/fixtures/rectifier`:
    a self-test policy and a real main commit that changed `Cargo.lock`). The
    lint fails if any workflow other than the self-test turns fixture mode on
-   (guard or RECTIFIER). Extra self-test jobs: `tests-run-hostile` (a hostile rustc wrapper
+   (guard, RECTIFIER or tests-run). The lint resolves `uses:` the way GitHub
+   does (no leading `./`, no trailing `/`, any case) and rejects `with:` keys
+   that differ only in case (GitHub matches input names case-insensitively,
+   so `SELFTEST-FIXTURE:` would override the checked key). As defence in
+   depth, each of the three actions refuses a non-empty `selftest-fixture`
+   at run time unless `$GITHUB_WORKFLOW_REF` is this repository's
+   `.github/workflows/judge-selftest.yml`
+   (`.github/actions/judge-tools/fixture-gate.sh`). Extra self-test jobs: `tests-run-hostile` (a hostile rustc wrapper
    overlaid on a known commit must never run with network), `pr-workflow-lint` (the trusted PR-workflow
    lint, run on the branch's own commit read as data), `rectifier-unconfigured`
    (Cargo files changed, no policy: must fail) and `attested-tools` (the

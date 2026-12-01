@@ -5,7 +5,8 @@
 //! - `secret`: an added line carries a credential-shaped token (cloud keys,
 //!   GitHub/Slack/Stripe tokens, PEM private keys). Values are never printed.
 //! - `todo`: a `todo!`/`unimplemented!` call in shipped Rust code that the base
-//!   did not have, keyed by its normalized call and enclosing fn (test paths,
+//!   did not have, keyed by its normalized call and full enclosing path
+//!   (mod, trait, impl and fn; test paths,
 //!   `#[test]` and `#[cfg(test)]` items do not count).
 //! - `oversized`: a changed file over 8 MiB, which is not scanned (fail closed).
 //! - `assert-commented`: an added line comment (`//`, not a `///` or `//!`
@@ -420,49 +421,64 @@ fn trivial(name: &str, args: &str) -> Option<String> {
 pub struct RustFacts {
     /// (line, normalized form) of assertions that cannot fail.
     pub trivial: Vec<(usize, String)>,
-    /// (line, `fn::name(args)`) of `todo!`/`unimplemented!` calls outside
-    /// test-only items, keyed by the enclosing fn and the normalized call.
+    /// (line, `path::name(args)`) of `todo!`/`unimplemented!` calls outside
+    /// test-only items, keyed by the full enclosing path (mod/trait/impl/fn)
+    /// and the normalized call.
     pub stubs: Vec<(usize, String)>,
 }
 
-/// (start, end, name) of every `fn` body in lexed code.
-fn fn_bodies(code: &[char]) -> Vec<(usize, usize, String)> {
+/// (start, end, label) of every `fn`, `mod`, `trait` and `impl` body in lexed
+/// code. The label is the item's name, or for an `impl` its whole header with
+/// whitespace removed (`impl<T>TraitforFoo<T>`), so paths stay distinct.
+fn scope_bodies(code: &[char]) -> Vec<(usize, usize, String)> {
     let n = code.len();
     let mut out = Vec::new();
     let mut i = 0;
-    while i + 2 < n {
-        let kw = code[i] == 'f'
-            && code[i + 1] == 'n'
-            && (i == 0 || !is_ident(code[i - 1]))
-            && code[i + 2].is_whitespace();
-        if !kw {
+    while i < n {
+        if !is_ident(code[i]) || (i > 0 && is_ident(code[i - 1])) {
             i += 1;
             continue;
         }
-        let mut j = i + 2;
-        while j < n && code[j].is_whitespace() {
-            j += 1;
+        let w0 = i;
+        while i < n && is_ident(code[i]) {
+            i += 1;
         }
-        let start = j;
-        while j < n && is_ident(code[j]) {
-            j += 1;
+        let word: String = code[w0..i].iter().collect();
+        if !matches!(word.as_str(), "fn" | "mod" | "trait" | "impl") {
+            continue;
         }
-        let name: String = code[start..j].iter().collect();
+        // The header runs to the body's `{` (or a `;`: no body).
+        let mut j = i;
         let mut depth = 0i64;
+        let mut body = None;
         while j < n {
             match code[j] {
                 '(' | '[' => depth += 1,
                 ')' | ']' => depth -= 1,
                 ';' if depth == 0 => break,
                 '{' if depth == 0 => {
-                    out.push((j, matching(code, j), name.clone()));
+                    body = Some(j);
                     break;
                 }
                 _ => {}
             }
             j += 1;
         }
-        i += 2;
+        let Some(open) = body else {
+            continue;
+        };
+        let header: String = code[i..open]
+            .iter()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let label = if word == "impl" {
+            format!("impl{header}")
+        } else {
+            header.chars().take_while(|&c| is_ident(c)).collect()
+        };
+        if !label.is_empty() {
+            out.push((open, matching(code, open), label));
+        }
     }
     out
 }
@@ -470,7 +486,7 @@ fn fn_bodies(code: &[char]) -> Vec<(usize, usize, String)> {
 pub fn rust_facts(src: &str) -> RustFacts {
     let code: Vec<char> = lex(src).chars().collect();
     let regions = test_regions(&code);
-    let bodies = fn_bodies(&code);
+    let scopes = scope_bodies(&code);
     let mut f = RustFacts::default();
     for call in macro_calls(&code) {
         let name = call.name.as_str();
@@ -481,12 +497,17 @@ pub fn rust_facts(src: &str) -> RustFacts {
         } else if STUBS.contains(&name)
             && !regions.iter().any(|&(s, e)| s <= call.at && call.at < e)
         {
-            // Innermost enclosing fn: the containing body that starts last.
-            let owner = bodies
+            // Full path: every enclosing mod/trait/impl/fn body, outermost first.
+            let mut path: Vec<&(usize, usize, String)> = scopes
                 .iter()
                 .filter(|(s, e, _)| *s <= call.at && call.at < *e)
-                .max_by_key(|(s, _, _)| *s)
-                .map_or("", |(_, _, n)| n.as_str());
+                .collect();
+            path.sort_by_key(|(s, _, _)| *s);
+            let owner = path
+                .iter()
+                .map(|(_, _, l)| l.as_str())
+                .collect::<Vec<_>>()
+                .join("::");
             let args: String = call.args.split_whitespace().collect();
             f.stubs
                 .push((line_of(&code, call.at), format!("{owner}::{name}({args})")));
@@ -914,6 +935,26 @@ mod tests {
         // Moving lines or reformatting an existing stub is not new.
         let moved = "\npub fn b() -> u8 { 1 }\npub fn a() -> u8 {\n    todo!( )\n}\n";
         assert!(check_file("src/lib.rs", Some(base), Some(moved)).is_empty());
+        // R7 (P4 re-review of ec45415): moving a stub into another type's `new`.
+        let base_new =
+            "impl A {\n    fn new() -> u8 { todo!() }\n}\nimpl B {\n    fn new() -> u8 { 1 }\n}\n";
+        let head_new =
+            "impl A {\n    fn new() -> u8 { 1 }\n}\nimpl B {\n    fn new() -> u8 { todo!() }\n}\n";
+        let f = check_file("src/lib.rs", Some(base_new), Some(head_new));
+        assert_eq!(rules(&f), vec![TODO]);
+        assert_eq!(f[0].line, 5);
+        // ... and into another module's fn of the same name.
+        let base_mod = "mod a { fn run() { todo!() } }\nmod b { fn run() {} }\n";
+        let head_mod = "mod a { fn run() {} }\nmod b { fn run() { todo!() } }\n";
+        assert_eq!(
+            rules(&check_file("src/lib.rs", Some(base_mod), Some(head_mod))),
+            vec![TODO]
+        );
+        assert_eq!(rust_facts(head_new).stubs[0].1, "implB::new::todo()");
+        assert_eq!(
+            rust_facts("impl<T> Tr for W<T> { fn f() { todo!() } }").stubs[0].1,
+            "impl<T>TrforW<T>::f::todo()"
+        );
         // A second identical stub in the same fn is new.
         let twice = "pub fn a() -> u8 { todo!(); todo!() }\npub fn b() -> u8 { 1 }\n";
         assert_eq!(
