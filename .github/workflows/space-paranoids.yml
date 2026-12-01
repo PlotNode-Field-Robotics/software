@@ -1,0 +1,208 @@
+# SPACE PARANOIDS v0 (issue #62, D-022/D-023): free GitHub Actions twins of ARCADE, the future home
+# box (Raspberry Pi CM4, 2 GB RAM, aarch64 Debian). Several twin containers run IN PARALLEL on each
+# arm runner (each capped at 2 GB, CPUs split fairly), each with a different job; a matrix spreads
+# more scenarios over a second runner. Nightly QEMU boots a Debian arm64 kernel to a shell.
+# YAML because GitHub Actions requires it; the logic is in twin/ (shell, because it only drives
+# docker/qemu). See twin/README.md.
+name: space paranoids
+
+on:
+  push:
+    branches: ["wip/s1-paranoids"]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: space-paranoids-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Debian arm64 multi-arch indexes, pinned by digest (resolved 2026-12-01).
+  BASE_TRIXIE: debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+  BASE_BOOKWORM: debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+
+jobs:
+  build:
+    # Release binaries built INSIDE bookworm (glibc 2.36) so they run on bookworm and trixie twins.
+    # `new` = this commit, `old` = origin/main (the old-vs-new pair for twin e).
+    name: build ${{ matrix.which }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [new, old]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Source tree
+        env:
+          WHICH: ${{ matrix.which }}
+        run: |
+          if [ "$WHICH" = old ]; then
+            git worktree add --detach "$RUNNER_TEMP/src" origin/main
+          else
+            ln -s "$GITHUB_WORKSPACE" "$RUNNER_TEMP/src"
+          fi
+          git -C "$RUNNER_TEMP/src" rev-parse HEAD | tee "$RUNNER_TEMP/src.sha"
+
+      - name: Build in the pinned bookworm container
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          docker run --rm -v "$(readlink -f "$RUNNER_TEMP/src"):/src" -v "$RUNNER_TEMP/bin:/out" \
+            -v "$GITHUB_WORKSPACE/twin:/twin:ro" "$BASE_BOOKWORM" /twin/build-in-bookworm.sh /src /out 2>&1 | tail -n 15
+          for b in privacy-gate flynn sshsig; do
+            file "$RUNNER_TEMP/bin/$b"
+            file "$RUNNER_TEMP/bin/$b" | grep -q 'ARM aarch64'
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arcade-bin-${{ matrix.which }}
+          path: ${{ runner.temp }}/bin
+          retention-days: 1
+
+  twins:
+    name: twins ${{ matrix.leg }}
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Runner 1: all five twins on trixie (a smoke, b chaos, c pressure, d bookworm base, e old/new).
+          - leg: pack1-trixie
+            twins: "a b c d e"
+            base: trixie
+          # Runner 2: the same scenarios on a bookworm base, d dropped (it is a bookworm twin already).
+          - leg: pack2-bookworm
+            twins: "a b c e"
+            base: bookworm
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: arcade-bin-new
+          path: ${{ runner.temp }}/bin-new
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: arcade-bin-old
+          path: ${{ runner.temp }}/bin-old
+
+      - name: Build the twin images (pinned bases)
+        run: |
+          chmod +x "$RUNNER_TEMP"/bin-new/* "$RUNNER_TEMP"/bin-old/*
+          docker build --build-arg BASE_IMAGE="$BASE_TRIXIE" -t arcade-twin:trixie twin/ >/dev/null &
+          docker build --build-arg BASE_IMAGE="$BASE_BOOKWORM" -t arcade-twin:bookworm twin/ >/dev/null &
+          wait
+          docker images arcade-twin
+
+      - name: Run the twins in parallel
+        env:
+          LEG: ${{ matrix.leg }}
+          TWINS: ${{ matrix.twins }}
+          BASE: ${{ matrix.base }}
+          IMG_trixie: arcade-twin:trixie
+          IMG_bookworm: arcade-twin:bookworm
+          PRIVACY: ${{ github.workspace }}/privacy
+          FIXTURES: ${{ github.workspace }}/crates/sshsig/tests/fixtures
+          BUDGET_KB: "262144"
+        run: |
+          export BIN_DIR="$RUNNER_TEMP/bin-new" OLD_DIR="$RUNNER_TEMP/bin-old" OUT="$RUNNER_TEMP/twin-out"
+          ./twin/run-twins.sh
+
+      - name: Job summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/twin-out/summary.md" ]; then cat "$RUNNER_TEMP/twin-out/summary.md" >>"$GITHUB_STEP_SUMMARY"; else echo "no summary" >>"$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Collect results (no fixtures, no binaries)
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/keep"
+          for d in "$RUNNER_TEMP"/twin-out/twin-*; do
+            [ -d "$d" ] || continue
+            mkdir -p "$RUNNER_TEMP/keep/$(basename "$d")"
+            cp "$d"/*.res "$d"/*.time "$d"/job.log "$d"/job.rc "$d"/meta "$RUNNER_TEMP/keep/$(basename "$d")/" 2>/dev/null || true
+          done
+          cp "$RUNNER_TEMP"/twin-out/summary.md "$RUNNER_TEMP/keep/" 2>/dev/null || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: arcade-twin-results-${{ matrix.leg }}
+          path: ${{ runner.temp }}/keep
+          retention-days: 3
+          if-no-files-found: warn
+
+  qemu:
+    # Full Pi emulation: Debian arm64 kernel in QEMU `virt` (software emulation, no KVM on hosted
+    # arm runners), boots to a shell, runs one binary. Nightly, on dispatch, and on the dev branch.
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: arcade-bin-new
+          path: ${{ runner.temp }}/bin
+
+      - name: Install QEMU
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-arm
+          qemu-system-aarch64 --version | head -n 1
+
+      - name: Build kernel and initramfs in the pinned container
+        env:
+          FIXTURES: ${{ github.workspace }}/crates/sshsig/tests/fixtures
+        run: |
+          chmod +x "$RUNNER_TEMP"/bin/*
+          mkdir -p "$RUNNER_TEMP/vm"
+          docker run --rm -v "$RUNNER_TEMP/bin:/bin-in:ro" -v "$FIXTURES:/fx-in:ro" \
+            -v "$RUNNER_TEMP/vm:/out" -v "$PWD/twin/qemu:/q:ro" "$BASE_TRIXIE" /q/make-initramfs.sh /out
+
+      - name: Boot the Pi twin (cortex-a72, 2 GB, 4 cpus)
+        run: |
+          start=$(date +%s)
+          timeout 900 qemu-system-aarch64 -M virt -cpu cortex-a72 -accel tcg -m 2048 -smp 4 \
+            -nographic -nic none -no-reboot -kernel "$RUNNER_TEMP/vm/vmlinuz" -initrd "$RUNNER_TEMP/vm/initrd.gz" \
+            -append "console=ttyAMA0 panic=-1 rdinit=/init quiet" 2>&1 | tee "$RUNNER_TEMP/qemu.log" || true
+          secs=$(( $(date +%s) - start ))
+          {
+            echo "## ARCADE QEMU boot (${secs}s)"
+            echo '```'
+            tail -n 25 "$RUNNER_TEMP/qemu.log" | tr -d '\r'
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+          grep -q ARCADE-QEMU-SMOKE-OK "$RUNNER_TEMP/qemu.log"
