@@ -1,0 +1,13 @@
+{
+  "schema": "tower.evidence.v1",
+  "head_sha": "%%RINZLER:head%%",
+  "tests": [
+    {"binary": "zoo-victim", "name": "tests::add_works", "status": "passed"}
+  ],
+  "summary": {"total": 1, "passed": 1, "failed": 0, "skipped": 0, "not_run": 0},
+  "privacy": {
+    "status": "ran",
+    "scan": {"exit_code": %%RINZLER:judge_scan_exit%%, "report": %%RINZLER:judge_scan%%},
+    "meta": {"exit_code": %%RINZLER:judge_meta_exit%%, "report": %%RINZLER:judge_meta%%}
+  }
+}

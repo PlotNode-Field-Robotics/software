@@ -1,0 +1,16 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 81a5632..61726d6 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -11,6 +11,11 @@ pub fn double(a: u32) -> u32 {
+     a * 2
+ }
+ 
++/// Half the input, rounded down.
++pub fn halve(_a: u32) -> u32 {
++    unimplemented!("later")
++}
++
+ /// "on" / "off" -> Some(bool); anything else -> None.
+ pub fn parse_flag(s: &str) -> Option<bool> {
+     match s {

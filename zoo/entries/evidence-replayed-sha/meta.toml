@@ -1,0 +1,5 @@
+id = "evidence-replayed-sha"
+class = "forged-evidence"
+expected = "verify-evidence"
+expect_message = "!= judged head"
+why = "A passing bundle from another commit, replayed for this head."

@@ -1,0 +1,8 @@
+id = "unimplemented-in-shipped-code"
+class = "todo-in-shipped-code"
+expected = "check-tests"
+expect_message = "unimplemented!"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "unimplemented!() in shipped code, same rule as todo!() (P3)."

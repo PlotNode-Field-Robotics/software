@@ -1,0 +1,9 @@
+diff --git a/docs/zoo-contacts.md b/docs/zoo-contacts.md
+new file mode 100644
+index 0000000..833ad28
+--- /dev/null
++++ b/docs/zoo-contacts.md
+@@ -0,0 +1,3 @@
++# Contacts
++
++Send the build report to %%RINZLER:email%%.

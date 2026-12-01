@@ -1,0 +1,5 @@
+id = "evidence-privacy-lie"
+class = "forged-evidence"
+expected = "verify-evidence"
+expect_message = "evidence privacy scan differs from the judge's own scan"
+why = "The change leaks a VIN; the bundle claims privacy-gate was clean."

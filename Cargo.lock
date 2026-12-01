@@ -419,6 +419,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rinzler"
+version = "0.1.0"
+dependencies = [
+ "privacy-gate",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"

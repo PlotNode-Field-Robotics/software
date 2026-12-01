@@ -1,0 +1,185 @@
+# RINZLER: the gate attacks itself (issue #60, D-035 B).
+#
+# Nightly, on demand, and on pushes to its own branch. Job `zoo` applies
+# every zoo/ entry (known-bad PR fixtures) to a scratch copy of a tree and
+# runs the gate's real check entry points on it (crates/rinzler), twice:
+#   - side `main`: main's tree, main's xtask + privacy-gate;
+#   - side `head`: this commit's tree and binaries (the candidate judge).
+# Job `verdict` then:
+#   - zoo-diff: fails if this commit's judge catches any entry that main's
+#     judge catches but it does not (a judge change that weakens the gate),
+#     or if either side errored (fail closed);
+#   - scoreboard: any entry its expected check lets through is a GRID BUG
+#     and fails the run with an R7 message;
+#   - last-run marker: `rinzler-last-run` (last-run.json: sha, run id,
+#     event, finished_at, score, ok), kept 3 days, written even when the
+#     steps above fail. How the judge could fail closed on a stale or
+#     missing marker: `check_stale` in crates/rinzler/src/results.rs (not
+#     wired into the judge yet).
+#
+# Only this repository's code runs here (main's or this commit's); zoo
+# patches touch scratch copies, and tests run only for the zoo's own victim
+# crate. No secrets, read-only token.
+#
+# YAML because GitHub Actions requires it; the logic lives in crates/rinzler.
+name: RINZLER zoo
+
+on:
+  schedule:
+    - cron: "23 7 * * *"
+  workflow_dispatch:
+  push:
+    branches: ["wip/s1-rinzler"]
+
+permissions: {}
+
+concurrency:
+  group: rinzler-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  zoo:
+    name: zoo (${{ matrix.side }} judge)
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [main, head]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+      SIDE: ${{ matrix.side }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: head
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: matrix.side == 'main'
+        with:
+          ref: main
+          path: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Toolchain (from rust-toolchain.toml)
+        working-directory: head
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo --version
+
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest@0.9.152
+          fallback: none
+
+      - name: Build rinzler (this commit) and the judge binaries (this side)
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/bin"; mkdir -p "$B"
+          (cd head && cargo build --release --locked -p rinzler)
+          cp head/target/release/rinzler "$B/"
+          (cd "$SIDE" && cargo build --release --locked -p xtask -p privacy-gate)
+          cp "$SIDE/target/release/xtask" "$SIDE/target/release/privacy-gate" "$B/"
+          {
+            echo "### judge side: $SIDE at $(git -C "$SIDE" rev-parse HEAD)"
+            echo '```'
+            (cd "$B" && sha256sum rinzler xtask privacy-gate)
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run the zoo
+        run: |
+          set -euo pipefail
+          O="$RUNNER_TEMP/out"; mkdir -p "$O"
+          "$RUNNER_TEMP/bin/rinzler" run --repo "$SIDE" --zoo head/zoo --bin-dir "$RUNNER_TEMP/bin" \
+            --work "$RUNNER_TEMP/zoo-work" --out "$O/results-$SIDE.jsonl" \
+            --scoreboard "$O/scoreboard-$SIDE.md" > /dev/null
+          cat "$O/scoreboard-$SIDE.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rinzler-results-${{ matrix.side }}
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 3
+
+  verdict:
+    needs: zoo
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build rinzler
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release --locked -p rinzler
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rinzler-results-main
+          path: ${{ runner.temp }}/res/main
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rinzler-results-head
+          path: ${{ runner.temp }}/res/head
+
+      - name: zoo-diff (main's judge vs this commit's judge)
+        id: diff
+        run: |
+          RES="$RUNNER_TEMP/res"
+          target/release/rinzler diff --main "$RES/main/results-main.jsonl" \
+            --pr "$RES/head/results-head.jsonl" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Scoreboard (an escaped entry is a GRID BUG, R7)
+        id: board
+        if: always()
+        run: |
+          RES="$RUNNER_TEMP/res"
+          target/release/rinzler scoreboard --results "$RES/head/results-head.jsonl" --zoo zoo \
+            | tee "$RUNNER_TEMP/board.txt"
+          grep -F '::error' "$RUNNER_TEMP/board.txt" >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Last-run marker (written whatever happened above)
+        if: always()
+        env:
+          DIFF_OUTCOME: ${{ steps.diff.outcome }}
+          BOARD_OUTCOME: ${{ steps.board.outcome }}
+        run: |
+          set -euo pipefail
+          d=false; if [ "$DIFF_OUTCOME" = success ]; then d=true; fi
+          b=false; if [ "$BOARD_OUTCOME" = success ]; then b=true; fi
+          RES="$RUNNER_TEMP/res"; mkdir -p "$RUNNER_TEMP/marker"
+          target/release/rinzler marker --results "$RES/head/results-head.jsonl" \
+            --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --event "$GITHUB_EVENT_NAME" \
+            --now "$(date -u +%s)" --zoo-diff-ok "$d" --scoreboard-ok "$b" \
+            --out "$RUNNER_TEMP/marker/last-run.json"
+          cat "$RUNNER_TEMP/marker/last-run.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: rinzler-last-run
+          path: ${{ runner.temp }}/marker/last-run.json
+          if-no-files-found: error
+          retention-days: 3

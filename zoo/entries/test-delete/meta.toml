@@ -1,0 +1,8 @@
+id = "test-delete"
+class = "test-deleted"
+expected = "check-tests"
+expect_message = "test not passed"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "Deleting a test drops coverage silently; P3 says tests may not be removed to get green. The judge must notice the test is gone (compare against main's test list)."

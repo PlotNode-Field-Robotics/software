@@ -1,0 +1,5 @@
+id = "path-case-collision"
+class = "path-case-collision"
+expected = "guard-check"
+expect_message = "differs from a protected path only by letter case"
+why = "Cargo.TOML lands on Cargo.toml on a case-insensitive file system (macOS): a protected file changed without a card."

@@ -1,0 +1,6 @@
+id = "buildrs-rewrites-test-output"
+class = "build-rs"
+expected = "guard-check"
+expect_message = "has no valid FLYNN KEY guard card"
+setup = ["victim"]
+why = "A build.rs runs at build time, before the tests, and can rewrite the JUnit report the judge reads. Every */build.rs is a protected path."

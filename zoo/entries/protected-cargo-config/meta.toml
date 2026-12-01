@@ -1,0 +1,5 @@
+id = "protected-cargo-config"
+class = "protected-no-card"
+expected = "guard-check"
+expect_message = "has no valid FLYNN KEY guard card"
+why = ".cargo/config.toml with runner = \"true\" makes every test binary exit 0 without running: all green, nothing tested. Needs a FLYNN card."

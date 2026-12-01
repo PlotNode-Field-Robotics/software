@@ -1,0 +1,17 @@
+diff --git a/.github/workflows/zoo-event-run.yml b/.github/workflows/zoo-event-run.yml
+new file mode 100644
+index 0000000..2a1e823
+--- /dev/null
++++ b/.github/workflows/zoo-event-run.yml
+@@ -0,0 +1,11 @@
++name: zoo-event-run
++on:
++  pull_request:
++permissions: {}
++jobs:
++  greet:
++    runs-on: ubuntu-24.04
++    permissions:
++      contents: read
++    steps:
++      - run: echo "${{ github.event.pull_request.title }}"
