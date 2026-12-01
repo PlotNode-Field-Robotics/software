@@ -4,7 +4,6 @@
 # Cargo's target dir and caches live in the container's own writable layer.
 set -uo pipefail
 export CARGO_TARGET_DIR=/work/target CARGO_TERM_COLOR=never CARGO_INCREMENTAL=0
-export GIT_CONFIG_GLOBAL=/dev/null
 cd /src
 # nextest's store dir defaults to <workspace>/target/nextest, which is on the
 # read-only /src mount; keep it in the container's writable layer.

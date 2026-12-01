@@ -44,7 +44,10 @@ runs:
         got=$(git -C "$W/src" rev-parse refs/remotes/target)
         [ "$got" = "$EXPECTED_SHA" ] || { echo "::error::fetched $got, expected $EXPECTED_SHA"; exit 1; }
         git -C "$W/src" -c core.hooksPath=/dev/null checkout -q --force --detach "$EXPECTED_SHA"
-        # The container user (uid 10001) writes only here.
+        # Hand the source to the container user (uid 10001) so git inside the
+        # container does not reject it as "dubious ownership"; it is still
+        # mounted read-only. The container user writes only to out/.
+        sudo chown -R 10001:10001 "$W/src"
         chmod 0777 "$W/out"
 
     - name: Run the tests in the toolbox container (untrusted code)
