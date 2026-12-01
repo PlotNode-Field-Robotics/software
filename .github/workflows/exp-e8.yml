@@ -1,0 +1,131 @@
+# E8: time Kani and Verus on hosted runners (x86_64 and arm64). Tool installs use
+# shell because neither tool ships as a GitHub Action we want to trust/pin.
+name: exp-e8
+on:
+  push:
+    branches: [wip/experiments]
+  workflow_dispatch:
+permissions: {}
+env:
+  KANI_VERSION: "0.68.0"
+  VERUS_TAG: "release/rolling/0.2026.11.30.557ae73"
+jobs:
+  kani:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: restore tool cache
+        id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/kani
+            ~/.cargo/bin/cargo-kani
+            ~/.kani
+          key: kani-${{ env.KANI_VERSION }}-${{ runner.arch }}
+      - name: install + prove (timed)
+        env:
+          RUNNER: ${{ matrix.runner }}
+          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+        run: |
+          set +e
+          now() { date +%s.%N; }
+          el() { awk -v a="$1" -v b="$2" 'BEGIN{printf "%.1f", b-a}'; }
+          cd "$RUNNER_TEMP"; cp "$GITHUB_WORKSPACE/experiments/e8/kani_toy.rs" .
+          t0=$(now)
+          if [ "$CACHE_HIT" = "true" ]; then
+            echo "tool cache hit: skipping cargo install"; ilog=cached
+          else
+            cargo install --locked kani-verifier --version "$KANI_VERSION" > install.log 2>&1; irc1=$?
+            tail -3 install.log
+          fi
+          t1=$(now)
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo-kani setup > setup.log 2>&1; src=$?
+          t2=$(now)
+          tail -5 setup.log
+          {
+            echo "## E8 Kani $KANI_VERSION on $RUNNER ($(uname -m)), tool cache hit: '${CACHE_HIT:-false}'"
+            echo "- cargo install: $(el $t0 $t1)s (rc ${irc1:-0})"
+            echo "- kani setup: $(el $t1 $t2)s (rc $src)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${irc1:-0}" -ne 0 ] || [ "$src" -ne 0 ]; then
+            echo "**RESULT: Kani could not install on $RUNNER**" | tee -a "$GITHUB_STEP_SUMMARY"
+            { echo '```'; tail -15 install.log setup.log 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "| harness | result | seconds |" >> "$GITHUB_STEP_SUMMARY"; echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          allok=1
+          for h in add_bounded_no_overflow clamp_all_invariant midpoint_between; do
+            s=$(now); kani kani_toy.rs --harness "$h" > "$h.log" 2>&1; rc=$?; e=$(now)
+            res=$(grep -E '^VERIFICATION:' "$h.log" | head -1)
+            [ $rc -eq 0 ] || allok=0
+            echo "| $h | ${res:-no verdict (rc $rc)} | $(el $s $e) |" >> "$GITHUB_STEP_SUMMARY"
+            [ $rc -eq 0 ] || { echo '```'; tail -15 "$h.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          done
+          if [ $allok -eq 1 ]; then echo "**RESULT: PASS - Kani installs and proves all toy harnesses on $RUNNER**" >> "$GITHUB_STEP_SUMMARY"; else echo "**RESULT: FAIL - some Kani harness failed on $RUNNER**" >> "$GITHUB_STEP_SUMMARY"; fi
+  verus:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: restore tool cache
+        id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/verus
+            ~/.rustup/toolchains
+          key: verus-${{ env.VERUS_TAG }}-${{ runner.arch }}
+      - name: install + prove (timed)
+        env:
+          RUNNER: ${{ matrix.runner }}
+          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          now() { date +%s.%N; }
+          el() { awk -v a="$1" -v b="$2" 'BEGIN{printf "%.1f", b-a}'; }
+          fail() { { echo "**RESULT: Verus could not install/run on $RUNNER: $1**"; echo '```'; tail -15 "$RUNNER_TEMP/v.log" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+          cd "$RUNNER_TEMP"; cp "$GITHUB_WORKSPACE/experiments/e8/verus_toy.rs" .
+          echo "## E8 Verus ($VERUS_TAG) on $RUNNER ($(uname -m)), tool cache hit: '${CACHE_HIT:-false}'" >> "$GITHUB_STEP_SUMMARY"
+          t0=$(now)
+          if [ ! -x "$HOME/verus/verus" ]; then
+            case "$(uname -m)" in x86_64) pat='x86-linux';; aarch64) pat='arm64-linux';; esac
+            asset=$(gh api "repos/verus-lang/verus/releases/tags/$VERUS_TAG" --jq ".assets[].name" 2>v.log | grep -- "$pat" | grep -v -- -z3 | head -1)
+            echo "- asset: ${asset:-none found for $pat}" >> "$GITHUB_STEP_SUMMARY"
+            [ -n "$asset" ] || fail "no release asset for $pat"
+            gh release download "$VERUS_TAG" --repo verus-lang/verus --pattern "$asset" --dir . > v.log 2>&1 || fail "download failed"
+            mkdir -p "$HOME/verus-unz" && unzip -q "$asset" -d "$HOME/verus-unz" >> v.log 2>&1 || fail "unzip failed"
+            d=$(dirname "$(find "$HOME/verus-unz" -name verus -type f | head -1)")
+            rm -rf "$HOME/verus"; mv "$d" "$HOME/verus"
+            chmod +x "$HOME/verus/"* 2>/dev/null
+          fi
+          t1=$(now)
+          echo "- download+unpack: $(el $t0 $t1)s" >> "$GITHUB_STEP_SUMMARY"
+          # First run may demand a specific rust toolchain.
+          "$HOME/verus/verus" --version > v.log 2>&1
+          tc=$(grep -oE 'rustup install [^ `"]+' v.log | head -1 | awk '{print $3}')
+          t2=$(now)
+          if [ -n "$tc" ]; then rustup toolchain install "$tc" --profile minimal >> v.log 2>&1 || fail "rust toolchain $tc install failed"; fi
+          t3=$(now)
+          echo "- toolchain wait/install (${tc:-none needed}): $(el $t2 $t3)s" >> "$GITHUB_STEP_SUMMARY"
+          s=$(now); "$HOME/verus/verus" verus_toy.rs > v.log 2>&1; rc=$?; e=$(now)
+          res=$(grep -E 'verification results' v.log | head -1)
+          echo "- proofs (3 functions, one file): $(el $s $e)s, rc $rc, ${res:-no verdict line}" >> "$GITHUB_STEP_SUMMARY"
+          if [ $rc -eq 0 ]; then echo "**RESULT: PASS - Verus installs and verifies toy proofs on $RUNNER**" >> "$GITHUB_STEP_SUMMARY"; else fail "verification run rc $rc"; fi

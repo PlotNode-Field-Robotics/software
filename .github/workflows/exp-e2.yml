@@ -1,0 +1,56 @@
+# E2: does a workflow_run job in an environment restricted to `main` receive that env's secrets?
+# workflow_run only executes the version of this file on the default branch, so this
+# answers only after merge to main. See experiments/E2.md.
+name: exp-e2
+on:
+  workflow_run:
+    workflows: ["exp-e2-trigger"]
+    types: [completed]
+  workflow_dispatch:
+permissions: {}
+env:
+  EXPECTED_LEN: "25"          # length of the FAKE canary the human stores
+  EXPECTED_SHA12: e0de1ea523be  # sha256 prefix of that fake value
+jobs:
+  with-env:
+    runs-on: ubuntu-24.04
+    environment: e2-test
+    permissions: {}
+    steps:
+      - name: report
+        env:
+          CANARY: ${{ secrets.E2_CANARY }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          TRIG_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          TRIG_SHA: ${{ github.event.workflow_run.head_sha }}
+          TRIG_EVENT: ${{ github.event.workflow_run.event }}
+        run: |
+          len=${#CANARY}
+          sha=$(printf '%s' "$CANARY" | sha256sum | cut -c1-12)
+          {
+            echo "## E2 with-env (environment e2-test, restricted to main)"
+            echo "- event: $EVENT, github.ref: $REF"
+            echo "- triggering run: event=$TRIG_EVENT branch=$TRIG_BRANCH sha=$TRIG_SHA"
+            echo "- E2_CANARY length: $len (expected $EXPECTED_LEN), sha256[:12]: $sha (expected $EXPECTED_SHA12)"
+            if [ "$len" -eq 0 ]; then
+              echo "**ANSWER: NO - workflow_run job in env e2-test did NOT receive E2_CANARY (empty)**"
+            elif [ "$sha" = "$EXPECTED_SHA12" ]; then
+              echo "**ANSWER: YES - workflow_run job in env e2-test received E2_CANARY (matches fake value)**"
+            else
+              echo "**ANSWER: UNEXPECTED - secret present but does not match the fake value**"
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+  no-env-control:
+    # Control: same read without an environment. E2_CANARY exists only as an
+    # environment secret, so this must be empty (PASS) if env scoping works.
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: report
+        env:
+          CANARY: ${{ secrets.E2_CANARY }}
+        run: |
+          len=${#CANARY}
+          if [ "$len" -eq 0 ]; then r="PASS - env-scoped secret not visible without the environment"; else r="FAIL - E2_CANARY visible with no environment (it is also a repo/org secret?)"; fi
+          echo "## E2 no-env control: $r (length $len)" | tee -a "$GITHUB_STEP_SUMMARY"

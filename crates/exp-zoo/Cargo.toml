@@ -1,0 +1,9 @@
+[package]
+name = "exp-zoo"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "E7 toy zoo: fixed-seed property tests pass a cheat, fresh seeds catch it"
+
+[dependencies]
