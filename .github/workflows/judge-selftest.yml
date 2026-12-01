@@ -15,6 +15,8 @@
 #                         commit, plus tampered-binary and wrong-commit cases
 #                         that must be rejected;
 #   rectifier-unconfigured  Cargo files changed and no deny.toml: must fail;
+#   tests-run-hostile     a PR whose cargo config sets a rustc-wrapper that
+#                         records network access: it must never run online;
 #   pr-workflow-lint      DUMONT's trusted lint of a PR's workflows (read as
 #                         data with export-tree) on this branch's commit.
 #
@@ -53,6 +55,7 @@ jobs:
           fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
           expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
           artifact-name: judge-selftest-results
+          selftest-fixture: "" # the plain commit; tests-run-hostile overlays a fixture
 
   tests-check:
     needs: [tests-run]
@@ -238,3 +241,30 @@ jobs:
             | tee -a "$GITHUB_STEP_SUMMARY"
           # The checkout itself is untouched (data only).
           [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "::error::export-tree touched the checkout"; exit 1; }
+
+  tests-run-hostile:
+    # R7 (P4 review of 8572365): `cargo fetch` honoured a PR's
+    # `build.rustc-wrapper` while the network was up. The same tests-run
+    # action, on a known-good commit with a hostile cargo config overlaid:
+    # its wrapper may run in the offline test phase, never with network.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # this branch: the shared action under test
+      - uses: ./.github/actions/judge-tests-run
+        with:
+          fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          artifact-name: judge-selftest-hostile
+          selftest-fixture: crates/xtask/tests/fixtures/rustc-wrapper
+      - name: The PR's rustc wrapper never ran with network
+        run: |
+          R="$RUNNER_TEMP/judge-tests/registry"
+          ls -la "$R"
+          [ ! -e "$R/wrapper-online" ] || { echo "::error::the PR's rustc wrapper ran with network access"; exit 1; }
+          [ -e "$R/wrapper-offline" ] || { echo "::error::the fixture wrapper never ran, so this check proves nothing"; exit 1; }
+          echo "tests-run-hostile: PR rustc wrapper ran only offline" | tee -a "$GITHUB_STEP_SUMMARY"

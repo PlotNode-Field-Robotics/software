@@ -65,13 +65,19 @@ gate.
      - `secret`: an added line holds a cloud key id, a GitHub/Slack/payment
        token, a cloud API key or a PEM private key block; values are never
        printed;
-     - `todo`: more `todo!`/`unimplemented!` calls in a shipped Rust file
-       than at the base (`tests/`, `benches/`, `examples/`, `tests.rs`,
-       `#[test]` and `#[cfg(test)]` items do not count);
+     - `todo`: a `todo!`/`unimplemented!` call in shipped Rust code that the
+       base did not have, keyed by the normalized call and its enclosing fn
+       (so swapping one stub for another is still found; `tests/`,
+       `benches/`, `examples/`, `tests.rs`, `#[test]` and `#[cfg(test)]`
+       items do not count). Pre-existing hatches are listed by
+       `wip/s1-bans`'s `escape-hatches.lock`;
      - `assert-commented`: an added line comment in a Rust file (not a `///`
        or `//!` doc comment) that starts with an assertion macro;
      - `assert-trivial`: a new assertion that cannot fail (`assert!(true)`,
-       `... || true`, `x == x`, `assert_eq!(x, x)`).
+       `... || true`, `x == x`, `assert_eq!(x, x)`);
+     - `oversized`: a changed file over 8 MiB, which is not scanned, so it
+       fails closed. Files that are not UTF-8 are scanned with invalid bytes
+       replaced, never skipped.
 
      Rust is lexed first: text in comments and string literals never counts
      as a call. Real assertion weakening (deleted or rewritten checks) is
@@ -92,8 +98,12 @@ gate.
    `contents: read`, no environment and no secrets. It fetches the PR sha as
    plain files. It then starts the pinned toolbox image (`locks/toolbox.lock`)
    with `docker run`, twice:
-   - `fetch`: `cargo fetch --locked` on the `judge-sandbox` network (below);
-     no PR code is built;
+   - `fetch`: `cargo fetch --locked` on the `judge-sandbox` network (below),
+     from a copy of the source without any `.cargo/` directory or
+     rust-toolchain file, with main's toolchain pinned (`RUSTUP_TOOLCHAIN`)
+     and every rustc wrapper variable cleared. So no PR-chosen program (a
+     `build.rustc-wrapper`, a toolchain `path`) runs while the network is up
+     (self-test `tests-run-hostile` proves it with a marker-writing wrapper);
    - `test`: build and nextest with `--network none`, so the PR's build
      scripts, proc macros and tests have no network at all.
 
@@ -158,7 +168,12 @@ gate.
    directory, rust-toolchain file and `deny.toml` from that copy, and runs
    `cargo deny --config <main's deny.toml> --locked check` in the toolbox
    image on the sandbox network with main's toolchain pinned
-   (`RUSTUP_TOOLCHAIN`). Nothing from the PR is built or run. `cargo vet` is
+   (`RUSTUP_TOOLCHAIN`) and rustc wrapper variables cleared. Nothing from
+   the PR is built or run. Note: a `.cargo/` config can replace sources
+   (`[source]` replacement, vendoring) and so change the dependencies that
+   are built without any `Cargo.toml`/`Cargo.lock` diff, which this hook
+   would not see. `.cargo/` (and any nested `*/.cargo/*`) is a protected
+   path, so such a change needs a FLYNN KEY guard card in job `guard`. `cargo vet` is
    not run by the judge: the summary says "cargo vet: runs in RECTIFIER
    (rectifier.yml), not yet in toolbox". The policy files belong to the
    RECTIFIER work package; this hook only references
@@ -178,7 +193,8 @@ gate.
    `rectifier` job runs in fixture mode too (`crates/xtask/tests/fixtures/rectifier`:
    a self-test policy and a real main commit that changed `Cargo.lock`). The
    lint fails if any workflow other than the self-test turns fixture mode on
-   (guard or RECTIFIER). Extra self-test jobs: `pr-workflow-lint` (the trusted PR-workflow
+   (guard or RECTIFIER). Extra self-test jobs: `tests-run-hostile` (a hostile rustc wrapper
+   overlaid on a known commit must never run with network), `pr-workflow-lint` (the trusted PR-workflow
    lint, run on the branch's own commit read as data), `rectifier-unconfigured`
    (Cargo files changed, no policy: must fail) and `attested-tools` (the
    attested download on the newest main commit with a live artifact must
@@ -233,7 +249,9 @@ gate.
    commit, the action finds that commit's successful push run of
    `attest.yml` on main, downloads its `release-binaries` artifact and
    checks each binary with `gh attestation verify` pinned to this
-   repository, signer workflow `.github/workflows/attest.yml`, source ref
+   repository, the exact signer identity
+   `https://github.com/<repo>/.github/workflows/attest.yml@refs/heads/main`
+   (`--cert-identity`), source ref
    `refs/heads/main`, source digest = that commit, GitHub-hosted runners
    and the SLSA provenance predicate, plus a match of the file's sha256
    against the verified statement's subjects (E4 proved each pin is
@@ -252,8 +270,9 @@ gate.
 workflow:
 - top-level `permissions: {}`, and job permissions only as explicit mappings;
 - on the gate path (`judge.yml`, `judge-selftest.yml`, `merge.yml`,
-  `evidence.yml`), top-level `defaults: run: shell: bash`, so every `run:`
-  step is `bash -eo pipefail`. GitHub's implicit default is `bash -e`
+  `evidence.yml`), top-level `defaults: run: shell: bash`, and no job- or
+  step-level `shell:` other than bash, so every `run:` step is
+  `bash -eo pipefail`. GitHub's implicit default is `bash -e`
   without pipefail, where `xtask ... | tee` reports tee's status and hides a
   failed check (this hid `verify-evidence` in DUMONT and
   `check-env-approval` in SAILER until stage 1);

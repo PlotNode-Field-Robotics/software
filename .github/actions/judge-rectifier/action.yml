@@ -44,7 +44,7 @@ runs:
         set -euo pipefail
         [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad expected sha"; exit 1; }
         [[ "$FETCH_REF" =~ ^(refs/pull/[0-9]+/head|[0-9a-f]{40})$ ]] || { echo "::error::bad fetch ref"; exit 1; }
-        export GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+        export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
         W="$RUNNER_TEMP/rectifier"; rm -rf "$W"; mkdir -p "$W/policy"
         git -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" \
           "+$FETCH_REF:refs/remotes/rectifier-target"
@@ -117,6 +117,9 @@ runs:
           --pids-limit 1024 --memory 4g --memory-swap 4g --cpus "$(nproc)" \
           --tmpfs /tmp:rw,nosuid,nodev,size=512m \
           -e "RUSTUP_TOOLCHAIN=$TOOLCHAIN" -e CARGO_TERM_COLOR=never \
+          -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= \
+          -e CARGO_BUILD_RUSTC_WRAPPER= -e CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER= \
+          -e CARGO_BUILD_RUSTC=rustc \
           --mount "type=bind,src=$W/src,dst=/src,readonly" \
           --mount "type=bind,src=$W/policy,dst=/policy,readonly" \
           --mount "type=bind,src=$ACTION_DIR/in-container.sh,dst=/judge/rectifier.sh,readonly" \

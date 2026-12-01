@@ -51,6 +51,7 @@ runs:
       run: |
         set -euo pipefail
         T="$RUNNER_TEMP/untrusted-tree"
+        export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
         (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) || { echo "::error::xtask changed since build"; exit 1; }
         git -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" \
           "+$FETCH_REF:refs/remotes/judge-target"

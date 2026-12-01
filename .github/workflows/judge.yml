@@ -256,6 +256,7 @@ jobs:
           fetch-ref: refs/pull/${{ needs.verify.outputs.pr }}/head
           expected-sha: ${{ github.event.workflow_run.head_sha }}
           artifact-name: judge-test-results
+          selftest-fixture: ""
 
   tests-check:
     # Job B. A fresh VM that never runs PR code: main's xtask judges job A's

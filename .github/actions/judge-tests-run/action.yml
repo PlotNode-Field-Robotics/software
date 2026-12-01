@@ -8,7 +8,11 @@
 # mounted read-only. Two containers:
 #   fetch  `cargo fetch --locked` on the judge-sandbox network (metadata,
 #          Azure host endpoint and every host address dropped; probed first,
-#          see .github/actions/judge-sandbox). No PR code is built here.
+#          see .github/actions/judge-sandbox), from a copy of the source with
+#          every `.cargo/` directory and rust-toolchain file removed, main's
+#          toolchain pinned (RUSTUP_TOOLCHAIN) and rustc wrappers cleared, so
+#          no PR-chosen program (rustc-wrapper, toolchain path) runs while the
+#          network is up.
 #   test   build and nextest with `--network none`: no network at all.
 # Limits on both: memory (12 GiB, no extra swap), CPUs (the runner's), pids,
 # open files, a size-capped /tmp tmpfs, `--init`, a fixed `--name`, and a
@@ -32,6 +36,9 @@ inputs:
   artifact-name:
     description: Name of the uploaded artifact.
     required: true
+  selftest-fixture:
+    description: Empty in production. judge-selftest.yml only - a directory copied over the fetched source (hostile overlay).
+    required: true
 runs:
   using: composite
   steps:
@@ -40,13 +47,14 @@ runs:
       env:
         FETCH_REF: ${{ inputs.fetch-ref }}
         EXPECTED_SHA: ${{ inputs.expected-sha }}
+        FIXTURE: ${{ inputs.selftest-fixture }}
         REPO: ${{ github.repository }}
       run: |
         set -euo pipefail
         [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad expected sha"; exit 1; }
         [[ "$FETCH_REF" =~ ^(refs/pull/[0-9]+/head|[0-9a-f]{40})$ ]] || { echo "::error::bad fetch ref"; exit 1; }
         W="$RUNNER_TEMP/judge-tests"; rm -rf "$W"
-        mkdir -p "$W/src" "$W/out" "$W/result" "$W/registry" "$W/git"
+        mkdir -p "$W/src" "$W/fetch-src" "$W/out" "$W/result" "$W/registry" "$W/git"
         export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
         git -C "$W/src" init -q
         git -C "$W/src" -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" \
@@ -54,11 +62,23 @@ runs:
         got=$(git -C "$W/src" rev-parse refs/remotes/target)
         [ "$got" = "$EXPECTED_SHA" ] || { echo "::error::fetched $got, expected $EXPECTED_SHA"; exit 1; }
         git -C "$W/src" -c core.hooksPath=/dev/null checkout -q --force --detach "$EXPECTED_SHA"
+        if [ -n "$FIXTURE" ]; then
+          # Self-test only (lint-enforced): overlay hostile files on the target.
+          [[ "$FIXTURE" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ && "$FIXTURE" != *..* ]] || { echo "::error::bad fixture path"; exit 1; }
+          cp -a "$GITHUB_WORKSPACE/$FIXTURE/." "$W/src/"
+        fi
+        # The fetch phase's copy: nothing that can choose a program for cargo or rustup.
+        cp -a "$W/src/." "$W/fetch-src/"
+        find "$W/fetch-src" -name .cargo -prune -exec rm -rf {} +
+        find "$W/fetch-src" \( -name rust-toolchain -o -name rust-toolchain.toml \) -delete
+        toolchain=$(sed -n 's/^channel *= *"\([0-9A-Za-z.-]*\)".*/\1/p' "$GITHUB_WORKSPACE/rust-toolchain.toml" | head -1)
+        [ -n "$toolchain" ] || { echo "::error::cannot read main's toolchain"; exit 1; }
+        echo "$toolchain" > "$W/toolchain"
         # Hand the source to the container user (uid 10001) so git inside the
         # container does not reject it as "dubious ownership"; it is still
         # mounted read-only. The container user writes only to out/ and the
         # cargo download caches (registry/, git/), which nothing trusted reads.
-        sudo chown -R 10001:10001 "$W/src" "$W/registry" "$W/git"
+        sudo chown -R 10001:10001 "$W/src" "$W/fetch-src" "$W/registry" "$W/git"
         # out/ is a size-capped tmpfs on the host, so the copy-out survives the container.
         sudo mount -t tmpfs -o size=64m,mode=0777,nosuid,nodev,noexec judge-out "$W/out"
 
@@ -81,12 +101,13 @@ runs:
         [[ "$DNS_ARGS" =~ ^(--dns\ [0-9.]+\ ?)+$ ]] || { echo "::error::bad sandbox dns"; exit 1; }
         read -ra dns <<< "$DNS_ARGS"
         name="judge-tests-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+        toolchain=$(cat "$W/toolchain")
+        [[ "$toolchain" =~ ^[0-9A-Za-z.-]+$ ]] || { echo "::error::bad toolchain"; exit 1; }
         common=(--init --user 10001:10001
           --cap-drop ALL --security-opt no-new-privileges
           --pids-limit 4096 --ulimit nofile=8192:8192
           --memory 12g --memory-swap 12g --cpus "$(nproc)"
           --tmpfs /tmp:rw,nosuid,nodev,size=2g
-          --mount "type=bind,src=$W/src,dst=/src,readonly"
           --mount "type=bind,src=$ACTION_DIR/in-container.sh,dst=/judge/in-container.sh,readonly"
           --mount "type=bind,src=$W/registry,dst=/home/toolbox/.cargo/registry"
           --mount "type=bind,src=$W/git,dst=/home/toolbox/.cargo/git")
@@ -103,8 +124,15 @@ runs:
           [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] || echo "::warning::$p phase hit its $limit limit; container killed"
           echo "$p container exit: $rc"
         }
-        phase fetch 10m "$NETWORK" "${dns[@]}"
-        phase test 35m none --mount "type=bind,src=$W/out,dst=/out"
+        # fetch: sanitized copy, main's toolchain, no rustc wrapper of any kind.
+        phase fetch 10m "$NETWORK" "${dns[@]}" \
+          --mount "type=bind,src=$W/fetch-src,dst=/src,readonly" \
+          -e "RUSTUP_TOOLCHAIN=$toolchain" -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= \
+          -e CARGO_BUILD_RUSTC_WRAPPER= -e CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER= \
+          -e CARGO_BUILD_RUSTC=rustc
+        # test: the PR's own tree (its code runs here), no network at all.
+        phase test 35m none --mount "type=bind,src=$W/src,dst=/src,readonly" \
+          --mount "type=bind,src=$W/out,dst=/out"
         exit 0
 
     - name: Copy out regular files only

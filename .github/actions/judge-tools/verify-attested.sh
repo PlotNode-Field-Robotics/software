@@ -2,7 +2,8 @@
 # Verify one binary from attest.yml's `release-binaries` artifact.
 # Usage: verify-attested.sh FILE COMMIT_SHA   (env: REPO, GH_TOKEN)
 # Exit 0 only if `gh attestation verify` accepts it for exactly this
-# repository, signer workflow .github/workflows/attest.yml, refs/heads/main,
+# repository, the exact signer identity (certificate SAN)
+# https://github.com/<repo>/.github/workflows/attest.yml@refs/heads/main,
 # source commit COMMIT_SHA and GitHub-hosted runners, AND the file's sha256 is
 # a subject of the verified statement.
 # (Shell: it is glue around the gh CLI; the checks themselves are gh's.)
@@ -16,7 +17,7 @@ out=$(mktemp)
 ok=0
 for attempt in 1 2; do
   if gh attestation verify "$f" --repo "$REPO" \
-      --signer-workflow "$REPO/.github/workflows/attest.yml" \
+      --cert-identity "https://github.com/$REPO/.github/workflows/attest.yml@refs/heads/main" \
       --source-ref refs/heads/main --source-digest "$sha" \
       --predicate-type https://slsa.dev/provenance/v1 \
       --deny-self-hosted-runners --format json > "$out" 2>/dev/null; then

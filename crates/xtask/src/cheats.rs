@@ -4,8 +4,10 @@
 //! Rules (ids are stable; the canaries and the judge summary use them):
 //! - `secret`: an added line carries a credential-shaped token (cloud keys,
 //!   GitHub/Slack/Stripe tokens, PEM private keys). Values are never printed.
-//! - `todo`: more `todo!`/`unimplemented!` calls in shipped Rust code than the
-//!   base had (test paths, `#[test]` and `#[cfg(test)]` items do not count).
+//! - `todo`: a `todo!`/`unimplemented!` call in shipped Rust code that the base
+//!   did not have, keyed by its normalized call and enclosing fn (test paths,
+//!   `#[test]` and `#[cfg(test)]` items do not count).
+//! - `oversized`: a changed file over 8 MiB, which is not scanned (fail closed).
 //! - `assert-commented`: an added line comment (`//`, not a `///` or `//!`
 //!   doc comment) that starts with an assertion macro: a commented-out check.
 //! - `assert-trivial`: a new assertion that cannot fail (`assert!(true)`,
@@ -26,6 +28,7 @@ pub const SECRET: &str = "secret";
 pub const TODO: &str = "todo";
 pub const ASSERT_COMMENTED: &str = "assert-commented";
 pub const ASSERT_TRIVIAL: &str = "assert-trivial";
+pub const OVERSIZED: &str = "oversized";
 
 /// Files larger than this are not scanned (generated or binary data).
 const MAX_BLOB: usize = 8 * 1024 * 1024;
@@ -417,13 +420,57 @@ fn trivial(name: &str, args: &str) -> Option<String> {
 pub struct RustFacts {
     /// (line, normalized form) of assertions that cannot fail.
     pub trivial: Vec<(usize, String)>,
-    /// Lines of `todo!`/`unimplemented!` calls outside test-only items.
-    pub stubs: Vec<usize>,
+    /// (line, `fn::name(args)`) of `todo!`/`unimplemented!` calls outside
+    /// test-only items, keyed by the enclosing fn and the normalized call.
+    pub stubs: Vec<(usize, String)>,
+}
+
+/// (start, end, name) of every `fn` body in lexed code.
+fn fn_bodies(code: &[char]) -> Vec<(usize, usize, String)> {
+    let n = code.len();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 2 < n {
+        let kw = code[i] == 'f'
+            && code[i + 1] == 'n'
+            && (i == 0 || !is_ident(code[i - 1]))
+            && code[i + 2].is_whitespace();
+        if !kw {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 2;
+        while j < n && code[j].is_whitespace() {
+            j += 1;
+        }
+        let start = j;
+        while j < n && is_ident(code[j]) {
+            j += 1;
+        }
+        let name: String = code[start..j].iter().collect();
+        let mut depth = 0i64;
+        while j < n {
+            match code[j] {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth -= 1,
+                ';' if depth == 0 => break,
+                '{' if depth == 0 => {
+                    out.push((j, matching(code, j), name.clone()));
+                    break;
+                }
+                _ => {}
+            }
+            j += 1;
+        }
+        i += 2;
+    }
+    out
 }
 
 pub fn rust_facts(src: &str) -> RustFacts {
     let code: Vec<char> = lex(src).chars().collect();
     let regions = test_regions(&code);
+    let bodies = fn_bodies(&code);
     let mut f = RustFacts::default();
     for call in macro_calls(&code) {
         let name = call.name.as_str();
@@ -434,7 +481,15 @@ pub fn rust_facts(src: &str) -> RustFacts {
         } else if STUBS.contains(&name)
             && !regions.iter().any(|&(s, e)| s <= call.at && call.at < e)
         {
-            f.stubs.push(line_of(&code, call.at));
+            // Innermost enclosing fn: the containing body that starts last.
+            let owner = bodies
+                .iter()
+                .filter(|(s, e, _)| *s <= call.at && call.at < *e)
+                .max_by_key(|(s, _, _)| *s)
+                .map_or("", |(_, _, n)| n.as_str());
+            let args: String = call.args.split_whitespace().collect();
+            f.stubs
+                .push((line_of(&code, call.at), format!("{owner}::{name}({args})")));
         }
     }
     f
@@ -508,26 +563,37 @@ pub fn secret_kind(line: &str) -> Option<&'static str> {
     None
 }
 
-/// A blob at `rev:path` as text: None if absent, not a blob, too large or not UTF-8.
-fn blob(git_dir: &str, rev: &str, path: &str) -> Result<Option<String>, String> {
+/// A file at `rev:path` as the rules see it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Blob {
+    /// Absent, a directory or a submodule.
+    None,
+    /// Its text; bytes that are not UTF-8 become U+FFFD, so every line is still scanned.
+    Text(String),
+    /// Larger than MAX_BLOB: not read (a changed one fails closed).
+    TooLarge(u64),
+}
+
+fn blob(git_dir: &str, rev: &str, path: &str) -> Result<Blob, String> {
     let mut a = gitscan::base_args(git_dir);
     a.extend(["--literal-pathspecs", "ls-tree", "-z", rev, "--", path].map(String::from));
     let raw = gitscan::git("ls-tree", &a)?;
     let entry = String::from_utf8_lossy(&raw);
     let Some(meta) = entry.split('\t').next().filter(|m| !m.is_empty()) else {
-        return Ok(None);
+        return Ok(Blob::None);
     };
     let f: Vec<&str> = meta.split(' ').collect();
     if f.len() != 3 || f[1] != "blob" {
-        return Ok(None);
+        return Ok(Blob::None);
+    }
+    let size = gitscan::blob_size(git_dir, f[2])?;
+    if size > MAX_BLOB as u64 {
+        return Ok(Blob::TooLarge(size));
     }
     let mut c = gitscan::base_args(git_dir);
     c.extend(["cat-file", "blob", f[2]].map(String::from));
     let data = gitscan::git("cat-file", &c)?;
-    if data.len() > MAX_BLOB {
-        return Ok(None);
-    }
-    Ok(String::from_utf8(data).ok())
+    Ok(Blob::Text(String::from_utf8_lossy(&data).into_owned()))
 }
 
 /// The text after `//` of a line comment that is a commented-out assertion:
@@ -600,17 +666,17 @@ pub fn check_file(path: &str, base: Option<&str>, head: Option<&str>) -> Vec<Fin
             _ => f(*line, ASSERT_TRIVIAL, "assertion that cannot fail".into()),
         }
     }
-    if !is_test_path(path) && fh.stubs.len() > fb.stubs.len() {
-        for line in &fh.stubs {
-            f(
-                *line,
-                TODO,
-                format!(
-                    "todo!/unimplemented! in shipped code ({} -> {} in this file)",
-                    fb.stubs.len(),
-                    fh.stubs.len()
-                ),
-            );
+    // New stubs in shipped code: head's multiset minus base's, by fn and call.
+    if !is_test_path(path) {
+        let mut had: BTreeMap<&str, usize> = BTreeMap::new();
+        for (_, k) in &fb.stubs {
+            *had.entry(k.as_str()).or_default() += 1;
+        }
+        for (line, k) in &fh.stubs {
+            match had.get_mut(k.as_str()) {
+                Some(c) if *c > 0 => *c -= 1,
+                _ => f(*line, TODO, "todo!/unimplemented! in shipped code".into()),
+            }
         }
     }
     out
@@ -623,9 +689,22 @@ pub fn check_diff(git_dir: &str, base: &str, head: &str) -> Result<Vec<Finding>,
     let names = gitscan::names_to_lines(&gitscan::git("diff --name-only", &a)?)?;
     let mut out = Vec::new();
     for path in names.lines() {
-        let b = blob(git_dir, base, path)?;
+        let text = |b: Blob| match b {
+            Blob::Text(t) => Some(t),
+            _ => None,
+        };
         let h = blob(git_dir, head, path)?;
-        out.extend(check_file(path, b.as_deref(), h.as_deref()));
+        if let Blob::TooLarge(size) = h {
+            out.push(Finding {
+                path: path.to_string(),
+                line: 0,
+                rule: OVERSIZED,
+                detail: format!("{size} bytes: over {MAX_BLOB}, not scanned (fail closed)"),
+            });
+            continue;
+        }
+        let b = text(blob(git_dir, base, path)?);
+        out.extend(check_file(path, b.as_deref(), text(h).as_deref()));
     }
     Ok(out)
 }
@@ -726,7 +805,13 @@ mod tests {
                    #[cfg(test)]\nmod tests {\n  fn h() { todo!() }\n  #[test]\n  fn t() { unimplemented!() }\n}\n\
                    #[test]\nfn top() { todo!() }\n#[cfg(test)]\nmod more;\npub fn c() -> u8 { 1 }";
         let f = rust_facts(src);
-        assert_eq!(f.stubs, vec![1, 2]);
+        let lines: Vec<usize> = f.stubs.iter().map(|s| s.0).collect();
+        assert_eq!(lines, vec![1, 2]);
+        assert_eq!(f.stubs[0].1, "a::todo()");
+        assert_eq!(
+            f.stubs[1].1,
+            format!("b::unimplemented({})", lex("\"later\""))
+        );
         assert!(
             rust_facts("#![cfg(test)]\nfn a() { todo!() }")
                 .stubs
@@ -814,6 +899,26 @@ mod tests {
         assert!(check_file("src/lib.rs", Some(base), None).is_empty());
     }
 
+    #[test]
+    fn swapping_one_stub_for_another_is_still_a_new_stub() {
+        // R7 (P4 review of 8572365): a count rule let a PR delete an old
+        // todo!() and add a new one elsewhere. State rule: the new one is found.
+        let base = "pub fn a() -> u8 { todo!() }\npub fn b() -> u8 { 1 }\n";
+        let head = "pub fn a() -> u8 { 1 }\npub fn b() -> u8 { todo!() }\n";
+        let f = check_file("src/lib.rs", Some(base), Some(head));
+        assert_eq!(rules(&f), vec![TODO]);
+        assert_eq!(f[0].line, 2);
+        // Moving lines or reformatting an existing stub is not new.
+        let moved = "\npub fn b() -> u8 { 1 }\npub fn a() -> u8 {\n    todo!( )\n}\n";
+        assert!(check_file("src/lib.rs", Some(base), Some(moved)).is_empty());
+        // A second identical stub in the same fn is new.
+        let twice = "pub fn a() -> u8 { todo!(); todo!() }\npub fn b() -> u8 { 1 }\n";
+        assert_eq!(
+            rules(&check_file("src/lib.rs", Some(base), Some(twice))),
+            vec![TODO]
+        );
+    }
+
     fn git(dir: &std::path::Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
             .arg("-C")
@@ -868,6 +973,31 @@ mod tests {
         git(&d, &["commit", "-qm", "moved"]);
         let moved = git(&d, &["rev-parse", "HEAD"]);
         assert!(check_diff(gd, &base, &moved).unwrap().is_empty());
+
+        // R7 (P4 review of 8572365): one non-UTF-8 byte must not hide a secret.
+        let mut bytes = format!("{}{}\n", "AKIA", "QWERTYUIOP123456").into_bytes();
+        bytes.push(0xff);
+        std::fs::write(d.join("blob.bin"), &bytes).unwrap();
+        git(&d, &["add", "-A"]);
+        git(&d, &["commit", "-qm", "binary"]);
+        let binary = git(&d, &["rev-parse", "HEAD"]);
+        assert_eq!(
+            rules(&check_diff(gd, &base, &binary).unwrap()),
+            vec![SECRET]
+        );
+        git(&d, &["rm", "-q", "blob.bin"]);
+        git(&d, &["commit", "-qm", "unbinary"]);
+
+        // R7: an oversized changed file is not skipped but fails closed.
+        std::fs::write(d.join("big.dat"), vec![b'a'; MAX_BLOB + 1]).unwrap();
+        git(&d, &["add", "-A"]);
+        git(&d, &["commit", "-qm", "big"]);
+        let big = git(&d, &["rev-parse", "HEAD"]);
+        let f = check_diff(gd, &base, &big).unwrap();
+        assert_eq!(rules(&f), vec![OVERSIZED]);
+        assert_eq!(f[0].path, "big.dat");
+        git(&d, &["rm", "-q", "big.dat"]);
+        git(&d, &["commit", "-qm", "unbig"]);
 
         // A commented-out check is a pattern hit, on its line.
         std::fs::write(

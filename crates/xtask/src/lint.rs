@@ -228,6 +228,30 @@ pub fn lint_workflow_with(
                     .into(),
             );
         }
+        // No job or step may switch back to another shell.
+        if let Some(Yaml::Hash(jobs)) = key(doc, "jobs") {
+            for (jn, job) in jobs {
+                let jn = jn.as_str().unwrap_or("?");
+                let job_shell = key(job, "defaults")
+                    .and_then(|d| key(d, "run"))
+                    .and_then(|r| key(r, "shell"));
+                if job_shell.is_some_and(|v| v.as_str() != Some("bash")) {
+                    err(format!(
+                        "job {jn}: `defaults: run: shell` must be bash on the gate path"
+                    ));
+                }
+                if let Some(Yaml::Array(steps)) = key(job, "steps") {
+                    for (i, st) in steps.iter().enumerate() {
+                        if key(st, "shell").is_some_and(|v| v.as_str() != Some("bash")) {
+                            err(format!(
+                                "job {jn} step #{}: `shell` must be bash on the gate path",
+                                i + 1
+                            ));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     let Some(Yaml::Hash(jobs)) = key(doc, "jobs") else {
@@ -544,7 +568,15 @@ pub fn check_selftest_parity(judge: &str, selftest: &str) -> Vec<String> {
 /// workflow that uses them must pass exactly `selftest-fixture: ""`.
 pub const GUARD_ACTION: &str = "./.github/actions/judge-guard";
 pub const RECTIFIER_ACTION: &str = "./.github/actions/judge-rectifier";
-const FIXTURE_ACTIONS: [&str; 2] = [GUARD_ACTION, RECTIFIER_ACTION];
+pub const TESTS_RUN_ACTION: &str = "./.github/actions/judge-tests-run";
+/// (action, the self-test must name a fixture). judge-tests-run's fixture
+/// (a source overlay) is optional in the self-test: its parity job runs the
+/// plain commit, an extra job runs the hostile overlay.
+const FIXTURE_ACTIONS: [(&str, bool); 3] = [
+    (GUARD_ACTION, true),
+    (RECTIFIER_ACTION, true),
+    (TESTS_RUN_ACTION, false),
+];
 
 pub fn check_guard_fixture(name: &str, text: &str) -> Vec<String> {
     let Ok(docs) = YamlLoader::load_from_str(text) else {
@@ -561,9 +593,9 @@ pub fn check_guard_fixture(name: &str, text: &str) -> Vec<String> {
             continue;
         };
         for st in steps {
-            let Some(action) = key(st, "uses")
+            let Some((action, required)) = key(st, "uses")
                 .and_then(Yaml::as_str)
-                .filter(|u| FIXTURE_ACTIONS.contains(u))
+                .and_then(|u| FIXTURE_ACTIONS.iter().find(|(a, _)| *a == u).copied())
             else {
                 continue;
             };
@@ -591,7 +623,7 @@ pub fn check_guard_fixture(name: &str, text: &str) -> Vec<String> {
                 (false, _) => errs.push(format!(
                     "{name}: job {jn}: {short} must have selftest-fixture: \"\" (fixture mode is for judge-selftest.yml only)"
                 )),
-                (true, Some(v)) if !v.is_empty() => {}
+                (true, Some(v)) if !v.is_empty() || !required => {}
                 (true, _) => errs.push(format!(
                     "{name}: job {jn}: {short} in the self-test must name its fixture"
                 )),
@@ -996,6 +1028,16 @@ mod tests {
         );
         assert!(check_guard_fixture("judge-selftest.yml", &rect("fx")).is_empty());
         assert!(!check_guard_fixture("judge-selftest.yml", &rect("\"\"")).is_empty());
+        // judge-tests-run: "" required in production, optional in the self-test.
+        let tr = |v: &str| {
+            format!(
+                "jobs:\n  tests-run:\n    steps:\n      - uses: ./.github/actions/judge-tests-run\n        with:\n          selftest-fixture: {v}\n"
+            )
+        };
+        assert!(check_guard_fixture("judge.yml", &tr("\"\"")).is_empty());
+        assert!(!check_guard_fixture("judge.yml", &tr("fx")).is_empty());
+        assert!(check_guard_fixture("judge-selftest.yml", &tr("\"\"")).is_empty());
+        assert!(check_guard_fixture("judge-selftest.yml", &tr("fx")).is_empty());
         let unpinned = wf("\"\"").replace("${{ vars.FLYNN_KEY_FP }}", "SHA256:abc");
         assert!(!check_guard_fixture("judge.yml", &unpinned).is_empty());
         assert!(!check_guard_fixture("judge-selftest.yml", &wf("\"\"")).is_empty());
@@ -1042,6 +1084,38 @@ mod tests {
                 .iter()
                 .any(|e| e.contains("pipefail"))
         );
+        // R7 (P4 review of 8572365): a job or step cannot switch the shell back.
+        let with = base.replacen(
+            "permissions: {}\n",
+            "permissions: {}\ndefaults:\n  run:\n    shell: bash\n",
+            1,
+        );
+        let job_sh = with.replacen(
+            "    runs-on: ubuntu-24.04\n",
+            "    runs-on: ubuntu-24.04\n    defaults:\n      run:\n        shell: sh\n",
+            1,
+        );
+        assert!(
+            lint_workflow("judge.yml", &job_sh, None)
+                .iter()
+                .any(|e| e.contains("job a: `defaults: run: shell` must be bash"))
+        );
+        let step_sh = with.replacen(
+            "      - name: use env\n",
+            "      - name: use env\n        shell: sh\n",
+            1,
+        );
+        assert!(
+            lint_workflow("judge.yml", &step_sh, None)
+                .iter()
+                .any(|e| e.contains("`shell` must be bash"))
+        );
+        let step_bash = with.replacen(
+            "      - name: use env\n",
+            "      - name: use env\n        shell: bash\n",
+            1,
+        );
+        assert!(lint_workflow("judge.yml", &step_bash, None).is_empty());
     }
 
     #[test]

@@ -163,6 +163,16 @@ pub fn ignored_tracked(work_tree: &str) -> Result<Vec<String>, String> {
     Ok(parse_ignored_tracked(&git("ls-files", &args)?))
 }
 
+/// Size in bytes of a blob, from `git cat-file -s` (nothing is read).
+pub fn blob_size(git_dir: &str, oid: &str) -> Result<u64, String> {
+    let mut c = base_args(git_dir);
+    c.extend(["cat-file", "-s", oid].map(String::from));
+    String::from_utf8_lossy(&git("cat-file -s", &c)?)
+        .trim()
+        .parse()
+        .map_err(|_| "bad cat-file -s output".to_string())
+}
+
 /// Largest blob `export_tree` writes (workflow and lock files are small).
 const MAX_EXPORT_BLOB: usize = 16 * 1024 * 1024;
 
@@ -215,12 +225,12 @@ pub fn export_tree(
         {
             return Err(format!("{shown}: unsafe path; refused"));
         }
+        if blob_size(git_dir, f[2])? > MAX_EXPORT_BLOB as u64 {
+            return Err(format!("{shown}: file too large"));
+        }
         let mut c = base_args(git_dir);
         c.extend(["cat-file", "blob", f[2]].map(String::from));
         let data = git("cat-file", &c)?;
-        if data.len() > MAX_EXPORT_BLOB {
-            return Err(format!("{shown}: file too large"));
-        }
         let dst = out.join(path);
         if let Some(d) = dst.parent() {
             std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
