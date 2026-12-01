@@ -6,3 +6,4 @@
 # A key counts only if its fingerprint also equals the repo variable FLYNN_KEY_FP.
 # No key yet: until the FLYNN KEY line is added (and the MIRACLE signed),
 # every guard card and the MIRACLE check fail closed.
+flynn namespaces="grid-guard,grid-miracle" sk-ecdsa-sha2-nistp256@openssh.com AAAAInNrLWVjZHNhLXNoYTItbmlzdHAyNTZAb3BlbnNzaC5jb20AAAAIbmlzdHAyNTYAAABBBKo8Iq2t5+jYlMawCE75NMkBAp65mRP7UvCBYuroXbmxAuewZAwQvREFjwuG5Z79CMS2xohWIyMqU+m7V3VxY4wAAAAEc3NoOg==
