@@ -1,0 +1,47 @@
+# Stage 1: TOWER bans and inventories
+
+What the gate checks from the source state at stage 1, and what is left for
+stage 2. The rule ids are listed in `docs/gate.md`.
+
+## Test inventory (`locks/tests.lock`)
+
+- Test names are parsed from the Rust source with `syn`, by main's xtask,
+  from git objects. PR code is never built or run for this.
+- A test listed in the lock, or present on main, must still exist in the PR
+  (`test-removed`). Removing a test needs a FLYNN KEY card on the lock
+  change.
+- Every test in the PR's source must appear as passed in the tests-run
+  evidence, by name (`test-not-run`).
+- New tests are kept by main's tree from the next PR on. They join the lock
+  when it is refreshed (`xtask inventory`, a carded change).
+
+## Escape hatches (`locks/escape-hatches.lock`)
+
+- Every hatch in the tree must be listed: kind, file, item, and a hash of
+  the item (`escape-hatch`).
+- Main has none today, so the lock is empty.
+
+## Weakened assertions: cargo-mutants
+
+- Stage 1 mutates:
+  - the PR's changed Rust lines (`--in-diff`);
+  - every package whose tests the PR added or changed (`--package`).
+- Any missed mutant blocks (`mutant-missed`).
+- The package-wide run is a stand-in for "the code this test covers". It
+  is sound, but it can be slow for large packages. The tests-run job allows
+  30 minutes; a run that does not finish fails closed (`mutants-missing`).
+- **Stage 2 (requirement anchoring):** once RAM gives requirements and
+  tests stable ids, each test is anchored to the requirement and the
+  functions it covers. Mutation then targets those functions only, and an
+  assertion change is judged against its requirement.
+
+## Known limits at stage 1
+
+- Mutation and test results come from a run of PR code, so they are "as
+  reported by a PR-influenced run".
+- Tests that macros generate are not in the source inventory. They are
+  still judged through the nextest list.
+- `locks/configs.lock` (crate-level manifest flips such as `build = "x.rs"`,
+  `[lints]`, `harness = false`) is not built yet:
+  - root manifests and build scripts are already protected paths;
+  - `test = false` and `autotests = false` are caught by `test-not-run`.

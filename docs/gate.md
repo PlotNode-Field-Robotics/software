@@ -70,8 +70,8 @@ gate.
        enclosing path (mod, trait, impl header and fn), so swapping one stub
        for another, or moving one into another type's `new`, is still found (`tests/`,
        `benches/`, `examples/`, `tests.rs`, `#[test]` and `#[cfg(test)]`
-       items do not count). Pre-existing hatches are listed by
-       `wip/s1-bans`'s `escape-hatches.lock`;
+       items do not count). Hatches already in the tree are judged by
+       `escape-hatch` (below, `tests-check`);
      - `assert-commented`: an added line comment in a Rust file (not a `///`
        or `//!` doc comment) that starts with an assertion macro;
      - `assert-trivial`: a new assertion that cannot fail (`assert!(true)`,
@@ -124,6 +124,17 @@ gate.
    `--retries 0 --no-tests fail`. The job copies out only the regular files
    `list.json` and `junit.xml`, and uploads them as an artifact (kept 1 day).
 
+   Mutation testing (P3, weakened assertions). Before any PR data is on
+   disk the job gets main's xtask (`judge-tools`); `xtask mutants-plan` then
+   reads main (`base-sha`) and the PR as git data and plans up to two
+   cargo-mutants runs: `diff` (`--in-diff` over the PR's changed `.rs` files
+   under `crates/`) and `packages` (`--package` for every package whose
+   tests the PR added or changed: the stage-1 stand-in for "the code those
+   tests cover"). A third container, `mutants`, runs them like `test`
+   (the PR's tree read-only, `--network none`, the same limits, 30 min) with
+   `--no-config`; each run's exit code, `mutants.json` and `outcomes.json`
+   are copied out with the test results.
+
    **Sandbox network** (`.github/actions/judge-sandbox`, shared with
    RECTIFIER): a docker bridge network without inter-container traffic.
    `DOCKER-USER` drops everything from it to the cloud metadata service
@@ -138,8 +149,36 @@ gate.
    Job `tests-check` runs on a fresh VM with no PR code. It downloads that
    artifact into an untrusted directory. Main's sha256-pinned `xtask
    check-tests` then requires at least one test, all passed, none skipped or
-   not run. The job also runs R7 (`check-ignored`) on the PR tree, which is
-   checked out as files only.
+   not run. It also reads main's tree (`base-sha`, main's head in the judge)
+   and the PR's tree from git objects as data, parses the Rust with `syn`
+   (`crates/xtask/src/rustsrc.rs`) and applies the source-state rules
+   (state-based, D-009; stable ids):
+   - `test-removed`: a test is gone from the PR tree although it is listed
+     in `locks/tests.lock` or present on main. Removing a test means
+     removing its line from the lock, a protected change (FLYNN KEY card);
+     when the PR changes the lock, the PR's lock is authoritative;
+   - `test-not-run`: a test in the PR's source is not in the evidence as
+     passed, by name (nextest binary id and test path), so a test that is
+     cfg'd out or not compiled (`test = false`, `autotests = false`) is
+     refused like a skipped one;
+   - `escape-hatch`: an escape hatch in the PR tree is not listed in
+     `locks/escape-hatches.lock` (kind, file, item, hash of the item's
+     tokens): `todo!`/`unimplemented!` (also inside other macros or
+     `macro_rules!`, or imported under another name), `#[allow]`/`#[expect]`,
+     `#[cfg_attr(test, ..)]` and test-only divergence (`cfg(not(test))`,
+     `cfg!(test)`) in shipped code; `#[ignore]` and `#[mutants::skip]`
+     anywhere. A changed item gets a new hash and must be listed again;
+   - `mutant-missed`: a cargo-mutants run reports a mutant no test catches
+     ("assertion weakened or code untested"), or the tests fail in the
+     unmutated tree;
+   - `mutants-missing`: a planned run left no evidence, did not finish, or
+     listed mutants without outcomes.
+
+   The inventories are active once main has the lock files; `xtask
+   inventory` writes both locks for a commit. The mutation results come from
+   a run of PR code, so like the test results they are "as reported by a
+   PR-influenced run". The job also runs R7 (`check-ignored`) on the PR tree,
+   which is checked out as files only.
 
    Job `canaries` (main's code only, no PR data) is the gate's self-check
    (`.github/actions/judge-canaries`, `xtask canaries`). Every judged run
@@ -154,7 +193,10 @@ gate.
    - `todo!()` in shipped code (`todo`);
    - a commented-out assertion (`assert-commented`) and an always-true one
      (`assert-trivial`);
-   - a skipped test in a nextest list (`check-tests`).
+   - a skipped test in a nextest list (`check-tests`);
+   - a deleted test (`test-removed`), an unlisted `unimplemented!()`
+     (`escape-hatch`) and a weakened assertion with synthetic cargo-mutants
+     evidence of a missed mutant (`mutant-missed`), all `check-tests`.
 
    A canary counts as caught only with exit 1 *and* the expected rule (and
    channel); exit 2 (usage or config error) is blind. Clean controls (a
