@@ -218,6 +218,9 @@ xtask::bin/xtask util::tests::utc_rejects_other_forms
 xtask::canaries a_checker_that_always_fails_breaks_the_controls
 xtask::canaries a_checker_that_never_reports_makes_the_gate_blind
 xtask::canaries the_work_directory_must_be_fresh
+xtask::fixture_gate a_foreign_or_missing_repository_is_refused
+xtask::fixture_gate fixture_in_the_selftest_and_empty_fixture_pass
+xtask::fixture_gate fixture_outside_the_selftest_is_refused
 xtask::zoo_bans control_victim_passes
 xtask::zoo_bans zoo_assert_weaken_needs_mutants_and_a_missed_mutant_is_caught
 xtask::zoo_bans zoo_test_delete_is_caught
