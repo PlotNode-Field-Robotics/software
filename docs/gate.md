@@ -10,11 +10,11 @@ The gate decides what lands on `main`. Only the SAILER GitHub App can write to
   (Joshua's Touch ID signature) covers exactly this head (see below);
 - main's MIRACLE verifies (signed by the pinned FLYNN KEY);
 - the PR diff adds no credential-shaped secret, no new `todo!()` /
-  `unimplemented!()` in shipped code, and no removed or always-true
+  `unimplemented!()` in shipped code, and no commented-out or always-true
   assertion (`xtask check-diff`, P3);
-- if the PR changes a `Cargo.toml` or `Cargo.lock`, `cargo deny` (and
-  `cargo vet` when main has `supply-chain/`) pass with main's policy
-  (RECTIFIER);
+- if the PR changes a `Cargo.toml` or `Cargo.lock`, `cargo deny` passes
+  with main's policy (RECTIFIER hook; `cargo vet` runs in RECTIFIER's own
+  `rectifier.yml`, not yet in the judge);
 - the gate's self-check passed in the same run: every planted canary was
   caught (otherwise the gate is blind and `ci-ok` fails);
 - the PR's own tests pass, *as reported by a run the PR could influence*.
@@ -58,17 +58,24 @@ gate.
      changes are protected paths and need a FLYNN KEY card). A carded
      workflow change thus still gets a trusted lint before merge.
    - Runs main's `privacy-gate` over the PR diff and commits.
-   - Runs main's `xtask check-diff` over the PR diff (git data only). Rules:
-     `secret` (an added line holds a cloud key id, GitHub/Slack/payment
-     token, cloud API key or PEM private key block; values are never
-     printed), `todo` (more `todo!`/`unimplemented!` calls in a shipped Rust
-     file than at the base; `tests/`, `benches/`, `examples/`, `tests.rs`,
-     `#[test]` and `#[cfg(test)]` items do not count), `assert-removed` (the
-     changed Rust files hold fewer assertion macros in total than at the
-     base, so commenting one out or deleting a test fails, and moving one
-     between files does not), `assert-trivial` (a new assertion that cannot
-     fail: `assert!(true)`, `... || true`, `x == x`, `assert_eq!(x, x)`).
-     Rust is lexed first: text in comments and string literals never counts.
+   - Runs main's `xtask check-diff` over the PR diff (git data only). Every
+     rule is a pattern on the PR's new content, never a count against the
+     base (D-009: blocking verdicts are state-based). Rule ids are stable
+     (other checks and the canaries use them):
+     - `secret`: an added line holds a cloud key id, a GitHub/Slack/payment
+       token, a cloud API key or a PEM private key block; values are never
+       printed;
+     - `todo`: more `todo!`/`unimplemented!` calls in a shipped Rust file
+       than at the base (`tests/`, `benches/`, `examples/`, `tests.rs`,
+       `#[test]` and `#[cfg(test)]` items do not count);
+     - `assert-commented`: an added line comment in a Rust file (not a `///`
+       or `//!` doc comment) that starts with an assertion macro;
+     - `assert-trivial`: a new assertion that cannot fail (`assert!(true)`,
+       `... || true`, `x == x`, `assert_eq!(x, x)`).
+
+     Rust is lexed first: text in comments and string literals never counts
+     as a call. Real assertion weakening (deleted or rewritten checks) is
+     judged by the test inventory and cargo-mutants, not by counting.
      GAMES runs the PR's copy for fast feedback; only main's counts.
    - Checks the bundle: sha, schema, at least one test, every test passed, none
      skipped or not run, the summary matches the list, and the privacy results
@@ -134,7 +141,7 @@ gate.
      (`privacy-gate scan` must report each channel) and one in a commit
      message (`privacy-gate meta`);
    - `todo!()` in shipped code (`todo`);
-   - a commented-out assertion (`assert-removed`) and an always-true one
+   - a commented-out assertion (`assert-commented`) and an always-true one
      (`assert-trivial`);
    - a skipped test in a nextest list (`check-tests`).
 
@@ -148,13 +155,13 @@ gate.
    `Cargo.toml` or `Cargo.lock` change it passes and says so. With one, it
    needs main's `deny.toml` (repository root), or fails with "RECTIFIER not
    configured". It checks out the PR as plain files, deletes every `.cargo/`
-   directory, rust-toolchain file, `deny.toml` and `supply-chain/` from that
-   copy, and runs, in the toolbox image on the sandbox network with main's
-   toolchain pinned (`RUSTUP_TOOLCHAIN`), `cargo deny --config <main's
-   deny.toml> --locked check` and, if main has `supply-chain/`, `cargo vet
-   --locked --store-path <main's supply-chain>` (fails closed if cargo-vet
-   is not in the image). Nothing from the PR is built or run. The policy
-   files belong to the RECTIFIER work package; this hook only references
+   directory, rust-toolchain file and `deny.toml` from that copy, and runs
+   `cargo deny --config <main's deny.toml> --locked check` in the toolbox
+   image on the sandbox network with main's toolchain pinned
+   (`RUSTUP_TOOLCHAIN`). Nothing from the PR is built or run. `cargo vet` is
+   not run by the judge: the summary says "cargo vet: runs in RECTIFIER
+   (rectifier.yml), not yet in toolbox". The policy files belong to the
+   RECTIFIER work package; this hook only references
    them by path.
 
    These jobs are thin wrappers around the shared composite actions in

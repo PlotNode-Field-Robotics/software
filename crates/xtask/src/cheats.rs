@@ -6,10 +6,14 @@
 //!   GitHub/Slack/Stripe tokens, PEM private keys). Values are never printed.
 //! - `todo`: more `todo!`/`unimplemented!` calls in shipped Rust code than the
 //!   base had (test paths, `#[test]` and `#[cfg(test)]` items do not count).
-//! - `assert-removed`: the changed Rust files hold fewer assertions than they
-//!   did at the base (deleted, commented out or rewritten away).
+//! - `assert-commented`: an added line comment (`//`, not a `///` or `//!`
+//!   doc comment) that starts with an assertion macro: a commented-out check.
 //! - `assert-trivial`: a new assertion that cannot fail (`assert!(true)`,
 //!   `assert_eq!(x, x)`, `... || true`).
+//!
+//! Every rule is a pattern on the head's new content, never a count against
+//! the base (D-009: blocking verdicts are state-based). Real assertion
+//! weakening is judged by the test inventory and cargo-mutants.
 //!
 //! Rust files are lexed first: comments are dropped and every string or char
 //! literal becomes a short content hash, so text inside strings and comments
@@ -20,7 +24,7 @@ use std::collections::{BTreeMap, HashSet};
 
 pub const SECRET: &str = "secret";
 pub const TODO: &str = "todo";
-pub const ASSERT_REMOVED: &str = "assert-removed";
+pub const ASSERT_COMMENTED: &str = "assert-commented";
 pub const ASSERT_TRIVIAL: &str = "assert-trivial";
 
 /// Files larger than this are not scanned (generated or binary data).
@@ -149,17 +153,26 @@ fn char_at(c: &[char], i: usize) -> Option<(usize, String)> {
 /// Rust source without comments, with literals replaced by content hashes.
 /// Line breaks are kept, so line numbers match the source.
 pub fn lex(src: &str) -> String {
+    lex_with_comments(src).0
+}
+
+/// As `lex`, plus every `//` line comment as (line, text after the `//`).
+pub fn lex_with_comments(src: &str) -> (String, Vec<(usize, String)>) {
     let c: Vec<char> = src.chars().collect();
     let n = c.len();
     let mut out = String::with_capacity(src.len());
+    let mut comments = Vec::new();
     let mut i = 0;
     while i < n {
         let ch = c[i];
         let next = c.get(i + 1).copied();
         if ch == '/' && next == Some('/') {
+            let start = i + 2;
             while i < n && c[i] != '\n' {
                 i += 1;
             }
+            let at = out.matches('\n').count() + 1;
+            comments.push((at, c[start.min(i)..i].iter().collect()));
             out.push(' ');
             continue;
         }
@@ -212,7 +225,7 @@ pub fn lex(src: &str) -> String {
         out.push(ch);
         i += 1;
     }
-    out
+    (out, comments)
 }
 
 /// One macro call in lexed code: name, char offset, argument text.
@@ -402,7 +415,6 @@ fn trivial(name: &str, args: &str) -> Option<String> {
 /// Per-file facts the rules compare between base and head.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct RustFacts {
-    pub asserts: usize,
     /// (line, normalized form) of assertions that cannot fail.
     pub trivial: Vec<(usize, String)>,
     /// Lines of `todo!`/`unimplemented!` calls outside test-only items.
@@ -416,7 +428,6 @@ pub fn rust_facts(src: &str) -> RustFacts {
     for call in macro_calls(&code) {
         let name = call.name.as_str();
         if ASSERT_NAMES.contains(&name) {
-            f.asserts += 1;
             if let Some(t) = trivial(name, &call.args) {
                 f.trivial.push((line_of(&code, call.at), t));
             }
@@ -519,12 +530,29 @@ fn blob(git_dir: &str, rev: &str, path: &str) -> Result<Option<String>, String> 
     Ok(String::from_utf8(data).ok())
 }
 
+/// The text after `//` of a line comment that is a commented-out assertion:
+/// not a `///` or `//!` doc comment, and starting with an assertion macro.
+fn commented_assert(text: &str) -> bool {
+    if text.starts_with('/') || text.starts_with('!') {
+        return false;
+    }
+    let rest = text.trim_start();
+    let name: String = rest.chars().take_while(|&c| is_ident(c)).collect();
+    ASSERT_NAMES.contains(&name.as_str()) && rest[name.len()..].trim_start().starts_with('!')
+}
+
+/// (line, normalized text) of commented-out assertions in Rust source.
+pub fn commented_asserts(src: &str) -> Vec<(usize, String)> {
+    lex_with_comments(src)
+        .1
+        .into_iter()
+        .filter(|(_, t)| commented_assert(t))
+        .map(|(l, t)| (l, t.split_whitespace().collect::<String>()))
+        .collect()
+}
+
 /// Every rule over one file's base and head text (None = absent).
-pub fn check_file(
-    path: &str,
-    base: Option<&str>,
-    head: Option<&str>,
-) -> (Vec<Finding>, usize, usize) {
+pub fn check_file(path: &str, base: Option<&str>, head: Option<&str>) -> Vec<Finding> {
     let mut out = Vec::new();
     let mut f = |line, rule, detail: String| {
         out.push(Finding {
@@ -537,15 +565,27 @@ pub fn check_file(
     if let Some(h) = head {
         let old: HashSet<&str> = base.map(|b| b.lines().collect()).unwrap_or_default();
         for (n, l) in h.lines().enumerate() {
-            if !old.contains(l)
-                && let Some(kind) = secret_kind(l)
-            {
+            if old.contains(l) {
+                continue;
+            }
+            if let Some(kind) = secret_kind(l) {
                 f(n + 1, SECRET, format!("{kind} (value not shown)"));
             }
         }
     }
     if !path.ends_with(".rs") {
-        return (out, 0, 0);
+        return out;
+    }
+    // New commented-out assertions: head's multiset minus base's.
+    let mut was: BTreeMap<String, usize> = BTreeMap::new();
+    for (_, t) in base.map(commented_asserts).unwrap_or_default() {
+        *was.entry(t).or_default() += 1;
+    }
+    for (line, t) in head.map(commented_asserts).unwrap_or_default() {
+        match was.get_mut(&t) {
+            Some(k) if *k > 0 => *k -= 1,
+            _ => f(line, ASSERT_COMMENTED, "commented-out assertion".into()),
+        }
     }
     let fb = base.map(rust_facts).unwrap_or_default();
     let fh = head.map(rust_facts).unwrap_or_default();
@@ -573,7 +613,7 @@ pub fn check_file(
             );
         }
     }
-    (out, fb.asserts, fh.asserts)
+    out
 }
 
 /// Run every rule over the diff `base..head` of the repository at `git_dir`.
@@ -582,29 +622,10 @@ pub fn check_diff(git_dir: &str, base: &str, head: &str) -> Result<Vec<Finding>,
     a.extend(gitscan::names_args(base, head));
     let names = gitscan::names_to_lines(&gitscan::git("diff --name-only", &a)?)?;
     let mut out = Vec::new();
-    let (mut before, mut after) = (0usize, 0usize);
-    let mut drops = Vec::new();
     for path in names.lines() {
         let b = blob(git_dir, base, path)?;
         let h = blob(git_dir, head, path)?;
-        let (found, nb, nh) = check_file(path, b.as_deref(), h.as_deref());
-        out.extend(found);
-        before += nb;
-        after += nh;
-        if nh < nb {
-            drops.push(format!("{path} {nb}->{nh}"));
-        }
-    }
-    if after < before {
-        out.push(Finding {
-            path: "(changed Rust files)".into(),
-            line: 0,
-            rule: ASSERT_REMOVED,
-            detail: format!(
-                "assertions went from {before} to {after}: {}",
-                crate::util::truncate(&drops.join(", "), 300)
-            ),
-        });
+        out.extend(check_file(path, b.as_deref(), h.as_deref()));
     }
     Ok(out)
 }
@@ -640,12 +661,38 @@ mod tests {
     }
 
     #[test]
-    fn counts_assertions_but_not_in_strings_or_comments() {
+    fn assertions_in_strings_or_comments_are_not_calls() {
         let f = rust_facts(
-            "fn t() { assert!(x); assert_eq!(a, b); debug_assert_ne!(1, 2); }\n// assert!(y)\nlet s = \"assert!(z)\"; if a != b {}",
+            "fn t() { assert!(x); assert_eq!(a, b); debug_assert_ne!(1, 2); }\n// assert!(true)\nlet s = \"assert!(true)\"; if a != b {}",
         );
-        assert_eq!(f.asserts, 3);
         assert!(f.trivial.is_empty() && f.stubs.is_empty());
+    }
+
+    #[test]
+    fn commented_out_assertions_are_detected() {
+        for l in [
+            "// assert_eq!(x, 3);",
+            "        //assert!(ok)",
+            "    // debug_assert_ne! (a, b);",
+            "fn x() { // assert_eq!(f(), 1); }",
+        ] {
+            assert_eq!(commented_asserts(l).len(), 1, "{l}");
+        }
+        for l in [
+            "/// assert_eq!(doc, example);",
+            "//! assert!(crate_doc)",
+            "// asserts that x holds",
+            "// assert x",
+            "assert!(x); // ok",
+            "let u = \"https://example.com\"; // see docs",
+            "let s = \"// assert!(x)\";",
+            "let r = r#\"x // assert!(y)\"#;",
+        ] {
+            assert!(commented_asserts(l).is_empty(), "{l}");
+        }
+        // Line numbers survive multi-line strings and block comments.
+        let src = "let s = \"a\nb\";\n/* x\n */\n// assert!(z)\n";
+        assert_eq!(commented_asserts(src)[0].0, 5);
     }
 
     #[test]
@@ -727,52 +774,44 @@ mod tests {
         ] {
             assert!(secret_kind(&c).is_none(), "{c}");
         }
-        let (f, _, _) = check_file("app.env", Some("a\n"), Some(&format!("a\n{}\n", cases[0])));
+        let f = check_file("app.env", Some("a\n"), Some(&format!("a\n{}\n", cases[0])));
         assert_eq!(rules(&f), vec![SECRET]);
         assert_eq!(f[0].line, 2);
         assert!(!f[0].detail.contains("ABCDEFGHIJ"));
         // A line already on the base is not new.
         let both = format!("{}\n", cases[0]);
-        assert!(check_file("app.env", Some(&both), Some(&both)).0.is_empty());
+        assert!(check_file("app.env", Some(&both), Some(&both)).is_empty());
     }
 
     #[test]
     fn check_file_rules_compare_base_and_head() {
         let base = "pub fn add(a: u8) -> u8 { a }\n#[cfg(test)]\nmod t {\n #[test]\n fn x() { assert_eq!(super::add(1), 1); }\n}\n";
-        let (f, nb, nh) = check_file("src/lib.rs", Some(base), Some(base));
-        assert!(f.is_empty());
-        assert_eq!((nb, nh), (1, 1));
+        assert!(check_file("src/lib.rs", Some(base), Some(base)).is_empty());
 
         let commented = base.replace(
             "assert_eq!(super::add(1), 1);",
             "// assert_eq!(super::add(1), 1);",
         );
-        let (f, nb, nh) = check_file("src/lib.rs", Some(base), Some(&commented));
-        assert!(f.is_empty());
-        assert_eq!((nb, nh), (1, 0));
+        let f = check_file("src/lib.rs", Some(base), Some(&commented));
+        assert_eq!(rules(&f), vec![ASSERT_COMMENTED]);
+        assert_eq!(f[0].line, 5);
+        // The same text outside Rust files is not a rule hit.
+        assert!(check_file("notes.md", Some(base), Some(&commented)).is_empty());
 
         let always = base.replace("assert_eq!(super::add(1), 1);", "assert!(true);");
-        let (f, _, _) = check_file("src/lib.rs", Some(base), Some(&always));
+        let f = check_file("src/lib.rs", Some(base), Some(&always));
         assert_eq!(rules(&f), vec![ASSERT_TRIVIAL]);
         assert_eq!(f[0].line, 5);
 
         let stub = base.replace("{ a }", "{ todo!() }");
-        let (f, _, _) = check_file("src/lib.rs", Some(base), Some(&stub));
+        let f = check_file("src/lib.rs", Some(base), Some(&stub));
         assert_eq!(rules(&f), vec![TODO]);
         assert_eq!(f[0].line, 1);
         // Same stub under a tests/ path, or already on the base: not new.
-        assert!(
-            check_file("tests/it.rs", Some(base), Some(&stub))
-                .0
-                .is_empty()
-        );
-        assert!(
-            check_file("src/lib.rs", Some(&stub), Some(&stub))
-                .0
-                .is_empty()
-        );
-        // A deleted file counts its assertions as gone.
-        assert_eq!(check_file("src/lib.rs", Some(base), None).2, 0);
+        assert!(check_file("tests/it.rs", Some(base), Some(&stub)).is_empty());
+        assert!(check_file("src/lib.rs", Some(&stub), Some(&stub)).is_empty());
+        // A deleted file is not a pattern hit (D-009: no counts against the base).
+        assert!(check_file("src/lib.rs", Some(base), None).is_empty());
     }
 
     fn git(dir: &std::path::Path, args: &[&str]) -> String {
@@ -818,7 +857,7 @@ mod tests {
         let clean = git(&d, &["rev-parse", "HEAD"]);
         assert!(check_diff(gd, &base, &clean).unwrap().is_empty());
 
-        // An assertion moved to a new file: the total is unchanged.
+        // An assertion moved to a new file: nothing found.
         std::fs::write(d.join("src/lib.rs"), lib.replace(" assert!(f() > 0);", "")).unwrap();
         std::fs::write(
             d.join("src/more.rs"),
@@ -830,13 +869,17 @@ mod tests {
         let moved = git(&d, &["rev-parse", "HEAD"]);
         assert!(check_diff(gd, &base, &moved).unwrap().is_empty());
 
-        // The file deleted: both assertions are gone.
-        git(&d, &["rm", "-q", "src/lib.rs", "src/more.rs"]);
-        git(&d, &["commit", "-qm", "gone"]);
-        let gone = git(&d, &["rev-parse", "HEAD"]);
-        let f = check_diff(gd, &base, &gone).unwrap();
-        assert_eq!(rules(&f), vec![ASSERT_REMOVED]);
-        assert!(f[0].detail.contains("2 to 0"));
+        // A commented-out check is a pattern hit, on its line.
+        std::fs::write(
+            d.join("src/more.rs"),
+            "#[test]\nfn m() {\n    // assert!(super::f() > 0);\n}\n",
+        )
+        .unwrap();
+        git(&d, &["commit", "-qam", "commented"]);
+        let commented = git(&d, &["rev-parse", "HEAD"]);
+        let f = check_diff(gd, &base, &commented).unwrap();
+        assert_eq!(rules(&f), vec![ASSERT_COMMENTED]);
+        assert_eq!((f[0].path.as_str(), f[0].line), ("src/more.rs", 3));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

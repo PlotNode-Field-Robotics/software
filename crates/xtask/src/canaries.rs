@@ -7,7 +7,7 @@
 //! Canaries: a credential line (`check-diff` rule `secret`), each privacy
 //! canary from `privacy/canaries.txt` in a file (`privacy-gate scan`) and in a
 //! commit message (`privacy-gate meta`), `todo!()` in shipped code (`todo`), a
-//! commented-out and an always-true assertion (`assert-removed`,
+//! commented-out and an always-true assertion (`assert-commented`,
 //! `assert-trivial`), and a skipped test (`check-tests`).
 
 use serde_json::Value;
@@ -401,7 +401,7 @@ pub fn run(tools: &Tools, privacy_dir: &Path, work: &Path) -> Result<Vec<Outcome
         "commented-out assertion",
         "xtask check-diff",
         check_diff(&head)?,
-        crate::cheats::ASSERT_REMOVED,
+        crate::cheats::ASSERT_COMMENTED,
         &[],
     );
 

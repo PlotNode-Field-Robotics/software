@@ -46,7 +46,7 @@ const USAGE: &str = "usage: xtask <command> [options]
                 (prints the id of the accepted comment)
   check-tests --list LIST.json --junit JUNIT.xml
   check-diff --git-dir DIR --base SHA --head SHA [--json-out F]
-                (P3 anti-cheat and secrets over the diff: secret, todo, assert-removed, assert-trivial)
+                (P3 anti-cheat and secrets over the diff: secret, todo, assert-commented, assert-trivial)
   canaries --xtask BIN --privacy-gate BIN --privacy-dir DIR --work DIR
                 (gate self-check: planted known-bad items must be caught, clean controls must pass)
   check-ignored [--repo .]   (R7: no tracked file may be gitignored)

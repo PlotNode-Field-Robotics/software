@@ -2,15 +2,15 @@
 # and judge-selftest.yml, so the two cannot drift (`xtask lint-workflows`).
 #
 # Only when the PR changes a Cargo.toml or Cargo.lock (anywhere): runs
-# `cargo deny check` with main's policy (deny.toml at the repository root),
-# and `cargo vet` with main's supply-chain/ store if main has one, in the
-# pinned toolbox image on the judge-sandbox network. The PR is read as data:
-# its files are checked out (never built or run), every `.cargo/` directory,
-# rust-toolchain file, deny.toml and supply-chain/ of the PR is removed, the
+# `cargo deny check` with main's policy (deny.toml at the repository root)
+# in the pinned toolbox image on the judge-sandbox network. The PR is read as
+# data: its files are checked out (never built or run), every `.cargo/`
+# directory, rust-toolchain file and deny.toml of the PR is removed, the
 # toolchain is pinned to main's, and the policy is passed by explicit path.
 # Fails closed: Cargo files changed but main has no deny.toml ("RECTIFIER not
-# configured"), cargo-vet missing from the image while supply-chain/ exists,
-# a timeout, or any check failing. Without Cargo changes it passes and says so.
+# configured"), a timeout, or cargo deny failing. Without Cargo changes it
+# passes and says so. cargo vet is not run here: it runs in RECTIFIER's own
+# workflow (rectifier.yml) and is not in the toolbox image yet.
 #
 # Policy files are written by the RECTIFIER work package; this hook only
 # references them. selftest-fixture != "" (judge-selftest.yml only) reads the
@@ -18,7 +18,7 @@
 #
 # Needs: main checked out with fetch-depth 0, `contents: read`.
 name: judge-rectifier
-description: cargo deny (and cargo vet) with main's policy when a PR changes Cargo manifests or the lockfile.
+description: cargo deny with main's policy when a PR changes Cargo manifests or the lockfile.
 inputs:
   fetch-ref:
     description: What to fetch from this repo, e.g. refs/pull/<n>/head or a full commit sha.
@@ -63,7 +63,10 @@ runs:
         git -c core.quotePath=true diff --no-ext-diff --no-renames --name-only "$base" "$EXPECTED_SHA" -- \
           | { grep -E '(^|/)Cargo\.(toml|lock)$' || true; } > "$W/cargo-files.txt"
         if [ ! -s "$W/cargo-files.txt" ]; then
-          echo "RECTIFIER: no Cargo.toml or Cargo.lock change; dependency policy not needed" | tee -a "$GITHUB_STEP_SUMMARY"
+          {
+            echo "RECTIFIER: no Cargo.toml or Cargo.lock change; dependency policy not needed"
+            echo "cargo vet: runs in RECTIFIER (rectifier.yml), not yet in toolbox"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
           echo "needed=false" >> "$GITHUB_OUTPUT"
           exit 0
         fi
@@ -73,13 +76,12 @@ runs:
           exit 1
         fi
         cp -- "$P/deny.toml" "$W/policy/deny.toml"
-        if [ -d "$P/supply-chain" ]; then cp -R -- "$P/supply-chain" "$W/policy/supply-chain"; fi
         toolchain=$(sed -n 's/^channel *= *"\([0-9A-Za-z.-]*\)".*/\1/p' rust-toolchain.toml | head -1)
         [ -n "$toolchain" ] || { echo "::error::cannot read main's toolchain"; exit 1; }
         # The target as plain files, minus everything that could steer cargo or the policy.
         git -c core.hooksPath=/dev/null worktree add -q --detach "$W/src" "$EXPECTED_SHA"
         rm -f "$W/src/.git"
-        find "$W/src" \( -name .cargo -o -name supply-chain \) -prune -exec rm -rf {} +
+        find "$W/src" -name .cargo -prune -exec rm -rf {} +
         find "$W/src" \( -name 'rust-toolchain' -o -name 'rust-toolchain.toml' -o -name 'deny.toml' -o -name '.deny.toml' \) -delete
         chmod -R a+rX "$W/src" "$W/policy"
         {
@@ -91,7 +93,7 @@ runs:
       if: steps.scope.outputs.needed == 'true'
       uses: ./.github/actions/judge-sandbox
 
-    - name: cargo deny / cargo vet with main's policy (PR read as data)
+    - name: cargo deny with main's policy (PR read as data)
       if: steps.scope.outputs.needed == 'true'
       shell: bash
       env:
@@ -125,4 +127,7 @@ runs:
           echo "::error title=RECTIFIER::dependency policy check failed (exit $rc)"
           exit 1
         fi
-        echo "RECTIFIER: dependency policy passed" | tee -a "$GITHUB_STEP_SUMMARY"
+        {
+          echo "RECTIFIER: cargo deny passed with main's policy"
+          echo "cargo vet: runs in RECTIFIER (rectifier.yml), not yet in toolbox"
+        } | tee -a "$GITHUB_STEP_SUMMARY"
