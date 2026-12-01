@@ -9,8 +9,8 @@ allowed_signers_sha256 = "b7381483f7095d9c663c19aad2ed567af813157398ce90c36f2604
 
 [guard]
 policy_sha256 = "5c1faa03c9afb75d4bbcc306fbd1c538ab3413519f0da8073a45acf042d6bd76"
-paths_sha256 = "f405c007fbef4fba514ac18a9e47d83446c08ae351e9dbff03a6b527317b7f30"
-paths_count = 90
+paths_sha256 = "e7bc02e531f7ec86cbb1bbedd0becf6434cd2080870dfcf418a9ce41a1da4cd1"
+paths_count = 89
 
 [locks]
 "locks/actions.lock" = "af6cd52298dbe2468830ef0ee04d0908e65e0f1b43d81226c77fd5bc5f40701a"

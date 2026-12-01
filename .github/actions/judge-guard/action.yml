@@ -28,6 +28,9 @@ inputs:
   pr:
     description: The PR number whose comments carry the card ("0" in fixture mode).
     required: true
+  bot-id:
+    description: Numeric user id of the MCP bot (vars.MCP_BOT_ID; composite actions cannot read vars).
+    required: true
   require-elapsed:
     description: '"true" to fail while a weakening change is inside its 24 h wait.'
     required: true
@@ -85,7 +88,7 @@ runs:
         REQUIRE_ELAPSED: ${{ inputs.require-elapsed }}
         REPO: ${{ github.repository }}
         GH_TOKEN: ${{ github.token }}
-        BOT_ID: ${{ vars.MCP_BOT_ID }}
+        BOT_ID: ${{ inputs.bot-id }}
       run: |
         set -euo pipefail
         J="$RUNNER_TEMP/guard-bin"; W="$RUNNER_TEMP/guard-work"; mkdir -p "$W/scan"
@@ -95,15 +98,16 @@ runs:
           "+$FETCH_REF:refs/remotes/guard-target"
         [ "$(git rev-parse refs/remotes/guard-target)" = "$EXPECTED_SHA" ] || { echo "::error::target moved"; exit 1; }
 
+        [[ "$BOT_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::bot-id (vars.MCP_BOT_ID) is not set"; exit 1; }
+        BOT="$BOT_ID"
         if [ -n "$FIXTURE" ]; then
           # Self-test: every trust input comes from the checked-in fixture.
           F="$GITHUB_WORKSPACE/$FIXTURE"
           BASE_REF=$(cat "$F/base"); NOW=$(cat "$F/now"); SINCE=$(cat "$F/repo-comments-since")
-          LOCKS="$F/locks"; BOT="$(cat "$F/bot-id")"
+          LOCKS="$F/locks"
           cp "$F/comments.json" "$W/comments.json"; cp "$F/repo-comments.json" "$W/repo-comments.json"
         else
-          [[ "$BOT_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::vars.MCP_BOT_ID is not set"; exit 1; }
-          BASE_REF=refs/remotes/origin/main; NOW=$(date -u +%s); LOCKS=locks; BOT="$BOT_ID"
+          BASE_REF=refs/remotes/origin/main; NOW=$(date -u +%s); LOCKS=locks
           [ "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)" ] \
             || { echo "::error::checkout is not main"; exit 1; }
           # Cards live at most 7 days; 8 days of repo comments cover every earlier nonce use.

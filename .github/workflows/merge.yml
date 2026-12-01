@@ -130,6 +130,7 @@ jobs:
           fetch-ref: refs/pull/${{ steps.decide.outputs.pr }}/head
           expected-sha: ${{ steps.decide.outputs.sha }}
           pr: ${{ steps.decide.outputs.pr }}
+          bot-id: ${{ vars.MCP_BOT_ID }}
           require-elapsed: "true"
           selftest-fixture: ""
 

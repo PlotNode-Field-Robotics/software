@@ -187,6 +187,7 @@ jobs:
           fetch-ref: refs/pull/${{ needs.verify.outputs.pr }}/head
           expected-sha: ${{ github.event.workflow_run.head_sha }}
           pr: ${{ needs.verify.outputs.pr }}
+          bot-id: ${{ vars.MCP_BOT_ID }}
           require-elapsed: "false" # the 24 h wait is enforced by SAILER at merge time
           selftest-fixture: ""
 
