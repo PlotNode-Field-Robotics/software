@@ -14,7 +14,9 @@
 #   attested-tools        the download-and-verify path on main's current
 #                         commit, plus tampered-binary and wrong-commit cases
 #                         that must be rejected;
-#   rectifier-unconfigured  Cargo files changed and no deny.toml: must fail.
+#   rectifier-unconfigured  Cargo files changed and no deny.toml: must fail;
+#   pr-workflow-lint      DUMONT's trusted lint of a PR's workflows (read as
+#                         data with export-tree) on this branch's commit.
 #
 # YAML because GitHub Actions requires it; the logic lives in the shared
 # actions and crates/xtask.
@@ -206,3 +208,33 @@ jobs:
           other=$(git rev-parse HEAD) # this branch's commit: never attested
           if bash "$V" "$J/xtask" "$other"; then echo "::error::binary accepted for another commit"; exit 1; fi
           echo "attested-tools: verified for $sha; tampered binary and wrong commit rejected" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  pr-workflow-lint:
+    # The same commands as DUMONT verify's "Lint the PR's workflows" step,
+    # with this branch's xtask, on this branch's own commit read as data.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read # the attested judge tools (a branch builds instead)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the target commit's objects
+          persist-credentials: false
+      - id: build
+        uses: ./.github/actions/judge-tools
+        with:
+          packages: xtask
+      - name: Lint a commit's workflows read as data
+        env:
+          J: ${{ steps.build.outputs.dir }}
+          TARGET: ${{ github.sha }} # this branch's commit, read back as data
+        run: |
+          P="$RUNNER_TEMP/pr-tree"
+          "$J/xtask" export-tree --git-dir .git --rev "$TARGET" --paths ".github locks" --out "$P"
+          "$J/xtask" lint-workflows --dir "$P/.github/workflows" \
+            --actions-lock "$P/locks/actions.lock" --toolbox-lock "$P/locks/toolbox.lock" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          # The checkout itself is untouched (data only).
+          [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "::error::export-tree touched the checkout"; exit 1; }

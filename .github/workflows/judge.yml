@@ -139,6 +139,23 @@ jobs:
           [ "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)" ] \
             || { echo "::error::checkout is not main"; exit 1; }
 
+      # GAMES lints the PR's workflows, but the PR controls GAMES. Lint them
+      # again here with main's xtask: the PR's .github/ and locks/ are read
+      # from the object store as data (never checked out or run). The PR's
+      # own locks apply, since lock edits are protected (FLYNN KEY card).
+      - name: Lint the PR's workflows (main's xtask, PR files as data)
+        env:
+          J: ${{ steps.build.outputs.dir }}
+          DIGESTS: ${{ steps.build.outputs.digests }}
+        run: |
+          P="$RUNNER_TEMP/judge-work/pr-tree"
+          (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) \
+            || { echo "::error::judge binaries changed since build"; exit 1; }
+          "$J/xtask" export-tree --git-dir .git --rev "$HEAD_SHA" --paths ".github locks" --out "$P"
+          "$J/xtask" lint-workflows --dir "$P/.github/workflows" \
+            --actions-lock "$P/locks/actions.lock" --toolbox-lock "$P/locks/toolbox.lock" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
       # Protected paths are judged by job `guard` (FLYNN KEY guard cards).
       - name: Privacy gate (main's binaries, PR read as git data)
         id: privacy

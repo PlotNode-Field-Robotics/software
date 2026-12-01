@@ -163,6 +163,74 @@ pub fn ignored_tracked(work_tree: &str) -> Result<Vec<String>, String> {
     Ok(parse_ignored_tracked(&git("ls-files", &args)?))
 }
 
+/// Largest blob `export_tree` writes (workflow and lock files are small).
+const MAX_EXPORT_BLOB: usize = 16 * 1024 * 1024;
+
+/// Write the files under `prefixes` at commit `rev` into `out` as plain
+/// regular files, straight from the object store: no checkout, so no
+/// .gitattributes, filters, hooks or symlinks apply. A symlink or submodule
+/// under a prefix is refused (fail closed), as is any path that is not a
+/// plain relative path. Returns the number of files written.
+pub fn export_tree(
+    git_dir: &str,
+    rev: &str,
+    prefixes: &[&str],
+    out: &std::path::Path,
+) -> Result<usize, String> {
+    let mut a = base_args(git_dir);
+    a.extend(
+        [
+            "--literal-pathspecs",
+            "ls-tree",
+            "-r",
+            "-z",
+            "--full-tree",
+            rev,
+            "--",
+        ]
+        .map(String::from),
+    );
+    a.extend(prefixes.iter().map(|p| p.to_string()));
+    let raw = git("ls-tree", &a)?;
+    let mut n = 0;
+    for entry in raw.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+        let entry = std::str::from_utf8(entry).map_err(|_| "tree path is not UTF-8".to_string())?;
+        let (meta, path) = entry.split_once('\t').ok_or("bad ls-tree line")?;
+        let f: Vec<&str> = meta.split(' ').collect();
+        if f.len() != 3 {
+            return Err("bad ls-tree line".into());
+        }
+        let shown = crate::util::truncate(path, 200);
+        if f[1] != "blob" || f[0] == "120000" {
+            return Err(format!(
+                "{shown}: not a regular file (mode {}); refused",
+                f[0]
+            ));
+        }
+        if path.starts_with('/')
+            || path
+                .split('/')
+                .any(|c| c.is_empty() || c == "." || c == ".." || c.eq_ignore_ascii_case(".git"))
+            || path.contains(['\n', '\r', '\\'])
+        {
+            return Err(format!("{shown}: unsafe path; refused"));
+        }
+        let mut c = base_args(git_dir);
+        c.extend(["cat-file", "blob", f[2]].map(String::from));
+        let data = git("cat-file", &c)?;
+        if data.len() > MAX_EXPORT_BLOB {
+            return Err(format!("{shown}: file too large"));
+        }
+        let dst = out.join(path);
+        if let Some(d) = dst.parent() {
+            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        std::fs::write(&dst, data).map_err(|e| format!("{}: {e}", dst.display()))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,6 +263,68 @@ mod tests {
         assert!(ignored_tracked(dir).unwrap().is_empty());
         g(&["add", "-f", "target/out.bin"]);
         assert_eq!(ignored_tracked(dir).unwrap(), vec!["target/out.bin"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn export_tree_writes_plain_files_and_refuses_symlinks() {
+        let d = std::env::temp_dir().join(format!("xtask-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("repo/.github/workflows")).unwrap();
+        let repo = d.join("repo");
+        let dir = repo.to_str().unwrap();
+        let g = |args: &[&str]| {
+            let mut a: Vec<String> = vec!["-C".into(), dir.into()];
+            a.extend(args.iter().map(|s| s.to_string()));
+            git("test", &a).unwrap()
+        };
+        g(&["init", "-q"]);
+        std::fs::write(repo.join(".github/workflows/a.yml"), "x: 1\n").unwrap();
+        std::fs::write(repo.join(".gitattributes"), ".github/** export-ignore\n").unwrap();
+        std::fs::write(repo.join("other.txt"), "o\n").unwrap();
+        g(&["add", "-A"]);
+        g(&[
+            "-c",
+            "user.name=F",
+            "-c",
+            "user.email=f@example.com",
+            "commit",
+            "-qm",
+            "one",
+        ]);
+        let rev = String::from_utf8(g(&["rev-parse", "HEAD"])).unwrap();
+        let rev = rev.trim();
+        let gd = repo.join(".git");
+        let out = d.join("out");
+        // export-ignore and other attributes do not apply: the object store is read directly.
+        let n = export_tree(gd.to_str().unwrap(), rev, &[".github"], &out).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(
+            std::fs::read_to_string(out.join(".github/workflows/a.yml")).unwrap(),
+            "x: 1\n"
+        );
+        assert!(!out.join("other.txt").exists());
+
+        std::os::unix::fs::symlink("/etc/hostname", repo.join(".github/workflows/b.yml")).unwrap();
+        g(&["add", "-A"]);
+        g(&[
+            "-c",
+            "user.name=F",
+            "-c",
+            "user.email=f@example.com",
+            "commit",
+            "-qm",
+            "two",
+        ]);
+        let rev = String::from_utf8(g(&["rev-parse", "HEAD"])).unwrap();
+        let err = export_tree(
+            gd.to_str().unwrap(),
+            rev.trim(),
+            &[".github"],
+            &d.join("out2"),
+        )
+        .unwrap_err();
+        assert!(err.contains("refused"), "{err}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

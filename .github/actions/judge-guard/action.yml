@@ -130,7 +130,7 @@ runs:
         "$J/xtask" verify-miracle --locks "$LOCKS" --flynn-key-fp "$FLYNN_KEY_FP" \
           --git-dir .git --commit "$MIRACLE_AT" | tee -a "$GITHUB_STEP_SUMMARY"
         # B: behavioural weakening test (main's judge vs the PR's judge over zoo/).
-        "$J/xtask" zoo-diff --git-dir .git --rev "$MIRACLE_AT" | tee -a "$GITHUB_STEP_SUMMARY"
+        "$J/xtask" zoo-diff --git-dir .git --rev "$MIRACLE_AT" --pr-rev "$EXPECTED_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
         {
           echo "guarded=$(jq -r '.guarded' "$W/guard.json")"
           echo "comment_id=$(jq -r '.comment_id' "$W/guard.json")"

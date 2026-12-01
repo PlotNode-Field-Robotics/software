@@ -50,6 +50,13 @@ gate.
    - Fetches the PR's objects into main's `.git`, anonymously, as git data
      only. The working tree, including the `privacy/` config, stays main's.
      The PR is never checked out, built or run.
+   - Lints the PR's workflows with main's `xtask lint-workflows` (GAMES does
+     too, but the PR controls GAMES): `xtask export-tree` writes the PR's
+     `.github/` and `locks/` from the object store as plain files (no
+     checkout, so no attributes or filters; symlinks and submodules are
+     refused), and the lint runs over them with the PR's own locks (lock
+     changes are protected paths and need a FLYNN KEY card). A carded
+     workflow change thus still gets a trusted lint before merge.
    - Runs main's `privacy-gate` over the PR diff and commits.
    - Runs main's `xtask check-diff` over the PR diff (git data only). Rules:
      `secret` (an added line holds a cloud key id, GitHub/Slack/payment
@@ -164,7 +171,8 @@ gate.
    `rectifier` job runs in fixture mode too (`crates/xtask/tests/fixtures/rectifier`:
    a self-test policy and a real main commit that changed `Cargo.lock`). The
    lint fails if any workflow other than the self-test turns fixture mode on
-   (guard or RECTIFIER). Extra self-test jobs: `rectifier-unconfigured`
+   (guard or RECTIFIER). Extra self-test jobs: `pr-workflow-lint` (the trusted PR-workflow
+   lint, run on the branch's own commit read as data), `rectifier-unconfigured`
    (Cargo files changed, no policy: must fail) and `attested-tools` (the
    attested download on the newest main commit with a live artifact must
    verify; a tampered binary and the right binary claimed for another

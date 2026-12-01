@@ -33,7 +33,9 @@ const USAGE: &str = "usage: xtask <command> [options]
               (FLYNN KEY: protected paths need a valid guard card for exactly this head)
   verify-miracle --locks DIR --flynn-key-fp SHA256:... --git-dir DIR --commit SHA
                 (MIRACLE signature, pinned key, allowed_signers hash, guard state)
-  zoo-diff --git-dir DIR --rev SHA   (B hook: \"zoo empty: B not active\", or fail closed)
+  zoo-diff --git-dir DIR --rev SHA [--pr-rev SHA]   (B hook: \"zoo empty: B not active\", or fail closed)
+  export-tree --git-dir DIR --rev SHA --paths \"P1 P2\" --out DIR
+                (files under the paths at that commit, read from the object store as data)
   check-env-approval --env ENV.json --approvals APPROVALS.json --name guard-approve
               --approver-id N --bot-id N --run-attempt N
                 (the run attempt was approved in that environment by the pinned approver, the
@@ -445,7 +447,12 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             }
         }
         "zoo-diff" => {
-            usage(a.only(&["git-dir", "rev"], 0))?;
+            usage(a.only(&["git-dir", "rev", "pr-rev"], 0))?;
+            // The PR head, for the zoo runner (RINZLER); validated here, not
+            // needed while the zoo is empty or fails closed.
+            if a.opts.contains_key("pr-rev") {
+                a.sha("pr-rev")?;
+            }
             let git = flynn::git::Git::git_dir(a.get("git-dir")?);
             println!(
                 "zoo-diff: {}",
@@ -550,6 +557,24 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             let tests = evidence::combine(&list, &junit)?;
             evidence::check_all_passed(&tests).map_err(Fail::Check)?;
             println!("check-tests: {} tests passed", tests.len());
+        }
+        "export-tree" => {
+            usage(a.only(&["git-dir", "rev", "paths", "out"], 0))?;
+            let rev = a.sha("rev")?;
+            let paths: Vec<&str> = a.get("paths")?.split_whitespace().collect();
+            if paths.is_empty() {
+                return Err(Fail::Usage("--paths is empty".into()));
+            }
+            let n = gitscan::export_tree(
+                a.get("git-dir")?,
+                rev.as_str(),
+                &paths,
+                Path::new(a.get("out")?),
+            )?;
+            println!(
+                "export-tree: {n} file(s) under {} at {rev}",
+                paths.join(", ")
+            );
         }
         "check-diff" => {
             usage(a.only(&["git-dir", "base", "head", "json-out"], 0))?;
