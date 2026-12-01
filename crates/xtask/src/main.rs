@@ -52,12 +52,14 @@ const USAGE: &str = "usage: xtask <command> [options]
   check-merge-request --comments COMMENTS.json --bot LOGIN --bot-id N --sha SHA --pushed-at UNIX_SECONDS
                 (prints the id of the accepted comment)
   check-tests --list LIST.json --junit JUNIT.xml --git-dir DIR --base SHA --head SHA
-              [--mutants DIR] [--packages P1,P2]
+              [--mutants DIR [--mutants-shards N]] [--packages P1,P2]
                 (results, plus the source state: test inventory, escape hatches, mutants)
   inventory --git-dir DIR --rev SHA --tests-out F --escapes-out F
                 (write locks/tests.lock and locks/escape-hatches.lock for that commit)
   mutants-plan --git-dir DIR --base SHA --head SHA --out-dir DIR
                 (packages.txt and diff-files.txt: what the sandbox must mutate)
+  mutants-lock --git-dir DIR --rev SHA --mutants DIR --shards N --out F
+                (locks/mutants-missed.lock from a full run: DIR/shard-<k>/mutants-full*)
   check-diff --git-dir DIR --base SHA --head SHA [--json-out F]
                 (P3 anti-cheat and secrets over the diff: secret, todo, assert-commented, assert-trivial)
   canaries --xtask BIN --privacy-gate BIN --privacy-dir DIR --work DIR
@@ -585,7 +587,11 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 .get("packages")
                 .map(|p| p.split(',').map(str::to_string).collect());
             let mdir = a.opts.get("mutants").map(Path::new);
-            let o = bans::check(&base, &head, &tests, packages.as_ref(), mdir)?;
+            let shards: usize = match a.opts.get("mutants-shards") {
+                Some(_) => a.num("mutants-shards")?,
+                None => 1,
+            };
+            let o = bans::check(&base, &head, &tests, packages.as_ref(), mdir, shards)?;
             for n in &o.notes {
                 println!("check-tests: {n}");
             }
@@ -608,6 +614,17 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 s.scan.tests.len(),
                 s.scan.hatches.len()
             );
+        }
+        "mutants-lock" => {
+            usage(a.only(&["git-dir", "rev", "mutants", "shards", "out"], 0))?;
+            let (text, n, tested) = bans::mutants_lock(
+                a.get("git-dir")?,
+                a.sha("rev")?.as_str(),
+                Path::new(a.get("mutants")?),
+                a.num("shards")?,
+            )?;
+            write(a.get("out")?, &text)?;
+            println!("mutants-lock: {n} missed of {tested} mutants tested");
         }
         "mutants-plan" => {
             usage(a.only(&["git-dir", "base", "head", "out-dir"], 0))?;

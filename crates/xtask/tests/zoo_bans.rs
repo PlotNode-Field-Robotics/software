@@ -204,7 +204,9 @@ impl Repo {
 
     /// Synthetic cargo-mutants evidence: every listed mutant with `summary`.
     fn mutants(&self, tag: &str, runs: &[(&str, &[(&str, &str)])]) -> PathBuf {
-        let d = self.root.join(format!("mutants-{tag}"));
+        let top = self.root.join(format!("mutants-{tag}"));
+        // One shard (`--mutants-shards` defaults to 1): `<dir>/shard-0/`.
+        let d = top.join("shard-0");
         std::fs::create_dir_all(&d).unwrap();
         for (run, ms) in runs {
             let list: Vec<String> = ms
@@ -237,7 +239,7 @@ impl Repo {
             )
             .unwrap();
         }
-        d
+        top
     }
 }
 

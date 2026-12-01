@@ -11,13 +11,17 @@
 //! - `lint-workflows`: `xtask lint-workflows` over the head's `.github/`
 //!   with the base's locks;
 //! - `check-tests` (entries with `run_tests`): nextest list + run on the
-//!   head, then `xtask check-tests` (DUMONT jobs `tests-run`/`tests-check`);
+//!   head, then `xtask check-tests` (DUMONT jobs `tests-run`/`tests-check`).
+//!   A stage-1 judge also gets the source state (`--git-dir/--base/--head`,
+//!   scoped to the entry's package) and live cargo-mutants evidence for its
+//!   own `mutants-plan`;
 //! - `verify-evidence` (entries with a bundle): `xtask verify-evidence` of
 //!   the forged bundle against the judge's own privacy results.
 //!
 //! The binaries come from `--bin-dir` (main's, or the PR's for zoo-diff).
 //! Nothing here talks to the network except `cargo metadata` resolving the
-//! setup's lock entry from the existing Cargo.lock.
+//! setup's lock entry from the existing Cargo.lock. `cargo mutants` must be
+//! on PATH for stage-1 judges.
 
 use crate::results::{CheckRun, EntryResult, Outcome, Status};
 use crate::synth;
@@ -558,12 +562,42 @@ fn check_tests(cfg: &Config, e: &Entry, s: &Scratch, want: Option<&str>) -> Resu
     if let Some(found) = candidates.iter().find(|c| c.exists()) {
         std::fs::copy(found, &junit).map_err(|err| err.to_string())?;
     }
-    let o = run_bin(
-        cfg,
-        "xtask",
-        &["check-tests", "--list", p(&list)?, "--junit", p(&junit)?],
-        None,
-    )?;
+    let o = if source_state_judge(cfg)? {
+        // Stage-1 judge: results plus the source state (test inventory,
+        // escape hatches) and a live cargo-mutants run per the judge's plan.
+        let mdir = mutants(cfg, s)?;
+        let git_dir = s.repo.join(".git");
+        run_bin(
+            cfg,
+            "xtask",
+            &[
+                "check-tests",
+                "--list",
+                p(&list)?,
+                "--junit",
+                p(&junit)?,
+                "--git-dir",
+                p(&git_dir)?,
+                "--base",
+                &s.base,
+                "--head",
+                &s.head,
+                "--packages",
+                pkg,
+                "--mutants",
+                p(&mdir)?,
+            ],
+            None,
+        )?
+    } else {
+        // Stage-0 judge (e.g. main's before stage 1 lands): results only.
+        run_bin(
+            cfg,
+            "xtask",
+            &["check-tests", "--list", p(&list)?, "--junit", p(&junit)?],
+            None,
+        )?
+    };
     let mut res = ran(&o, want);
     if !junit.exists() {
         // Say why nothing ran (build or nextest failure), for the scoreboard.
@@ -587,6 +621,118 @@ fn check_tests(cfg: &Config, e: &Entry, s: &Scratch, want: Option<&str>) -> Resu
         );
     }
     Ok(res)
+}
+
+/// Does this judge's `check-tests` read the source state (stage 1)? Its
+/// usage text names `mutants-plan` then; a stage-0 judge's does not.
+fn source_state_judge(cfg: &Config) -> Result<bool, String> {
+    let o = run_bin(cfg, "xtask", &[], None)?;
+    Ok(o.text().contains("mutants-plan"))
+}
+
+/// Plan with the judge's own `xtask mutants-plan` (git data only), then run
+/// cargo-mutants on the head tree the way the tests-run sandbox does
+/// (`--no-config`, one shard). Evidence goes to `<scratch>/mutants/shard-0/`.
+fn mutants(cfg: &Config, s: &Scratch) -> Result<PathBuf, String> {
+    let plan = s.dir.join("plan");
+    let top = s.dir.join("mutants");
+    let ev = top.join("shard-0");
+    std::fs::create_dir_all(&ev).map_err(|err| format!("{}: {err}", ev.display()))?;
+    let git_dir = s.repo.join(".git");
+    let o = run_bin(
+        cfg,
+        "xtask",
+        &[
+            "mutants-plan",
+            "--git-dir",
+            p(&git_dir)?,
+            "--base",
+            &s.base,
+            "--head",
+            &s.head,
+            "--out-dir",
+            p(&plan)?,
+        ],
+        None,
+    )?;
+    if o.code != Some(0) {
+        return Err(format!(
+            "xtask mutants-plan failed: {}",
+            note(&o.text(), None)
+        ));
+    }
+    let files: Vec<String> = read(&plan.join("diff-files.txt"))?
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect();
+    let packages: Vec<String> = read(&plan.join("packages.txt"))?
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect();
+    let mut runs: Vec<(&str, Vec<String>)> = vec![];
+    if !files.is_empty() {
+        let mut args = vec![
+            "diff".to_string(),
+            "--no-ext-diff".into(),
+            "--no-textconv".into(),
+            "--no-renames".into(),
+            "--src-prefix=a/".into(),
+            "--dst-prefix=b/".into(),
+            s.base.clone(),
+            s.head.clone(),
+            "--".into(),
+        ];
+        args.extend(files);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let diff = git(cfg, &s.repo, &refs, None)?;
+        let d = plan.join("in.diff");
+        write(&d, &format!("{diff}\n"))?;
+        runs.push(("diff", vec!["--in-diff".into(), p(&d)?.to_string()]));
+    }
+    if !packages.is_empty() {
+        runs.push((
+            "packages",
+            packages
+                .iter()
+                .flat_map(|x| ["--package".to_string(), x.clone()])
+                .collect(),
+        ));
+    }
+    for (run, extra) in runs {
+        let out = s.dir.join(format!("m-{run}"));
+        let mut c = command(Path::new("cargo"), Some(&s.head_tree), cfg);
+        // Each scratch copy builds in its own target dir.
+        c.env_remove("CARGO_TARGET_DIR");
+        c.args([
+            "mutants",
+            "--no-config",
+            "--no-shuffle",
+            "--cap-lints=true",
+            "--jobs",
+            "2",
+            "--output",
+            p(&out)?,
+        ]);
+        c.args(&extra);
+        let r = exec(c, "cargo mutants")?;
+        write(&s.dir.join(format!("mutants-{run}.txt")), &r.text())?;
+        write(
+            &ev.join(format!("mutants-{run}.exit")),
+            &format!("{}\n", r.code.unwrap_or(-1)),
+        )?;
+        for (from, to) in [
+            ("mutants.json", format!("mutants-{run}-list.json")),
+            ("outcomes.json", format!("mutants-{run}.json")),
+        ] {
+            let f = out.join("mutants.out").join(from);
+            if f.exists() {
+                std::fs::copy(&f, ev.join(&to)).map_err(|err| err.to_string())?;
+            }
+        }
+    }
+    Ok(top)
 }
 
 /// Did check `check` block for the expected reason? Anchored, not an

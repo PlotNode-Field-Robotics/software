@@ -31,7 +31,7 @@ on:
     - cron: "23 7 * * *"
   workflow_dispatch:
   push:
-    branches: ["wip/s1-rinzler"]
+    branches: ["wip/s1-rinzler", "wip/s1-bundle"]
 
 permissions: {}
 
@@ -47,7 +47,7 @@ jobs:
       matrix:
         side: [main, head]
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
     defaults:
@@ -82,6 +82,9 @@ jobs:
         with:
           tool: cargo-nextest@0.9.152
           fallback: none
+
+      # Stage-1 judges need live cargo-mutants evidence for `run_tests` entries.
+      - uses: ./head/.github/actions/install-cargo-mutants
 
       - name: Build rinzler (this commit) and the judge binaries (this side)
         run: |

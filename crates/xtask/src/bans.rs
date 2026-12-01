@@ -9,8 +9,9 @@
 //! - `mutants`: the planned cargo-mutants runs left complete evidence with
 //!   no missed mutant.
 //!
-//! Also `xtask inventory` (writes both locks for a commit) and
-//! `xtask mutants-plan` (what the sandbox must mutate).
+//! Also `xtask inventory` (writes both locks for a commit),
+//! `xtask mutants-plan` (what the sandbox must mutate) and
+//! `xtask mutants-lock` (locks/mutants-missed.lock from a full run).
 
 use crate::evidence::TestResult;
 use crate::rustsrc::{self, Scan, Tree};
@@ -40,6 +41,7 @@ pub fn check(
     results: &[TestResult],
     packages: Option<&BTreeSet<String>>,
     mutants_dir: Option<&Path>,
+    mutants_shards: usize,
 ) -> Result<Outcome, String> {
     let lock = |s: &Side, p: &str| s.tree.get(p).map(str::to_string);
     let tl = |s: &Side| {
@@ -83,7 +85,12 @@ pub fn check(
     notes.extend(r.notes);
 
     let plan = mutants::plan(&base.tree, &head.tree, &base.scan, &head.scan);
-    errors.extend(mutants::judge(&plan, mutants_dir)?);
+    errors.extend(mutants::judge(
+        &plan,
+        mutants_dir,
+        mutants_shards,
+        &head.tree,
+    )?);
     notes.push(if plan.is_empty() {
         "mutants: nothing to mutate".to_string()
     } else {
@@ -104,4 +111,41 @@ pub fn check(
         head.scan.hatches.len()
     ));
     Ok(Outcome { errors, notes })
+}
+
+/// `locks/mutants-missed.lock` from a full cargo-mutants run (run name
+/// `full`, `DIR/shard-<k>/`) over the tree at `rev`. Every shard must be
+/// complete with a passing baseline.
+pub fn mutants_lock(
+    git_dir: &str,
+    rev: &str,
+    dir: &Path,
+    shards: usize,
+) -> Result<(String, usize, usize), String> {
+    let tree = Tree::from_git(git_dir, rev)?;
+    let mut keys = vec![];
+    let mut errs = vec![];
+    let mut tested = 0;
+    for (k, ev) in mutants::read_shards(dir, "full", shards)?
+        .iter()
+        .enumerate()
+    {
+        if let Some(ev) = ev
+            && let Some(o) = ev
+                .outcomes
+                .as_ref()
+                .and_then(|o| o.get("outcomes"))
+                .and_then(|o| o.as_array())
+        {
+            tested += o.len().saturating_sub(1);
+        }
+        let v = mutants::judge_run(&format!("full shard {k}/{shards}"), ev.as_ref());
+        errs.extend(v.errors);
+        keys.extend(v.missed.iter().map(|(m, _)| mutants::missed_key(m, &tree)));
+    }
+    if !errs.is_empty() {
+        return Err(errs.join("; "));
+    }
+    let n = keys.len();
+    Ok((mutants::format_missed_lock(&keys), n, tested))
 }

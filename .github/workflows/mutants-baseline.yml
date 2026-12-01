@@ -1,0 +1,127 @@
+# Mutants baseline: a full cargo-mutants run over the whole workspace,
+# sharded across a matrix of runners. It writes `locks/mutants-missed.lock`
+# (the mutants already missed on this tree) as an artifact for a reviewed,
+# carded commit. Per-shard times size the judge's mutants-run matrix.
+#
+# Only this repository's own code runs here, never PR code: manual dispatch
+# and pushes that change this file on the stage-1 bundle branch. No secrets,
+# read-only token.
+#
+# YAML because GitHub Actions requires it; the lock logic is
+# `xtask mutants-lock` (crates/xtask/src/mutants.rs).
+name: mutants baseline
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["wip/s1-bundle"]
+    paths: [".github/workflows/mutants-baseline.yml"]
+
+permissions: {}
+
+concurrency:
+  group: mutants-baseline-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  SHARDS: "24"
+
+jobs:
+  shard:
+    name: full run (shard ${{ matrix.k }}/24)
+    strategy:
+      fail-fast: false
+      matrix:
+        k: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      K: ${{ matrix.k }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: ./.github/actions/install-cargo-mutants
+
+      - name: cargo mutants --workspace --shard K/N
+        run: |
+          set -uo pipefail
+          E="$RUNNER_TEMP/ev/shard-$K"; mkdir -p "$E"
+          t0=$(date +%s)
+          cargo fetch --locked
+          cargo mutants --no-config --no-shuffle --cap-lints=true --jobs 2 --workspace \
+            --shard "$K/$SHARDS" --output "$RUNNER_TEMP/m"
+          echo "$?" > "$E/mutants-full.exit"
+          secs=$(( $(date +%s) - t0 ))
+          echo "$secs" > "$E/seconds"
+          cp "$RUNNER_TEMP/m/mutants.out/mutants.json" "$E/mutants-full-list.json" || true
+          cp "$RUNNER_TEMP/m/mutants.out/outcomes.json" "$E/mutants-full.json" || true
+          n=$(jq 'length' "$E/mutants-full-list.json" 2>/dev/null || echo "?")
+          echo "shard $K/$SHARDS: $n mutants, exit $(cat "$E/mutants-full.exit"), ${secs}s" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-full-${{ matrix.k }}
+          path: ${{ runner.temp }}/ev/
+          if-no-files-found: error
+          retention-days: 3
+
+  lock:
+    needs: shard
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build xtask
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release --locked -p xtask
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mutants-full-*
+          path: ${{ runner.temp }}/dl
+          merge-multiple: true
+
+      - name: locks/mutants-missed.lock for this commit
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/dl"; O="$RUNNER_TEMP/lock"; mkdir -p "$O"
+          ls "$D"
+          slow=$(cat "$D"/shard-*/seconds | sort -n | tail -1)
+          total=$(cat "$D"/shard-*/seconds | paste -sd+ | bc)
+          target/release/xtask mutants-lock --git-dir .git --rev "$GITHUB_SHA" --mutants "$D" \
+            --shards "$SHARDS" --out "$O/mutants-missed.lock" | tee -a "$GITHUB_STEP_SUMMARY"
+          {
+            echo "slowest shard: ${slow}s; all shards: ${total}s"
+            echo "lock lines: $(grep -vc '^#' "$O/mutants-missed.lock" || true)"
+            for f in "$D"/shard-*/seconds; do echo "$(basename "$(dirname "$f")") $(cat "$f")s"; done
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          cp "$O/mutants-missed.lock" "$O/mutants-missed.lock.txt"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-missed-lock
+          path: ${{ runner.temp }}/lock/
+          if-no-files-found: error
+          retention-days: 3

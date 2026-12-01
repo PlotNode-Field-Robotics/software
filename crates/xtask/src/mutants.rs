@@ -156,32 +156,37 @@ pub fn read_run(dir: &Path, run: &str) -> Result<RunEvidence, String> {
 }
 
 fn mutant_where(m: &Value) -> String {
-    let s = |k: &str| m.get(k).and_then(Value::as_str).unwrap_or("?").to_string();
-    let line = m
-        .get("span")
-        .and_then(|s| s.get("start"))
-        .and_then(|s| s.get("line"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    format!(
-        "{}:{line}: {}",
-        truncate(&s("file"), 120),
-        truncate(&s("name"), 200)
-    )
+    truncate(m.get("name").and_then(Value::as_str).unwrap_or("?"), 240)
+}
+
+/// One run's verdict: evidence problems, and the missed mutants (as
+/// cargo-mutants describes them) for the caller to check against the lock.
+#[derive(Debug, Default)]
+pub struct RunVerdict {
+    pub errors: Vec<String>,
+    /// (mutant JSON, summary) of every mutant no test caught.
+    pub missed: Vec<(Value, String)>,
+}
+
+fn only(e: String) -> RunVerdict {
+    RunVerdict {
+        errors: vec![e],
+        missed: vec![],
+    }
 }
 
 /// Judge one run's evidence. `None` evidence = the run's files are missing.
-pub fn judge_run(run: &str, ev: Option<&RunEvidence>) -> Vec<String> {
+pub fn judge_run(run: &str, ev: Option<&RunEvidence>) -> RunVerdict {
     let mut errs = vec![];
     let Some(ev) = ev else {
-        return vec![format!(
+        return only(format!(
             "{MUTANTS_MISSING}: planned mutants run `{run}` left no evidence (the sandbox run failed or timed out)"
-        )];
+        ));
     };
     let Some(exit) = ev.exit else {
-        return vec![format!(
+        return only(format!(
             "{MUTANTS_MISSING}: mutants run `{run}` recorded no exit code"
-        )];
+        ));
     };
     let Some(out) = &ev.outcomes else {
         // cargo-mutants stops before testing when nothing matches the filters
@@ -196,13 +201,16 @@ pub fn judge_run(run: &str, ev: Option<&RunEvidence>) -> Vec<String> {
                 "{MUTANTS_MISSING}: mutants run `{run}` has no outcomes (exit {exit}, {listed} mutant(s) listed)"
             ));
         }
-        return errs;
+        return RunVerdict {
+            errors: errs,
+            missed: vec![],
+        };
     };
     let outcomes = out.get("outcomes").and_then(Value::as_array);
     let Some(outcomes) = outcomes else {
-        return vec![format!(
+        return only(format!(
             "{MUTANTS_MISSING}: mutants run `{run}`: outcomes.json has no outcomes list"
-        )];
+        ));
     };
     if out.get("end_time").is_none_or(Value::is_null) {
         errs.push(format!(
@@ -228,24 +236,13 @@ pub fn judge_run(run: &str, ev: Option<&RunEvidence>) -> Vec<String> {
                 }
                 match summary {
                     "CaughtMutant" | "Unviable" | "Timeout" => {}
-                    _ => missed.push(format!("{} ({summary})", mutant_where(m))),
+                    _ => missed.push((m.clone(), summary.to_string())),
                 }
             }
             _ => errs.push(format!(
                 "{MUTANTS_MISSING}: mutants run `{run}`: unknown scenario in outcomes.json"
             )),
         }
-    }
-    for m in missed.iter().take(30) {
-        errs.push(format!(
-            "{MUTANT_MISSED}: assertion weakened or code untested: no test fails when cargo-mutants changes {m}"
-        ));
-    }
-    if missed.len() > 30 {
-        errs.push(format!(
-            "{MUTANT_MISSED}: ... and {} more missed mutants",
-            missed.len() - 30
-        ));
     }
     match ev.list.as_ref().and_then(Value::as_array) {
         None => errs.push(format!(
@@ -264,21 +261,195 @@ pub fn judge_run(run: &str, ev: Option<&RunEvidence>) -> Vec<String> {
             }
         }
     }
-    errs
+    RunVerdict {
+        errors: errs,
+        missed,
+    }
 }
 
-/// Judge every planned run from the evidence directory.
-pub fn judge(plan: &Plan, dir: Option<&Path>) -> Result<Vec<String>, String> {
-    let mut errs = vec![];
-    for run in plan.runs() {
-        let ev = match dir {
-            Some(d) => {
-                let ev = read_run(d, run)?;
-                (ev.exit.is_some() || ev.outcomes.is_some() || ev.list.is_some()).then_some(ev)
-            }
-            None => None,
+pub const MISSED_LOCK: &str = "locks/mutants-missed.lock";
+
+/// A missed mutant, keyed so that it survives line moves but not code
+/// changes: file, enclosing function, the mutation (cargo-mutants'
+/// description without the location) and a hash of the function's tokens,
+/// read from the judged tree.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MissedKey {
+    pub file: String,
+    pub function: String,
+    pub mutation: String,
+    pub hash: String,
+}
+
+/// The lock: key -> how many identical missed mutants are allowed.
+pub type MissedLock = BTreeMap<MissedKey, usize>;
+
+const MISSED_HEADER: &str = "\
+# Mutants already missed on main (cargo-mutants, full workspace run). One per
+# line, tab-separated: <file>\\t<function>\\t<mutation>\\t<function hash>.
+# A missed mutant not listed here fails the judge (rule mutant-missed); the
+# hash ties an entry to the function's current code, so changing a function
+# re-arms its mutants. Removing lines is always fine; adding them is a
+# protected change (locks/): it needs a FLYNN KEY card.
+";
+
+fn span_lines(v: &Value) -> Option<(usize, usize)> {
+    let l = |k: &str| v.get(k)?.get("line")?.as_u64().map(|x| x as usize);
+    Some((l("start")?, l("end")?))
+}
+
+/// Key of a missed mutant against the judged tree.
+pub fn missed_key(m: &Value, head: &Tree) -> MissedKey {
+    let s = |k: &str| m.get(k).and_then(Value::as_str).unwrap_or("?").to_string();
+    let file = s("file");
+    let name = s("name");
+    let mutation = name
+        .split_once(": ")
+        .map(|(_, d)| d.to_string())
+        .unwrap_or(name);
+    let f = m.get("function").filter(|f| !f.is_null());
+    let function = f
+        .and_then(|f| f.get("function_name"))
+        .and_then(Value::as_str)
+        .unwrap_or("(none)")
+        .to_string();
+    let span = f
+        .and_then(|f| f.get("span"))
+        .or_else(|| m.get("span"))
+        .and_then(span_lines);
+    let text: String = match (head.get(&file), span) {
+        (Some(t), Some((a, b))) if a >= 1 && b >= a => t
+            .lines()
+            .skip(a - 1)
+            .take(b - a + 1)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    };
+    // Token-normalized when it lexes (formatting changes keep the key).
+    let norm = text
+        .parse::<proc_macro2::TokenStream>()
+        .map(|t| t.to_string())
+        .unwrap_or_else(|_| text.split_whitespace().collect::<Vec<_>>().join(" "));
+    MissedKey {
+        file,
+        function,
+        mutation,
+        hash: crate::rustsrc::hash_str(&norm),
+    }
+}
+
+pub fn parse_missed_lock(text: &str) -> Result<MissedLock, String> {
+    let mut out = MissedLock::new();
+    for (n, l) in text.lines().enumerate() {
+        if l.trim().is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let f: Vec<&str> = l.split('\t').collect();
+        let [file, function, mutation, hash] = f.as_slice() else {
+            return Err(format!(
+                "{MISSED_LOCK}:{}: want <file>\\t<function>\\t<mutation>\\t<hash>",
+                n + 1
+            ));
         };
-        errs.extend(judge_run(run, ev.as_ref()));
+        if hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("{MISSED_LOCK}:{}: bad hash", n + 1));
+        }
+        *out.entry(MissedKey {
+            file: file.to_string(),
+            function: function.to_string(),
+            mutation: mutation.to_string(),
+            hash: hash.to_string(),
+        })
+        .or_default() += 1;
+    }
+    Ok(out)
+}
+
+pub fn format_missed_lock(keys: &[MissedKey]) -> String {
+    let mut v = keys.to_vec();
+    v.sort();
+    let mut s = MISSED_HEADER.to_string();
+    for k in v {
+        s.push_str(&format!(
+            "{}\t{}\t{}\t{}\n",
+            k.file, k.function, k.mutation, k.hash
+        ));
+    }
+    s
+}
+
+/// Read one run's evidence from every shard directory (`DIR/shard-<k>/`).
+pub fn read_shards(
+    dir: &Path,
+    run: &str,
+    shards: usize,
+) -> Result<Vec<Option<RunEvidence>>, String> {
+    (0..shards)
+        .map(|k| {
+            let d = dir.join(format!("shard-{k}"));
+            let ev = read_run(&d, run)?;
+            Ok((ev.exit.is_some() || ev.outcomes.is_some() || ev.list.is_some()).then_some(ev))
+        })
+        .collect()
+}
+
+/// Judge every planned run from the evidence directory (`DIR/shard-<k>/`
+/// for k in 0..shards). Missed mutants listed in the head tree's
+/// `locks/mutants-missed.lock` (already missed on main) are allowed.
+pub fn judge(
+    plan: &Plan,
+    dir: Option<&Path>,
+    shards: usize,
+    head: &Tree,
+) -> Result<Vec<String>, String> {
+    let mut errs = vec![];
+    if shards == 0 {
+        return Err("--mutants-shards must be at least 1".into());
+    }
+    let mut lock = match head.get(MISSED_LOCK) {
+        Some(t) => match parse_missed_lock(t) {
+            Ok(l) => l,
+            Err(e) => {
+                errs.push(format!("{MUTANT_MISSED}: {e}"));
+                MissedLock::new()
+            }
+        },
+        None => MissedLock::new(),
+    };
+    let mut new_missed = vec![];
+    for run in plan.runs() {
+        let evs = match dir {
+            Some(d) => read_shards(d, run, shards)?,
+            None => (0..shards).map(|_| None).collect(),
+        };
+        for (k, ev) in evs.iter().enumerate() {
+            let label = if shards == 1 {
+                run.to_string()
+            } else {
+                format!("{run} shard {k}/{shards}")
+            };
+            let v = judge_run(&label, ev.as_ref());
+            errs.extend(v.errors);
+            for (m, summary) in v.missed {
+                let key = missed_key(&m, head);
+                match lock.get_mut(&key) {
+                    Some(n) if *n > 0 => *n -= 1,
+                    _ => new_missed.push(format!("{} ({summary})", mutant_where(&m))),
+                }
+            }
+        }
+    }
+    for m in new_missed.iter().take(30) {
+        errs.push(format!(
+            "{MUTANT_MISSED}: assertion weakened or code untested: no test fails when cargo-mutants changes {m} (not in {MISSED_LOCK})"
+        ));
+    }
+    if new_missed.len() > 30 {
+        errs.push(format!(
+            "{MUTANT_MISSED}: ... and {} more missed mutants",
+            new_missed.len() - 30
+        ));
     }
     Ok(errs)
 }
@@ -348,88 +519,171 @@ pub mod tests {
     }
 
     #[test]
-    fn missed_mutant_is_an_assertion_weakened_block() {
+    fn missed_mutants_are_reported_for_the_lock_check() {
         let ev = evidence(&[
             ("replace add -> u32 with 0", "CaughtMutant"),
             ("replace add -> u32 with 1", "MissedMutant"),
             ("replace + with * in add", "Unviable"),
         ]);
-        let e = judge_run("packages", Some(&ev));
-        assert_eq!(e.len(), 1, "{e:?}");
-        assert!(e[0].starts_with(MUTANT_MISSED) && e[0].contains("assertion weakened"));
-        assert!(e[0].contains("replace add -> u32 with 1"));
-        assert!(judge_run("packages", Some(&evidence(&[("m", "CaughtMutant")]))).is_empty());
+        let v = judge_run("packages", Some(&ev));
+        assert!(v.errors.is_empty(), "{:?}", v.errors);
+        assert_eq!(v.missed.len(), 1);
+        assert_eq!(v.missed[0].0["name"], "replace add -> u32 with 1");
+        assert!(
+            judge_run("packages", Some(&evidence(&[("m", "CaughtMutant")])))
+                .missed
+                .is_empty()
+        );
     }
 
     #[test]
     fn incomplete_or_missing_evidence_fails_closed() {
-        assert!(judge_run("diff", None)[0].starts_with(MUTANTS_MISSING));
+        let errs = |run: &str, ev: Option<&RunEvidence>| judge_run(run, ev).errors;
+        assert!(errs("diff", None)[0].starts_with(MUTANTS_MISSING));
         let mut ev = evidence(&[("m", "CaughtMutant")]);
         ev.list = Some(json!([{"name": "m"}, {"name": "never-ran"}]));
         assert!(
-            judge_run("diff", Some(&ev))
+            errs("diff", Some(&ev))
                 .iter()
                 .any(|e| e.contains("have no outcome"))
         );
         let mut ev = evidence(&[("m", "CaughtMutant")]);
         ev.outcomes.as_mut().unwrap()["end_time"] = Value::Null;
         assert!(
-            judge_run("diff", Some(&ev))
+            errs("diff", Some(&ev))
                 .iter()
                 .any(|e| e.contains("did not finish"))
         );
         let mut ev = evidence(&[]);
         ev.outcomes.as_mut().unwrap()["outcomes"][0]["summary"] = json!("Failure");
-        assert!(judge_run("diff", Some(&ev))[0].contains("baseline Failure"));
+        assert!(errs("diff", Some(&ev))[0].contains("baseline Failure"));
         // No outcomes is fine only for "nothing to mutate" (exit 0, empty list).
-        let none = RunEvidence {
-            exit: Some(0),
+        let ev = |exit| RunEvidence {
+            exit,
             list: None,
             outcomes: None,
         };
-        assert!(judge_run("diff", Some(&none)).is_empty());
-        let failed = RunEvidence {
-            exit: Some(4),
-            list: None,
-            outcomes: None,
-        };
-        assert!(!judge_run("diff", Some(&failed)).is_empty());
-        let no_exit = RunEvidence {
-            exit: None,
-            list: None,
-            outcomes: None,
-        };
-        assert!(!judge_run("diff", Some(&no_exit)).is_empty());
+        assert!(errs("diff", Some(&ev(Some(0)))).is_empty());
+        assert!(!errs("diff", Some(&ev(Some(4)))).is_empty());
+        assert!(!errs("diff", Some(&ev(None))).is_empty());
+    }
+
+    const SRC: &str = "pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n";
+
+    fn located(name: &str) -> Value {
+        json!({"name": format!("crates/v/src/lib.rs:2:5: {name}"), "file": "crates/v/src/lib.rs",
+            "function": {"function_name": "add", "return_type": "-> u32",
+                "span": {"start": {"line": 1, "column": 1}, "end": {"line": 3, "column": 2}}},
+            "span": {"start": {"line": 2, "column": 5}, "end": {"line": 2, "column": 10}}})
     }
 
     #[test]
-    fn judge_reads_the_evidence_directory() {
+    fn missed_keys_follow_the_function_code_not_its_position() {
+        let t = tree(&[("crates/v/src/lib.rs", SRC)]);
+        let k = missed_key(&located("replace + with * in add"), &t);
+        assert_eq!(k.file, "crates/v/src/lib.rs");
+        assert_eq!(k.function, "add");
+        assert_eq!(k.mutation, "replace + with * in add");
+        let reformatted = tree(&[(
+            "crates/v/src/lib.rs",
+            "pub fn add(a: u32, b: u32) -> u32 { a + b }\n\n\n",
+        )]);
+        let mut m = located("replace + with * in add");
+        m["function"]["span"]["end"]["line"] = json!(1);
+        assert_eq!(missed_key(&m, &reformatted).hash, k.hash);
+        let changed = tree(&[("crates/v/src/lib.rs", &SRC.replace("a + b", "b + a"))]);
+        assert_ne!(
+            missed_key(&located("replace + with * in add"), &changed).hash,
+            k.hash
+        );
+        let text = format_missed_lock(&[k.clone(), k.clone()]);
+        assert_eq!(parse_missed_lock(&text).unwrap().get(&k), Some(&2));
+        assert!(parse_missed_lock("a\tb\tc\n").is_err());
+    }
+
+    fn write_shard(d: &Path, run: &str, ev: RunEvidence) {
+        std::fs::create_dir_all(d).unwrap();
+        std::fs::write(
+            d.join(format!("mutants-{run}.exit")),
+            format!("{}\n", ev.exit.unwrap()),
+        )
+        .unwrap();
+        if let Some(l) = ev.list {
+            std::fs::write(d.join(format!("mutants-{run}-list.json")), l.to_string()).unwrap();
+        }
+        if let Some(o) = ev.outcomes {
+            std::fs::write(d.join(format!("mutants-{run}.json")), o.to_string()).unwrap();
+        }
+    }
+
+    fn evidence_of(ms: &[(Value, &str)]) -> RunEvidence {
+        let mut all = vec![json!({"scenario": "Baseline", "summary": "Success"})];
+        all.extend(
+            ms.iter()
+                .map(|(m, s)| json!({"scenario": {"Mutant": m}, "summary": s})),
+        );
+        RunEvidence {
+            exit: Some(0),
+            list: Some(Value::Array(ms.iter().map(|(m, _)| m.clone()).collect())),
+            outcomes: Some(json!({"outcomes": all, "end_time": "2026-12-01T00:00:00Z"})),
+        }
+    }
+
+    #[test]
+    fn judge_reads_shards_and_allows_only_locked_misses() {
         let d = std::env::temp_dir().join(format!("xtask-mutants-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let p = Plan {
-            diff_files: vec!["x.rs".into()],
+            diff_files: vec!["crates/v/src/lib.rs".into()],
             packages: ["v".to_string()].into(),
         };
-        let e = judge(&p, Some(&d)).unwrap();
+        let head = tree(&[("crates/v/src/lib.rs", SRC)]);
+        // No evidence at all: both runs, both shards, are missing.
+        let e = judge(&p, Some(&d), 2, &head).unwrap();
+        assert_eq!(e.len(), 4, "{e:?}");
+        assert!(e.iter().all(|x| x.starts_with(MUTANTS_MISSING)));
+        let old = located("replace add -> u32 with 1");
+        let new = located("replace + with * in add");
+        write_shard(
+            &d.join("shard-0"),
+            "diff",
+            RunEvidence {
+                exit: Some(0),
+                list: None,
+                outcomes: None,
+            },
+        );
+        write_shard(
+            &d.join("shard-1"),
+            "diff",
+            RunEvidence {
+                exit: Some(0),
+                list: None,
+                outcomes: None,
+            },
+        );
+        write_shard(
+            &d.join("shard-0"),
+            "packages",
+            evidence_of(&[(old.clone(), "MissedMutant")]),
+        );
+        write_shard(
+            &d.join("shard-1"),
+            "packages",
+            evidence_of(&[(new.clone(), "MissedMutant")]),
+        );
+        let e = judge(&p, Some(&d), 2, &head).unwrap();
         assert_eq!(e.len(), 2, "{e:?}");
-        let ev = evidence(&[("m", "MissedMutant")]);
-        std::fs::write(d.join("mutants-packages.exit"), "2\n").unwrap();
-        std::fs::write(
-            d.join("mutants-packages-list.json"),
-            ev.list.unwrap().to_string(),
-        )
-        .unwrap();
-        std::fs::write(
-            d.join("mutants-packages.json"),
-            ev.outcomes.unwrap().to_string(),
-        )
-        .unwrap();
-        std::fs::write(d.join("mutants-diff.exit"), "0\n").unwrap();
-        let e = judge(&p, Some(&d)).unwrap();
+        assert!(e.iter().all(|x| x.contains("assertion weakened")));
+        // Lock the old miss: only the new one is left.
+        let lock = format_missed_lock(&[missed_key(&old, &head)]);
+        let locked = tree(&[("crates/v/src/lib.rs", SRC), (MISSED_LOCK, &lock)]);
+        let e = judge(&p, Some(&d), 2, &locked).unwrap();
         assert_eq!(e.len(), 1, "{e:?}");
-        assert!(e[0].contains("assertion weakened"));
-        assert!(judge(&Plan::default(), None).unwrap().is_empty());
+        assert!(e[0].contains("replace + with * in add") && e[0].contains(MISSED_LOCK));
+        assert!(judge(&Plan::default(), None, 1, &head).unwrap().is_empty());
+        assert!(judge(&p, None, 0, &head).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

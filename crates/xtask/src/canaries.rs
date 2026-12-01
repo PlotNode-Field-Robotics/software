@@ -350,7 +350,9 @@ pub fn run(tools: &Tools, privacy_dir: &Path, work: &Path) -> Result<Vec<Outcome
         };
     // Synthetic cargo-mutants evidence (what the sandbox copies out).
     let mutants_dir = |tag: &str, runs: &[(&str, &str)]| -> Result<PathBuf, String> {
-        let d = work.join(format!("mutants-{tag}"));
+        let top = work.join(format!("mutants-{tag}"));
+        // One shard (`--mutants-shards` defaults to 1): `<dir>/shard-0/`.
+        let d = top.join("shard-0");
         std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
         for (run, summary) in runs {
             let name = "crates/demo/src/lib.rs:2:5: replace add -> u32 with 1";
@@ -371,7 +373,7 @@ pub fn run(tools: &Tools, privacy_dir: &Path, work: &Path) -> Result<Vec<Outcome
                 std::fs::write(d.join(f), text).map_err(|e| e.to_string())?;
             }
         }
-        Ok(d)
+        Ok(top)
     };
 
     let mut out = Vec::new();
