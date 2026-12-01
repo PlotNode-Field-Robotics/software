@@ -127,6 +127,7 @@ impl Repo {
         git(&root, &["commit", "-qm", "main"]);
         let main = git(&root, &["rev-parse", "HEAD"]);
         // Locks for main, written by the real `xtask inventory`.
+        std::fs::create_dir_all(root.join("locks")).unwrap();
         let gd = root.join(".git");
         let (code, out) = xtask(&[
             "inventory",
