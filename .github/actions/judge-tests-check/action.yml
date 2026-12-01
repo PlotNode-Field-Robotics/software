@@ -24,6 +24,12 @@ inputs:
   base-sha:
     description: The commit the target is judged against (main's head in the judge); its tree and locks are the reference.
     required: true
+  mutants-artifact-prefix:
+    description: The mutants-run shard artifacts are named <prefix>-<k>, k = 0..shards-1.
+    required: true
+  mutants-shards:
+    description: Number of mutants-run shards (the matrix size); every planned run must have evidence from each.
+    required: true
 runs:
   using: composite
   steps:
@@ -68,6 +74,15 @@ runs:
         name: ${{ inputs.artifact-name }}
         path: ${{ runner.temp }}/untrusted-tests
 
+    # Untrusted mutants-run shard artifacts, each in its own directory. None
+    # exist when the judge skipped mutants-run (empty plan); a missing shard
+    # of a planned run is judged by xtask (mutants-missing), not here.
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      continue-on-error: true
+      with:
+        pattern: ${{ inputs.mutants-artifact-prefix }}-*
+        path: ${{ runner.temp }}/untrusted-mutants-dl
+
     # Results plus the source state (test inventory, escape hatches, mutants):
     # base and target trees are read from git objects as data.
     - name: Judge the test results with main's xtask
@@ -77,13 +92,22 @@ runs:
         DIGESTS: ${{ steps.build.outputs.digests }}
         EXPECTED_SHA: ${{ inputs.expected-sha }}
         BASE_SHA: ${{ inputs.base-sha }}
+        PREFIX: ${{ inputs.mutants-artifact-prefix }}
+        SHARDS: ${{ inputs.mutants-shards }}
         REPO: ${{ github.repository }}
       run: |
         set -euo pipefail
         U="$RUNNER_TEMP/untrusted-tests"
+        [[ "$PREFIX" =~ ^[a-z0-9-]+$ && "$SHARDS" =~ ^[1-9][0-9]*$ ]] || { echo "::error::bad mutants inputs"; exit 1; }
+        # <prefix>-<k>/ -> shard-<k>/ (only the expected names; anything else is ignored).
+        DL="$RUNNER_TEMP/untrusted-mutants-dl"; M="$RUNNER_TEMP/untrusted-mutants"; mkdir -p "$M"
+        for ((k = 0; k < SHARDS; k++)); do
+          if [ -d "$DL/$PREFIX-$k" ] && [ ! -L "$DL/$PREFIX-$k" ]; then mv -- "$DL/$PREFIX-$k" "$M/shard-$k"; fi
+        done
         (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) || { echo "::error::xtask changed since build"; exit 1; }
         [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad base sha"; exit 1; }
         git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null \
           || git -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" "$BASE_SHA"
         "$J/xtask" check-tests --list "$U/list.json" --junit "$U/junit.xml" \
-          --git-dir .git --base "$BASE_SHA" --head "$EXPECTED_SHA" --mutants "$U" | tee -a "$GITHUB_STEP_SUMMARY"
+          --git-dir .git --base "$BASE_SHA" --head "$EXPECTED_SHA" --mutants "$M" --mutants-shards "$SHARDS" \
+          | tee "$RUNNER_TEMP/check-tests.out" | tee -a "$GITHUB_STEP_SUMMARY"

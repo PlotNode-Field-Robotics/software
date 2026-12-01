@@ -23,13 +23,16 @@
 # for tests-check; nothing here decides anything.
 #
 # Mutation testing (P3, weakened assertions; crates/xtask/src/mutants.rs):
-# before any PR data is on disk the host gets main's xtask, which then plans
-# from git data only (`xtask mutants-plan`, base-sha..expected-sha): the
-# changed .rs files (`cargo mutants --in-diff`) and the packages whose tests
-# changed (`cargo mutants --package`). A third container (`mutants`, run like
-# `test`: the PR's tree read-only, `--network none`, same limits) runs them;
-# only each run's exit code, mutants.json and outcomes.json are copied out,
-# as untrusted data for tests-check.
+# with `shard: k/N` this action runs one shard of the mutation plan instead
+# of the tests (judge job `mutants-run`, a matrix of N runners). Before any
+# PR data is on disk the host gets main's xtask, which plans from git data
+# only (`xtask mutants-plan`, base-sha..expected-sha): the changed .rs files
+# (`cargo mutants --in-diff`) and the packages whose tests changed
+# (`cargo mutants --package`). After the same `fetch` phase, a `mutants`
+# container (run like `test`: the PR's tree read-only, `--network none`,
+# same limits) runs `--shard k/N` of each; only each run's exit code,
+# mutants.json and outcomes.json are copied out, as untrusted data for
+# tests-check.
 #
 # Needs: the repo's main checkout in the workspace (for locks/ and this
 # action), a job with `contents: read`.
@@ -51,11 +54,15 @@ inputs:
   base-sha:
     description: The commit the target is judged against (main's head in the judge), for the mutation plan.
     required: true
+  shard:
+    description: Empty = run the tests. "k/N" = run cargo-mutants shard k (0-based) of N of the mutation plan instead.
+    required: true
 runs:
   using: composite
   steps:
     # Main's xtask (attested build, or built here) before any PR data is on disk.
     - id: tools
+      if: inputs.shard != ''
       uses: ./.github/actions/judge-tools
       with:
         packages: xtask
@@ -67,6 +74,7 @@ runs:
         EXPECTED_SHA: ${{ inputs.expected-sha }}
         FIXTURE: ${{ inputs.selftest-fixture }}
         BASE_SHA: ${{ inputs.base-sha }}
+        SHARD: ${{ inputs.shard }}
         J: ${{ steps.tools.outputs.dir }}
         DIGESTS: ${{ steps.tools.outputs.digests }}
         REPO: ${{ github.repository }}
@@ -84,17 +92,21 @@ runs:
         [ "$got" = "$EXPECTED_SHA" ] || { echo "::error::fetched $got, expected $EXPECTED_SHA"; exit 1; }
         git -C "$W/src" -c core.hooksPath=/dev/null checkout -q --force --detach "$EXPECTED_SHA"
         bash "$GITHUB_ACTION_PATH/../judge-tools/fixture-gate.sh" "$GITHUB_WORKFLOW_REF" "$FIXTURE" "$GITHUB_REPOSITORY"
-        # Mutation plan: main's xtask over git data only (base..target), before any overlay.
-        [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad base sha"; exit 1; }
-        (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) || { echo "::error::xtask changed since build"; exit 1; }
-        git -C "$W/src" cat-file -e "$BASE_SHA^{commit}" 2>/dev/null \
-          || git -C "$W/src" -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" "$BASE_SHA"
         mkdir -p "$W/plan"
-        "$J/xtask" mutants-plan --git-dir "$W/src/.git" --base "$BASE_SHA" --head "$EXPECTED_SHA" --out-dir "$W/plan"
-        if [ -s "$W/plan/diff-files.txt" ]; then
-          mapfile -t files < "$W/plan/diff-files.txt"
-          git -C "$W/src" -c core.hooksPath=/dev/null -c diff.external= diff --no-ext-diff --no-textconv \
-            --no-renames --src-prefix=a/ --dst-prefix=b/ "$BASE_SHA" "$EXPECTED_SHA" -- "${files[@]}" > "$W/plan/in.diff"
+        if [ -n "$SHARD" ]; then
+          # Mutation plan: main's xtask over git data only (base..target), before any overlay.
+          [[ "$SHARD" =~ ^[0-9]+/[1-9][0-9]*$ ]] || { echo "::error::bad shard"; exit 1; }
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad base sha"; exit 1; }
+          (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) || { echo "::error::xtask changed since build"; exit 1; }
+          git -C "$W/src" cat-file -e "$BASE_SHA^{commit}" 2>/dev/null \
+            || git -C "$W/src" -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" "$BASE_SHA"
+          "$J/xtask" mutants-plan --git-dir "$W/src/.git" --base "$BASE_SHA" --head "$EXPECTED_SHA" --out-dir "$W/plan"
+          if [ -s "$W/plan/diff-files.txt" ]; then
+            mapfile -t files < "$W/plan/diff-files.txt"
+            git -C "$W/src" -c core.hooksPath=/dev/null -c diff.external= diff --no-ext-diff --no-textconv \
+              --no-renames --src-prefix=a/ --dst-prefix=b/ "$BASE_SHA" "$EXPECTED_SHA" -- "${files[@]}" > "$W/plan/in.diff"
+          fi
+          echo "$SHARD" > "$W/plan/shard"
         fi
         if [ -n "$FIXTURE" ]; then
           # Self-test only (lint- and runtime-enforced): overlay hostile files on the target.
@@ -158,18 +170,23 @@ runs:
           [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] || echo "::warning::$p phase hit its $limit limit; container killed"
           echo "$p container exit: $rc"
         }
+        if [ -s "$W/plan/shard" ] && [ ! -s "$W/plan/packages.txt" ] && [ ! -s "$W/plan/in.diff" ]; then
+          echo "mutation plan is empty: nothing to run in this shard"
+          exit 0
+        fi
         # fetch: sanitized copy, main's toolchain, no rustc wrapper of any kind.
         phase fetch 10m "$NETWORK" "${dns[@]}" \
           --mount "type=bind,src=$W/fetch-src,dst=/src,readonly" \
           -e "RUSTUP_TOOLCHAIN=$toolchain" -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= \
           -e CARGO_BUILD_RUSTC_WRAPPER= -e CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER= \
           -e CARGO_BUILD_RUSTC=rustc
-        # test: the PR's own tree (its code runs here), no network at all.
-        phase test 35m none --mount "type=bind,src=$W/src,dst=/src,readonly" \
-          --mount "type=bind,src=$W/out,dst=/out"
-        # mutants: as test (the PR's tree, no network), plus the read-only plan.
-        if [ -s "$W/plan/packages.txt" ] || [ -s "$W/plan/in.diff" ]; then
-          phase mutants 30m none --mount "type=bind,src=$W/src,dst=/src,readonly" \
+        if [ ! -s "$W/plan/shard" ]; then
+          # test: the PR's own tree (its code runs here), no network at all.
+          phase test 35m none --mount "type=bind,src=$W/src,dst=/src,readonly" \
+            --mount "type=bind,src=$W/out,dst=/out"
+        else
+          # mutants: as test (the PR's tree, no network), plus the read-only plan.
+          phase mutants 40m none --mount "type=bind,src=$W/src,dst=/src,readonly" \
             --mount "type=bind,src=$W/out,dst=/out" \
             --mount "type=bind,src=$W/plan,dst=/judge/plan,readonly"
         fi
@@ -180,7 +197,13 @@ runs:
       run: |
         set -euo pipefail
         W="$RUNNER_TEMP/judge-tests"
-        for f in list.json junit.xml mutants-{diff,packages}{.exit,-list.json,.json}; do
+        if [ -s "$W/plan/shard" ]; then
+          files=(mutants-{diff,packages}{.exit,-list.json,.json})
+          cp -- "$W/plan/shard" "$W/result/shard"
+        else
+          files=(list.json junit.xml)
+        fi
+        for f in "${files[@]}"; do
           p="$W/out/$f"
           case "$f" in mutants-*) [ -e "$p" ] || continue ;; esac
           # No symlinks or special files: the container could point them at host files.

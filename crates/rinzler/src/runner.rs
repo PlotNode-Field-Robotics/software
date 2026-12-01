@@ -710,6 +710,8 @@ fn mutants(cfg: &Config, s: &Scratch) -> Result<PathBuf, String> {
             "--no-config",
             "--no-shuffle",
             "--cap-lints=true",
+            // Tests that read the repository (e.g. privacy-gate self-scan) need .git.
+            "--copy-vcs=true",
             "--jobs",
             "2",
             "--output",

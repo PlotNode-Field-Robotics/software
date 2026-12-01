@@ -4,7 +4,8 @@
 #   fetch  download the locked dependencies (judge-sandbox network)
 #   test   build and run the tests offline (`--network none`); /out is the
 #          only extra writable mount.
-#   mutants  the planned cargo-mutants runs, offline (/judge/plan read-only).
+#   mutants  one shard (/judge/plan/shard) of the planned cargo-mutants runs,
+#            offline (/judge/plan read-only).
 # Cargo's target dir lives in the container's own writable layer.
 set -uo pipefail
 export CARGO_TARGET_DIR=/work/target CARGO_TERM_COLOR=never CARGO_INCREMENTAL=0
@@ -35,10 +36,12 @@ case "${1:-}" in
     export CARGO_NET_OFFLINE=true TMPDIR=/work/tmp
     mkdir -p "$TMPDIR"
     jobs=$(( $(nproc) / 2 )); [ "$jobs" -ge 1 ] || jobs=1
+    shard=$(cat /judge/plan/shard)
+    [[ "$shard" =~ ^[0-9]+/[1-9][0-9]*$ ]] || { echo "bad shard" >&2; exit 2; }
     run() {
       local name=$1; shift
-      cargo mutants --no-config --no-shuffle --jobs "$jobs" --cap-lints=true \
-        --output "/work/m-$name" "$@"
+      cargo mutants --no-config --no-shuffle --jobs "$jobs" --cap-lints=true --copy-vcs=true \
+        --shard "$shard" --output "/work/m-$name" "$@"
       echo "$?" > "/out/mutants-$name.exit"
       cp "/work/m-$name/mutants.out/mutants.json" "/out/mutants-$name-list.json" 2>/dev/null
       cp "/work/m-$name/mutants.out/outcomes.json" "/out/mutants-$name.json" 2>/dev/null

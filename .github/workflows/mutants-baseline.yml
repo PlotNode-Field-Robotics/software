@@ -57,10 +57,11 @@ jobs:
       - name: cargo mutants --workspace --shard K/N
         run: |
           set -uo pipefail
+          set +e # cargo-mutants exits 2 when it finds missed mutants: record, do not stop
           E="$RUNNER_TEMP/ev/shard-$K"; mkdir -p "$E"
           t0=$(date +%s)
           cargo fetch --locked
-          cargo mutants --no-config --no-shuffle --cap-lints=true --jobs 2 --workspace \
+          cargo mutants --no-config --no-shuffle --cap-lints=true --copy-vcs=true --jobs 2 --workspace \
             --shard "$K/$SHARDS" --output "$RUNNER_TEMP/m"
           echo "$?" > "$E/mutants-full.exit"
           secs=$(( $(date +%s) - t0 ))
@@ -69,6 +70,7 @@ jobs:
           cp "$RUNNER_TEMP/m/mutants.out/outcomes.json" "$E/mutants-full.json" || true
           n=$(jq 'length' "$E/mutants-full-list.json" 2>/dev/null || echo "?")
           echo "shard $K/$SHARDS: $n mutants, exit $(cat "$E/mutants-full.exit"), ${secs}s" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 0
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

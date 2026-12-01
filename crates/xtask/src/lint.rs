@@ -485,10 +485,18 @@ pub fn lint_action(name: &str, text: &str, lock: Option<&BTreeSet<String>>) -> V
 
 /// The judge's test, guard, canary and RECTIFIER jobs and the self-test must run
 /// the same step source: in both files, jobs `PARITY_JOBS` have the same
-/// `runs-on`, `permissions` and `timeout-minutes`, the same sequence of
+/// `runs-on`, `permissions`, `timeout-minutes` and `strategy` (the
+/// mutants-run shard matrix), the same sequence of
 /// `uses:` steps with the same `with:` keys, and no `run:` steps (all logic
 /// lives in the shared composite actions under `.github/actions/`).
-pub const PARITY_JOBS: [&str; 5] = ["tests-run", "tests-check", "guard", "canaries", "rectifier"];
+pub const PARITY_JOBS: [&str; 6] = [
+    "tests-run",
+    "mutants-run",
+    "tests-check",
+    "guard",
+    "canaries",
+    "rectifier",
+];
 
 pub fn check_selftest_parity(judge: &str, selftest: &str) -> Vec<String> {
     let mut errs = Vec::new();
@@ -510,7 +518,13 @@ pub fn check_selftest_parity(judge: &str, selftest: &str) -> Vec<String> {
             ));
             continue;
         };
-        for k in ["runs-on", "permissions", "timeout-minutes", "container"] {
+        for k in [
+            "runs-on",
+            "permissions",
+            "timeout-minutes",
+            "container",
+            "strategy",
+        ] {
             if key(jj, k) != key(sj, k) {
                 errs.push(format!("judge parity: job {name}: `{k}` differs"));
             }
@@ -1026,8 +1040,9 @@ mod tests {
 
     fn parity_file(extra_with: &str) -> String {
         format!(
-            "permissions: {{}}\njobs:\n{}{}{}{}{}",
+            "permissions: {{}}\njobs:\n{}{}{}{}{}{}",
             parity_job("tests-run", extra_with),
+            parity_job("mutants-run", extra_with),
             parity_job("tests-check", extra_with),
             parity_job("guard", extra_with),
             parity_job("canaries", extra_with),
@@ -1221,6 +1236,16 @@ mod tests {
             check_selftest_parity(&a, &perms)
                 .iter()
                 .any(|e| e.contains("permissions"))
+        );
+        let shards = a.replacen(
+            "  mutants-run:\n",
+            "  mutants-run:\n    strategy:\n      matrix:\n        k: [0, 1]\n",
+            1,
+        );
+        assert!(
+            check_selftest_parity(&a, &shards)
+                .iter()
+                .any(|e| e.contains("`strategy` differs"))
         );
         let missing = a.replace("  tests-check:", "  other:");
         assert!(

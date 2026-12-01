@@ -63,6 +63,7 @@ jobs:
       actions: read # download the evidence artifact from the triggering run
     outputs:
       pr: ${{ steps.pr.outputs.number }}
+      mutants: ${{ steps.mplan.outputs.needed }}
     env:
       GH_TOKEN: ${{ github.token }}
       RUN_ID: ${{ github.event.workflow_run.id }}
@@ -138,6 +139,22 @@ jobs:
           [ "$got" = "$HEAD_SHA" ] || { echo "::error::PR head moved ($got); a new evidence run will be judged"; exit 1; }
           [ "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)" ] \
             || { echo "::error::checkout is not main"; exit 1; }
+
+      # Does the PR need mutation testing (crates/xtask/src/mutants.rs)? Main's
+      # xtask over git data only; job mutants-run runs only if so (tests-check
+      # re-derives the same plan and fails closed on missing evidence).
+      - name: Mutation plan (main's xtask, PR read as git data)
+        id: mplan
+        env:
+          J: ${{ steps.build.outputs.dir }}
+          DIGESTS: ${{ steps.build.outputs.digests }}
+        run: |
+          P="$RUNNER_TEMP/judge-work/mutants-plan"
+          (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) \
+            || { echo "::error::judge binaries changed since build"; exit 1; }
+          "$J/xtask" mutants-plan --git-dir .git --base "$(git rev-parse HEAD)" --head "$HEAD_SHA" --out-dir "$P"
+          if [ -s "$P/packages.txt" ] || [ -s "$P/diff-files.txt" ]; then n=true; else n=false; fi
+          echo "needed=$n" >> "$GITHUB_OUTPUT"
 
       # GAMES lints the PR's workflows, but the PR controls GAMES. Lint them
       # again here with main's xtask: the PR's .github/ and locks/ are read
@@ -244,7 +261,7 @@ jobs:
     # its own result is ignored. Same step source as judge-selftest.yml.
     needs: verify
     runs-on: ubuntu-24.04
-    timeout-minutes: 85 # fetch 10 + tests 35 + planned mutants 30, plus tools
+    timeout-minutes: 50
     permissions:
       contents: read
     steps:
@@ -258,11 +275,42 @@ jobs:
           artifact-name: judge-test-results
           base-sha: ${{ github.sha }} # main's head (this checkout): the reference tree and locks
           selftest-fixture: ""
+          shard: "" # the tests; job mutants-run runs the mutation shards
+
+  mutants-run:
+    # Job A'. Only when verify's mutation plan is not empty: one cargo-mutants
+    # shard per runner (PR code, same sandbox as tests-run; its own result is
+    # ignored). Shard artifacts judge-mutants-<k> go to tests-check. Same step
+    # source as judge-selftest.yml. Shard count: docs/stage1.md.
+    needs: verify
+    if: needs.verify.outputs.mutants == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        k: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read # the attested judge tools (mutants-plan)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # main: the shared action and locks/
+      - uses: ./.github/actions/judge-tests-run
+        with:
+          fetch-ref: refs/pull/${{ needs.verify.outputs.pr }}/head
+          expected-sha: ${{ github.event.workflow_run.head_sha }}
+          artifact-name: judge-mutants-${{ matrix.k }}
+          base-sha: ${{ github.sha }} # main's head (this checkout): the reference tree and locks
+          selftest-fixture: ""
+          shard: ${{ matrix.k }}/12
 
   tests-check:
     # Job B. A fresh VM that never runs PR code: main's xtask judges job A's
-    # artifact as untrusted data and runs R7 on the PR tree (files only).
-    needs: [verify, tests-run]
+    # artifact (and job A' mutation shards) as untrusted data and runs R7 on the
+    # PR tree (files only).
+    needs: [verify, tests-run, mutants-run]
     if: always() && needs.verify.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -279,6 +327,8 @@ jobs:
           expected-sha: ${{ github.event.workflow_run.head_sha }}
           artifact-name: judge-test-results
           base-sha: ${{ github.sha }} # main's head (this checkout): the reference tree and locks
+          mutants-artifact-prefix: judge-mutants
+          mutants-shards: "12"
 
   canaries:
     # The gate's self-check (#61): planted known-bad items in a generated

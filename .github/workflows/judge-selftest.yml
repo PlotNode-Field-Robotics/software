@@ -42,7 +42,7 @@ concurrency:
 jobs:
   tests-run:
     runs-on: ubuntu-24.04
-    timeout-minutes: 85 # fetch 10 + tests 35 + planned mutants 30, plus tools
+    timeout-minutes: 50
     permissions:
       contents: read
     steps:
@@ -57,9 +57,33 @@ jobs:
           artifact-name: judge-selftest-results
           base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change, empty mutation plan
           selftest-fixture: "" # the plain commit; tests-run-hostile overlays a fixture
+          shard: ""
+
+  mutants-run:
+    strategy:
+      fail-fast: false
+      matrix:
+        k: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read # the attested judge tools (mutants-plan)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # this branch: the shared action under test
+      - uses: ./.github/actions/judge-tests-run
+        with:
+          fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          artifact-name: judge-selftest-mutants-${{ matrix.k }}
+          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: empty plan, each shard exits at once
+          selftest-fixture: ""
+          shard: ${{ matrix.k }}/12
 
   tests-check:
-    needs: [tests-run]
+    needs: [tests-run, mutants-run]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -75,6 +99,8 @@ jobs:
           expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
           artifact-name: judge-selftest-results
           base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change, empty mutation plan
+          mutants-artifact-prefix: judge-selftest-mutants
+          mutants-shards: "12"
 
   guard:
     runs-on: ubuntu-24.04
@@ -264,6 +290,7 @@ jobs:
           artifact-name: judge-selftest-hostile
           base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change, empty mutation plan
           selftest-fixture: crates/xtask/tests/fixtures/rustc-wrapper
+          shard: ""
       - name: The PR's rustc wrapper never ran with network
         run: |
           R="$RUNNER_TEMP/judge-tests/registry"
