@@ -1,0 +1,201 @@
+# DUMONT: the judge.
+#
+# Triggered when a GAMES evidence run completes. `workflow_run` always runs
+# this file and the code from main, never from the PR. The PR's objects are
+# fetched into main's .git as data only: the PR is never checked out, built
+# or executed here. The evidence bundle is untrusted data; every claim in it
+# is checked against what this job derives itself, and any doubt fails closed.
+#
+# Only the final job holds a write credential (the SAILER App token, in the
+# `sailer` environment), and it runs no repository code at all.
+#
+# YAML because GitHub Actions requires it; the logic lives in crates/xtask.
+name: DUMONT judge
+
+on:
+  workflow_run:
+    workflows: ["GAMES evidence"]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: judge-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    # Push-triggered evidence runs (stage-0 wip/* bootstrap) are never judged.
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read # download the evidence artifact from the triggering run
+    outputs:
+      pr: ${{ steps.pr.outputs.number }}
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      RUN_PATH: ${{ github.event.workflow_run.path }}
+      RUN_EVENT: ${{ github.event.workflow_run.event }}
+      RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+      RUN_REPO: ${{ github.event.workflow_run.repository.full_name }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+    steps:
+      - name: Check the triggering run
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          case "$RUN_PATH" in
+            .github/workflows/evidence.yml|.github/workflows/evidence.yml@*) ;;
+            *) fail "triggering run is not .github/workflows/evidence.yml" ;;
+          esac
+          [ "$RUN_EVENT" = "pull_request" ] || fail "triggering run is not a pull_request run"
+          [ "$RUN_REPO" = "$REPO" ] || fail "triggering run belongs to another repository"
+          [ "$RUN_CONCLUSION" = "success" ] || fail "evidence run concluded '$RUN_CONCLUSION', not success"
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || fail "bad run id"
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "bad head sha"
+          [[ "$HEAD_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "bad head repository name"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # main's history, for the merge base
+          persist-credentials: false # main only (the workflow_run default ref)
+
+      - name: Toolchain (from main's rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo --version
+
+      # Build the judge's tools from main BEFORE any untrusted data is on disk.
+      - name: Build xtask and privacy-gate from main
+        run: |
+          if [ ! -f crates/privacy-gate/Cargo.toml ]; then
+            echo "::error::crates/privacy-gate is not on main; the judge cannot check privacy and fails closed"
+            exit 1
+          fi
+          cargo build --release --locked -p xtask -p privacy-gate
+          mkdir -p "$RUNNER_TEMP/judge" "$RUNNER_TEMP/untrusted"
+          cp target/release/xtask target/release/privacy-gate "$RUNNER_TEMP/judge/"
+
+      - name: Lint main's workflows
+        run: '"$RUNNER_TEMP/judge/xtask" lint-workflows --actions-lock locks/actions.lock'
+
+      - name: Resolve the PR from the head sha (API, not the artifact)
+        id: pr
+        run: |
+          gh api --paginate "repos/$REPO/pulls?state=open&base=main&per_page=100" > "$RUNNER_TEMP/judge/pulls.json"
+          n=$("$RUNNER_TEMP/judge/xtask" resolve-pr --pulls "$RUNNER_TEMP/judge/pulls.json" \
+                --sha "$HEAD_SHA" --head-repo "$HEAD_REPO" --base main)
+          [[ "$n" =~ ^[0-9]+$ ]] || { echo "::error::could not resolve PR"; exit 1; }
+          echo "number=$n" >> "$GITHUB_OUTPUT"
+          echo "Judging PR #$n at $HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+      # The PR's objects go into main's .git as data only: the working tree
+      # (and so privacy/ config, .gitattributes, everything on disk) stays main.
+      - name: Fetch the PR's objects (anonymous, no checkout)
+        env:
+          PR: ${{ steps.pr.outputs.number }}
+        run: |
+          git -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" \
+            "+refs/pull/$PR/head:refs/remotes/pr/head"
+          got=$(git rev-parse refs/remotes/pr/head)
+          [ "$got" = "$HEAD_SHA" ] || { echo "::error::PR head moved ($got); a new evidence run will be judged"; exit 1; }
+          [ "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)" ] \
+            || { echo "::error::checkout is not main"; exit 1; }
+
+      - name: Prepare privacy-gate ranges (same xtask code path as GAMES)
+        run: |
+          mkdir -p "$RUNNER_TEMP/judge/scan"
+          "$RUNNER_TEMP/judge/xtask" prepare-scan --git-dir .git \
+            --base-ref refs/remotes/origin/main --head "$HEAD_SHA" --out-dir "$RUNNER_TEMP/judge/scan"
+
+      - name: Gate-protected paths
+        run: |
+          "$RUNNER_TEMP/judge/xtask" check-protected --changed "$RUNNER_TEMP/judge/scan/changed.txt" \
+            --protected locks/protected-paths.txt
+
+      - name: Privacy gate (main's binary and main's privacy/ config, PR read as git data)
+        id: privacy
+        run: |
+          set +e
+          S="$RUNNER_TEMP/judge/scan"
+          "$RUNNER_TEMP/judge/privacy-gate" scan --diff "$(cat "$S/diff-range.txt")" --repo . --json > "$S/privacy-scan.json"
+          echo "scan_exit=$?" >> "$GITHUB_OUTPUT"
+          "$RUNNER_TEMP/judge/privacy-gate" meta --commits "$(cat "$S/commit-range.txt")" --repo . --json > "$S/privacy-meta.json"
+          echo "meta_exit=$?" >> "$GITHUB_OUTPUT"
+          cat "$S/privacy-scan.json" "$S/privacy-meta.json"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: evidence
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/untrusted/evidence
+
+      - name: Verify the evidence bundle
+        env:
+          SCAN_EXIT: ${{ steps.privacy.outputs.scan_exit }}
+          META_EXIT: ${{ steps.privacy.outputs.meta_exit }}
+        run: |
+          S="$RUNNER_TEMP/judge/scan"
+          "$RUNNER_TEMP/judge/xtask" verify-evidence "$RUNNER_TEMP/untrusted/evidence/bundle.json" \
+            --sha "$HEAD_SHA" \
+            --privacy-scan "$S/privacy-scan.json" --privacy-scan-exit "$SCAN_EXIT" \
+            --privacy-meta "$S/privacy-meta.json" --privacy-meta-exit "$META_EXIT" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+  ci-ok:
+    # Always report on a judged PR run: success only if `verify` succeeded.
+    needs: verify
+    if: always() && github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: sailer # restricted to main; holds SAILER_PRIVATE_KEY
+    permissions: {} # writes use the SAILER App token only
+    env:
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      VERIFY_RESULT: ${{ needs.verify.result }}
+      REPO: ${{ github.repository }}
+      DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Require the SAILER App configuration
+        env:
+          HAS_KEY: ${{ secrets.SAILER_PRIVATE_KEY != '' }}
+          APP_ID: ${{ vars.SAILER_APP_ID }}
+        run: |
+          if [ "$HAS_KEY" != "true" ] || [ -z "$APP_ID" ]; then
+            echo "::error title=SAILER not configured::secrets.SAILER_PRIVATE_KEY and/or vars.SAILER_APP_ID are missing in environment 'sailer' (or this job was not allowed into it). The judge cannot post ci-ok. This is the expected E2 signal until a human sets them up."
+            exit 1
+          fi
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad head sha"; exit 1; }
+
+      - id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.SAILER_APP_ID }}
+          private-key: ${{ secrets.SAILER_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-checks: write
+
+      - name: Post ci-ok on the judged head sha
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          if [ "$VERIFY_RESULT" = "success" ]; then
+            conclusion=success; title="DUMONT: evidence verified"
+          else
+            conclusion=failure; title="DUMONT: not verified ($VERIFY_RESULT)"
+          fi
+          gh api -X POST "repos/$REPO/check-runs" \
+            -f name=ci-ok -f head_sha="$HEAD_SHA" -f status=completed \
+            -f conclusion="$conclusion" -f details_url="$DETAILS_URL" \
+            -f "output[title]=$title" \
+            -f "output[summary]=See the DUMONT run for details: $DETAILS_URL" > /dev/null
+          echo "ci-ok=$conclusion on $HEAD_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$conclusion" = "success" ]

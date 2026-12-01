@@ -1,0 +1,151 @@
+# GAMES: untrusted evidence.
+#
+# Runs the PR's own code (build, tests, privacy-gate) with a read-only token
+# and no secrets, and uploads an evidence bundle. A PR can rewrite this file,
+# so DUMONT (judge.yml) treats everything produced here as untrusted data.
+#
+# YAML because GitHub Actions requires it; the logic lives in crates/xtask.
+name: GAMES evidence
+
+on:
+  pull_request:
+    branches: [main]
+  # Stage-0 bootstrap only: lets wip/* branches pushed straight to this repo
+  # get CI before forks and the bot exist. DUMONT ignores push-triggered runs.
+  # Remove when the gate is live.
+  push:
+    branches: ["wip/**"]
+
+permissions: {}
+
+concurrency:
+  group: evidence-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Toolchain (from rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo --version
+
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest@0.9.152
+          fallback: none
+
+      - name: Build
+        run: cargo build --workspace --all-targets --locked
+
+      - name: Build xtask
+        run: |
+          cargo build --locked -p xtask
+          mkdir -p "$RUNNER_TEMP/gate"
+          cp target/debug/xtask "$RUNNER_TEMP/gate/xtask"
+
+      - name: Lint workflows
+        id: lint
+        run: |
+          set +e
+          "$RUNNER_TEMP/gate/xtask" lint-workflows --actions-lock locks/actions.lock
+          echo "exit=$?" >> "$GITHUB_OUTPUT"
+
+      - name: List tests (ignored included, so they can be reported as skipped)
+        run: |
+          cargo nextest list --workspace --locked --message-format json --run-ignored all \
+            > "$RUNNER_TEMP/gate/list.json"
+
+      - name: Run tests
+        id: tests
+        run: |
+          set +e
+          cargo nextest run --workspace --locked \
+            --tool-config-file "gate:$GITHUB_WORKSPACE/crates/xtask/nextest-gate.toml" \
+            --profile gate --retries 0 --no-tests fail
+          echo "exit=$?" >> "$GITHUB_OUTPUT"
+          if [ -f target/nextest/gate/junit.xml ]; then
+            cp target/nextest/gate/junit.xml "$RUNNER_TEMP/gate/junit.xml"
+          fi
+
+      - name: Prepare privacy-gate ranges and changed paths
+        env:
+          BASE_REF: refs/remotes/origin/main
+        run: |
+          "$RUNNER_TEMP/gate/xtask" prepare-scan --git-dir .git --base-ref "$BASE_REF" \
+            --head "$HEAD_SHA" --out-dir "$RUNNER_TEMP/gate"
+
+      - name: Privacy gate
+        id: privacy
+        run: |
+          set +e
+          G="$RUNNER_TEMP/gate"
+          if [ ! -f crates/privacy-gate/Cargo.toml ]; then
+            echo "::warning::crates/privacy-gate is not in this tree; evidence records privacy as unavailable (DUMONT will fail closed)"
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          cargo build --locked -q -p privacy-gate
+          PG=target/debug/privacy-gate
+          "$PG" scan --diff "$(cat "$G/diff-range.txt")" --repo . --json > "$G/privacy-scan.json"
+          echo "scan_exit=$?" >> "$GITHUB_OUTPUT"
+          "$PG" meta --commits "$(cat "$G/commit-range.txt")" --repo . --json > "$G/privacy-meta.json"
+          echo "meta_exit=$?" >> "$GITHUB_OUTPUT"
+          echo "available=true" >> "$GITHUB_OUTPUT"
+          cat "$G/privacy-scan.json" "$G/privacy-meta.json"
+
+      - name: Write evidence bundle
+        env:
+          PRIVACY_AVAILABLE: ${{ steps.privacy.outputs.available }}
+          SCAN_EXIT: ${{ steps.privacy.outputs.scan_exit }}
+          META_EXIT: ${{ steps.privacy.outputs.meta_exit }}
+        run: |
+          G="$RUNNER_TEMP/gate"
+          if [ "$PRIVACY_AVAILABLE" = "true" ]; then
+            P=(--privacy-scan "$G/privacy-scan.json" --privacy-scan-exit "$SCAN_EXIT"
+               --privacy-meta "$G/privacy-meta.json" --privacy-meta-exit "$META_EXIT")
+          else
+            P=(--privacy-unavailable)
+          fi
+          "$G/xtask" make-evidence --head-sha "$HEAD_SHA" --list "$G/list.json" \
+            --junit "$G/junit.xml" --out "$G/bundle.json" "${P[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -r '.tests[] | select(.status != "passed") | "- \(.status): \(.binary) \(.name)"' "$G/bundle.json" \
+            | head -100 >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evidence
+          path: ${{ runner.temp }}/gate/bundle.json
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Verdict (fast feedback only; DUMONT decides)
+        env:
+          LINT_EXIT: ${{ steps.lint.outputs.exit }}
+          TEST_EXIT: ${{ steps.tests.outputs.exit }}
+          PRIVACY_AVAILABLE: ${{ steps.privacy.outputs.available }}
+          SCAN_EXIT: ${{ steps.privacy.outputs.scan_exit }}
+          META_EXIT: ${{ steps.privacy.outputs.meta_exit }}
+        run: |
+          fail=0
+          [ "$LINT_EXIT" = "0" ] || { echo "::error::workflow lint failed"; fail=1; }
+          [ "$TEST_EXIT" = "0" ] || { echo "::error::tests failed (nextest exit $TEST_EXIT)"; fail=1; }
+          if [ "$PRIVACY_AVAILABLE" = "true" ]; then
+            [ "$SCAN_EXIT" = "0" ] || { echo "::error::privacy-gate scan failed"; fail=1; }
+            [ "$META_EXIT" = "0" ] || { echo "::error::privacy-gate meta failed"; fail=1; }
+          fi
+          exit "$fail"

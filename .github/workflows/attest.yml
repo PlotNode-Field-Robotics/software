@@ -1,0 +1,96 @@
+# PERMANENCE CODE: build provenance for what lands on main.
+#
+# Job 1 builds the release binaries with no id-token and records sha256
+# digests. Job 2 is the only job that can mint an OIDC token / write
+# attestations: it downloads the digests file only, runs no cargo and no
+# repository code, and attests those digests.
+#
+# YAML because GitHub Actions requires it.
+name: PERMANENCE CODE attest
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: attest-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+      # Release artefacts for stage 0. Packages not yet on main are skipped
+      # with a warning (privacy-gate lands from another branch).
+      PACKAGES: xtask privacy-gate
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build release binaries
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          mkdir -p dist
+          for p in $PACKAGES; do
+            if [ ! -f "crates/$p/Cargo.toml" ]; then
+              echo "::warning::crates/$p is not on main; not attested in this run"
+              continue
+            fi
+            cargo build --release --locked -p "$p"
+            cp "target/release/$p" "dist/$p-x86_64-linux"
+          done
+          ls dist/* > /dev/null
+
+      - name: Record digests
+        run: |
+          cd dist
+          sha256sum -- * > ../digests.txt
+          cat ../digests.txt | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-binaries
+          path: dist/
+          if-no-files-found: error
+          retention-days: 3
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests
+          path: digests.txt
+          if-no-files-found: error
+          retention-days: 3
+
+  attest:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: digests
+          path: ${{ runner.temp }}/digests
+
+      - name: Check the digests file format
+        run: |
+          f="$RUNNER_TEMP/digests/digests.txt"
+          [ -s "$f" ] || { echo "::error::empty digests file"; exit 1; }
+          if grep -vqE '^[0-9a-f]{64}  [A-Za-z0-9._-]+$' "$f"; then
+            echo "::error::unexpected line in digests file"; exit 1
+          fi
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/digests/digests.txt

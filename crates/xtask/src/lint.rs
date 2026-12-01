@@ -1,0 +1,435 @@
+//! `xtask lint-workflows`: enforce the gate's workflow rules on
+//! `.github/workflows/*.yml`.
+//!
+//! Rules (each violation is reported, all must pass):
+//! 1. top-level `permissions: {}` (jobs grant their own, least privilege);
+//!    a job's `permissions` must be a mapping (no `write-all` / `read-all`).
+//! 2. no `pull_request_target` anywhere in the file (not even in comments).
+//! 3. every remote `uses:` is pinned to a full 40-hex commit SHA
+//!    (`docker://` images to an `@sha256:` digest), and, when an actions lock
+//!    is given, that `owner/repo@sha` is listed in it.
+//! 4. every `actions/checkout` step sets `persist-credentials: false`.
+//! 5. no `${{ github.event.* }}` / `${{ github.head_ref }}` inside `run:`
+//!    (pass such values through `env:` instead).
+//! 6. every `actions/upload-artifact` step sets `retention-days` to 1..=3.
+
+use std::collections::BTreeSet;
+use yaml_rust2::{Yaml, YamlLoader};
+
+pub const MAX_RETENTION_DAYS: i64 = 3;
+
+/// Parse `locks/actions.lock`: one `owner/repo@<sha>` per line, optional
+/// trailing text (version comment); `#` starts a comment line.
+pub fn parse_actions_lock(text: &str) -> Result<BTreeSet<String>, String> {
+    let mut set = BTreeSet::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let entry = line.split_whitespace().next().unwrap_or_default();
+        match entry.split_once('@') {
+            Some((repo, sha)) if is_owner_repo(repo) && is_sha40(sha) => {
+                set.insert(entry.to_string());
+            }
+            _ => {
+                return Err(format!(
+                    "actions.lock line {}: want owner/repo@<40-hex sha>",
+                    i + 1
+                ));
+            }
+        }
+    }
+    Ok(set)
+}
+
+fn is_sha40(s: &str) -> bool {
+    s.len() == 40
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn is_name_part(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        && s != "."
+        && s != ".."
+}
+
+fn is_owner_repo(s: &str) -> bool {
+    matches!(s.split_once('/'), Some((o, r)) if is_name_part(o) && is_name_part(r))
+}
+
+/// Check one `uses:` value. Returns the `owner/repo@sha` lock key for remote actions.
+fn check_uses(uses: &str) -> Result<Option<String>, String> {
+    if let Some(rest) = uses.strip_prefix("./") {
+        if rest.split('/').any(|p| p == "..") {
+            return Err(format!("local action path escapes the repo: {uses}"));
+        }
+        return Ok(None);
+    }
+    if let Some(image) = uses.strip_prefix("docker://") {
+        return match image.rsplit_once("@sha256:") {
+            Some((_, d)) if d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(None),
+            _ => Err(format!(
+                "docker action not pinned by @sha256 digest: {uses}"
+            )),
+        };
+    }
+    let Some((path, rev)) = uses.split_once('@') else {
+        return Err(format!("action not pinned (no @<sha>): {uses}"));
+    };
+    let mut parts = path.splitn(3, '/');
+    let (owner, repo) = (
+        parts.next().unwrap_or_default(),
+        parts.next().unwrap_or_default(),
+    );
+    if !is_name_part(owner) || !is_name_part(repo) {
+        return Err(format!("bad action reference: {uses}"));
+    }
+    if !is_sha40(rev) {
+        return Err(format!("action not pinned to a full commit sha: {uses}"));
+    }
+    Ok(Some(format!("{owner}/{repo}@{rev}")))
+}
+
+fn key<'a>(map: &'a Yaml, k: &str) -> Option<&'a Yaml> {
+    match map {
+        Yaml::Hash(h) => h.get(&Yaml::String(k.to_string())),
+        _ => None,
+    }
+}
+
+fn is_false(y: &Yaml) -> bool {
+    matches!(y, Yaml::Boolean(false)) || matches!(y, Yaml::String(s) if s == "false")
+}
+
+fn as_int(y: &Yaml) -> Option<i64> {
+    match y {
+        Yaml::Integer(i) => Some(*i),
+        Yaml::String(s) | Yaml::Real(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// Lowercased expression bodies `${{ ... }}` found in a script.
+fn expressions(script: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = script;
+    while let Some(start) = rest.find("${{") {
+        let after = &rest[start + 3..];
+        match after.find("}}") {
+            Some(end) => {
+                out.push(after[..end].to_ascii_lowercase());
+                rest = &after[end + 2..];
+            }
+            None => {
+                out.push(after.to_ascii_lowercase());
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn tainted_expression(expr: &str) -> bool {
+    let e: String = expr.chars().filter(|c| !c.is_whitespace()).collect();
+    e.contains("github.event") || e.contains("github.head_ref") || e.contains("github[")
+}
+
+/// Lint one workflow file. `lock` = allowed `owner/repo@sha` set, if enforced.
+pub fn lint_workflow(name: &str, text: &str, lock: Option<&BTreeSet<String>>) -> Vec<String> {
+    let mut errs = Vec::new();
+    let mut err = |m: String| errs.push(format!("{name}: {m}"));
+
+    if text.contains("pull_request_target") {
+        err("mentions pull_request_target (forbidden)".into());
+    }
+    let docs = match YamlLoader::load_from_str(text) {
+        Ok(d) => d,
+        Err(e) => {
+            err(format!("YAML parse error: {e}"));
+            return errs;
+        }
+    };
+    let [doc] = docs.as_slice() else {
+        err("expected exactly one YAML document".into());
+        return errs;
+    };
+    if !matches!(doc, Yaml::Hash(_)) {
+        err("top level is not a mapping".into());
+        return errs;
+    }
+    match key(doc, "permissions") {
+        Some(Yaml::Hash(h)) if h.is_empty() => {}
+        _ => err("top-level `permissions: {}` is required".into()),
+    }
+
+    let Some(Yaml::Hash(jobs)) = key(doc, "jobs") else {
+        err("no `jobs:` mapping".into());
+        return errs;
+    };
+    for (job_name, job) in jobs {
+        let jn = job_name.as_str().unwrap_or("?");
+        match key(job, "permissions") {
+            None | Some(Yaml::Hash(_)) => {}
+            Some(_) => err(format!(
+                "job {jn}: `permissions` must be an explicit mapping"
+            )),
+        }
+        if let Some(u) = key(job, "uses").and_then(Yaml::as_str) {
+            check_pin(u, lock, &mut |m| err(format!("job {jn}: {m}")));
+        }
+        let steps = match key(job, "steps") {
+            Some(Yaml::Array(s)) => s.as_slice(),
+            _ => &[],
+        };
+        for (i, step) in steps.iter().enumerate() {
+            let label = key(step, "name")
+                .and_then(Yaml::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("#{}", i + 1));
+            let mut serr = |m: String| err(format!("job {jn} step {label}: {m}"));
+            if let Some(run) = key(step, "run").and_then(Yaml::as_str) {
+                for e in expressions(run) {
+                    if tainted_expression(&e) {
+                        serr(format!(
+                            "`${{{{{}}}}}` interpolated into run: (use env:)",
+                            e.trim()
+                        ));
+                    }
+                }
+            }
+            let Some(uses) = key(step, "uses").and_then(Yaml::as_str) else {
+                continue;
+            };
+            check_pin(uses, lock, &mut serr);
+            let action = uses.split('@').next().unwrap_or_default();
+            let with = key(step, "with");
+            if action == "actions/checkout"
+                && !with
+                    .and_then(|w| key(w, "persist-credentials"))
+                    .is_some_and(is_false)
+            {
+                serr("actions/checkout needs `persist-credentials: false`".into());
+            }
+            if action == "actions/upload-artifact" {
+                match with.and_then(|w| key(w, "retention-days")).and_then(as_int) {
+                    Some(d) if (1..=MAX_RETENTION_DAYS).contains(&d) => {}
+                    _ => serr(format!(
+                        "actions/upload-artifact needs `retention-days` 1..={MAX_RETENTION_DAYS}"
+                    )),
+                }
+            }
+        }
+    }
+    errs
+}
+
+fn check_pin(uses: &str, lock: Option<&BTreeSet<String>>, err: &mut dyn FnMut(String)) {
+    match check_uses(uses) {
+        Err(e) => err(e),
+        Ok(Some(k)) => {
+            if let Some(lock) = lock
+                && !lock.contains(&k)
+            {
+                err(format!("{k} is not listed in locks/actions.lock"));
+            }
+        }
+        Ok(None) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHA: &str = "3d3c42e5aac5ba805825da76410c181273ba90b1";
+
+    fn good() -> String {
+        format!(
+            "name: ok\non:\n  pull_request:\npermissions: {{}}\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@{SHA} # v7.0.1\n        with:\n          persist-credentials: false\n      - name: use env\n        env:\n          HEAD: ${{{{ github.event.pull_request.head.sha }}}}\n        run: echo \"$HEAD\" ${{{{ runner.os }}}}\n      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n        with:\n          name: x\n          path: x\n          retention-days: 3\n"
+        )
+    }
+
+    fn lock() -> BTreeSet<String> {
+        parse_actions_lock(&format!(
+            "# comment\nactions/checkout@{SHA} v7.0.1\nactions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 v7.0.2\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn good_workflow_passes() {
+        let e = lint_workflow("good.yml", &good(), Some(&lock()));
+        assert!(e.is_empty(), "{e:?}");
+    }
+
+    #[test]
+    fn missing_top_level_permissions_fails() {
+        let t = good().replace("permissions: {}\n", "");
+        let e = lint_workflow("w.yml", &t, None);
+        assert!(
+            e.iter().any(|m| m.contains("top-level `permissions: {}`")),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn non_empty_top_level_permissions_fails() {
+        let t = good().replace("permissions: {}\n", "permissions:\n  contents: read\n");
+        assert!(!lint_workflow("w.yml", &t, None).is_empty());
+        let t = good().replace("permissions: {}\n", "permissions: write-all\n");
+        assert!(!lint_workflow("w.yml", &t, None).is_empty());
+    }
+
+    #[test]
+    fn job_write_all_fails() {
+        let t = good().replace(
+            "    permissions:\n      contents: read\n",
+            "    permissions: write-all\n",
+        );
+        let e = lint_workflow("w.yml", &t, None);
+        assert!(e.iter().any(|m| m.contains("explicit mapping")), "{e:?}");
+    }
+
+    #[test]
+    fn pull_request_target_fails_even_in_comment() {
+        let t = good().replace("  pull_request:\n", "  pull_request_target:\n");
+        assert!(
+            lint_workflow("w.yml", &t, None)
+                .iter()
+                .any(|m| m.contains("pull_request_target"))
+        );
+        let t = format!("# pull_request_target\n{}", good());
+        assert!(
+            lint_workflow("w.yml", &t, None)
+                .iter()
+                .any(|m| m.contains("pull_request_target"))
+        );
+    }
+
+    #[test]
+    fn unpinned_actions_fail() {
+        for bad in [
+            "actions/checkout@v7",
+            "actions/checkout@3d3c42e",
+            "actions/checkout",
+            "docker://alpine:3",
+        ] {
+            let t = good().replace(&format!("actions/checkout@{SHA}"), bad);
+            let e = lint_workflow("w.yml", &t, None);
+            assert!(
+                e.iter()
+                    .any(|m| m.contains("pinned") || m.contains("bad action")),
+                "{bad}: {e:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn docker_digest_and_local_actions_pass_pin_check() {
+        assert_eq!(
+            check_uses(&format!("docker://alpine@sha256:{}", "a".repeat(64))),
+            Ok(None)
+        );
+        assert_eq!(check_uses("./.github/actions/x"), Ok(None));
+        assert!(check_uses("./../evil").is_err());
+        assert_eq!(
+            check_uses(&format!("o/r/sub/path@{SHA}")),
+            Ok(Some(format!("o/r@{SHA}")))
+        );
+    }
+
+    #[test]
+    fn pin_not_in_lock_fails() {
+        let other = "1111111111111111111111111111111111111111";
+        let t = good().replace(SHA, other);
+        let e = lint_workflow("w.yml", &t, Some(&lock()));
+        assert!(
+            e.iter()
+                .any(|m| m.contains("not listed in locks/actions.lock")),
+            "{e:?}"
+        );
+        assert!(lint_workflow("w.yml", &t, None).is_empty());
+    }
+
+    #[test]
+    fn checkout_without_persist_false_fails() {
+        let t = good().replace(
+            "          persist-credentials: false\n",
+            "          fetch-depth: 1\n",
+        );
+        assert!(
+            lint_workflow("w.yml", &t, None)
+                .iter()
+                .any(|m| m.contains("persist-credentials"))
+        );
+        let t = good().replace("persist-credentials: false", "persist-credentials: true");
+        assert!(
+            lint_workflow("w.yml", &t, None)
+                .iter()
+                .any(|m| m.contains("persist-credentials"))
+        );
+    }
+
+    #[test]
+    fn event_interpolation_in_run_fails() {
+        for expr in [
+            "github.event.pull_request.title",
+            "github.head_ref",
+            " github . event.issue.body ",
+            "github['event']",
+        ] {
+            let t = good().replace("run: echo \"$HEAD\"", &format!("run: echo ${{{{{expr}}}}}"));
+            let e = lint_workflow("w.yml", &t, None);
+            assert!(
+                e.iter().any(|m| m.contains("interpolated into run")),
+                "{expr}: {e:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn retention_days_required_and_bounded() {
+        let t = good().replace("          retention-days: 3\n", "");
+        assert!(
+            lint_workflow("w.yml", &t, None)
+                .iter()
+                .any(|m| m.contains("retention-days"))
+        );
+        let t = good().replace("retention-days: 3", "retention-days: 7");
+        assert!(
+            lint_workflow("w.yml", &t, None)
+                .iter()
+                .any(|m| m.contains("retention-days"))
+        );
+    }
+
+    #[test]
+    fn job_level_reusable_workflow_must_be_pinned() {
+        let t = format!(
+            "{}  b:\n    uses: org/repo/.github/workflows/x.yml@main\n",
+            good()
+        );
+        assert!(
+            lint_workflow("w.yml", &t, None)
+                .iter()
+                .any(|m| m.contains("job b"))
+        );
+    }
+
+    #[test]
+    fn garbage_yaml_fails() {
+        assert!(!lint_workflow("w.yml", "a: [", None).is_empty());
+        assert!(!lint_workflow("w.yml", "- a\n- b\n", None).is_empty());
+    }
+
+    #[test]
+    fn lock_parse_rejects_bad_lines() {
+        assert!(parse_actions_lock("actions/checkout@v7\n").is_err());
+        assert!(parse_actions_lock("checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n").is_err());
+        assert_eq!(lock().len(), 2);
+    }
+}

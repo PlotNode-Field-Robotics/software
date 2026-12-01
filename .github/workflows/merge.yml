@@ -1,0 +1,161 @@
+# SAILER: the only writer to main.
+#
+# Merges a PR only if ALL hold, each re-checked from the API at decision time:
+#   - the PR is open, not a draft, and targets main;
+#   - the newest `ci-ok` check run from the SAILER App on the PR's current
+#     head sha is a completed success;
+#   - `vars.MCP_BOT_LOGIN` commented exactly `merge-request: <full head sha>`
+#     after the latest push (server time of the head's first evidence run),
+#     and never edited that comment;
+#   - main is an ancestor of the head (so the tested tree is the merged tree);
+#   - the merge is pinned to the judged sha (`sha=`; a 409 stops the run).
+# One merge at a time (concurrency group, never cancelled in progress).
+#
+# Runs main's code only; never checks out or runs PR code. The decide job has
+# a read-only token; the merge job holds the SAILER App token and runs no
+# repository code.
+#
+# YAML because GitHub Actions requires it; the logic lives in crates/xtask.
+name: SAILER merge
+
+on:
+  check_run:
+    types: [completed]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  decide:
+    if: >-
+      (github.event_name == 'check_run' && github.event.check_run.name == 'ci-ok'
+        && github.event.check_run.conclusion == 'success')
+      || (github.event_name == 'issue_comment' && github.event.issue.pull_request
+        && vars.MCP_BOT_LOGIN != '' && github.event.comment.user.login == vars.MCP_BOT_LOGIN
+        && startsWith(github.event.comment.body, 'merge-request: '))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      checks: read
+      actions: read # find the head's evidence runs (push time)
+    outputs:
+      pr: ${{ steps.decide.outputs.pr }}
+      sha: ${{ steps.decide.outputs.sha }}
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      EVENT_NAME: ${{ github.event_name }}
+      CHECK_SHA: ${{ github.event.check_run.head_sha }}
+      ISSUE_NUMBER: ${{ github.event.issue.number }}
+      APP_ID: ${{ vars.SAILER_APP_ID }}
+      BOT: ${{ vars.MCP_BOT_LOGIN }}
+    steps:
+      - name: Require configuration
+        run: |
+          [[ "$APP_ID" =~ ^[0-9]+$ ]] || { echo "::error::vars.SAILER_APP_ID is not set"; exit 1; }
+          [ -n "$BOT" ] || { echo "::error::vars.MCP_BOT_LOGIN is not set"; exit 1; }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # main only
+
+      - name: Build xtask from main
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release --locked -p xtask
+          mkdir -p "$RUNNER_TEMP/s"
+          cp target/release/xtask "$RUNNER_TEMP/s/xtask"
+
+      - name: Decide
+        id: decide
+        run: |
+          X="$RUNNER_TEMP/s/xtask"; D="$RUNNER_TEMP/s"
+          if [ "$EVENT_NAME" = "check_run" ]; then
+            [[ "$CHECK_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad check_run sha"; exit 1; }
+            gh api --paginate "repos/$REPO/pulls?state=open&base=main&per_page=100" > "$D/pulls.json"
+            pr=$("$X" resolve-pr --pulls "$D/pulls.json" --sha "$CHECK_SHA" --base main)
+          else
+            pr="$ISSUE_NUMBER"
+          fi
+          [[ "$pr" =~ ^[0-9]+$ ]] || { echo "::error::no PR"; exit 1; }
+
+          gh api "repos/$REPO/pulls/$pr" > "$D/pr.json"
+          sha=$(jq -r '.head.sha' "$D/pr.json")
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad head sha"; exit 1; }
+          "$X" check-pr --pr "$D/pr.json" --number "$pr" --sha "$sha" --base main
+
+          gh api "repos/$REPO/commits/$sha/check-runs?check_name=ci-ok&app_id=$APP_ID&filter=all&per_page=100" > "$D/checks.json"
+          "$X" check-ci-ok --check-runs "$D/checks.json" --sha "$sha" --app-id "$APP_ID"
+
+          gh api "repos/$REPO/actions/runs?head_sha=$sha&event=pull_request&per_page=100" > "$D/runs.json"
+          pushed=$("$X" pushed-at --runs "$D/runs.json" --sha "$sha")
+
+          gh api --paginate "repos/$REPO/issues/$pr/comments?per_page=100" > "$D/comments.json"
+          "$X" check-merge-request --comments "$D/comments.json" --bot "$BOT" --sha "$sha" --pushed-at "$pushed"
+
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Decision: merge PR #$pr at $sha" >> "$GITHUB_STEP_SUMMARY"
+
+  merge:
+    needs: decide
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: sailer # restricted to main; holds SAILER_PRIVATE_KEY
+    permissions: {} # writes use the SAILER App token only
+    concurrency:
+      group: sailer-merge
+      cancel-in-progress: false
+    env:
+      PR: ${{ needs.decide.outputs.pr }}
+      SHA: ${{ needs.decide.outputs.sha }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Require the SAILER App configuration and sane inputs
+        env:
+          HAS_KEY: ${{ secrets.SAILER_PRIVATE_KEY != '' }}
+          APP_ID: ${{ vars.SAILER_APP_ID }}
+        run: |
+          if [ "$HAS_KEY" != "true" ] || [ -z "$APP_ID" ]; then
+            echo "::error title=SAILER not configured::secrets.SAILER_PRIVATE_KEY and/or vars.SAILER_APP_ID are missing in environment 'sailer'."
+            exit 1
+          fi
+          [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::bad PR number"; exit 1; }
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad sha"; exit 1; }
+
+      - name: Main must be an ancestor of the judged head (checked inside the lock)
+        run: |
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+          G="$RUNNER_TEMP/pr.git"
+          git init -q --bare "$G"
+          git -C "$G" -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" \
+            "+refs/heads/main:refs/remotes/origin/main" "+refs/pull/$PR/head:refs/remotes/pr/head"
+          [ "$(git -C "$G" rev-parse refs/remotes/pr/head)" = "$SHA" ] || { echo "::error::PR head moved"; exit 1; }
+          git -C "$G" merge-base --is-ancestor refs/remotes/origin/main "$SHA" \
+            || { echo "::error::PR head does not contain current main; update the branch and re-judge"; exit 1; }
+
+      - id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.SAILER_APP_ID }}
+          private-key: ${{ secrets.SAILER_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Merge, pinned to the judged sha
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          # 409 (head moved) or 405 (not mergeable): stop, never retry.
+          if ! gh api -X PUT "repos/$REPO/pulls/$PR/merge" -f sha="$SHA" -f merge_method=merge > "$RUNNER_TEMP/merge.json"; then
+            echo "::error::merge of PR #$PR at $SHA refused by GitHub; stopping"
+            exit 1
+          fi
+          echo "Merged PR #$PR at $SHA" | tee -a "$GITHUB_STEP_SUMMARY"

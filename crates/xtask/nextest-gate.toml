@@ -1,0 +1,9 @@
+# Nextest profile used by the GAMES evidence workflow (passed with
+# --tool-config-file gate:<abs path>). JUnit output feeds the evidence bundle.
+[profile.gate]
+retries = 0
+fail-fast = false
+failure-output = "final"
+
+[profile.gate.junit]
+path = "junit.xml"

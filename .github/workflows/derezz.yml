@@ -1,0 +1,103 @@
+# DEREZZ: cleanup.
+#
+# Deletes `wip/*` branches in this repository whose PRs are all closed or
+# merged, the newest closed more than 3 days ago, then fails if more than 20
+# stale `wip/*` branches remain (head commit older than 3 days, no open PR).
+# Branches of PRs from forks cannot be deleted from here.
+#
+# The plan job (read-only token) runs main's xtask; the delete job holds
+# `contents: write` and runs no repository code.
+#
+# YAML because GitHub Actions requires it; the logic lives in crates/xtask.
+name: DEREZZ cleanup
+
+on:
+  schedule:
+    - cron: "41 7 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: derezz
+  cancel-in-progress: false
+
+env:
+  MAX_AGE_DAYS: "3"
+  MAX_STALE: "20"
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      delete: ${{ steps.plan.outputs.delete }}
+      stale: ${{ steps.plan.outputs.stale }}
+    env:
+      CARGO_TERM_COLOR: never
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build xtask
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release --locked -p xtask
+
+      - name: Plan
+        id: plan
+        run: |
+          D="$RUNNER_TEMP/derezz"; mkdir -p "$D"
+          gh api graphql -f owner="${REPO%%/*}" -f name="${REPO#*/}" -f query='
+            query($owner: String!, $name: String!) {
+              repository(owner: $owner, name: $name) {
+                refs(refPrefix: "refs/heads/wip/", first: 100) {
+                  pageInfo { hasNextPage }
+                  nodes {
+                    name
+                    target { ... on Commit { committedDate } }
+                    associatedPullRequests(first: 20) { nodes { state closedAt } }
+                  }
+                }
+              }
+            }' > "$D/refs.json"
+          target/release/xtask derezz-plan --graphql "$D/refs.json" \
+            --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --max-age-days "$MAX_AGE_DAYS" \
+            --delete-out "$D/delete.txt" --stale-out "$D/stale.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "delete=$(tr '\n' ' ' < "$D/delete.txt")" >> "$GITHUB_OUTPUT"
+          echo "stale=$(grep -c . "$D/stale.txt" || true)" >> "$GITHUB_OUTPUT"
+
+  delete:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # delete refs
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      DELETE: ${{ needs.plan.outputs.delete }}
+      STALE: ${{ needs.plan.outputs.stale }}
+    steps:
+      - name: Delete closed wip branches
+        run: |
+          for b in $DELETE; do
+            [[ "$b" =~ ^wip/[A-Za-z0-9._/-]+$ && "$b" != *..* ]] || { echo "::error::refusing branch name"; exit 1; }
+            gh api -X DELETE "repos/$REPO/git/refs/heads/$b"
+            echo "deleted $b" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Too many stale branches?
+        run: |
+          [[ "$STALE" =~ ^[0-9]+$ ]] || { echo "::error::bad stale count"; exit 1; }
+          echo "stale wip branches: $STALE (max $MAX_STALE)" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$STALE" -gt "$MAX_STALE" ]; then
+            echo "::error::$STALE stale wip/* branches (more than $MAX_STALE)"
+            exit 1
+          fi

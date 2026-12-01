@@ -1,0 +1,414 @@
+//! `xtask`: helpers for the TOWER build gate. Pure logic lives in the modules
+//! (with unit tests); this file only parses arguments and does file I/O.
+//!
+//! Exit codes: 0 = ok, 1 = check failed (fail closed), 2 = usage error.
+
+mod evidence;
+mod github;
+mod gitscan;
+mod lint;
+mod util;
+
+use evidence::{JudgePrivacy, Privacy, PrivacyRun};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::ExitCode;
+use util::{Sha, json_stream_flatten, truncate};
+
+const USAGE: &str = "usage: xtask <command> [options]
+  prepare-scan --git-dir DIR --base-ref REF --head SHA --out-dir DIR
+  lint-workflows [--dir .github/workflows] [--actions-lock locks/actions.lock]
+  make-evidence --head-sha SHA --list LIST.json --junit JUNIT.xml --out BUNDLE.json
+                (--privacy-scan F --privacy-scan-exit N --privacy-meta F --privacy-meta-exit N | --privacy-unavailable)
+  verify-evidence BUNDLE.json --sha SHA --privacy-scan F --privacy-scan-exit N --privacy-meta F --privacy-meta-exit N
+  resolve-pr --pulls PULLS.json --sha SHA [--head-repo OWNER/NAME] [--base main]
+  check-pr --pr PR.json --number N --sha SHA [--base main]
+  check-protected --changed FILES.txt --protected locks/protected-paths.txt
+  check-ci-ok --check-runs RUNS.json --sha SHA --app-id N
+  pushed-at --runs RUNS.json --sha SHA
+  check-merge-request --comments COMMENTS.json --bot LOGIN --sha SHA --pushed-at UNIX_SECONDS
+  derezz-plan --graphql REFS.json --now YYYY-MM-DDTHH:MM:SSZ --max-age-days N --delete-out F --stale-out F";
+
+struct Args {
+    positional: Vec<String>,
+    opts: BTreeMap<String, String>,
+    flags: Vec<String>,
+}
+
+impl Args {
+    fn parse(raw: &[String], flag_names: &[&str]) -> Result<Args, String> {
+        let mut a = Args {
+            positional: vec![],
+            opts: BTreeMap::new(),
+            flags: vec![],
+        };
+        let mut it = raw.iter();
+        while let Some(x) = it.next() {
+            if let Some(k) = x.strip_prefix("--") {
+                if flag_names.contains(&k) {
+                    a.flags.push(k.to_string());
+                } else {
+                    let v = it.next().ok_or(format!("--{k} needs a value"))?;
+                    if a.opts.insert(k.to_string(), v.clone()).is_some() {
+                        return Err(format!("--{k} given twice"));
+                    }
+                }
+            } else {
+                a.positional.push(x.clone());
+            }
+        }
+        Ok(a)
+    }
+
+    fn only(&self, allowed: &[&str], positional: usize) -> Result<(), String> {
+        if let Some(k) = self.opts.keys().find(|k| !allowed.contains(&k.as_str())) {
+            return Err(format!("unknown option --{k}"));
+        }
+        if self.positional.len() != positional {
+            return Err(format!("expected {positional} positional argument(s)"));
+        }
+        Ok(())
+    }
+
+    fn get(&self, k: &str) -> Result<&str, String> {
+        self.opts
+            .get(k)
+            .map(String::as_str)
+            .ok_or(format!("missing --{k}"))
+    }
+
+    fn get_or<'a>(&'a self, k: &str, d: &'a str) -> &'a str {
+        self.opts.get(k).map(String::as_str).unwrap_or(d)
+    }
+
+    fn sha(&self, k: &str) -> Result<Sha, String> {
+        Sha::parse(self.get(k)?)
+    }
+
+    fn num<T: std::str::FromStr>(&self, k: &str) -> Result<T, String> {
+        self.get(k)?
+            .parse()
+            .map_err(|_| format!("--{k}: not a number"))
+    }
+}
+
+enum Fail {
+    Usage(String),
+    Check(Vec<String>),
+}
+
+impl From<String> for Fail {
+    fn from(e: String) -> Fail {
+        Fail::Check(vec![e])
+    }
+}
+
+impl From<&str> for Fail {
+    fn from(e: &str) -> Fail {
+        Fail::Check(vec![e.to_string()])
+    }
+}
+
+fn read(path: &str) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
+    if meta.len() > 64 * 1024 * 1024 {
+        return Err(format!("{path}: file too large"));
+    }
+    std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
+}
+
+fn read_json(path: &str) -> Result<serde_json::Value, String> {
+    serde_json::from_str(&read(path)?).map_err(|e| format!("{path}: bad JSON: {e}"))
+}
+
+fn write(path: &str, text: &str) -> Result<(), String> {
+    std::fs::write(path, text).map_err(|e| format!("{path}: {e}"))
+}
+
+/// Read one privacy-gate run. `strict`: the report must be valid JSON.
+fn privacy_run(a: &Args, which: &str, strict: bool) -> Result<PrivacyRun, String> {
+    let exit_code: i32 = a.num(&format!("privacy-{which}-exit"))?;
+    let path = a.get(&format!("privacy-{which}"))?;
+    let report = match read(path)
+        .and_then(|t| serde_json::from_str(&t).map_err(|e| format!("{path}: bad JSON: {e}")))
+    {
+        Ok(v) => v,
+        Err(e) if strict => return Err(e),
+        Err(_) => serde_json::Value::Null,
+    };
+    Ok(PrivacyRun { exit_code, report })
+}
+
+fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
+    let flags: &[&str] = if cmd == "make-evidence" {
+        &["privacy-unavailable"]
+    } else {
+        &[]
+    };
+    let a = Args::parse(raw, flags).map_err(Fail::Usage)?;
+    let usage = |r: Result<(), String>| r.map_err(Fail::Usage);
+    match cmd {
+        "lint-workflows" => {
+            usage(a.only(&["dir", "actions-lock"], 0))?;
+            let dir = a.get_or("dir", ".github/workflows");
+            let lock = match a.opts.get("actions-lock") {
+                Some(p) => Some(lint::parse_actions_lock(&read(p)?)?),
+                None => None,
+            };
+            let mut files: Vec<_> = std::fs::read_dir(dir)
+                .map_err(|e| format!("{dir}: {e}"))?
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| matches!(p.extension().and_then(|x| x.to_str()), Some("yml" | "yaml")))
+                .collect();
+            files.sort();
+            if files.is_empty() {
+                return Err(format!("{dir}: no workflow files").into());
+            }
+            let mut errs = Vec::new();
+            for f in &files {
+                let name = f
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("?")
+                    .to_string();
+                errs.extend(lint::lint_workflow(
+                    &name,
+                    &read(&f.to_string_lossy())?,
+                    lock.as_ref(),
+                ));
+            }
+            if !errs.is_empty() {
+                return Err(Fail::Check(errs));
+            }
+            println!("lint-workflows: {} file(s) ok", files.len());
+        }
+        "prepare-scan" => {
+            usage(a.only(&["git-dir", "base-ref", "head", "out-dir"], 0))?;
+            let head = a.sha("head")?;
+            let base = gitscan::prepare(
+                a.get("git-dir")?,
+                a.get("base-ref")?,
+                head.as_str(),
+                a.get("out-dir")?,
+            )?;
+            println!("prepare-scan: base {base}, head {head}");
+        }
+        "make-evidence" => {
+            let known = [
+                "head-sha",
+                "list",
+                "junit",
+                "out",
+                "privacy-scan",
+                "privacy-scan-exit",
+                "privacy-meta",
+                "privacy-meta-exit",
+            ];
+            usage(a.only(&known, 0))?;
+            let head = a.sha("head-sha")?;
+            let list = evidence::parse_nextest_list(&read(a.get("list")?)?)?;
+            let junit_path = a.get("junit")?;
+            // No JUnit file means nothing ran (e.g. the build failed): every test is not-run.
+            let junit = if Path::new(junit_path).exists() {
+                evidence::parse_junit(&read(junit_path)?)?
+            } else {
+                BTreeMap::new()
+            };
+            let tests = evidence::combine(&list, &junit)?;
+            let privacy = if a.flags.iter().any(|f| f == "privacy-unavailable") {
+                Privacy::Unavailable
+            } else {
+                Privacy::Ran {
+                    scan: privacy_run(&a, "scan", false)?,
+                    meta: privacy_run(&a, "meta", false)?,
+                }
+            };
+            let b = evidence::make_bundle(&head, tests, privacy);
+            let text = serde_json::to_string_pretty(&b).map_err(|e| e.to_string())?;
+            write(a.get("out")?, &text)?;
+            let s = &b.summary;
+            println!(
+                "evidence: {} tests: {} passed, {} failed, {} skipped, {} not run",
+                s.total, s.passed, s.failed, s.skipped, s.not_run
+            );
+        }
+        "verify-evidence" => {
+            usage(a.only(
+                &[
+                    "sha",
+                    "privacy-scan",
+                    "privacy-scan-exit",
+                    "privacy-meta",
+                    "privacy-meta-exit",
+                ],
+                1,
+            ))?;
+            let bundle = evidence::parse_bundle(&read(&a.positional[0])?)?;
+            let judge = JudgePrivacy {
+                scan: privacy_run(&a, "scan", true)?,
+                meta: privacy_run(&a, "meta", true)?,
+            };
+            evidence::verify(&bundle, &a.sha("sha")?, &judge).map_err(Fail::Check)?;
+            println!(
+                "verify-evidence: ok ({} tests passed)",
+                bundle.summary.passed
+            );
+        }
+        "resolve-pr" => {
+            usage(a.only(&["pulls", "sha", "head-repo", "base"], 0))?;
+            let pulls = json_stream_flatten(&read(a.get("pulls")?)?)?;
+            let n = github::resolve_pr(
+                &pulls,
+                &a.sha("sha")?,
+                a.opts.get("head-repo").map(String::as_str),
+                a.get_or("base", "main"),
+            )?;
+            println!("{n}");
+        }
+        "check-pr" => {
+            usage(a.only(&["pr", "number", "sha", "base"], 0))?;
+            github::check_pr_state(
+                &read_json(a.get("pr")?)?,
+                a.num("number")?,
+                &a.sha("sha")?,
+                a.get_or("base", "main"),
+            )?;
+            println!("check-pr: ok");
+        }
+        "check-protected" => {
+            usage(a.only(&["changed", "protected"], 0))?;
+            let changed_text = read(a.get("changed")?)?;
+            let changed: Vec<&str> = changed_text.lines().filter(|l| !l.is_empty()).collect();
+            let prot = github::parse_protected(&read(a.get("protected")?)?);
+            if prot.is_empty() {
+                return Err("protected-paths list is empty".into());
+            }
+            let hits = github::protected_hits(&changed, &prot);
+            if !hits.is_empty() {
+                let mut errs = vec![
+                    "PR changes gate-protected paths; these need a human (FLYNN KEY) review path:"
+                        .to_string(),
+                ];
+                errs.extend(
+                    hits.iter()
+                        .take(50)
+                        .map(|h| format!("  {}", truncate(h, 200))),
+                );
+                return Err(Fail::Check(errs));
+            }
+            println!("check-protected: ok ({} changed paths)", changed.len());
+        }
+        "check-ci-ok" => {
+            usage(a.only(&["check-runs", "sha", "app-id"], 0))?;
+            github::check_ci_ok(
+                &read_json(a.get("check-runs")?)?,
+                &a.sha("sha")?,
+                a.num("app-id")?,
+            )?;
+            println!("check-ci-ok: ok");
+        }
+        "pushed-at" => {
+            usage(a.only(&["runs", "sha"], 0))?;
+            println!(
+                "{}",
+                github::pushed_at(&read_json(a.get("runs")?)?, &a.sha("sha")?)?
+            );
+        }
+        "check-merge-request" => {
+            usage(a.only(&["comments", "bot", "sha", "pushed-at"], 0))?;
+            let comments = json_stream_flatten(&read(a.get("comments")?)?)?;
+            github::check_merge_request(
+                &comments,
+                a.get("bot")?,
+                &a.sha("sha")?,
+                a.num("pushed-at")?,
+            )?;
+            println!("check-merge-request: ok");
+        }
+        "derezz-plan" => {
+            usage(a.only(
+                &["graphql", "now", "max-age-days", "delete-out", "stale-out"],
+                0,
+            ))?;
+            let now = util::parse_utc(a.get("now")?)?;
+            let days: i64 = a.num("max-age-days")?;
+            let (del, stale) =
+                github::derezz_plan(&read_json(a.get("graphql")?)?, now, days * 86_400)?;
+            let lines = |v: &[String]| v.iter().map(|b| format!("{b}\n")).collect::<String>();
+            write(a.get("delete-out")?, &lines(&del))?;
+            write(a.get("stale-out")?, &lines(&stale))?;
+            println!(
+                "derezz-plan: {} to delete, {} stale remaining",
+                del.len(),
+                stale.len()
+            );
+        }
+        _ => return Err(Fail::Usage(format!("unknown command {cmd:?}"))),
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let Some((cmd, rest)) = argv.split_first() else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    match run(cmd, rest) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Fail::Usage(m)) => {
+            eprintln!("xtask {cmd}: {m}\n{USAGE}");
+            ExitCode::from(2)
+        }
+        Err(Fail::Check(errs)) => {
+            // `::error::` lines become annotations; messages are already
+            // sanitized of control characters where they carry untrusted text.
+            for e in &errs {
+                println!("::error title=xtask {cmd}::{}", truncate(e, 500));
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(xs: &[&str]) -> Vec<String> {
+        xs.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn args_parse_options_flags_positional() {
+        let a = Args::parse(
+            &v(&["b.json", "--sha", "x", "--privacy-unavailable"]),
+            &["privacy-unavailable"],
+        )
+        .unwrap();
+        assert_eq!(a.positional, vec!["b.json"]);
+        assert_eq!(a.get("sha"), Ok("x"));
+        assert_eq!(a.flags, vec!["privacy-unavailable"]);
+        assert!(a.only(&["sha"], 1).is_ok());
+        assert!(a.only(&[], 1).is_err());
+        assert!(a.only(&["sha"], 0).is_err());
+    }
+
+    #[test]
+    fn args_reject_missing_value_and_duplicates() {
+        assert!(Args::parse(&v(&["--sha"]), &[]).is_err());
+        assert!(Args::parse(&v(&["--sha", "a", "--sha", "b"]), &[]).is_err());
+    }
+
+    #[test]
+    fn unknown_command_is_usage_error() {
+        assert!(matches!(run("nope", &[]), Err(Fail::Usage(_))));
+    }
+
+    #[test]
+    fn check_failure_on_bad_sha() {
+        let r = run("pushed-at", &v(&["--runs", "/nonexistent", "--sha", "zz"]));
+        assert!(matches!(r, Err(Fail::Check(_))));
+    }
+}
