@@ -27,26 +27,50 @@ fn tmp() -> PathBuf {
     p
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
+/// Every git call in these tests goes through here: no global/system config (so a runner's
+/// signing, hooks or identity settings cannot leak in) and fixed dates (no clock dependence).
+fn git_cmd(dir: &Path) -> Command {
     let (name, email) = ("Test Person", "12345+test@users.noreply.github.com");
-    let o = Command::new("git")
-        .arg("-C")
+    let mut c = Command::new("git");
+    c.arg("-C")
         .arg(dir)
-        .args(args)
         .env("GIT_AUTHOR_NAME", name)
         .env("GIT_AUTHOR_EMAIL", email)
         .env("GIT_COMMITTER_NAME", name)
         .env("GIT_COMMITTER_EMAIL", email)
+        .env("GIT_AUTHOR_DATE", "@1700000000 +0000")
+        .env("GIT_COMMITTER_DATE", "@1700000000 +0000")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
+        // Config can also be injected through the environment.
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_PARAMETERS");
+    c
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let o = git_cmd(dir).args(args).output().unwrap();
     assert!(
         o.status.success(),
         "git {args:?}: {}",
         String::from_utf8_lossy(&o.stderr)
     );
     String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+/// Finding labels look like `commit:<12 hex of the sha>`; the sha is random-looking hex that can
+/// contain any digit run (issue #63), so leak checks must look at the text without those labels.
+fn without_sha_labels(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("commit:") {
+        out.push_str(&rest[..i]);
+        rest = &rest[i + 7..];
+        let n = rest.bytes().take_while(u8::is_ascii_hexdigit).count();
+        rest = &rest[n..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A repo with a canary file, identities, and one clean commit. Returns (dir, first sha).
@@ -260,15 +284,11 @@ fn meta_commits_checks_identities_and_messages() {
     let (d, base) = repo();
     fs::write(d.join("b.txt"), "b\n").unwrap();
     git(&d, &["add", "-A"]);
-    let o = Command::new("git")
-        .arg("-C")
-        .arg(&d)
+    let o = git_cmd(&d)
         .args(["commit", "-q", "-m", "second"])
         .env("GIT_AUTHOR_NAME", "Some Body")
         .env("GIT_AUTHOR_EMAIL", email())
-        .env("GIT_COMMITTER_NAME", "Test Person")
         .env("GIT_COMMITTER_EMAIL", "12345+test@users.noreply.github.com")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .output()
         .unwrap();
     assert!(o.status.success());
@@ -281,7 +301,9 @@ fn meta_commits_checks_identities_and_messages() {
     fs::write(d.join("c.txt"), "c\n").unwrap();
     commit(&d, &format!("call {}", phone()));
     let o = run(&d, &["meta", "--commits", "HEAD~1..HEAD"], "");
-    assert!(o.code == 1 && o.text.contains("phone") && !o.text.contains("4567"));
+    assert!(
+        o.code == 1 && o.text.contains("phone") && !without_sha_labels(&o.text).contains("4567")
+    );
     assert_eq!(
         run(&d, &["meta", "--commits", &format!("{base}..{base}")], "").code,
         0
@@ -437,4 +459,53 @@ fn commit_exceptions_skip_identity_only_and_unused_fails_in_full_history() {
     )
     .unwrap();
     assert_eq!(run(&d, &["meta", "--commits", "HEAD"], "").code, 2);
+}
+
+/// R7 guard for issue #63: a commit whose sha label contains the digits of a redacted value
+/// ("4567" here) must not trip the leak assertions. Date offset 522 was found by search; the
+/// sha-prefix assert below fails loudly if the fixture ever stops producing the digit run.
+#[test]
+fn sha_label_digits_do_not_count_as_leaks() {
+    let (d, _) = repo();
+    fs::write(d.join("c.txt"), "c\n").unwrap();
+    git(&d, &["add", "-A"]);
+    git(&d, &["commit", "-q", "-m", &format!("call {}", phone())]);
+    let o = git_cmd(&d)
+        .args([
+            "commit",
+            "-q",
+            "--amend",
+            "-m",
+            &format!("call {}", phone()),
+        ])
+        .env("GIT_COMMITTER_DATE", "@1700000522 +0000")
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    let sha = git(&d, &["rev-parse", "HEAD"]);
+    assert!(sha[..12].contains("4567"), "fixture drifted: {sha}");
+    let o = run(&d, &["meta", "--commits", "HEAD~1..HEAD"], "");
+    assert!(o.code == 1 && o.text.contains("phone"), "{}", o.text);
+    assert!(o.text.contains("4567"), "label should carry the sha digits");
+    assert!(!without_sha_labels(&o.text).contains("4567"));
+}
+
+/// R7 guard for issue #63: test repos must not see the host's git config at all.
+#[test]
+fn test_repos_ignore_global_and_system_git_config() {
+    let (d, _) = repo();
+    let cfg = git(&d, &["config", "--list", "--show-origin"]);
+    assert!(
+        cfg.lines().all(|l| l.starts_with("file:.git/config")),
+        "foreign git config leaked into a test repo:\n{cfg}"
+    );
+    let o = git_cmd(&d)
+        .args(["var", "GIT_AUTHOR_IDENT"])
+        .output()
+        .unwrap();
+    let ident = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        ident.contains("Test Person") && ident.contains("1700000000"),
+        "{ident}"
+    );
 }
