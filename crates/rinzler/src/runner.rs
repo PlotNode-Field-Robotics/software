@@ -508,8 +508,15 @@ fn check_tests(cfg: &Config, e: &Entry, s: &Scratch, want: Option<&str>) -> Resu
         .ok_or("run_tests needs test_package")?;
     let list = s.dir.join("list.json");
     let junit = s.dir.join("junit.xml");
-    let target_junit = cfg.target_dir.join("nextest/gate/junit.xml");
-    let _ = std::fs::remove_file(&target_junit);
+    // nextest's store dir defaults to `target/nextest` under the workspace
+    // root (not CARGO_TARGET_DIR); look in both, newest run only.
+    let candidates = [
+        s.head_tree.join("target/nextest/gate/junit.xml"),
+        cfg.target_dir.join("nextest/gate/junit.xml"),
+    ];
+    for c in &candidates {
+        let _ = std::fs::remove_file(c);
+    }
 
     let mut c = command(Path::new("cargo"), Some(&s.head_tree), cfg);
     c.args([
@@ -548,8 +555,8 @@ fn check_tests(cfg: &Config, e: &Entry, s: &Scratch, want: Option<&str>) -> Resu
     ]);
     let r = exec(c, "cargo nextest run")?;
     write(&s.dir.join("nextest-run.txt"), &r.text())?;
-    if target_junit.exists() {
-        std::fs::copy(&target_junit, &junit).map_err(|err| err.to_string())?;
+    if let Some(found) = candidates.iter().find(|c| c.exists()) {
+        std::fs::copy(found, &junit).map_err(|err| err.to_string())?;
     }
     let o = run_bin(
         cfg,
