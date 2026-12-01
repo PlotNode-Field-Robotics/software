@@ -41,17 +41,34 @@ gate.
      skipped or not run, the summary matches the list, and the privacy results
      equal its own.
 
-   Job `tests-run` runs PR code, so its result is ignored. It runs in the
-   pinned toolbox image from `locks/toolbox.lock`, with `contents: read`, no
-   environment and no secrets. It checks out the PR sha, runs nextest
-   (`--retries 0 --no-tests fail`), and uploads `list.json` and `junit.xml` as
-   an artifact (kept 1 day).
+   Job `tests-run` runs PR code, so its result is ignored. The job has
+   `contents: read`, no environment and no secrets. It fetches the PR sha as
+   plain files. It then starts the pinned toolbox image (`locks/toolbox.lock`)
+   with `docker run`:
+   - as the image's non-root user (uid 10001), with all capabilities dropped
+     and `no-new-privileges`;
+   - with the source mounted read-only and one writable output directory;
+   - with no tokens and no GitHub env, output or path files.
+
+   Inside the container, nextest runs with `--retries 0 --no-tests fail`. The
+   job copies out only the regular files `list.json` and `junit.xml`, and
+   uploads them as an artifact (kept 1 day).
 
    Job `tests-check` runs on a fresh VM with no PR code. It downloads that
    artifact into an untrusted directory. Main's sha256-pinned `xtask
    check-tests` then requires at least one test, all passed, none skipped or
    not run. The job also runs R7 (`check-ignored`) on the PR tree, which is
    checked out as files only.
+
+   Both jobs are thin wrappers around the shared composite actions in
+   `.github/actions/judge-tests-run` and `judge-tests-check`.
+   `judge-selftest.yml` runs on every `wip/**` push. It runs the same two
+   jobs, with the same steps, against a fixed known-good commit on `main`, so
+   a judge change is proven on a branch before it lands. `xtask
+   lint-workflows` fails if the self-test's jobs drift from `judge.yml`: the
+   jobs must have the same `uses:` steps, the same `with:` keys, the same
+   permissions, `runs-on` and timeouts, and no `run:` steps. It also lints
+   the composite actions themselves.
 
    - Last job, in environment `sailer`: posts the check run **`ci-ok`** on the
      exact head sha as the SAILER App. It is `success` only if `verify` and

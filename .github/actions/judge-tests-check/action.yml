@@ -1,0 +1,72 @@
+# Shared by judge.yml (job tests-check) and judge-selftest.yml, so the two
+# cannot drift (`xtask lint-workflows` enforces it).
+#
+# Runs on a fresh VM where no target code ever runs. Builds main's xtask
+# first, pins its sha256, then treats the tests-run artifact as untrusted
+# data and judges it (`xtask check-tests`). Also runs R7 (`check-ignored`)
+# on the target tree, checked out as files only.
+#
+# Needs: main checked out in the workspace, `contents: read`, `actions: read`.
+name: judge-tests-check
+description: Judge a tests-run artifact with main's xtask, and run R7 on the target tree.
+inputs:
+  fetch-ref:
+    description: What to fetch from this repo, e.g. refs/pull/<n>/head or a full commit sha.
+    required: true
+  expected-sha:
+    description: The full commit sha the fetched ref must resolve to.
+    required: true
+  artifact-name:
+    description: Name of the tests-run artifact in this workflow run.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Build main's xtask (before any untrusted data is on disk)
+      id: build
+      shell: bash
+      env:
+        FETCH_REF: ${{ inputs.fetch-ref }}
+        EXPECTED_SHA: ${{ inputs.expected-sha }}
+      run: |
+        set -euo pipefail
+        [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad expected sha"; exit 1; }
+        [[ "$FETCH_REF" =~ ^(refs/pull/[0-9]+/head|[0-9a-f]{40})$ ]] || { echo "::error::bad fetch ref"; exit 1; }
+        rustup show active-toolchain || rustup toolchain install
+        CARGO_TERM_COLOR=never cargo build --release --locked -p xtask
+        J="$RUNNER_TEMP/judge-bin"; mkdir -p "$J"
+        cp target/release/xtask "$J/"; chmod 0555 "$J/xtask"
+        echo "digests=$(cd "$J" && sha256sum xtask)" >> "$GITHUB_OUTPUT"
+
+    - name: R7 on the target tree (files only, nothing executed)
+      shell: bash
+      env:
+        DIGESTS: ${{ steps.build.outputs.digests }}
+        FETCH_REF: ${{ inputs.fetch-ref }}
+        EXPECTED_SHA: ${{ inputs.expected-sha }}
+        REPO: ${{ github.repository }}
+      run: |
+        set -euo pipefail
+        J="$RUNNER_TEMP/judge-bin"; T="$RUNNER_TEMP/untrusted-tree"
+        (cd "$J" && sha256sum --quiet -c - <<< "$DIGESTS") || { echo "::error::xtask changed since build"; exit 1; }
+        git -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" \
+          "+$FETCH_REF:refs/remotes/judge-target"
+        [ "$(git rev-parse refs/remotes/judge-target)" = "$EXPECTED_SHA" ] || { echo "::error::target moved"; exit 1; }
+        git -c core.hooksPath=/dev/null worktree add -q --detach "$T" "$EXPECTED_SHA"
+        "$J/xtask" check-ignored --repo "$T"
+
+    # Untrusted artifact from tests-run: its own directory.
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ runner.temp }}/untrusted-tests
+
+    - name: Judge the test results with main's xtask
+      shell: bash
+      env:
+        DIGESTS: ${{ steps.build.outputs.digests }}
+      run: |
+        set -euo pipefail
+        J="$RUNNER_TEMP/judge-bin"; U="$RUNNER_TEMP/untrusted-tests"
+        (cd "$J" && sha256sum --quiet -c - <<< "$DIGESTS") || { echo "::error::xtask changed since build"; exit 1; }
+        "$J/xtask" check-tests --list "$U/list.json" --junit "$U/junit.xml" | tee -a "$GITHUB_STEP_SUMMARY"

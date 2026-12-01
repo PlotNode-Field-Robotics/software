@@ -1,0 +1,55 @@
+# Self-test for DUMONT's test jobs, runnable on a branch before a judge
+# change lands (judge.yml itself only runs from main via workflow_run).
+#
+# Runs the exact same steps as judge.yml's tests-run and tests-check (the
+# shared composite actions under .github/actions/; `xtask lint-workflows`
+# fails if the two files drift) against a fixed, known-good commit on main.
+#
+# YAML because GitHub Actions requires it; the logic lives in the shared
+# actions and crates/xtask.
+name: judge selftest
+
+on:
+  push:
+    branches: ["wip/**"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: judge-selftest-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests-run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # this branch: the shared action under test
+      - uses: ./.github/actions/judge-tests-run
+        with:
+          # Known-good commit on main (gate skeleton + privacy-gate + sshsig).
+          fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          artifact-name: judge-selftest-results
+
+  tests-check:
+    needs: [tests-run]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read # download the tests-run artifact
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/judge-tests-check
+        with:
+          fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          artifact-name: judge-selftest-results

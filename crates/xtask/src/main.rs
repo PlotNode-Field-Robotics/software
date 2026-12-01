@@ -186,10 +186,59 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     toolbox.as_deref(),
                 ));
             }
+            // Composite actions next to the workflows (`.github/actions/*/action.yml`).
+            let actions_dir = Path::new(dir).parent().map(|p| p.join("actions"));
+            let mut n_actions = 0;
+            if let Some(ad) = actions_dir.filter(|d| d.is_dir()) {
+                let mut dirs: Vec<_> = std::fs::read_dir(&ad)
+                    .map_err(|e| format!("{}: {e}", ad.display()))?
+                    .filter_map(Result::ok)
+                    .map(|e| e.path())
+                    .collect();
+                dirs.sort();
+                for d in dirs {
+                    let f = d.join("action.yml");
+                    let name = format!(
+                        "actions/{}/action.yml",
+                        d.file_name().and_then(|n| n.to_str()).unwrap_or("?")
+                    );
+                    if !f.is_file() {
+                        errs.push(format!(
+                            "{name}: missing (only action.yml composite actions are allowed)"
+                        ));
+                        continue;
+                    }
+                    n_actions += 1;
+                    errs.extend(lint::lint_action(
+                        &name,
+                        &read(&f.to_string_lossy())?,
+                        lock.as_ref(),
+                    ));
+                }
+            }
+            // The judge's test jobs and the self-test share one step source.
+            let judge = Path::new(dir).join("judge.yml");
+            if judge.is_file() {
+                let selftest = Path::new(dir).join("judge-selftest.yml");
+                if !selftest.is_file() {
+                    errs.push(
+                        "judge-selftest.yml is missing (judge.yml must have a branch self-test)"
+                            .into(),
+                    );
+                } else {
+                    errs.extend(lint::check_selftest_parity(
+                        &read(&judge.to_string_lossy())?,
+                        &read(&selftest.to_string_lossy())?,
+                    ));
+                }
+            }
             if !errs.is_empty() {
                 return Err(Fail::Check(errs));
             }
-            println!("lint-workflows: {} file(s) ok", files.len());
+            println!(
+                "lint-workflows: {} workflow(s), {n_actions} composite action(s) ok",
+                files.len()
+            );
         }
         "prepare-scan" => {
             usage(a.only(&["git-dir", "base-ref", "head", "out-dir"], 0))?;

@@ -277,50 +277,177 @@ pub fn lint_workflow_with(
             Some(Yaml::Array(s)) => s.as_slice(),
             _ => &[],
         };
-        for (i, step) in steps.iter().enumerate() {
-            let label = key(step, "name")
-                .and_then(Yaml::as_str)
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("#{}", i + 1));
-            let mut serr = |m: String| err(format!("job {jn} step {label}: {m}"));
-            if let Some(run) = key(step, "run").and_then(Yaml::as_str) {
-                for e in expressions(run) {
-                    if tainted_expression(&e) {
-                        serr(format!(
-                            "`${{{{{}}}}}` interpolated into run: (use env:)",
-                            e.trim()
-                        ));
-                    }
+        lint_steps(&format!("job {jn}"), steps, lock, &mut err);
+    }
+    errs
+}
+
+/// Per-step rules shared by workflow jobs and composite actions.
+fn lint_steps(
+    scope: &str,
+    steps: &[Yaml],
+    lock: Option<&BTreeSet<String>>,
+    err: &mut dyn FnMut(String),
+) {
+    for (i, step) in steps.iter().enumerate() {
+        let label = key(step, "name")
+            .and_then(Yaml::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("#{}", i + 1));
+        let mut serr = |m: String| err(format!("{scope} step {label}: {m}"));
+        if let Some(run) = key(step, "run").and_then(Yaml::as_str) {
+            for e in expressions(run) {
+                if tainted_expression(&e) {
+                    serr(format!(
+                        "`${{{{{}}}}}` interpolated into run: (use env:)",
+                        e.trim()
+                    ));
                 }
             }
-            if let Some(script) = key(step, "with")
-                .and_then(|w| key(w, "script"))
-                .and_then(Yaml::as_str)
-                && script.contains("${{")
-            {
-                serr("`${{ }}` inside `script:` (pass values through env: and process.env)".into());
+        }
+        if let Some(script) = key(step, "with")
+            .and_then(|w| key(w, "script"))
+            .and_then(Yaml::as_str)
+            && script.contains("${{")
+        {
+            serr("`${{ }}` inside `script:` (pass values through env: and process.env)".into());
+        }
+        let Some(uses) = key(step, "uses").and_then(Yaml::as_str) else {
+            continue;
+        };
+        check_pin(uses, lock, &mut serr);
+        let action = uses.split('@').next().unwrap_or_default();
+        let with = key(step, "with");
+        if action == "actions/checkout"
+            && !with
+                .and_then(|w| key(w, "persist-credentials"))
+                .is_some_and(is_false)
+        {
+            serr("actions/checkout needs `persist-credentials: false`".into());
+        }
+        if action == "actions/upload-artifact" {
+            match with.and_then(|w| key(w, "retention-days")).and_then(as_int) {
+                Some(d) if (1..=MAX_RETENTION_DAYS).contains(&d) => {}
+                _ => serr(format!(
+                    "actions/upload-artifact needs `retention-days` 1..={MAX_RETENTION_DAYS}"
+                )),
             }
-            let Some(uses) = key(step, "uses").and_then(Yaml::as_str) else {
-                continue;
+        }
+    }
+}
+
+/// Lint a composite action (`.github/actions/<name>/action.yml`): the same
+/// step rules as workflows, every `run:` step declares `shell: bash`, and
+/// only composite actions are allowed (no JS/docker actions of our own).
+pub fn lint_action(name: &str, text: &str, lock: Option<&BTreeSet<String>>) -> Vec<String> {
+    let mut errs = Vec::new();
+    let mut err = |m: String| errs.push(format!("{name}: {m}"));
+    let docs = match YamlLoader::load_from_str(text) {
+        Ok(d) => d,
+        Err(e) => {
+            err(format!("YAML parse error: {e}"));
+            return errs;
+        }
+    };
+    let [doc] = docs.as_slice() else {
+        err("expected exactly one YAML document".into());
+        return errs;
+    };
+    let runs = key(doc, "runs");
+    if runs.and_then(|r| key(r, "using")).and_then(Yaml::as_str) != Some("composite") {
+        err("only `runs: using: composite` actions are allowed".into());
+        return errs;
+    }
+    let steps = match runs.and_then(|r| key(r, "steps")) {
+        Some(Yaml::Array(s)) => s.as_slice(),
+        _ => &[],
+    };
+    for (i, step) in steps.iter().enumerate() {
+        if key(step, "run").is_some() && key(step, "shell").and_then(Yaml::as_str) != Some("bash") {
+            err(format!(
+                "step #{}: composite `run:` steps must set `shell: bash`",
+                i + 1
+            ));
+        }
+    }
+    lint_steps("action", steps, lock, &mut err);
+    errs
+}
+
+/// The judge's test jobs and the self-test must run the same step source:
+/// in both files, jobs `tests-run` and `tests-check` have the same
+/// `runs-on`, `permissions` and `timeout-minutes`, the same sequence of
+/// `uses:` steps with the same `with:` keys, and no `run:` steps (all logic
+/// lives in the shared composite actions under `.github/actions/`).
+pub const PARITY_JOBS: [&str; 2] = ["tests-run", "tests-check"];
+
+pub fn check_selftest_parity(judge: &str, selftest: &str) -> Vec<String> {
+    let mut errs = Vec::new();
+    let (Ok(j), Ok(s)) = (
+        YamlLoader::load_from_str(judge),
+        YamlLoader::load_from_str(selftest),
+    ) else {
+        return vec!["judge parity: YAML parse error".into()];
+    };
+    let (Some(j), Some(s)) = (j.first(), s.first()) else {
+        return vec!["judge parity: empty file".into()];
+    };
+    for name in PARITY_JOBS {
+        let jj = key(j, "jobs").and_then(|x| key(x, name));
+        let sj = key(s, "jobs").and_then(|x| key(x, name));
+        let (Some(jj), Some(sj)) = (jj, sj) else {
+            errs.push(format!(
+                "judge parity: job {name} must exist in judge.yml and judge-selftest.yml"
+            ));
+            continue;
+        };
+        for k in ["runs-on", "permissions", "timeout-minutes", "container"] {
+            if key(jj, k) != key(sj, k) {
+                errs.push(format!("judge parity: job {name}: `{k}` differs"));
+            }
+        }
+        let shape = |job: &Yaml| -> Result<Vec<(String, Vec<String>)>, String> {
+            let Some(Yaml::Array(steps)) = key(job, "steps") else {
+                return Err("no steps".into());
             };
-            check_pin(uses, lock, &mut serr);
-            let action = uses.split('@').next().unwrap_or_default();
-            let with = key(step, "with");
-            if action == "actions/checkout"
-                && !with
-                    .and_then(|w| key(w, "persist-credentials"))
-                    .is_some_and(is_false)
-            {
-                serr("actions/checkout needs `persist-credentials: false`".into());
+            let mut out = Vec::new();
+            for st in steps {
+                if key(st, "run").is_some() {
+                    return Err(
+                        "has a `run:` step (put the logic in the shared composite action)".into(),
+                    );
+                }
+                let uses = key(st, "uses")
+                    .and_then(Yaml::as_str)
+                    .ok_or("step without uses")?
+                    .to_string();
+                let mut with: Vec<String> = match key(st, "with") {
+                    Some(Yaml::Hash(h)) => h
+                        .keys()
+                        .filter_map(Yaml::as_str)
+                        .map(str::to_string)
+                        .collect(),
+                    _ => vec![],
+                };
+                with.sort();
+                out.push((uses, with));
             }
-            if action == "actions/upload-artifact" {
-                match with.and_then(|w| key(w, "retention-days")).and_then(as_int) {
-                    Some(d) if (1..=MAX_RETENTION_DAYS).contains(&d) => {}
-                    _ => serr(format!(
-                        "actions/upload-artifact needs `retention-days` 1..={MAX_RETENTION_DAYS}"
-                    )),
+            Ok(out)
+        };
+        match (shape(jj), shape(sj)) {
+            (Ok(a), Ok(b)) if a == b => {
+                if !a
+                    .iter()
+                    .any(|(u, _)| u.starts_with("./.github/actions/judge-"))
+                {
+                    errs.push(format!("judge parity: job {name} does not use a shared ./.github/actions/judge-* action"));
                 }
             }
+            (Ok(_), Ok(_)) => errs.push(format!(
+                "judge parity: job {name}: steps differ between judge.yml and judge-selftest.yml"
+            )),
+            (Err(e), _) => errs.push(format!("judge parity: judge.yml job {name}: {e}")),
+            (_, Err(e)) => errs.push(format!("judge parity: judge-selftest.yml job {name}: {e}")),
         }
     }
     errs
@@ -615,6 +742,96 @@ mod tests {
                 .iter()
                 .any(|m| m.contains("service db"))
         );
+    }
+
+    fn parity_job(name: &str, extra_with: &str) -> String {
+        format!(
+            "  {name}:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 30\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@{SHA}\n        with:\n          persist-credentials: false\n      - uses: ./.github/actions/judge-{name}\n        with:\n          expected-sha: x\n{extra_with}"
+        )
+    }
+
+    fn parity_file(extra_with: &str) -> String {
+        format!(
+            "permissions: {{}}\njobs:\n{}{}",
+            parity_job("tests-run", extra_with),
+            parity_job("tests-check", extra_with)
+        )
+    }
+
+    #[test]
+    fn selftest_parity_holds_for_same_steps_with_different_values() {
+        let a = parity_file("");
+        let b = a.replace("expected-sha: x", "expected-sha: y");
+        assert!(
+            check_selftest_parity(&a, &b).is_empty(),
+            "{:?}",
+            check_selftest_parity(&a, &b)
+        );
+    }
+
+    #[test]
+    fn selftest_parity_catches_drift() {
+        let a = parity_file("");
+        let extra_key = parity_file("          more: 1\n");
+        assert!(!check_selftest_parity(&a, &extra_key).is_empty());
+        let with_run = a.replacen(
+            "      - uses: ./.github/actions/judge-tests-run\n",
+            "      - run: echo hi\n      - uses: ./.github/actions/judge-tests-run\n",
+            1,
+        );
+        assert!(
+            check_selftest_parity(&a, &with_run)
+                .iter()
+                .any(|e| e.contains("`run:` step"))
+        );
+        let perms = a.replacen("      contents: read\n", "      contents: write\n", 1);
+        assert!(
+            check_selftest_parity(&a, &perms)
+                .iter()
+                .any(|e| e.contains("permissions"))
+        );
+        let missing = a.replace("  tests-check:", "  other:");
+        assert!(
+            check_selftest_parity(&a, &missing)
+                .iter()
+                .any(|e| e.contains("must exist"))
+        );
+        let not_shared = a.replace("./.github/actions/judge-", "./.github/actions/x-");
+        assert!(
+            check_selftest_parity(&not_shared, &not_shared)
+                .iter()
+                .any(|e| e.contains("shared"))
+        );
+    }
+
+    #[test]
+    fn composite_actions_are_linted() {
+        let good_action = "name: a\nruns:\n  using: composite\n  steps:\n    - name: s\n      shell: bash\n      env:\n        X: ${{ inputs.x }}\n      run: echo \"$X\"\n    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n      with:\n        name: n\n        path: p\n        retention-days: 1\n".to_string();
+        assert!(
+            lint_action("a", &good_action, None).is_empty(),
+            "{:?}",
+            lint_action("a", &good_action, None)
+        );
+        let tainted = good_action.replace("run: echo \"$X\"", "run: echo ${{ inputs.x }}");
+        assert!(
+            lint_action("a", &tainted, None)
+                .iter()
+                .any(|e| e.contains("interpolated"))
+        );
+        let no_shell = good_action.replace("      shell: bash\n", "");
+        assert!(
+            lint_action("a", &no_shell, None)
+                .iter()
+                .any(|e| e.contains("shell: bash"))
+        );
+        let js = "runs:\n  using: node24\n  main: x.js\n";
+        assert!(
+            lint_action("a", js, None)
+                .iter()
+                .any(|e| e.contains("composite"))
+        );
+        let unpinned = good_action.replace("@cf430e030ddbb5b0abf93d22962f4752f3646cd9", "@v7");
+        assert!(!lint_action("a", &unpinned, None).is_empty());
     }
 
     #[test]
