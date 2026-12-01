@@ -17,7 +17,7 @@ c sshsig-verify 0 /dev/null $S verify --pubkey /fx/e5.pub --msg /fx/e5.msg /fx/e
 c sshsig-inspect 0 /dev/null $S inspect /fx/e5.sig
 c sshsig-bad-usage 1 /dev/null $S verify
 if [ "${3:-}" != --no-cap-control ]; then
-  # Control: prove the 2 GB cap bites (a ~3 GB shell variable must be OOM-killed, rc 137).
-  c cap-control 137 /dev/null bash -c 'x=$(head -c 3000000000 /dev/zero | tr "\0" a); echo ${#x}'
+  # Control (oom_score_adj 1000 so the OOM killer picks this child, not the harness): prove the 2 GB cap bites (a ~3 GB shell variable must be OOM-killed, rc 137).
+  c cap-control 137 /dev/null bash -c 'echo 1000 >/proc/self/oom_score_adj; x=$(head -c 3000000000 /dev/zero | tr "\0" a); echo ${#x}'
 fi
 exit 0
