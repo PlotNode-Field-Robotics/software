@@ -22,10 +22,19 @@
 # copies out two regular files and uploads them. The result is untrusted data
 # for tests-check; nothing here decides anything.
 #
+# Mutation testing (P3, weakened assertions; crates/xtask/src/mutants.rs):
+# before any PR data is on disk the host gets main's xtask, which then plans
+# from git data only (`xtask mutants-plan`, base-sha..expected-sha): the
+# changed .rs files (`cargo mutants --in-diff`) and the packages whose tests
+# changed (`cargo mutants --package`). A third container (`mutants`, run like
+# `test`: the PR's tree read-only, `--network none`, same limits) runs them;
+# only each run's exit code, mutants.json and outcomes.json are copied out,
+# as untrusted data for tests-check.
+#
 # Needs: the repo's main checkout in the workspace (for locks/ and this
 # action), a job with `contents: read`.
 name: judge-tests-run
-description: Run a commit's tests in the toolbox container and upload list.json + junit.xml.
+description: Run a commit's tests (and the planned cargo-mutants runs) in the toolbox container and upload the results.
 inputs:
   fetch-ref:
     description: What to fetch from this repo, e.g. refs/pull/<n>/head or a full commit sha.
@@ -39,15 +48,27 @@ inputs:
   selftest-fixture:
     description: Empty in production. judge-selftest.yml only - a directory copied over the fetched source (hostile overlay).
     required: true
+  base-sha:
+    description: The commit the target is judged against (main's head in the judge), for the mutation plan.
+    required: true
 runs:
   using: composite
   steps:
+    # Main's xtask (attested build, or built here) before any PR data is on disk.
+    - id: tools
+      uses: ./.github/actions/judge-tools
+      with:
+        packages: xtask
+
     - name: Fetch the target commit (anonymous, files only)
       shell: bash
       env:
         FETCH_REF: ${{ inputs.fetch-ref }}
         EXPECTED_SHA: ${{ inputs.expected-sha }}
         FIXTURE: ${{ inputs.selftest-fixture }}
+        BASE_SHA: ${{ inputs.base-sha }}
+        J: ${{ steps.tools.outputs.dir }}
+        DIGESTS: ${{ steps.tools.outputs.digests }}
         REPO: ${{ github.repository }}
       run: |
         set -euo pipefail
@@ -63,6 +84,18 @@ runs:
         [ "$got" = "$EXPECTED_SHA" ] || { echo "::error::fetched $got, expected $EXPECTED_SHA"; exit 1; }
         git -C "$W/src" -c core.hooksPath=/dev/null checkout -q --force --detach "$EXPECTED_SHA"
         bash "$GITHUB_ACTION_PATH/../judge-tools/fixture-gate.sh" "$GITHUB_WORKFLOW_REF" "$FIXTURE" "$GITHUB_REPOSITORY"
+        # Mutation plan: main's xtask over git data only (base..target), before any overlay.
+        [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad base sha"; exit 1; }
+        (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) || { echo "::error::xtask changed since build"; exit 1; }
+        git -C "$W/src" cat-file -e "$BASE_SHA^{commit}" 2>/dev/null \
+          || git -C "$W/src" -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" "$BASE_SHA"
+        mkdir -p "$W/plan"
+        "$J/xtask" mutants-plan --git-dir "$W/src/.git" --base "$BASE_SHA" --head "$EXPECTED_SHA" --out-dir "$W/plan"
+        if [ -s "$W/plan/diff-files.txt" ]; then
+          mapfile -t files < "$W/plan/diff-files.txt"
+          git -C "$W/src" -c core.hooksPath=/dev/null -c diff.external= diff --no-ext-diff --no-textconv \
+            --no-renames --src-prefix=a/ --dst-prefix=b/ "$BASE_SHA" "$EXPECTED_SHA" -- "${files[@]}" > "$W/plan/in.diff"
+        fi
         if [ -n "$FIXTURE" ]; then
           # Self-test only (lint- and runtime-enforced): overlay hostile files on the target.
           [[ "$FIXTURE" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ && "$FIXTURE" != *..* ]] || { echo "::error::bad fixture path"; exit 1; }
@@ -134,6 +167,12 @@ runs:
         # test: the PR's own tree (its code runs here), no network at all.
         phase test 35m none --mount "type=bind,src=$W/src,dst=/src,readonly" \
           --mount "type=bind,src=$W/out,dst=/out"
+        # mutants: as test (the PR's tree, no network), plus the read-only plan.
+        if [ -s "$W/plan/packages.txt" ] || [ -s "$W/plan/in.diff" ]; then
+          phase mutants 30m none --mount "type=bind,src=$W/src,dst=/src,readonly" \
+            --mount "type=bind,src=$W/out,dst=/out" \
+            --mount "type=bind,src=$W/plan,dst=/judge/plan,readonly"
+        fi
         exit 0
 
     - name: Copy out regular files only
@@ -141,8 +180,9 @@ runs:
       run: |
         set -euo pipefail
         W="$RUNNER_TEMP/judge-tests"
-        for f in list.json junit.xml; do
+        for f in list.json junit.xml mutants-{diff,packages}{.exit,-list.json,.json}; do
           p="$W/out/$f"
+          case "$f" in mutants-*) [ -e "$p" ] || continue ;; esac
           # No symlinks or special files: the container could point them at host files.
           if [ -f "$p" ] && [ ! -L "$p" ] && [ "$(stat -c %s "$p")" -le 67108864 ]; then
             cp --no-dereference -- "$p" "$W/result/$f"

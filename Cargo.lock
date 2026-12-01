@@ -634,9 +634,14 @@ version = "0.1.0"
 dependencies = [
  "flynn",
  "flynn-testkit",
+ "proc-macro2",
  "quick-xml",
+ "quote",
  "serde",
  "serde_json",
+ "sha2",
+ "syn",
+ "toml",
  "yaml-rust2",
 ]
 

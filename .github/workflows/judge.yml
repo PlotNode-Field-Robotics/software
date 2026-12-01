@@ -244,7 +244,7 @@ jobs:
     # its own result is ignored. Same step source as judge-selftest.yml.
     needs: verify
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 85 # fetch 10 + tests 35 + planned mutants 30, plus tools
     permissions:
       contents: read
     steps:
@@ -256,6 +256,7 @@ jobs:
           fetch-ref: refs/pull/${{ needs.verify.outputs.pr }}/head
           expected-sha: ${{ github.event.workflow_run.head_sha }}
           artifact-name: judge-test-results
+          base-sha: ${{ github.sha }} # main's head (this checkout): the reference tree and locks
           selftest-fixture: ""
 
   tests-check:
@@ -277,6 +278,7 @@ jobs:
           fetch-ref: refs/pull/${{ needs.verify.outputs.pr }}/head
           expected-sha: ${{ github.event.workflow_run.head_sha }}
           artifact-name: judge-test-results
+          base-sha: ${{ github.sha }} # main's head (this checkout): the reference tree and locks
 
   canaries:
     # The gate's self-check (#61): planted known-bad items in a generated

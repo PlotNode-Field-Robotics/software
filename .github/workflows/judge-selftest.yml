@@ -42,7 +42,7 @@ concurrency:
 jobs:
   tests-run:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 85 # fetch 10 + tests 35 + planned mutants 30, plus tools
     permissions:
       contents: read
     steps:
@@ -55,6 +55,7 @@ jobs:
           fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
           expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
           artifact-name: judge-selftest-results
+          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change, empty mutation plan
           selftest-fixture: "" # the plain commit; tests-run-hostile overlays a fixture
 
   tests-check:
@@ -73,6 +74,7 @@ jobs:
           fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
           expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
           artifact-name: judge-selftest-results
+          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change, empty mutation plan
 
   guard:
     runs-on: ubuntu-24.04
@@ -260,6 +262,7 @@ jobs:
           fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
           expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
           artifact-name: judge-selftest-hostile
+          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change, empty mutation plan
           selftest-fixture: crates/xtask/tests/fixtures/rustc-wrapper
       - name: The PR's rustc wrapper never ran with network
         run: |

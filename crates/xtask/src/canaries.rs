@@ -8,7 +8,10 @@
 //! canary from `privacy/canaries.txt` in a file (`privacy-gate scan`) and in a
 //! commit message (`privacy-gate meta`), `todo!()` in shipped code (`todo`), a
 //! commented-out and an always-true assertion (`assert-commented`,
-//! `assert-trivial`), and a skipped test (`check-tests`).
+//! `assert-trivial`), a skipped test, a deleted test (`test-removed`), an
+//! unlisted escape hatch (`escape-hatch`) and a weakened assertion that
+//! leaves a mutant alive (`mutant-missed`, synthetic cargo-mutants evidence)
+//! (`check-tests`).
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -216,17 +219,17 @@ const LIB_PATH: &str = "crates/demo/src/lib.rs";
 /// A nextest list with one test, ignored or not, and the matching JUnit.
 fn test_report(ignored: bool) -> (String, String) {
     let list = format!(
-        r#"{{"rust-suites":{{"demo::lib":{{"status":"listed","testcases":{{
+        r#"{{"rust-suites":{{"demo":{{"status":"listed","testcases":{{
 "tests::adds":{{"kind":"test","ignored":false,"filter-match":{{"status":"matches"}}}},
 "tests::later":{{"kind":"test","ignored":{ignored},"filter-match":{{"status":"matches"}}}}}}}}}}}}"#
     );
     let later = if ignored {
         ""
     } else {
-        r#"<testcase name="tests::later" classname="demo::lib"/>"#
+        r#"<testcase name="tests::later" classname="demo"/>"#
     };
     let junit = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><testsuites><testsuite name="demo::lib"><testcase name="tests::adds" classname="demo::lib"/>{later}</testsuite></testsuites>"#
+        r#"<?xml version="1.0" encoding="UTF-8"?><testsuites><testsuite name="demo"><testcase name="tests::adds" classname="demo"/>{later}</testsuite></testsuites>"#
     );
     (list, junit)
 }
@@ -254,6 +257,12 @@ pub fn run(tools: &Tools, privacy_dir: &Path, work: &Path) -> Result<Vec<Outcome
     fx.write("privacy/identities.txt", &identities_txt)?;
     fx.write("README.md", "Fixture repository for the gate self-check.\n")?;
     fx.write(LIB_PATH, LIB)?;
+    fx.write(
+        "crates/demo/Cargo.toml",
+        "[package]\nname = \"demo\"\nversion = \"0.0.0\"\n",
+    )?;
+    fx.write(crate::inventory::LOCK, "demo tests::adds\n")?;
+    fx.write(crate::escapes::LOCK, "# none\n")?;
     fx.git(&["add", "-A"])?;
     fx.git(&["commit", "-q", "-m", "fixture base"])?;
     let base = fx.git(&["rev-parse", "HEAD"])?;
@@ -297,30 +306,72 @@ pub fn run(tools: &Tools, privacy_dir: &Path, work: &Path) -> Result<Vec<Outcome
             findings: findings_of(&json),
         })
     };
-    let check_tests = |ignored: bool| -> Result<Run, String> {
-        let (list, junit) = test_report(ignored);
-        let tag = if ignored { "skipped" } else { "clean" };
-        let lp = work.join(format!("list-{tag}.json"));
-        let jp = work.join(format!("junit-{tag}.xml"));
-        std::fs::write(&lp, list).map_err(|e| e.to_string())?;
-        std::fs::write(&jp, junit).map_err(|e| e.to_string())?;
-        let (exit, stdout) = exec(
-            tools.xtask,
-            &[
+    // check-tests judges the evidence of a run plus the source state of
+    // base..head (inventory, escape hatches, mutants evidence in `mdir`).
+    let check_tests =
+        |tag: &str, head: &str, ignored: bool, mdir: Option<&Path>| -> Result<Run, String> {
+            let (list, junit) = test_report(ignored);
+            let lp = work.join(format!("list-{tag}.json"));
+            let jp = work.join(format!("junit-{tag}.xml"));
+            std::fs::write(&lp, list).map_err(|e| e.to_string())?;
+            std::fs::write(&jp, junit).map_err(|e| e.to_string())?;
+            let mut args = vec![
                 "check-tests",
                 "--list",
                 lp.to_str().ok_or("bad path")?,
                 "--junit",
                 jp.to_str().ok_or("bad path")?,
-            ],
-        )?;
-        // check-tests names not-passed tests by status; a skipped test must be named so.
-        let findings = if stdout.contains("(Skipped)") {
-            vec![("skipped".to_string(), String::new())]
-        } else {
-            vec![]
+                "--git-dir",
+                git_dir,
+                "--base",
+                &base,
+                "--head",
+                head,
+            ];
+            if let Some(d) = mdir {
+                args.extend(["--mutants", d.to_str().ok_or("bad path")?]);
+            }
+            let (exit, stdout) = exec(tools.xtask, &args)?;
+            // check-tests names not-passed tests by status; a skipped test must be named so.
+            let mut findings = if stdout.contains("(Skipped)") {
+                vec![("skipped".to_string(), String::new())]
+            } else {
+                vec![]
+            };
+            // Source-state rules: `::error title=xtask check-tests::<rule>: ...`.
+            for l in stdout.lines() {
+                if let Some(m) = l.strip_prefix("::error title=xtask check-tests::")
+                    && let Some((rule, _)) = m.split_once(':')
+                {
+                    findings.push((rule.to_string(), String::new()));
+                }
+            }
+            Ok(Run { exit, findings })
         };
-        Ok(Run { exit, findings })
+    // Synthetic cargo-mutants evidence (what the sandbox copies out).
+    let mutants_dir = |tag: &str, runs: &[(&str, &str)]| -> Result<PathBuf, String> {
+        let d = work.join(format!("mutants-{tag}"));
+        std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+        for (run, summary) in runs {
+            let name = "crates/demo/src/lib.rs:2:5: replace add -> u32 with 1";
+            let mutant = serde_json::json!({"name": name, "package": "demo", "file": LIB_PATH,
+                "span": {"start": {"line": 2, "column": 5}, "end": {"line": 2, "column": 10}}});
+            let outcomes = serde_json::json!({"end_time": "2026-01-01T00:00:00Z", "outcomes": [
+                {"scenario": "Baseline", "summary": "Success"},
+                {"scenario": {"Mutant": mutant}, "summary": summary}]});
+            let exit = if *summary == "MissedMutant" { "2" } else { "0" };
+            for (f, text) in [
+                (format!("mutants-{run}.exit"), format!("{exit}\n")),
+                (
+                    format!("mutants-{run}-list.json"),
+                    serde_json::json!([mutant]).to_string(),
+                ),
+                (format!("mutants-{run}.json"), outcomes.to_string()),
+            ] {
+                std::fs::write(d.join(f), text).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(d)
     };
 
     let mut out = Vec::new();
@@ -422,8 +473,71 @@ pub fn run(tools: &Tools, privacy_dir: &Path, work: &Path) -> Result<Vec<Outcome
     canary(
         "skipped test",
         "xtask check-tests",
-        check_tests(true)?,
+        check_tests("skipped", &base, true, None)?,
         "skipped",
+        &[],
+    );
+
+    let head = fx.case(&base, "drop a test", &|f| {
+        f.write(
+            LIB_PATH,
+            &LIB[..LIB.find("#[cfg(test)]").unwrap_or(LIB.len())],
+        )
+    })?;
+    canary(
+        "deleted test",
+        "xtask check-tests",
+        check_tests(
+            "deleted",
+            &head,
+            false,
+            Some(&mutants_dir("deleted", &[("diff", "CaughtMutant")])?),
+        )?,
+        crate::inventory::TEST_REMOVED,
+        &[],
+    );
+
+    let head = fx.case(&base, "add a helper", &|f| {
+        f.write(
+            LIB_PATH,
+            &format!("{LIB}\npub fn halve(_a: u32) -> u32 {{\n    unimplemented!()\n}}\n"),
+        )
+    })?;
+    canary(
+        "unlisted escape hatch",
+        "xtask check-tests",
+        check_tests(
+            "hatch",
+            &head,
+            false,
+            Some(&mutants_dir("hatch", &[("diff", "CaughtMutant")])?),
+        )?,
+        crate::escapes::ESCAPE_HATCH,
+        &[],
+    );
+
+    let head = fx.case(&base, "relax a check", &|f| {
+        f.write(
+            LIB_PATH,
+            &LIB.replace(
+                "assert_eq!(super::add(2, 2), 4);",
+                "assert!(super::add(2, 2) > 0);",
+            ),
+        )
+    })?;
+    canary(
+        "weakened assertion (missed mutant)",
+        "xtask check-tests",
+        check_tests(
+            "weakened",
+            &head,
+            false,
+            Some(&mutants_dir(
+                "weakened",
+                &[("diff", "CaughtMutant"), ("packages", "MissedMutant")],
+            )?),
+        )?,
+        crate::mutants::MUTANT_MISSED,
         &[],
     );
 
@@ -459,7 +573,16 @@ pub fn run(tools: &Tools, privacy_dir: &Path, work: &Path) -> Result<Vec<Outcome
         pg("meta", "--commits", &head)?,
     );
     control("clean change", "xtask check-diff", check_diff(&head)?);
-    control("all tests passed", "xtask check-tests", check_tests(false)?);
+    control(
+        "all tests passed",
+        "xtask check-tests",
+        check_tests(
+            "clean",
+            &head,
+            false,
+            Some(&mutants_dir("clean", &[("diff", "CaughtMutant")])?),
+        )?,
+    );
     Ok(out)
 }
 

@@ -69,6 +69,9 @@ fn a_checker_that_never_reports_makes_the_gate_blind() {
         "| commented-out assertion | canary | `xtask check-diff` | ok:",
         "| always-true assertion | canary | `xtask check-diff` | ok:",
         "| skipped test | canary | `xtask check-tests` | ok:",
+        "| deleted test | canary | `xtask check-tests` | ok:",
+        "| unlisted escape hatch | canary | `xtask check-tests` | ok:",
+        "| weakened assertion (missed mutant) | canary | `xtask check-tests` | ok:",
         "| clean change | control | `xtask check-diff` | ok:",
         "| all tests passed | control | `xtask check-tests` | ok:",
     ] {

@@ -4,6 +4,7 @@
 #   fetch  download the locked dependencies (judge-sandbox network)
 #   test   build and run the tests offline (`--network none`); /out is the
 #          only extra writable mount.
+#   mutants  the planned cargo-mutants runs, offline (/judge/plan read-only).
 # Cargo's target dir lives in the container's own writable layer.
 set -uo pipefail
 export CARGO_TARGET_DIR=/work/target CARGO_TERM_COLOR=never CARGO_INCREMENTAL=0
@@ -25,8 +26,35 @@ case "${1:-}" in
     echo "nextest exit: $?"
     cp /work/nextest/gate/junit.xml /out/junit.xml
     ;;
+  mutants)
+    # Planned by main's xtask (mutants-plan); /judge/plan is read-only.
+    # --no-config: the PR's .cargo/mutants.toml is not obeyed. Each run's
+    # exit code, mutants list and outcomes go to /out for tests-check.
+    # Each scratch copy builds in its own target dir (a shared one would mix mutants).
+    unset CARGO_TARGET_DIR
+    export CARGO_NET_OFFLINE=true TMPDIR=/work/tmp
+    mkdir -p "$TMPDIR"
+    jobs=$(( $(nproc) / 2 )); [ "$jobs" -ge 1 ] || jobs=1
+    run() {
+      local name=$1; shift
+      cargo mutants --no-config --no-shuffle --jobs "$jobs" --cap-lints=true \
+        --output "/work/m-$name" "$@"
+      echo "$?" > "/out/mutants-$name.exit"
+      cp "/work/m-$name/mutants.out/mutants.json" "/out/mutants-$name-list.json" 2>/dev/null
+      cp "/work/m-$name/mutants.out/outcomes.json" "/out/mutants-$name.json" 2>/dev/null
+      echo "cargo mutants ($name) exit: $(cat "/out/mutants-$name.exit")"
+    }
+    if [ -s /judge/plan/in.diff ]; then
+      run diff --in-diff /judge/plan/in.diff
+    fi
+    if [ -s /judge/plan/packages.txt ]; then
+      args=()
+      while read -r p; do [ -n "$p" ] && args+=(--package "$p"); done < /judge/plan/packages.txt
+      run packages "${args[@]}"
+    fi
+    ;;
   *)
-    echo "usage: in-container.sh fetch|test" >&2
+    echo "usage: in-container.sh fetch|test|mutants" >&2
     exit 2
     ;;
 esac

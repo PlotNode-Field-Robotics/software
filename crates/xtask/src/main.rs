@@ -3,13 +3,18 @@
 //!
 //! Exit codes: 0 = ok, 1 = check failed (fail closed), 2 = usage error.
 
+mod bans;
 mod canaries;
 mod cheats;
+mod escapes;
 mod evidence;
 mod github;
 mod gitscan;
 mod guard;
+mod inventory;
 mod lint;
+mod mutants;
+mod rustsrc;
 mod util;
 
 use evidence::{JudgePrivacy, Privacy, PrivacyRun};
@@ -44,7 +49,13 @@ const USAGE: &str = "usage: xtask <command> [options]
   pushed-at --runs RUNS.json --sha SHA
   check-merge-request --comments COMMENTS.json --bot LOGIN --bot-id N --sha SHA --pushed-at UNIX_SECONDS
                 (prints the id of the accepted comment)
-  check-tests --list LIST.json --junit JUNIT.xml
+  check-tests --list LIST.json --junit JUNIT.xml --git-dir DIR --base SHA --head SHA
+              [--mutants DIR] [--packages P1,P2]
+                (results, plus the source state: test inventory, escape hatches, mutants)
+  inventory --git-dir DIR --rev SHA --tests-out F --escapes-out F
+                (write locks/tests.lock and locks/escape-hatches.lock for that commit)
+  mutants-plan --git-dir DIR --base SHA --head SHA --out-dir DIR
+                (packages.txt and diff-files.txt: what the sandbox must mutate)
   check-diff --git-dir DIR --base SHA --head SHA [--json-out F]
                 (P3 anti-cheat and secrets over the diff: secret, todo, assert-commented, assert-trivial)
   canaries --xtask BIN --privacy-gate BIN --privacy-dir DIR --work DIR
@@ -546,7 +557,10 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             println!("check-ignored: ok");
         }
         "check-tests" => {
-            usage(a.only(&["list", "junit"], 0))?;
+            let known = [
+                "list", "junit", "git-dir", "base", "head", "mutants", "packages",
+            ];
+            usage(a.only(&known, 0))?;
             let list = evidence::parse_nextest_list(&read(a.get("list")?)?)?;
             let junit_path = a.get("junit")?;
             let junit = if Path::new(junit_path).exists() {
@@ -555,8 +569,47 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 BTreeMap::new()
             };
             let tests = evidence::combine(&list, &junit)?;
-            evidence::check_all_passed(&tests).map_err(Fail::Check)?;
+            let mut errs = evidence::check_all_passed(&tests).err().unwrap_or_default();
+            // Source state (bans.rs): main's and the PR's trees, read from git as data.
+            let git_dir = a.get("git-dir")?;
+            let base = bans::load(git_dir, a.sha("base")?.as_str())?;
+            let head = bans::load(git_dir, a.sha("head")?.as_str())?;
+            let packages: Option<std::collections::BTreeSet<String>> = a
+                .opts
+                .get("packages")
+                .map(|p| p.split(',').map(str::to_string).collect());
+            let mdir = a.opts.get("mutants").map(Path::new);
+            let o = bans::check(&base, &head, &tests, packages.as_ref(), mdir)?;
+            for n in &o.notes {
+                println!("check-tests: {n}");
+            }
+            errs.extend(o.errors);
+            if !errs.is_empty() {
+                return Err(Fail::Check(errs));
+            }
             println!("check-tests: {} tests passed", tests.len());
+        }
+        "inventory" => {
+            usage(a.only(&["git-dir", "rev", "tests-out", "escapes-out"], 0))?;
+            let s = bans::load(a.get("git-dir")?, a.sha("rev")?.as_str())?;
+            write(a.get("tests-out")?, &inventory::format_lock(&s.scan.tests))?;
+            write(
+                a.get("escapes-out")?,
+                &escapes::format_lock(&s.scan.hatches),
+            )?;
+            println!(
+                "inventory: {} test(s), {} escape hatch(es)",
+                s.scan.tests.len(),
+                s.scan.hatches.len()
+            );
+        }
+        "mutants-plan" => {
+            usage(a.only(&["git-dir", "base", "head", "out-dir"], 0))?;
+            let base = bans::load(a.get("git-dir")?, a.sha("base")?.as_str())?;
+            let head = bans::load(a.get("git-dir")?, a.sha("head")?.as_str())?;
+            let p = mutants::plan(&base.tree, &head.tree, &base.scan, &head.scan);
+            mutants::write_plan(&p, Path::new(a.get("out-dir")?))?;
+            println!("mutants-plan: runs [{}]", p.runs().join(", "));
         }
         "export-tree" => {
             usage(a.only(&["git-dir", "rev", "paths", "out"], 0))?;

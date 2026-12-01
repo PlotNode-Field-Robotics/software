@@ -13,9 +13,15 @@ path = "src/main.rs"
 
 [dependencies]
 flynn = { path = "../flynn" }
+proc-macro2 = { version = "=1.0.107", default-features = false }
 quick-xml = "=0.42.0"
+quote = { version = "=1.0.47", default-features = false }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
+sha2 = "=0.10.9"
+# syn: the test inventory and escape-hatch scan parse the PR's Rust source as data.
+syn = { version = "=3.0.10", default-features = false, features = ["full", "parsing", "printing"] }
+toml = "=1.2.3"
 yaml-rust2 = "=0.13.2"
 
 [dev-dependencies]

@@ -21,6 +21,9 @@ inputs:
   artifact-name:
     description: Name of the tests-run artifact in this workflow run.
     required: true
+  base-sha:
+    description: The commit the target is judged against (main's head in the judge); its tree and locks are the reference.
+    required: true
 runs:
   using: composite
   steps:
@@ -65,13 +68,22 @@ runs:
         name: ${{ inputs.artifact-name }}
         path: ${{ runner.temp }}/untrusted-tests
 
+    # Results plus the source state (test inventory, escape hatches, mutants):
+    # base and target trees are read from git objects as data.
     - name: Judge the test results with main's xtask
       shell: bash
       env:
         J: ${{ steps.build.outputs.dir }}
         DIGESTS: ${{ steps.build.outputs.digests }}
+        EXPECTED_SHA: ${{ inputs.expected-sha }}
+        BASE_SHA: ${{ inputs.base-sha }}
+        REPO: ${{ github.repository }}
       run: |
         set -euo pipefail
         U="$RUNNER_TEMP/untrusted-tests"
         (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) || { echo "::error::xtask changed since build"; exit 1; }
-        "$J/xtask" check-tests --list "$U/list.json" --junit "$U/junit.xml" | tee -a "$GITHUB_STEP_SUMMARY"
+        [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad base sha"; exit 1; }
+        git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null \
+          || git -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" "$BASE_SHA"
+        "$J/xtask" check-tests --list "$U/list.json" --junit "$U/junit.xml" \
+          --git-dir .git --base "$BASE_SHA" --head "$EXPECTED_SHA" --mutants "$U" | tee -a "$GITHUB_STEP_SUMMARY"
