@@ -26,10 +26,15 @@ stage 2. The rule ids are listed in `docs/gate.md`.
 - Stage 1 mutates:
   - the PR's changed Rust lines (`--in-diff`);
   - every package whose tests the PR added or changed (`--package`).
-- Any missed mutant blocks (`mutant-missed`).
 - The package-wide run is a stand-in for "the code this test covers". It
-  is sound, but it can be slow for large packages. The tests-run job allows
-  30 minutes; a run that does not finish fails closed (`mutants-missing`).
+  is sharded with `--shard k/N` across the judge's `mutants-run` matrix
+  (N = 12, sized from the baseline run so the largest crate, xtask, fits
+  well inside the 40-minute phase limit; one job per shard, far below the
+  256-jobs-per-run limit).
+- It is differential: `locks/mutants-missed.lock` lists the mutants already
+  missed on main. Only a missed mutant not in the lock blocks
+  (`mutant-missed`), in both runs. A shard that does not finish fails
+  closed (`mutants-missing`).
 - **Stage 2 (requirement anchoring):** once RAM gives requirements and
   tests stable ids, each test is anchored to the requirement and the
   functions it covers. Mutation then targets those functions only, and an

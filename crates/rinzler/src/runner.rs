@@ -709,7 +709,9 @@ fn mutants(cfg: &Config, s: &Scratch) -> Result<PathBuf, String> {
             "mutants",
             "--no-config",
             "--no-shuffle",
-            "--cap-lints=true",
+            // No --cap-lints: deny-by-default lints such as
+            // long_running_const_eval must keep endless mutants unviable.
+            "--build-timeout=600",
             // Tests that read the repository (e.g. privacy-gate self-scan) need .git.
             "--copy-vcs=true",
             "--jobs",

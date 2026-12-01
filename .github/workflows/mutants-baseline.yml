@@ -61,7 +61,7 @@ jobs:
           E="$RUNNER_TEMP/ev/shard-$K"; mkdir -p "$E"
           t0=$(date +%s)
           cargo fetch --locked
-          cargo mutants --no-config --no-shuffle --cap-lints=true --copy-vcs=true --jobs 2 --workspace \
+          cargo mutants --no-config --no-shuffle --copy-vcs=true --build-timeout=600 --jobs 2 --workspace \
             --shard "$K/$SHARDS" --output "$RUNNER_TEMP/m"
           echo "$?" > "$E/mutants-full.exit"
           secs=$(( $(date +%s) - t0 ))

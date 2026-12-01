@@ -124,16 +124,18 @@ gate.
    `--retries 0 --no-tests fail`. The job copies out only the regular files
    `list.json` and `junit.xml`, and uploads them as an artifact (kept 1 day).
 
-   Mutation testing (P3, weakened assertions). Before any PR data is on
-   disk the job gets main's xtask (`judge-tools`); `xtask mutants-plan` then
-   reads main (`base-sha`) and the PR as git data and plans up to two
-   cargo-mutants runs: `diff` (`--in-diff` over the PR's changed `.rs` files
-   under `crates/`) and `packages` (`--package` for every package whose
-   tests the PR added or changed: the stage-1 stand-in for "the code those
-   tests cover"). A third container, `mutants`, runs them like `test`
-   (the PR's tree read-only, `--network none`, the same limits, 30 min) with
-   `--no-config`; each run's exit code, `mutants.json` and `outcomes.json`
-   are copied out with the test results.
+   Mutation testing (P3, weakened assertions), job `mutants-run`. `verify`
+   plans it with main's xtask (`xtask mutants-plan`, main and the PR read as
+   git data): a `diff` run (`cargo mutants --in-diff` over the PR's changed
+   `.rs` files under `crates/`) and a `packages` run (`--package` for every
+   package whose tests the PR added or changed: the stage-1 stand-in for
+   "the code those tests cover"). With an empty plan the job is skipped.
+   Otherwise a matrix of N runners each runs one `--shard k/N` of both, in
+   the same sandbox as `test` (same action, `shard: k/N`; the fetch phase is
+   unchanged, then a `mutants` container: the PR's tree read-only,
+   `--network none`, the same limits, 40 min) with `--no-config`. Each
+   shard's exit codes, `mutants.json` and `outcomes.json` are uploaded as
+   `judge-mutants-<k>`.
 
    **Sandbox network** (`.github/actions/judge-sandbox`, shared with
    RECTIFIER): a docker bridge network without inter-container traffic.
@@ -168,11 +170,17 @@ gate.
      `#[cfg_attr(test, ..)]` and test-only divergence (`cfg(not(test))`,
      `cfg!(test)`) in shipped code; `#[ignore]` and `#[mutants::skip]`
      anywhere. A changed item gets a new hash and must be listed again;
-   - `mutant-missed`: a cargo-mutants run reports a mutant no test catches
-     ("assertion weakened or code untested"), or the tests fail in the
-     unmutated tree;
-   - `mutants-missing`: a planned run left no evidence, did not finish, or
-     listed mutants without outcomes.
+   - `mutant-missed`: a cargo-mutants shard reports a mutant no test catches
+     ("assertion weakened or code untested") that is not listed in
+     `locks/mutants-missed.lock`, or the tests fail in the unmutated tree.
+     The lock lists the mutants already missed on main (file, function,
+     mutation, hash of the function's tokens), so existing gaps do not block
+     every PR, while changing a function re-arms its mutants. Removing lines
+     is always fine; adding them is a protected change. The lock comes from
+     a full sharded run (`.github/workflows/mutants-baseline.yml`,
+     `xtask mutants-lock`);
+   - `mutants-missing`: a planned run left no evidence in some shard, did
+     not finish, or listed mutants without outcomes.
 
    The inventories are active once main has the lock files; `xtask
    inventory` writes both locks for a commit. The mutation results come from

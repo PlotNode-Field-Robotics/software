@@ -11,8 +11,12 @@
 #   tests-run    runs the PR's tests (PR code!) in the pinned toolbox image
 #                via `docker run` (non-root, no credentials, read-only source);
 #                uploads list.json + junit.xml. Its own result is ignored.
-#   tests-check  fresh VM, no PR code: main's xtask judges that artifact as
-#                untrusted data, and runs the R7 guard on the PR tree.
+#   mutants-run  only when verify's mutation plan is not empty: a matrix of
+#                cargo-mutants shards over the PR's code (same sandbox as
+#                tests-run, `shard: k/N`). Its own result is ignored.
+#   tests-check  fresh VM, no PR code: main's xtask judges those artifacts as
+#                untrusted data (results, source state, mutation shards),
+#                and runs the R7 guard on the PR tree.
 #   canaries     the gate's self-check: known-bad items planted in a generated
 #                fixture (never in the PR) must all be caught by the same
 #                checkers, or the gate is blind (.github/actions/judge-canaries).
