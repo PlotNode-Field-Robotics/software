@@ -5,9 +5,18 @@
 # inside the pinned toolbox image (locks/toolbox.lock), started with
 # `docker run` as its non-root user (uid 10001) with no credentials, no
 # GitHub env/output/path files, all capabilities dropped and the source
-# mounted read-only. The host side only fetches the source, starts the
-# container, copies out two regular files and uploads them. The result is
-# untrusted data for tests-check; nothing here decides anything.
+# mounted read-only. Two containers:
+#   fetch  `cargo fetch --locked` on the judge-sandbox network (metadata,
+#          Azure host endpoint and every host address dropped; probed first,
+#          see .github/actions/judge-sandbox). No PR code is built here.
+#   test   build and nextest with `--network none`: no network at all.
+# Limits on both: memory (12 GiB, no extra swap), CPUs (the runner's), pids,
+# open files, a size-capped /tmp tmpfs, `--init`, a fixed `--name`, and a
+# hard kill: `timeout` stops the docker client (TERM, then KILL) and
+# `docker rm -f` then kills the container by name. /out is a host tmpfs capped
+# at 64 MiB. The host side only fetches the source, starts the containers,
+# copies out two regular files and uploads them. The result is untrusted data
+# for tests-check; nothing here decides anything.
 #
 # Needs: the repo's main checkout in the workspace (for locks/ and this
 # action), a job with `contents: read`.
@@ -36,7 +45,8 @@ runs:
         set -euo pipefail
         [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad expected sha"; exit 1; }
         [[ "$FETCH_REF" =~ ^(refs/pull/[0-9]+/head|[0-9a-f]{40})$ ]] || { echo "::error::bad fetch ref"; exit 1; }
-        W="$RUNNER_TEMP/judge-tests"; rm -rf "$W"; mkdir -p "$W/src" "$W/out" "$W/result"
+        W="$RUNNER_TEMP/judge-tests"; rm -rf "$W"
+        mkdir -p "$W/src" "$W/out" "$W/result" "$W/registry" "$W/git"
         export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
         git -C "$W/src" init -q
         git -C "$W/src" -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" \
@@ -46,30 +56,51 @@ runs:
         git -C "$W/src" -c core.hooksPath=/dev/null checkout -q --force --detach "$EXPECTED_SHA"
         # Hand the source to the container user (uid 10001) so git inside the
         # container does not reject it as "dubious ownership"; it is still
-        # mounted read-only. The container user writes only to out/.
-        sudo chown -R 10001:10001 "$W/src"
-        chmod 0777 "$W/out"
+        # mounted read-only. The container user writes only to out/ and the
+        # cargo download caches (registry/, git/), which nothing trusted reads.
+        sudo chown -R 10001:10001 "$W/src" "$W/registry" "$W/git"
+        # out/ is a size-capped tmpfs on the host, so the copy-out survives the container.
+        sudo mount -t tmpfs -o size=64m,mode=0777,nosuid,nodev,noexec judge-out "$W/out"
+
+    - id: sandbox
+      uses: ./.github/actions/judge-sandbox
 
     - name: Run the tests in the toolbox container (untrusted code)
       shell: bash
       env:
         ACTION_DIR: ${{ github.action_path }}
+        IMAGE: ${{ steps.sandbox.outputs.image }}
+        NETWORK: ${{ steps.sandbox.outputs.network }}
       run: |
-        set -euo pipefail
+        set -uo pipefail
         W="$RUNNER_TEMP/judge-tests"
-        image=$(grep -vE '^[[:space:]]*(#|$)' locks/toolbox.lock)
-        [[ "$image" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad locks/toolbox.lock"; exit 1; }
-        docker pull -q "$image" > /dev/null
-        set +e
-        timeout 40m docker run --rm \
-          --user 10001:10001 \
-          --cap-drop ALL --security-opt no-new-privileges --pids-limit 4096 \
-          --network bridge \
-          --mount "type=bind,src=$W/src,dst=/src,readonly" \
-          --mount "type=bind,src=$ACTION_DIR/in-container.sh,dst=/judge/in-container.sh,readonly" \
-          --mount "type=bind,src=$W/out,dst=/out" \
-          --entrypoint bash "$image" /judge/in-container.sh
-        echo "container exit: $?"
+        [[ "$IMAGE" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ && "$NETWORK" =~ ^[a-z0-9-]+$ ]] \
+          || { echo "::error::bad sandbox outputs"; exit 1; }
+        name="judge-tests-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+        common=(--init --user 10001:10001
+          --cap-drop ALL --security-opt no-new-privileges
+          --pids-limit 4096 --ulimit nofile=8192:8192
+          --memory 12g --memory-swap 12g --cpus "$(nproc)"
+          --tmpfs /tmp:rw,nosuid,nodev,size=2g
+          --mount "type=bind,src=$W/src,dst=/src,readonly"
+          --mount "type=bind,src=$ACTION_DIR/in-container.sh,dst=/judge/in-container.sh,readonly"
+          --mount "type=bind,src=$W/registry,dst=/home/toolbox/.cargo/registry"
+          --mount "type=bind,src=$W/git,dst=/home/toolbox/.cargo/git")
+        # phase, time limit, docker network, extra docker args...
+        phase() {
+          local p=$1 limit=$2 net=$3; shift 3
+          local n="$name-$p" rc
+          timeout --signal TERM --kill-after 20s "$limit" \
+            docker run --rm --name "$n" --network "$net" "${common[@]}" "$@" \
+            --entrypoint bash "$IMAGE" /judge/in-container.sh "$p"
+          rc=$?
+          # Hard kill: if the client was stopped, the container may still run.
+          docker rm -f "$n" > /dev/null 2>&1 || true
+          [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] || echo "::warning::$p phase hit its $limit limit; container killed"
+          echo "$p container exit: $rc"
+        }
+        phase fetch 10m "$NETWORK"
+        phase test 35m none --mount "type=bind,src=$W/out,dst=/out"
         exit 0
 
     - name: Copy out regular files only

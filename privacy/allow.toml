@@ -40,3 +40,8 @@ reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com) i
 path = "locks/miracle.toml"
 rule = "email"
 reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com) naming the FLYNN KEY type, not an address"
+
+[[allow]]
+path = ".github/actions/judge-sandbox/action.yml"
+rule = "ipv4"
+reason = "Azure's documented platform host endpoint (WireServer), a public infrastructure address the judge sandbox drops; not personal data"

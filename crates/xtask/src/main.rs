@@ -3,6 +3,8 @@
 //!
 //! Exit codes: 0 = ok, 1 = check failed (fail closed), 2 = usage error.
 
+mod canaries;
+mod cheats;
 mod evidence;
 mod github;
 mod gitscan;
@@ -41,6 +43,10 @@ const USAGE: &str = "usage: xtask <command> [options]
   check-merge-request --comments COMMENTS.json --bot LOGIN --bot-id N --sha SHA --pushed-at UNIX_SECONDS
                 (prints the id of the accepted comment)
   check-tests --list LIST.json --junit JUNIT.xml
+  check-diff --git-dir DIR --base SHA --head SHA [--json-out F]
+                (P3 anti-cheat and secrets over the diff: secret, todo, assert-removed, assert-trivial)
+  canaries --xtask BIN --privacy-gate BIN --privacy-dir DIR --work DIR
+                (gate self-check: planted known-bad items must be caught, clean controls must pass)
   check-ignored [--repo .]   (R7: no tracked file may be gitignored)
   derezz-plan --graphql REFS.json --now YYYY-MM-DDTHH:MM:SSZ --max-age-days N --delete-out F --stale-out F";
 
@@ -544,6 +550,77 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             let tests = evidence::combine(&list, &junit)?;
             evidence::check_all_passed(&tests).map_err(Fail::Check)?;
             println!("check-tests: {} tests passed", tests.len());
+        }
+        "check-diff" => {
+            usage(a.only(&["git-dir", "base", "head", "json-out"], 0))?;
+            let base = a.get("base")?;
+            if base != gitscan::EMPTY_TREE {
+                Sha::parse(base)?;
+            }
+            let head = a.sha("head")?;
+            let findings = cheats::check_diff(a.get("git-dir")?, base, head.as_str())?;
+            if let Some(p) = a.opts.get("json-out") {
+                let v = serde_json::json!({
+                    "ok": findings.is_empty(),
+                    "count": findings.len(),
+                    "findings": findings,
+                });
+                write(p, &format!("{v}\n"))?;
+            }
+            if !findings.is_empty() {
+                return Err(Fail::Check(
+                    findings
+                        .iter()
+                        .map(|f| {
+                            format!(
+                                "{}: {}:{}: {}",
+                                f.rule,
+                                truncate(&f.path, 200),
+                                f.line,
+                                f.detail
+                            )
+                        })
+                        .collect(),
+                ));
+            }
+            println!("check-diff: ok (no secrets, stubs or weakened assertions)");
+        }
+        "canaries" => {
+            usage(a.only(&["xtask", "privacy-gate", "privacy-dir", "work"], 0))?;
+            let tools = canaries::Tools {
+                xtask: a.get("xtask")?,
+                privacy_gate: a.get("privacy-gate")?,
+            };
+            let outcomes = canaries::run(
+                &tools,
+                Path::new(a.get("privacy-dir")?),
+                Path::new(a.get("work")?),
+            )?;
+            println!("{}", canaries::table(&outcomes));
+            let bad: Vec<String> = outcomes
+                .iter()
+                .filter(|o| !o.ok)
+                .map(|o| {
+                    if o.control {
+                        format!(
+                            "gate broken: {} flagged a clean control ({}): {}",
+                            o.checker, o.name, o.why
+                        )
+                    } else {
+                        format!(
+                            "gate blind: {} did not catch the {} canary: {}",
+                            o.checker, o.name, o.why
+                        )
+                    }
+                })
+                .collect();
+            if !bad.is_empty() {
+                return Err(Fail::Check(bad));
+            }
+            println!(
+                "canaries: all {} canaries caught, all controls clean",
+                outcomes.iter().filter(|o| !o.control).count()
+            );
         }
         "derezz-plan" => {
             usage(a.only(

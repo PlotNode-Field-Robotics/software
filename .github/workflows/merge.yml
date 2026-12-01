@@ -45,6 +45,10 @@ on:
 
 permissions: {}
 
+defaults:
+  run:
+    shell: bash # -eo pipefail: a failed check piped into tee still fails the step
+
 jobs:
   decide:
     if: >-
@@ -62,7 +66,7 @@ jobs:
       pull-requests: read
       issues: read
       checks: read
-      actions: read # find the head's evidence runs (push time)
+      actions: read # the head's evidence runs (push time) and the attested judge tools
     outputs:
       pr: ${{ steps.decide.outputs.pr }}
       sha: ${{ steps.decide.outputs.sha }}
@@ -93,17 +97,18 @@ jobs:
           fetch-depth: 0 # main's history, for the guard check's merge base
           persist-credentials: false # main only
 
-      - name: Build xtask from main
-        run: |
-          rustup show active-toolchain || rustup toolchain install
-          cargo build --release --locked -p xtask
-          mkdir -p "$RUNNER_TEMP/s"
-          cp target/release/xtask "$RUNNER_TEMP/s/xtask"
+      # Main's xtask: the attested build of this commit, or built here.
+      - id: tools
+        uses: ./.github/actions/judge-tools
+        with:
+          packages: xtask
 
       - name: Decide
         id: decide
+        env:
+          J: ${{ steps.tools.outputs.dir }}
         run: |
-          X="$RUNNER_TEMP/s/xtask"; D="$RUNNER_TEMP/s"
+          X="$J/xtask"; D="$RUNNER_TEMP/s"; mkdir -p "$D"
           if [ "$EVENT_NAME" = "check_run" ]; then
             [[ "$CHECK_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad check_run sha"; exit 1; }
             gh api --paginate "repos/$REPO/pulls?state=open&base=main&per_page=100" > "$D/pulls.json"
@@ -160,7 +165,7 @@ jobs:
       contents: read
       pull-requests: read
       issues: read # the card comment and recent repo comments (nonce reuse)
-      actions: read # the environment's rules and this run's approvals
+      actions: read # the environment's rules, this run's approvals, the attested judge tools
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
@@ -178,19 +183,25 @@ jobs:
           fetch-depth: 0 # main's history, for the guard check's merge base
           persist-credentials: false # main only
 
+      # Main's xtask: the attested build of this commit, or built here.
+      - id: tools
+        uses: ./.github/actions/judge-tools
+        with:
+          packages: xtask
+
       - name: The approval came from a required reviewer of guard-approve
+        env:
+          J: ${{ steps.tools.outputs.dir }}
         run: |
           [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::bad run id"; exit 1; }
           [[ "$RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || { echo "::error::bad run attempt"; exit 1; }
           [[ "$APPROVER_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::vars.GUARD_APPROVER_ID is not set to a numeric user id"; exit 1; }
           echo "run_attempt: $RUN_ATTEMPT" | tee -a "$GITHUB_STEP_SUMMARY"
-          rustup show active-toolchain || rustup toolchain install
-          cargo build --release --locked -p xtask
           D="$RUNNER_TEMP/ga"; mkdir -p "$D"
           gh api "repos/$REPO/environments/guard-approve" > "$D/env.json" \
             || { echo "::error::environment guard-approve is missing"; exit 1; }
           gh api "repos/$REPO/actions/runs/$RUN_ID/approvals" > "$D/approvals.json"
-          target/release/xtask check-env-approval --env "$D/env.json" \
+          "$J/xtask" check-env-approval --env "$D/env.json" \
             --approvals "$D/approvals.json" --name guard-approve \
             --approver-id "$APPROVER_ID" --bot-id "$BOT_ID" --run-attempt "$RUN_ATTEMPT" | tee -a "$GITHUB_STEP_SUMMARY"
 

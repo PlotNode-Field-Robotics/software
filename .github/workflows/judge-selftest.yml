@@ -1,12 +1,20 @@
 # Self-test for DUMONT's test and guard jobs, runnable on a branch before a
 # judge change lands (judge.yml itself only runs from main via workflow_run).
 #
-# Runs the exact same steps as judge.yml's tests-run, tests-check and guard
-# (the shared composite actions under .github/actions/; `xtask
-# lint-workflows` fails if the files drift) against fixed, known-good commits
-# on main. The guard job runs in fixture mode: a guard card signed by a test
+# Runs the exact same steps as judge.yml's tests-run, tests-check, guard,
+# canaries and rectifier (the shared composite actions under
+# .github/actions/; `xtask lint-workflows` fails if the files drift) against
+# fixed, known-good commits on main. Here the judge tools are built from this
+# branch (no attest run exists for a branch commit), so a judge change is
+# tested with its own xtask. The guard job runs in fixture mode: a guard card signed by a test
 # key over the real protected change 80f1b9a..37a99a2 (a weakening change),
 # a test-key MIRACLE over that commit's tree, and the zoo-diff hook.
+#
+# Extra jobs (self-test only):
+#   attested-tools        the download-and-verify path on main's current
+#                         commit, plus tampered-binary and wrong-commit cases
+#                         that must be rejected;
+#   rectifier-unconfigured  Cargo files changed and no deny.toml: must fail.
 #
 # YAML because GitHub Actions requires it; the logic lives in the shared
 # actions and crates/xtask.
@@ -18,6 +26,10 @@ on:
   workflow_dispatch:
 
 permissions: {}
+
+defaults:
+  run:
+    shell: bash # -eo pipefail
 
 concurrency:
   group: judge-selftest-${{ github.ref }}
@@ -46,7 +58,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-      actions: read # download the tests-run artifact
+      actions: read # download job A's artifact and the attested judge tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,6 +76,7 @@ jobs:
       contents: read
       pull-requests: read
       issues: read # PR comments (cards) and recent repo comments (nonce reuse)
+      actions: read # the attested judge tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,3 +90,119 @@ jobs:
           bot-id: "4242" # the fixture's test bot
           flynn-key-fp: SHA256:IhiCMo58tyB1IZvYnVXAuRJcgi+v4iiO50wDkw4gtYE # the fixture TEST key
           selftest-fixture: crates/flynn/tests/fixtures/selftest
+
+  canaries:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read # the attested judge tools
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # this branch: the shared action under test
+      - uses: ./.github/actions/judge-canaries
+
+  rectifier:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # history, for the fixture's base
+          persist-credentials: false # this branch: the shared action under test
+      - uses: ./.github/actions/judge-rectifier
+        with:
+          # A real main commit that changed Cargo.lock (flynn crates), judged
+          # against the fixture's base and self-test policy.
+          fetch-ref: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          expected-sha: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          selftest-fixture: crates/xtask/tests/fixtures/rectifier
+
+  rectifier-unconfigured:
+    # Cargo files changed, no deny.toml: the hook must fail closed.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: hook
+        continue-on-error: true
+        uses: ./.github/actions/judge-rectifier
+        with:
+          fetch-ref: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          expected-sha: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          selftest-fixture: crates/xtask/tests/fixtures/rectifier-unconfigured
+      - name: The hook must have failed closed
+        env:
+          OUTCOME: ${{ steps.hook.outcome }}
+        run: |
+          [ "$OUTCOME" = "failure" ] || { echo "::error::RECTIFIER passed without a policy (outcome $OUTCOME)"; exit 1; }
+          echo "rectifier-unconfigured: failed closed as required" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  attested-tools:
+    # The faster-loop path on main's current commit: download PERMANENCE
+    # CODE's artifact and verify it. Then the same verifier must reject a
+    # tampered binary and the right binary claimed for another commit.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read # attest.yml runs and their artifacts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # this branch: the shared action under test
+      - name: Newest main commit with a live attested build
+        id: find
+        env:
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=""
+          for r in $(gh api "repos/$REPO/actions/workflows/attest.yml/runs?branch=main&event=push&status=success&per_page=10" \
+                       --jq '.workflow_runs[] | "\(.id),\(.head_sha)"'); do
+            id=${r%%,*}; h=${r##*,}
+            live=$(gh api "repos/$REPO/actions/runs/$id/artifacts?name=release-binaries" --jq '[.artifacts[] | select(.expired == false)] | length')
+            if [ "$live" -gt 0 ]; then sha=$h; break; fi
+          done
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::warning::no attest.yml run on main has a live artifact (they expire after 3 days)"; sha=""; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.find.outputs.sha || 'main' }}
+          path: main-tree
+          persist-credentials: false # main: the trusted tree whose build is attested
+      - id: tools
+        uses: ./.github/actions/judge-tools
+        with:
+          packages: xtask privacy-gate
+          tree: main-tree
+      - name: Attested path taken, and tampering is rejected
+        env:
+          SOURCE: ${{ steps.tools.outputs.source }}
+          J: ${{ steps.tools.outputs.dir }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(git -C main-tree rev-parse HEAD)
+          if [ "$SOURCE" != "attested" ]; then
+            echo "::warning::no live attest.yml artifact for main $sha (expired after 3 days, or attest still running); the attested path was not exercised"
+            exit 0
+          fi
+          V=.github/actions/judge-tools/verify-attested.sh
+          T=$(mktemp -d)
+          cp "$J/xtask" "$T/xtask"; chmod u+w "$T/xtask"
+          bash "$V" "$T/xtask" "$sha"
+          printf '\0' >> "$T/xtask"
+          if bash "$V" "$T/xtask" "$sha"; then echo "::error::tampered binary accepted"; exit 1; fi
+          other=$(git rev-parse HEAD) # this branch's commit: never attested
+          if bash "$V" "$J/xtask" "$other"; then echo "::error::binary accepted for another commit"; exit 1; fi
+          echo "attested-tools: verified for $sha; tampered binary and wrong commit rejected" | tee -a "$GITHUB_STEP_SUMMARY"

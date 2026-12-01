@@ -73,7 +73,7 @@ pub fn names_to_lines(raw: &[u8]) -> Result<String, String> {
     Ok(out)
 }
 
-fn git(what: &str, args: &[String]) -> Result<Vec<u8>, String> {
+pub(crate) fn git(what: &str, args: &[String]) -> Result<Vec<u8>, String> {
     let out = Command::new("git")
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")

@@ -1,0 +1,37 @@
+# The gate's self-check (#61). Shared by judge.yml (job canaries) and
+# judge-selftest.yml, so the two cannot drift (`xtask lint-workflows`).
+#
+# Gets the judge's own binaries (the same attested main build the verify job
+# uses, .github/actions/judge-tools), then `xtask canaries` plants known-bad
+# items in a tiny generated git repository under $RUNNER_TEMP (never in the
+# PR, never committed anywhere) and runs the real checkers on it: a
+# credential line, every privacy canary from main's privacy/canaries.txt (in
+# a file and in a commit message), todo!() in shipped code, a commented-out
+# and an always-true assertion, and a skipped test. Each must be caught, and
+# clean controls must pass. Otherwise this fails ("gate blind") and so does
+# ci-ok. No PR data is read.
+#
+# Needs: main checked out in the workspace, `contents: read`, `actions: read`.
+name: judge-canaries
+description: Plant known-bad items in a generated fixture and require the real checkers to catch them.
+runs:
+  using: composite
+  steps:
+    - id: tools
+      uses: ./.github/actions/judge-tools
+      with:
+        packages: xtask privacy-gate
+
+    - name: Canaries (the gate must catch every planted item)
+      shell: bash
+      env:
+        J: ${{ steps.tools.outputs.dir }}
+        DIGESTS: ${{ steps.tools.outputs.digests }}
+      run: |
+        set -euo pipefail
+        (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) \
+          || { echo "::error::judge binaries changed since they were pinned"; exit 1; }
+        [ -f privacy/canaries.txt ] || { echo "::error title=gate blind::privacy/canaries.txt is missing on main"; exit 1; }
+        W=$(mktemp -d "$RUNNER_TEMP/canaries.XXXXXX")
+        "$J/xtask" canaries --xtask "$J/xtask" --privacy-gate "$J/privacy-gate" \
+          --privacy-dir privacy --work "$W" | tee -a "$GITHUB_STEP_SUMMARY"

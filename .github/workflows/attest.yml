@@ -35,6 +35,20 @@ jobs:
         with:
           persist-credentials: false
 
+      # Warm cargo's download cache here only: this job runs on push to main
+      # and never runs or reads PR code. No job that runs or reads PR code
+      # restores a cache (E3: any job on a ref can write that ref's caches).
+      # Downloads only (index, .crate files, git db), never target/: the
+      # binaries attested below are always compiled fresh.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: attest-main-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: attest-main-cargo-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Build release binaries
         run: |
           rustup show active-toolchain || rustup toolchain install

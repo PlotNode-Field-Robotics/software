@@ -18,6 +18,10 @@ on:
 
 permissions: {}
 
+defaults:
+  run:
+    shell: bash # -eo pipefail
+
 concurrency:
   group: evidence-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -96,6 +100,14 @@ jobs:
           "$RUNNER_TEMP/gate/xtask" prepare-scan --git-dir .git --base-ref "$BASE_REF" \
             --head "$HEAD_SHA" --out-dir "$RUNNER_TEMP/gate"
 
+      - name: Anti-cheat and secrets (check-diff; DUMONT runs main's copy)
+        id: cheats
+        run: |
+          set +e
+          G="$RUNNER_TEMP/gate"
+          "$G/xtask" check-diff --git-dir .git --base "$(head -c 40 "$G/base.txt")" --head "$HEAD_SHA"
+          echo "exit=$?" >> "$GITHUB_OUTPUT"
+
       - name: Privacy gate
         id: privacy
         run: |
@@ -131,7 +143,7 @@ jobs:
           "$G/xtask" make-evidence --head-sha "$HEAD_SHA" --list "$G/list.json" \
             --junit "$G/junit.xml" --out "$G/bundle.json" "${P[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
           jq -r '.tests[] | select(.status != "passed") | "- \(.status): \(.binary) \(.name)"' "$G/bundle.json" \
-            | head -100 >> "$GITHUB_STEP_SUMMARY"
+            | awk 'NR <= 100' >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -144,6 +156,7 @@ jobs:
         env:
           LINT_EXIT: ${{ steps.lint.outputs.exit }}
           R7_EXIT: ${{ steps.r7.outputs.exit }}
+          CHEATS_EXIT: ${{ steps.cheats.outputs.exit }}
           TEST_EXIT: ${{ steps.tests.outputs.exit }}
           PRIVACY_AVAILABLE: ${{ steps.privacy.outputs.available }}
           SCAN_EXIT: ${{ steps.privacy.outputs.scan_exit }}
@@ -152,6 +165,7 @@ jobs:
           fail=0
           [ "$LINT_EXIT" = "0" ] || { echo "::error::workflow lint failed"; fail=1; }
           [ "$R7_EXIT" = "0" ] || { echo "::error::R7: tracked files are gitignored"; fail=1; }
+          [ "$CHEATS_EXIT" = "0" ] || { echo "::error::check-diff: secrets, stubs or weakened assertions (see above)"; fail=1; }
           [ "$TEST_EXIT" = "0" ] || { echo "::error::tests failed (nextest exit $TEST_EXIT)"; fail=1; }
           if [ "$PRIVACY_AVAILABLE" = "true" ]; then
             [ "$SCAN_EXIT" = "0" ] || { echo "::error::privacy-gate scan failed"; fail=1; }

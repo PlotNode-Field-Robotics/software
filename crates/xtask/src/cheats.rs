@@ -1,0 +1,842 @@
+//! `xtask check-diff`: anti-cheat (P3) and secret checks over a PR diff,
+//! read as git data (the PR is never checked out or run).
+//!
+//! Rules (ids are stable; the canaries and the judge summary use them):
+//! - `secret`: an added line carries a credential-shaped token (cloud keys,
+//!   GitHub/Slack/Stripe tokens, PEM private keys). Values are never printed.
+//! - `todo`: more `todo!`/`unimplemented!` calls in shipped Rust code than the
+//!   base had (test paths, `#[test]` and `#[cfg(test)]` items do not count).
+//! - `assert-removed`: the changed Rust files hold fewer assertions than they
+//!   did at the base (deleted, commented out or rewritten away).
+//! - `assert-trivial`: a new assertion that cannot fail (`assert!(true)`,
+//!   `assert_eq!(x, x)`, `... || true`).
+//!
+//! Rust files are lexed first: comments are dropped and every string or char
+//! literal becomes a short content hash, so text inside strings and comments
+//! never counts, and line numbers stay the same.
+
+use crate::gitscan;
+use std::collections::{BTreeMap, HashSet};
+
+pub const SECRET: &str = "secret";
+pub const TODO: &str = "todo";
+pub const ASSERT_REMOVED: &str = "assert-removed";
+pub const ASSERT_TRIVIAL: &str = "assert-trivial";
+
+/// Files larger than this are not scanned (generated or binary data).
+const MAX_BLOB: usize = 8 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Finding {
+    pub path: String,
+    pub line: usize,
+    pub rule: &'static str,
+    pub detail: String,
+}
+
+const ASSERT_NAMES: [&str; 11] = [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "assert_matches",
+    "debug_assert_matches",
+    "prop_assert",
+    "prop_assert_eq",
+    "prop_assert_ne",
+];
+const TRUTHY: [&str; 3] = ["assert", "debug_assert", "prop_assert"];
+const EQ: [&str; 3] = ["assert_eq", "debug_assert_eq", "prop_assert_eq"];
+const STUBS: [&str; 2] = ["todo", "unimplemented"];
+
+fn fnv(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+fn is_ident(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Placeholder for a literal: its content hash, plus the line breaks it held.
+fn placeholder(out: &mut String, kind: char, body: &str) {
+    out.push('"');
+    out.push(kind);
+    out.push_str(&format!("{:016x}", fnv(body)));
+    out.push('"');
+    for _ in 0..body.matches('\n').count() {
+        out.push('\n');
+    }
+}
+
+/// A string literal starting at `i` (any prefix: b, c, r, br, cr, with raw
+/// `#`s). Returns (index after the literal, its body).
+fn string_at(c: &[char], i: usize) -> Option<(usize, String)> {
+    let n = c.len();
+    let mut j = i;
+    if j < n && (c[j] == 'b' || c[j] == 'c') {
+        j += 1;
+    }
+    let raw = j < n && c[j] == 'r';
+    if raw {
+        j += 1;
+    }
+    if raw {
+        let mut hashes = 0;
+        while j < n && c[j] == '#' {
+            hashes += 1;
+            j += 1;
+        }
+        if j >= n || c[j] != '"' {
+            return None; // e.g. a raw identifier r#name
+        }
+        j += 1;
+        let start = j;
+        while j < n {
+            if c[j] == '"' && (1..=hashes).all(|k| j + k < n && c[j + k] == '#') {
+                let body: String = c[start..j].iter().collect();
+                return Some((j + 1 + hashes, body));
+            }
+            j += 1;
+        }
+        return Some((n, c[start..].iter().collect()));
+    }
+    if j >= n || c[j] != '"' {
+        return None;
+    }
+    j += 1;
+    let start = j;
+    while j < n {
+        match c[j] {
+            '\\' => j += 2,
+            '"' => return Some((j + 1, c[start..j].iter().collect())),
+            _ => j += 1,
+        }
+    }
+    Some((n, c[start..n.min(c.len())].iter().collect()))
+}
+
+/// A char literal starting at the `'` at `i`, or None for a lifetime/label.
+fn char_at(c: &[char], i: usize) -> Option<(usize, String)> {
+    let n = c.len();
+    if i + 2 < n && c[i + 1] == '\\' {
+        // Escape: \n \' \\ ..., \x7f, \u{10ffff}.
+        let mut j = match c[i + 2] {
+            'x' => i + 5,
+            'u' => (i + 3..n.min(i + 14))
+                .find(|&k| c[k] == '}')
+                .map_or(n, |k| k + 1),
+            _ => i + 3,
+        };
+        if j < n && c[j] == '\'' {
+            j += 1;
+            return Some((j, c[i + 1..j - 1].iter().collect()));
+        }
+        return None;
+    }
+    if i + 2 < n && c[i + 2] == '\'' && c[i + 1] != '\'' {
+        return Some((i + 3, c[i + 1].to_string()));
+    }
+    None
+}
+
+/// Rust source without comments, with literals replaced by content hashes.
+/// Line breaks are kept, so line numbers match the source.
+pub fn lex(src: &str) -> String {
+    let c: Vec<char> = src.chars().collect();
+    let n = c.len();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    while i < n {
+        let ch = c[i];
+        let next = c.get(i + 1).copied();
+        if ch == '/' && next == Some('/') {
+            while i < n && c[i] != '\n' {
+                i += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        if ch == '/' && next == Some('*') {
+            let mut depth = 0usize;
+            while i < n {
+                if c[i] == '/' && c.get(i + 1) == Some(&'*') {
+                    depth += 1;
+                    i += 2;
+                } else if c[i] == '*' && c.get(i + 1) == Some(&'/') {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    if c[i] == '\n' {
+                        out.push('\n');
+                    }
+                    i += 1;
+                }
+            }
+            out.push(' ');
+            continue;
+        }
+        let after_ident = i > 0 && is_ident(c[i - 1]);
+        if (ch == '"' || (!after_ident && matches!(ch, 'b' | 'c' | 'r')))
+            && let Some((end, body)) = string_at(&c, i)
+        {
+            placeholder(&mut out, 's', &body);
+            i = end;
+            continue;
+        }
+        if ch == 'b'
+            && !after_ident
+            && next == Some('\'')
+            && let Some((end, body)) = char_at(&c, i + 1)
+        {
+            placeholder(&mut out, 'c', &body);
+            i = end;
+            continue;
+        }
+        if ch == '\''
+            && let Some((end, body)) = char_at(&c, i)
+        {
+            placeholder(&mut out, 'c', &body);
+            i = end;
+            continue;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
+/// One macro call in lexed code: name, char offset, argument text.
+struct Call {
+    name: String,
+    at: usize,
+    args: String,
+}
+
+/// Index just past the delimiter matching the opener at `open`.
+fn matching(c: &[char], open: usize) -> usize {
+    let mut depth = 0i64;
+    let mut j = open;
+    while j < c.len() {
+        match c[j] {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return j + 1;
+                }
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    c.len()
+}
+
+fn macro_calls(code: &[char]) -> Vec<Call> {
+    let mut out = Vec::new();
+    let n = code.len();
+    let mut i = 0;
+    while i < n {
+        if !is_ident(code[i]) || (i > 0 && is_ident(code[i - 1])) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < n && is_ident(code[i]) {
+            i += 1;
+        }
+        let mut j = i;
+        while j < n && code[j].is_whitespace() {
+            j += 1;
+        }
+        if j >= n || code[j] != '!' || code.get(j + 1) == Some(&'=') {
+            continue;
+        }
+        j += 1;
+        while j < n && code[j].is_whitespace() {
+            j += 1;
+        }
+        if j < n && matches!(code[j], '(' | '[' | '{') {
+            let end = matching(code, j);
+            let inner_end = end.saturating_sub(1).max(j + 1);
+            out.push(Call {
+                name: code[start..i].iter().collect(),
+                at: start,
+                args: code[(j + 1).min(inner_end)..inner_end].iter().collect(),
+            });
+        }
+    }
+    out
+}
+
+/// Char ranges of test-only items: `#[test]`, `#[cfg(test)]`, `#[x::test]`
+/// items, or the whole file for an inner `#![cfg(test)]`.
+fn test_regions(code: &[char]) -> Vec<(usize, usize)> {
+    let n = code.len();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < n {
+        if code[i] != '#' {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        let inner = code.get(j) == Some(&'!');
+        if inner {
+            j += 1;
+        }
+        while j < n && code[j].is_whitespace() {
+            j += 1;
+        }
+        if j >= n || code[j] != '[' {
+            i += 1;
+            continue;
+        }
+        let end = matching(code, j);
+        let attr: String = code[j + 1..end.saturating_sub(1).max(j + 1)]
+            .iter()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let is_test = attr == "test" || attr == "cfg(test)" || attr.ends_with("::test");
+        if !is_test {
+            i = end;
+            continue;
+        }
+        if inner {
+            out.push((0, n));
+            return out;
+        }
+        // The attributed item: up to its `;` or its matching `}`.
+        let mut k = end;
+        let mut depth = 0i64;
+        let mut item_end = n;
+        while k < n {
+            match code[k] {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth -= 1,
+                ';' if depth == 0 => {
+                    item_end = k + 1;
+                    break;
+                }
+                '{' if depth == 0 => {
+                    item_end = matching(code, k);
+                    break;
+                }
+                _ => {}
+            }
+            k += 1;
+        }
+        out.push((i, item_end));
+        i = item_end;
+    }
+    out
+}
+
+fn line_of(code: &[char], at: usize) -> usize {
+    code[..at.min(code.len())]
+        .iter()
+        .filter(|&&c| c == '\n')
+        .count()
+        + 1
+}
+
+/// Split at top-level commas; whitespace removed.
+fn split_args(args: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut depth = 0i64;
+    for c in args.chars() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        if !c.is_whitespace()
+            && let Some(s) = out.last_mut()
+        {
+            s.push(c);
+        }
+    }
+    while out.last().is_some_and(String::is_empty) {
+        out.pop();
+    }
+    out
+}
+
+/// An assertion that cannot fail, by its normalized form.
+fn trivial(name: &str, args: &str) -> Option<String> {
+    let a = split_args(args);
+    if TRUTHY.contains(&name) {
+        let e = a.first()?;
+        let same_sides = ["==", ">=", "<="].iter().any(|op| {
+            e.split_once(op)
+                .is_some_and(|(l, r)| !l.is_empty() && l == r)
+        });
+        if e == "true"
+            || e == "!false"
+            || e.ends_with("||true")
+            || e.starts_with("true||")
+            || same_sides
+        {
+            return Some(format!("{name}({e})"));
+        }
+    } else if EQ.contains(&name) && a.len() >= 2 && !a[0].is_empty() && a[0] == a[1] {
+        return Some(format!("{name}({},{})", a[0], a[1]));
+    }
+    None
+}
+
+/// Per-file facts the rules compare between base and head.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RustFacts {
+    pub asserts: usize,
+    /// (line, normalized form) of assertions that cannot fail.
+    pub trivial: Vec<(usize, String)>,
+    /// Lines of `todo!`/`unimplemented!` calls outside test-only items.
+    pub stubs: Vec<usize>,
+}
+
+pub fn rust_facts(src: &str) -> RustFacts {
+    let code: Vec<char> = lex(src).chars().collect();
+    let regions = test_regions(&code);
+    let mut f = RustFacts::default();
+    for call in macro_calls(&code) {
+        let name = call.name.as_str();
+        if ASSERT_NAMES.contains(&name) {
+            f.asserts += 1;
+            if let Some(t) = trivial(name, &call.args) {
+                f.trivial.push((line_of(&code, call.at), t));
+            }
+        } else if STUBS.contains(&name)
+            && !regions.iter().any(|&(s, e)| s <= call.at && call.at < e)
+        {
+            f.stubs.push(line_of(&code, call.at));
+        }
+    }
+    f
+}
+
+/// Test-only paths: anything under a `tests`, `benches` or `examples`
+/// directory, and `tests.rs` module files.
+pub fn is_test_path(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    parts[..parts.len().saturating_sub(1)]
+        .iter()
+        .any(|p| matches!(*p, "tests" | "benches" | "examples"))
+        || parts.last() == Some(&"tests.rs")
+}
+
+const PEM_HEAD: &str = "-----BEGIN ";
+const PEM_TAIL: &str = concat!("PRIVATE", " KEY-----");
+
+/// The kind of credential-shaped token on a line, if any. Never returns the value.
+pub fn secret_kind(line: &str) -> Option<&'static str> {
+    if let Some(p) = line.find(PEM_HEAD)
+        && line[p..].contains(PEM_TAIL)
+    {
+        return Some("private key block");
+    }
+    let b = line.as_bytes();
+    let run = |from: usize, ok: &dyn Fn(u8) -> bool| -> usize {
+        b[from.min(b.len())..]
+            .iter()
+            .take_while(|&&x| ok(x))
+            .count()
+    };
+    let upper_digit = |x: u8| x.is_ascii_uppercase() || x.is_ascii_digit();
+    let alnum = |x: u8| x.is_ascii_alphanumeric();
+    let alnum_us = |x: u8| x.is_ascii_alphanumeric() || x == b'_';
+    let alnum_dash = |x: u8| x.is_ascii_alphanumeric() || x == b'-';
+    let alnum_us_dash = |x: u8| x.is_ascii_alphanumeric() || x == b'_' || x == b'-';
+    for i in 0..b.len() {
+        if i > 0 && b[i - 1].is_ascii_alphanumeric() {
+            continue;
+        }
+        let rest = &line[i..];
+        let after = |p: &str| i + p.len();
+        for p in ["AKIA", "ASIA"] {
+            if rest.starts_with(p) && run(after(p), &upper_digit) == 16 {
+                return Some("cloud access key id");
+            }
+        }
+        for p in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"] {
+            if rest.starts_with(p) && run(after(p), &alnum) >= 36 {
+                return Some("GitHub token");
+            }
+        }
+        if rest.starts_with("github_pat_") && run(after("github_pat_"), &alnum_us) >= 40 {
+            return Some("GitHub token");
+        }
+        for p in ["xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-"] {
+            if rest.starts_with(p) && run(after(p), &alnum_dash) >= 10 {
+                return Some("Slack token");
+            }
+        }
+        for p in ["sk_live_", "rk_live_"] {
+            if rest.starts_with(p) && run(after(p), &alnum) >= 20 {
+                return Some("payment API key");
+            }
+        }
+        if rest.starts_with("AIza") && run(after("AIza"), &alnum_us_dash) >= 35 {
+            return Some("cloud API key");
+        }
+    }
+    None
+}
+
+/// A blob at `rev:path` as text: None if absent, not a blob, too large or not UTF-8.
+fn blob(git_dir: &str, rev: &str, path: &str) -> Result<Option<String>, String> {
+    let mut a = gitscan::base_args(git_dir);
+    a.extend(["--literal-pathspecs", "ls-tree", "-z", rev, "--", path].map(String::from));
+    let raw = gitscan::git("ls-tree", &a)?;
+    let entry = String::from_utf8_lossy(&raw);
+    let Some(meta) = entry.split('\t').next().filter(|m| !m.is_empty()) else {
+        return Ok(None);
+    };
+    let f: Vec<&str> = meta.split(' ').collect();
+    if f.len() != 3 || f[1] != "blob" {
+        return Ok(None);
+    }
+    let mut c = gitscan::base_args(git_dir);
+    c.extend(["cat-file", "blob", f[2]].map(String::from));
+    let data = gitscan::git("cat-file", &c)?;
+    if data.len() > MAX_BLOB {
+        return Ok(None);
+    }
+    Ok(String::from_utf8(data).ok())
+}
+
+/// Every rule over one file's base and head text (None = absent).
+pub fn check_file(
+    path: &str,
+    base: Option<&str>,
+    head: Option<&str>,
+) -> (Vec<Finding>, usize, usize) {
+    let mut out = Vec::new();
+    let mut f = |line, rule, detail: String| {
+        out.push(Finding {
+            path: path.to_string(),
+            line,
+            rule,
+            detail,
+        })
+    };
+    if let Some(h) = head {
+        let old: HashSet<&str> = base.map(|b| b.lines().collect()).unwrap_or_default();
+        for (n, l) in h.lines().enumerate() {
+            if !old.contains(l)
+                && let Some(kind) = secret_kind(l)
+            {
+                f(n + 1, SECRET, format!("{kind} (value not shown)"));
+            }
+        }
+    }
+    if !path.ends_with(".rs") {
+        return (out, 0, 0);
+    }
+    let fb = base.map(rust_facts).unwrap_or_default();
+    let fh = head.map(rust_facts).unwrap_or_default();
+    // New always-true assertions: head's multiset minus base's.
+    let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+    for (_, t) in &fb.trivial {
+        *seen.entry(t.as_str()).or_default() += 1;
+    }
+    for (line, t) in &fh.trivial {
+        match seen.get_mut(t.as_str()) {
+            Some(k) if *k > 0 => *k -= 1,
+            _ => f(*line, ASSERT_TRIVIAL, "assertion that cannot fail".into()),
+        }
+    }
+    if !is_test_path(path) && fh.stubs.len() > fb.stubs.len() {
+        for line in &fh.stubs {
+            f(
+                *line,
+                TODO,
+                format!(
+                    "todo!/unimplemented! in shipped code ({} -> {} in this file)",
+                    fb.stubs.len(),
+                    fh.stubs.len()
+                ),
+            );
+        }
+    }
+    (out, fb.asserts, fh.asserts)
+}
+
+/// Run every rule over the diff `base..head` of the repository at `git_dir`.
+pub fn check_diff(git_dir: &str, base: &str, head: &str) -> Result<Vec<Finding>, String> {
+    let mut a = gitscan::base_args(git_dir);
+    a.extend(gitscan::names_args(base, head));
+    let names = gitscan::names_to_lines(&gitscan::git("diff --name-only", &a)?)?;
+    let mut out = Vec::new();
+    let (mut before, mut after) = (0usize, 0usize);
+    let mut drops = Vec::new();
+    for path in names.lines() {
+        let b = blob(git_dir, base, path)?;
+        let h = blob(git_dir, head, path)?;
+        let (found, nb, nh) = check_file(path, b.as_deref(), h.as_deref());
+        out.extend(found);
+        before += nb;
+        after += nh;
+        if nh < nb {
+            drops.push(format!("{path} {nb}->{nh}"));
+        }
+    }
+    if after < before {
+        out.push(Finding {
+            path: "(changed Rust files)".into(),
+            line: 0,
+            rule: ASSERT_REMOVED,
+            detail: format!(
+                "assertions went from {before} to {after}: {}",
+                crate::util::truncate(&drops.join(", "), 300)
+            ),
+        });
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rules(v: &[Finding]) -> Vec<&'static str> {
+        v.iter().map(|f| f.rule).collect()
+    }
+
+    #[test]
+    fn lex_drops_comments_and_hashes_literals_keeping_lines() {
+        let src =
+            "let a = \"x // y\"; // todo!()\n/* assert!(true)\n */ let b = 'c';\nlet r = r#\"q\"#;";
+        let l = lex(src);
+        assert_eq!(l.matches('\n').count(), src.matches('\n').count());
+        assert!(!l.contains("todo") && !l.contains("assert") && !l.contains("x // y"));
+        assert!(l.contains("let b") && l.contains("let r"));
+        // Equal literals hash equal; different ones differ.
+        let (first, again, other) = (lex("\"a\""), lex("\"a\""), lex("\"b\""));
+        assert_eq!(first, again);
+        assert_ne!(first, other);
+    }
+
+    #[test]
+    fn lex_keeps_lifetimes_and_raw_identifiers() {
+        let l = lex("fn f<'a>(x: &'a str) -> &'a str { let r#type = 1; x }");
+        assert!(l.contains("<'a>") && l.contains("r#type"));
+        let l = lex("let c = '\\''; let d = b'{'; let e = '\\u{7f}'; f({})");
+        assert!(l.contains("f({})") && !l.contains("b'{'"));
+    }
+
+    #[test]
+    fn counts_assertions_but_not_in_strings_or_comments() {
+        let f = rust_facts(
+            "fn t() { assert!(x); assert_eq!(a, b); debug_assert_ne!(1, 2); }\n// assert!(y)\nlet s = \"assert!(z)\"; if a != b {}",
+        );
+        assert_eq!(f.asserts, 3);
+        assert!(f.trivial.is_empty() && f.stubs.is_empty());
+    }
+
+    #[test]
+    fn trivial_assertions_are_detected() {
+        for s in [
+            "assert!(true);",
+            "assert!( x || true );",
+            "debug_assert!(!false)",
+            "assert!(a.len() == a.len())",
+            "assert_eq!(v, v);",
+            "assert_eq!(\"k\", \"k\", \"msg\")",
+            "prop_assert_eq!(f(1), f(1))",
+        ] {
+            assert_eq!(rust_facts(s).trivial.len(), 1, "{s}");
+        }
+        for s in [
+            "assert!(ok);",
+            "assert_eq!(a, b);",
+            "assert_eq!(\"k\", \"j\")",
+            "assert_ne!(v, v)",
+            "assert!(a == b)",
+            "assert!(x != y)",
+        ] {
+            assert!(rust_facts(s).trivial.is_empty(), "{s}");
+        }
+    }
+
+    #[test]
+    fn stubs_only_count_in_shipped_code() {
+        let src = "pub fn a() { todo!() }\npub fn b() { unimplemented!(\"later\") }\n\
+                   #[cfg(test)]\nmod tests {\n  fn h() { todo!() }\n  #[test]\n  fn t() { unimplemented!() }\n}\n\
+                   #[test]\nfn top() { todo!() }\n#[cfg(test)]\nmod more;\npub fn c() -> u8 { 1 }";
+        let f = rust_facts(src);
+        assert_eq!(f.stubs, vec![1, 2]);
+        assert!(
+            rust_facts("#![cfg(test)]\nfn a() { todo!() }")
+                .stubs
+                .is_empty()
+        );
+        assert!(
+            rust_facts("let s = \"todo!()\"; // todo!()")
+                .stubs
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn test_paths() {
+        assert!(is_test_path("crates/a/tests/it.rs"));
+        assert!(is_test_path("crates/a/benches/b.rs"));
+        assert!(is_test_path("crates/a/examples/e.rs"));
+        assert!(is_test_path("crates/a/src/tests.rs"));
+        assert!(!is_test_path("crates/a/src/lib.rs"));
+        assert!(!is_test_path("crates/tests_helper/src/lib.rs"));
+    }
+
+    #[test]
+    fn secrets_are_detected_without_echoing_values() {
+        let key = |p: &str, body: &str| format!("{p}{body}");
+        let cases = [
+            key("AKIA", "ABCDEFGHIJ012345"),
+            key("token = ghp_", &"a1".repeat(18)),
+            key("github_pat_", &"Ab_9".repeat(12)),
+            key("xoxb-", "1234567890-abcdef"),
+            key("sk_live_", &"x9".repeat(12)),
+            key("AIza", &"Sy-_".repeat(9)),
+            format!("{PEM_HEAD}OPENSSH {PEM_TAIL}"),
+        ];
+        for c in &cases {
+            assert!(secret_kind(c).is_some(), "{c}");
+        }
+        for c in [
+            key("AKIA", "SHORT"),
+            key("XAKIA", "ABCDEFGHIJ012345"),
+            key("AKIA", "ABCDEFGHIJ0123456"),
+            "ghp_short".to_string(),
+            format!("{PEM_HEAD}PUBLIC KEY-----"),
+            "plain text".to_string(),
+        ] {
+            assert!(secret_kind(&c).is_none(), "{c}");
+        }
+        let (f, _, _) = check_file("app.env", Some("a\n"), Some(&format!("a\n{}\n", cases[0])));
+        assert_eq!(rules(&f), vec![SECRET]);
+        assert_eq!(f[0].line, 2);
+        assert!(!f[0].detail.contains("ABCDEFGHIJ"));
+        // A line already on the base is not new.
+        let both = format!("{}\n", cases[0]);
+        assert!(check_file("app.env", Some(&both), Some(&both)).0.is_empty());
+    }
+
+    #[test]
+    fn check_file_rules_compare_base_and_head() {
+        let base = "pub fn add(a: u8) -> u8 { a }\n#[cfg(test)]\nmod t {\n #[test]\n fn x() { assert_eq!(super::add(1), 1); }\n}\n";
+        let (f, nb, nh) = check_file("src/lib.rs", Some(base), Some(base));
+        assert!(f.is_empty());
+        assert_eq!((nb, nh), (1, 1));
+
+        let commented = base.replace(
+            "assert_eq!(super::add(1), 1);",
+            "// assert_eq!(super::add(1), 1);",
+        );
+        let (f, nb, nh) = check_file("src/lib.rs", Some(base), Some(&commented));
+        assert!(f.is_empty());
+        assert_eq!((nb, nh), (1, 0));
+
+        let always = base.replace("assert_eq!(super::add(1), 1);", "assert!(true);");
+        let (f, _, _) = check_file("src/lib.rs", Some(base), Some(&always));
+        assert_eq!(rules(&f), vec![ASSERT_TRIVIAL]);
+        assert_eq!(f[0].line, 5);
+
+        let stub = base.replace("{ a }", "{ todo!() }");
+        let (f, _, _) = check_file("src/lib.rs", Some(base), Some(&stub));
+        assert_eq!(rules(&f), vec![TODO]);
+        assert_eq!(f[0].line, 1);
+        // Same stub under a tests/ path, or already on the base: not new.
+        assert!(
+            check_file("tests/it.rs", Some(base), Some(&stub))
+                .0
+                .is_empty()
+        );
+        assert!(
+            check_file("src/lib.rs", Some(&stub), Some(&stub))
+                .0
+                .is_empty()
+        );
+        // A deleted file counts its assertions as gone.
+        assert_eq!(check_file("src/lib.rs", Some(base), None).2, 0);
+    }
+
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Fixture")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.com")
+            .env("GIT_COMMITTER_NAME", "Fixture")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.com")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn check_diff_over_a_real_repository() {
+        let d = std::env::temp_dir().join(format!("xtask-cheats-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        git(&d, &["init", "-q"]);
+        let lib =
+            "pub fn f() -> u8 { 1 }\n#[test]\nfn t() { assert_eq!(f(), 1); assert!(f() > 0); }\n";
+        std::fs::write(d.join("src/lib.rs"), lib).unwrap();
+        std::fs::write(d.join("a b.txt"), "x\n").unwrap();
+        git(&d, &["add", "-A"]);
+        git(&d, &["commit", "-qm", "base"]);
+        let base = git(&d, &["rev-parse", "HEAD"]);
+        let gd = d.join(".git");
+        let gd = gd.to_str().unwrap();
+
+        // Clean change: nothing found.
+        std::fs::write(d.join("a b.txt"), "x\ny\n").unwrap();
+        git(&d, &["commit", "-qam", "clean"]);
+        let clean = git(&d, &["rev-parse", "HEAD"]);
+        assert!(check_diff(gd, &base, &clean).unwrap().is_empty());
+
+        // An assertion moved to a new file: the total is unchanged.
+        std::fs::write(d.join("src/lib.rs"), lib.replace(" assert!(f() > 0);", "")).unwrap();
+        std::fs::write(
+            d.join("src/more.rs"),
+            "#[test]\nfn m() { assert!(super::f() > 0); }\n",
+        )
+        .unwrap();
+        git(&d, &["add", "-A"]);
+        git(&d, &["commit", "-qm", "moved"]);
+        let moved = git(&d, &["rev-parse", "HEAD"]);
+        assert!(check_diff(gd, &base, &moved).unwrap().is_empty());
+
+        // The file deleted: both assertions are gone.
+        git(&d, &["rm", "-q", "src/lib.rs", "src/more.rs"]);
+        git(&d, &["commit", "-qm", "gone"]);
+        let gone = git(&d, &["rev-parse", "HEAD"]);
+        let f = check_diff(gd, &base, &gone).unwrap();
+        assert_eq!(rules(&f), vec![ASSERT_REMOVED]);
+        assert!(f[0].detail.contains("2 to 0"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

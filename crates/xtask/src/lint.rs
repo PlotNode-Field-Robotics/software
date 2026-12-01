@@ -217,6 +217,19 @@ pub fn lint_workflow_with(
 
     check_run_name(name, doc, &mut err);
 
+    if PIPEFAIL_WORKFLOWS.contains(&name) {
+        let shell = key(doc, "defaults")
+            .and_then(|d| key(d, "run"))
+            .and_then(|r| key(r, "shell"))
+            .and_then(Yaml::as_str);
+        if shell != Some("bash") {
+            err(
+                "top-level `defaults: run: shell: bash` is required (pipefail on the gate path)"
+                    .into(),
+            );
+        }
+    }
+
     let Some(Yaml::Hash(jobs)) = key(doc, "jobs") else {
         err("no `jobs:` mapping".into());
         return errs;
@@ -446,12 +459,12 @@ pub fn lint_action(name: &str, text: &str, lock: Option<&BTreeSet<String>>) -> V
     errs
 }
 
-/// The judge's test and guard jobs and the self-test must run the same step
-/// source: in both files, jobs `tests-run`, `tests-check` and `guard` have the same
+/// The judge's test, guard, canary and RECTIFIER jobs and the self-test must run
+/// the same step source: in both files, jobs `PARITY_JOBS` have the same
 /// `runs-on`, `permissions` and `timeout-minutes`, the same sequence of
 /// `uses:` steps with the same `with:` keys, and no `run:` steps (all logic
 /// lives in the shared composite actions under `.github/actions/`).
-pub const PARITY_JOBS: [&str; 3] = ["tests-run", "tests-check", "guard"];
+pub const PARITY_JOBS: [&str; 5] = ["tests-run", "tests-check", "guard", "canaries", "rectifier"];
 
 pub fn check_selftest_parity(judge: &str, selftest: &str) -> Vec<String> {
     let mut errs = Vec::new();
@@ -525,11 +538,13 @@ pub fn check_selftest_parity(judge: &str, selftest: &str) -> Vec<String> {
     errs
 }
 
-/// The shared guard action has a self-test mode (`selftest-fixture`: trust
-/// inputs read from a checked-in fixture instead of main and the API). Only
-/// `judge-selftest.yml` may turn it on; every other workflow that uses the
-/// action must pass exactly `selftest-fixture: ""`.
+/// The shared guard and RECTIFIER actions have a self-test mode
+/// (`selftest-fixture`: trust inputs read from a checked-in fixture instead of
+/// main and the API). Only `judge-selftest.yml` may turn it on; every other
+/// workflow that uses them must pass exactly `selftest-fixture: ""`.
 pub const GUARD_ACTION: &str = "./.github/actions/judge-guard";
+pub const RECTIFIER_ACTION: &str = "./.github/actions/judge-rectifier";
+const FIXTURE_ACTIONS: [&str; 2] = [GUARD_ACTION, RECTIFIER_ACTION];
 
 pub fn check_guard_fixture(name: &str, text: &str) -> Vec<String> {
     let Ok(docs) = YamlLoader::load_from_str(text) else {
@@ -546,15 +561,19 @@ pub fn check_guard_fixture(name: &str, text: &str) -> Vec<String> {
             continue;
         };
         for st in steps {
-            if key(st, "uses").and_then(Yaml::as_str) != Some(GUARD_ACTION) {
+            let Some(action) = key(st, "uses")
+                .and_then(Yaml::as_str)
+                .filter(|u| FIXTURE_ACTIONS.contains(u))
+            else {
                 continue;
-            }
+            };
+            let short = action.trim_start_matches("./.github/actions/");
             let with = |k: &str| {
                 key(st, "with")
                     .and_then(|w| key(w, k))
                     .and_then(Yaml::as_str)
             };
-            if !selftest {
+            if !selftest && action == GUARD_ACTION {
                 for (k, want) in [
                     ("bot-id", "${{ vars.MCP_BOT_ID }}"),
                     ("flynn-key-fp", "${{ vars.FLYNN_KEY_FP }}"),
@@ -570,17 +589,28 @@ pub fn check_guard_fixture(name: &str, text: &str) -> Vec<String> {
             match (selftest, fx.and_then(Yaml::as_str)) {
                 (false, Some("")) => {}
                 (false, _) => errs.push(format!(
-                    "{name}: job {jn}: judge-guard must have selftest-fixture: \"\" (fixture mode is for judge-selftest.yml only)"
+                    "{name}: job {jn}: {short} must have selftest-fixture: \"\" (fixture mode is for judge-selftest.yml only)"
                 )),
                 (true, Some(v)) if !v.is_empty() => {}
                 (true, _) => errs.push(format!(
-                    "{name}: job {jn}: judge-guard in the self-test must name its fixture"
+                    "{name}: job {jn}: {short} in the self-test must name its fixture"
                 )),
             }
         }
     }
     errs
 }
+
+/// Workflows on the gate path must run every `run:` step with `bash -eo
+/// pipefail` (top-level `defaults: run: shell: bash`). GitHub's implicit
+/// default is `bash -e` without pipefail, so `xtask ... | tee` would report
+/// tee's status and hide a failed check.
+pub const PIPEFAIL_WORKFLOWS: [&str; 4] = [
+    "judge.yml",
+    "judge-selftest.yml",
+    "merge.yml",
+    "evidence.yml",
+];
 
 /// Event names from `on:` in any of its forms (string, list, mapping).
 fn triggers(doc: &Yaml) -> Vec<String> {
@@ -919,10 +949,12 @@ mod tests {
 
     fn parity_file(extra_with: &str) -> String {
         format!(
-            "permissions: {{}}\njobs:\n{}{}{}",
+            "permissions: {{}}\njobs:\n{}{}{}{}{}",
             parity_job("tests-run", extra_with),
             parity_job("tests-check", extra_with),
-            parity_job("guard", extra_with)
+            parity_job("guard", extra_with),
+            parity_job("canaries", extra_with),
+            parity_job("rectifier", extra_with)
         )
     }
 
@@ -946,6 +978,19 @@ mod tests {
             .is_empty()
         );
         assert!(check_guard_fixture("judge-selftest.yml", &wf("fx")).is_empty());
+        let rect = |v: &str| {
+            format!(
+                "jobs:\n  rectifier:\n    steps:\n      - uses: ./.github/actions/judge-rectifier\n        with:\n          selftest-fixture: {v}\n"
+            )
+        };
+        assert!(check_guard_fixture("judge.yml", &rect("\"\"")).is_empty());
+        assert!(
+            check_guard_fixture("judge.yml", &rect("crates/xtask/tests/fixtures/rectifier"))
+                .iter()
+                .any(|e| e.contains("judge-rectifier"))
+        );
+        assert!(check_guard_fixture("judge-selftest.yml", &rect("fx")).is_empty());
+        assert!(!check_guard_fixture("judge-selftest.yml", &rect("\"\"")).is_empty());
         let unpinned = wf("\"\"").replace("${{ vars.FLYNN_KEY_FP }}", "SHA256:abc");
         assert!(!check_guard_fixture("judge.yml", &unpinned).is_empty());
         assert!(!check_guard_fixture("judge-selftest.yml", &wf("\"\"")).is_empty());
@@ -961,6 +1006,36 @@ mod tests {
         }
         assert!(
             repo("judge.yml").contains(GUARD_ACTION) && repo("merge.yml").contains(GUARD_ACTION)
+        );
+        assert!(repo("judge.yml").contains(RECTIFIER_ACTION));
+    }
+
+    #[test]
+    fn gate_workflows_need_bash_pipefail_defaults() {
+        let base = good();
+        for name in PIPEFAIL_WORKFLOWS {
+            assert!(
+                lint_workflow(name, &base, None)
+                    .iter()
+                    .any(|e| e.contains("pipefail")),
+                "{name}"
+            );
+            let with = base.replacen(
+                "permissions: {}\n",
+                "permissions: {}\ndefaults:\n  run:\n    shell: bash\n",
+                1,
+            );
+            assert!(
+                !lint_workflow(name, &with, None)
+                    .iter()
+                    .any(|e| e.contains("pipefail")),
+                "{name}"
+            );
+        }
+        assert!(
+            !lint_workflow("other.yml", &base, None)
+                .iter()
+                .any(|e| e.contains("pipefail"))
         );
     }
 
