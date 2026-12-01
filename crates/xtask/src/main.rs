@@ -31,7 +31,9 @@ const USAGE: &str = "usage: xtask <command> [options]
               (FLYNN KEY: protected paths need a valid guard card for exactly this head)
   verify-miracle --locks DIR --flynn-key-fp SHA256:... --git-dir DIR --commit SHA
                 (MIRACLE signature, pinned key, allowed_signers hash, guard state)
-  zoo-diff --git-dir DIR --rev SHA   (B hook: \"zoo empty: B not active\", or fail closed)
+  zoo-diff --git-dir DIR --rev MAIN_SHA [--pr-rev SHA]
+                (B hook: zoo layout, no dropped entries, judge unchanged or NOT RUN; without
+                 --pr-rev, the judge-guard fetch ref refs/remotes/guard-target is the PR)
   check-env-approval --env ENV.json --approvals APPROVALS.json --name guard-approve
               --approver-id N --bot-id N --run-attempt N
                 (the run attempt was approved in that environment by the pinned approver, the
@@ -43,6 +45,9 @@ const USAGE: &str = "usage: xtask <command> [options]
   check-tests --list LIST.json --junit JUNIT.xml
   check-ignored [--repo .]   (R7: no tracked file may be gitignored)
   derezz-plan --graphql REFS.json --now YYYY-MM-DDTHH:MM:SSZ --max-age-days N --delete-out F --stale-out F";
+
+/// Where `.github/actions/judge-guard` fetches the judged head.
+const ZOO_PR_REF: &str = "refs/remotes/guard-target";
 
 struct Args {
     positional: Vec<String>,
@@ -439,11 +444,17 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             }
         }
         "zoo-diff" => {
-            usage(a.only(&["git-dir", "rev"], 0))?;
+            usage(a.only(&["git-dir", "rev", "pr-rev"], 0))?;
             let git = flynn::git::Git::git_dir(a.get("git-dir")?);
+            // The PR head: --pr-rev, else the ref .github/actions/judge-guard
+            // fetches the target into (so the existing hook call works as is).
+            let pr = match a.opts.get("pr-rev") {
+                Some(_) => Some(a.sha("pr-rev")?.to_string()),
+                None => git.commit(ZOO_PR_REF).ok(),
+            };
             println!(
                 "zoo-diff: {}",
-                flynn::zoo::check(&git, a.sha("rev")?.as_str())?
+                flynn::zoo::check(&git, a.sha("rev")?.as_str(), pr.as_deref())?
             );
         }
         "check-env-approval" => {

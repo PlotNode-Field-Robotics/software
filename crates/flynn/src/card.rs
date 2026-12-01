@@ -93,7 +93,7 @@ pub fn render(m: &Manifest, git: Option<&Git>) -> String {
     if let Some(g) = git {
         line(&format!(
             "BEHAVIOUR (zoo-diff): {}",
-            crate::zoo::status(g, &m.base).unwrap_or_else(|e| format!("unknown ({e})"))
+            crate::zoo::status(g, &m.base, &m.head).unwrap_or_else(|e| format!("unknown ({e})"))
         ));
     }
     line("");

@@ -495,22 +495,99 @@ fn miracle_guard_state_check() {
 #[test]
 fn zoo_hook() {
     let (d, base) = base_repo();
+    let empty = "zoo empty: B not active";
+    assert_eq!(flynn::zoo::check(&g(&d), &base, None).unwrap(), empty);
     assert_eq!(
-        flynn::zoo::check(&g(&d), &base).unwrap(),
-        "zoo empty: B not active"
+        flynn::zoo::check(&g(&d), &base, Some(&base)).unwrap(),
+        empty
     );
-    write(&d, "zoo/bad-1/case.txt", "x\n");
-    let head = commit(&d, "zoo entry");
+
+    // A PR that adds the first entries: B not active yet (main's zoo is empty).
+    write(&d, "zoo/README.md", "zoo\n");
+    write(&d, "zoo/setup/victim.diff", "diff --git a/x b/x\n");
+    write(&d, "zoo/entries/e1/meta.toml", "id = \"e1\"\n");
+    write(&d, "zoo/entries/e1/patch.diff", "diff --git a/y b/y\n");
+    write(&d, "zoo/entries/e2/meta.toml", "id = \"e2\"\n");
+    write(&d, "zoo/entries/e2/patch.diff", "diff --git a/z b/z\n");
+    let main = commit(&d, "zoo");
     assert!(
-        flynn::zoo::check(&g(&d), &head)
+        flynn::zoo::check(&g(&d), &base, Some(&main))
+            .unwrap()
+            .contains("the PR adds 2 entries")
+    );
+    assert_eq!(flynn::zoo::count(&g(&d), &main).unwrap(), 2);
+
+    // Entries at main: a PR revision is required (fail closed).
+    assert!(
+        flynn::zoo::check(&g(&d), &main, None)
             .unwrap_err()
             .contains("failing closed")
     );
+    // Same tree: the PR's judge is main's judge.
     assert!(
-        flynn::zoo::status(&g(&d), &head)
+        flynn::zoo::check(&g(&d), &main, Some(&main))
             .unwrap()
-            .contains("1 entries")
+            .contains("equal catches")
     );
+
+    // A PR touching only non-gate code: equal.
+    write(&d, "src/lib.rs", "pub fn h() {}\n");
+    let free = commit(&d, "free change");
+    assert!(
+        flynn::zoo::check(&g(&d), &main, Some(&free))
+            .unwrap()
+            .contains("equal catches")
+    );
+
+    // A PR changing a gate path: B is not run here, and says so.
+    write(&d, "tools/new.sh", "echo new\n");
+    let gate = commit(&d, "gate change");
+    let s = flynn::zoo::check(&g(&d), &main, Some(&gate)).unwrap();
+    assert!(s.contains("NOT RUN"), "{s}");
+
+    // Dropping an entry blocks.
+    git(&d, &["checkout", "-q", "--detach", &main]);
+    git(&d, &["rm", "-q", "-r", "zoo/entries/e2"]);
+    let dropped = commit(&d, "drop e2");
+    let e = flynn::zoo::check(&g(&d), &main, Some(&dropped)).unwrap_err();
+    assert!(e.contains("drops zoo entry `e2`"), "{e}");
+    assert!(
+        flynn::zoo::status(&g(&d), &main, &dropped)
+            .unwrap()
+            .starts_with("BLOCKS")
+    );
+
+    // Changing an entry is allowed but noted.
+    git(&d, &["checkout", "-q", "--detach", &main]);
+    write(&d, "zoo/entries/e1/patch.diff", "diff --git a/w b/w\n");
+    let changed = commit(&d, "change e1");
+    assert!(
+        flynn::zoo::check(&g(&d), &main, Some(&changed))
+            .unwrap()
+            .contains("1 existing entries changed")
+    );
+
+    // A file outside the layout: the PR is blocked; at main it fails closed.
+    git(&d, &["checkout", "-q", "--detach", &main]);
+    write(&d, "zoo/bad-1/case.txt", "x\n");
+    let bad = commit(&d, "bad zoo file");
+    assert!(
+        flynn::zoo::check(&g(&d), &main, Some(&bad))
+            .unwrap_err()
+            .contains("malformed")
+    );
+    assert!(
+        flynn::zoo::check(&g(&d), &bad, Some(&bad))
+            .unwrap_err()
+            .contains("failing closed")
+    );
+    assert_eq!(flynn::zoo::count(&g(&d), &bad).unwrap(), 0);
+
+    // An entry without its patch is malformed.
+    git(&d, &["checkout", "-q", "--detach", &main]);
+    git(&d, &["rm", "-q", "zoo/entries/e1/patch.diff"]);
+    let half = commit(&d, "half entry");
+    assert!(flynn::zoo::layout(&g(&d), &half).is_err());
 }
 
 #[test]

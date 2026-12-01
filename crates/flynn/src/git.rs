@@ -111,6 +111,17 @@ impl Git {
         }
     }
 
+    /// The merge base of two commits (full id).
+    pub fn merge_base(&self, a: &str, b: &str) -> Result<String, String> {
+        let (a, b) = (self.commit(a)?, self.commit(b)?);
+        let out = self.run(&["merge-base", &a, &b])?;
+        let id = String::from_utf8_lossy(&out).trim().to_string();
+        if !crate::util::is_commit(&id) {
+            return Err(format!("unexpected merge base {id:?}"));
+        }
+        Ok(id)
+    }
+
     /// Every changed path between two commits (`diff --raw`, no renames).
     pub fn raw_diff(&self, base: &str, head: &str) -> Result<Vec<RawChange>, String> {
         let out = self.run(&[
