@@ -24,6 +24,7 @@ jobs:
         with:
           name: toy
           path: out/toy.txt
+          retention-days: 3
   verify:
     needs: [build]
     runs-on: ubuntu-24.04
