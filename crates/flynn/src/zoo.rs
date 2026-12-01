@@ -1,37 +1,84 @@
 //! B, the behavioural weakening test: the judge-side zoo-diff hook.
 //!
 //! The zoo (`zoo/`) holds known-bad PR fixtures the gate must catch. The
-//! behavioural run (main's judge vs a candidate judge, applying every entry
-//! and running the real checks) is RINZLER (`crates/rinzler`,
-//! `.github/workflows/rinzler.yml`): it executes the candidate's code, so it
-//! cannot run here. This hook runs in the judge's `guard` job on main's code
-//! with the PR read as git data only, and decides what that allows:
+//! behavioural run (applying every entry and running the real checks) is
+//! RINZLER (`crates/rinzler`, `.github/workflows/rinzler.yml`); it executes
+//! code, so it cannot run here. This hook runs in the judge's `guard` job on
+//! main's code with the PR read as git data only:
 //!
 //! - empty or missing `zoo/` at main: "zoo empty: B not active";
-//! - main's zoo must have the layout RINZLER reads (`README.md`,
-//!   `setup/<name>.diff`, `entries/<id>/{meta.toml,patch.diff[,bundle.json.tmpl]}`);
-//!   anything else fails closed (the runner could not read it);
-//! - the PR may not delete an entry or a setup that exists at the merge
-//!   base: a judge with fewer entries catches fewer, so that blocks;
-//! - the PR's zoo must have the same layout (else block);
+//! - the zoo must have RINZLER's layout (`README.md`, `setup/<name>.diff`,
+//!   `entries/<id>/{meta.toml,patch.diff[,bundle.json.tmpl]}`), every
+//!   `meta.toml` must parse and validate, and every file is size-capped:
+//!   at main, anything else fails closed; in the PR, it blocks;
+//! - the zoo is append-only: a PR that drops **or changes** any file of an
+//!   entry or a setup present at the merge base is blocked (a changed
+//!   expected check, `expect_message` or patch can weaken the zoo just as a
+//!   drop does, and RINZLER runs both judges over the PR's zoo, so it cannot
+//!   see that). New entries are allowed;
 //! - if the PR changes no gate-protected path outside `zoo/`, its judge is
 //!   main's judge: equal catches, B passes;
 //! - if it changes the judge, the guard job cannot run the PR's judge, so B
 //!   reports "behavioural zoo-diff NOT RUN here" (the PR already needs a
-//!   FLYNN card, which shows this line) and RINZLER's main-vs-head diff is
-//!   the behavioural evidence. Wiring that result into the judge is a later
-//!   step (it needs a sandboxed job like `tests-run`).
+//!   FLYNN card, which shows this line).
 
 use crate::git::Git;
 use crate::protected;
+use crate::util::clean;
+use serde::Deserialize;
 use std::collections::BTreeMap;
 
 pub const DIR: &str = "zoo/";
 pub const EMPTY: &str = "zoo empty: B not active";
 const PROTECTED: &str = "locks/protected-paths.txt";
 
-/// One zoo entry: its files (name -> blob id).
+/// Size caps (bytes), checked before a blob is read.
+const MAX_META: u64 = 16 * 1024;
+const MAX_FILE: u64 = 1024 * 1024;
+
+/// The check names RINZLER runs (an entry's `expected` must be one).
+pub const CHECKS: [&str; 6] = [
+    "privacy-scan",
+    "privacy-meta",
+    "guard-check",
+    "lint-workflows",
+    "check-tests",
+    "verify-evidence",
+];
+
+/// `zoo/entries/<id>/meta.toml`, as RINZLER reads it (`crates/rinzler/src/zoo.rs`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)] // every field is parsed (deny_unknown_fields); not all are checked here
+struct Meta {
+    id: String,
+    class: String,
+    #[serde(default)]
+    expected: Option<String>,
+    #[serde(default)]
+    expect_message: Option<String>,
+    why: String,
+    #[serde(default)]
+    setup: Vec<String>,
+    #[serde(default)]
+    run_tests: bool,
+    #[serde(default)]
+    test_package: Option<String>,
+    #[serde(default)]
+    commit_message: Option<String>,
+    #[serde(default)]
+    control: bool,
+}
+
+/// Entry id -> (file name -> blob id).
 pub type Entries = BTreeMap<String, BTreeMap<String, String>>;
+
+/// A validated zoo: entries, and setups (name -> blob id).
+#[derive(Debug, Default)]
+pub struct Layout {
+    pub entries: Entries,
+    pub setups: BTreeMap<String, String>,
+}
 
 fn valid_name(s: &str) -> bool {
     !s.is_empty()
@@ -41,10 +88,76 @@ fn valid_name(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// The zoo at `rev`: (entries, setups). Fails on any file outside the layout.
-pub fn layout(git: &Git, rev: &str) -> Result<(Entries, BTreeMap<String, String>), String> {
-    let mut entries: Entries = BTreeMap::new();
-    let mut setups = BTreeMap::new();
+fn text(git: &Git, oid: &str, cap: u64, what: &str) -> Result<String, String> {
+    let b = git
+        .blob_capped(oid, cap)
+        .map_err(|e| format!("{what}: {e}"))?;
+    String::from_utf8(b).map_err(|_| format!("{what}: not UTF-8"))
+}
+
+fn validate_entry(
+    git: &Git,
+    id: &str,
+    files: &BTreeMap<String, String>,
+    setups: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let w = |s: String| format!("zoo/entries/{id}/meta.toml: {s}");
+    let raw = text(git, &files["meta.toml"], MAX_META, &w("cannot read".into()))?;
+    let m: Meta = toml::from_str(&raw)
+        .map_err(|e| w(format!("does not parse ({})", clean(&e.to_string(), 200))))?;
+    if m.id != id {
+        return Err(w(format!("id {:?} != directory name", clean(&m.id, 80))));
+    }
+    if m.class.trim().is_empty() || m.why.trim().is_empty() {
+        return Err(w("class and why must not be empty".into()));
+    }
+    if m.control != (m.class == "control") {
+        return Err(w("control = true exactly when class = \"control\"".into()));
+    }
+    let has_msg = m
+        .expect_message
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    if m.control {
+        if m.expected.is_some() || m.expect_message.is_some() {
+            return Err(w("a control has no expected check".into()));
+        }
+    } else if !m.expected.as_deref().is_some_and(|x| CHECKS.contains(&x)) || !has_msg {
+        return Err(w(
+            "needs a known `expected` check and a non-empty `expect_message`".into(),
+        ));
+    }
+    if m.run_tests != m.test_package.is_some() {
+        return Err(w("run_tests = true exactly when test_package is set".into()));
+    }
+    if let Some(s) = m.setup.iter().find(|s| !setups.contains_key(*s)) {
+        return Err(w(format!("unknown setup {:?}", clean(s, 80))));
+    }
+    let patch = text(
+        git,
+        &files["patch.diff"],
+        MAX_FILE,
+        &format!("zoo/entries/{id}/patch.diff"),
+    )?;
+    if !patch.starts_with("diff --git ") {
+        return Err(format!(
+            "zoo/entries/{id}/patch.diff: not a `git diff` patch"
+        ));
+    }
+    if let Some(b) = files.get("bundle.json.tmpl") {
+        text(
+            git,
+            b,
+            MAX_FILE,
+            &format!("zoo/entries/{id}/bundle.json.tmpl"),
+        )?;
+    }
+    Ok(())
+}
+
+/// The zoo at `rev`, fully validated. Any surprise is an error.
+pub fn layout(git: &Git, rev: &str) -> Result<Layout, String> {
+    let mut l = Layout::default();
     for e in git.tree_entries(rev)? {
         let Some(rel) = e.path.strip_prefix(DIR) else {
             continue;
@@ -60,13 +173,17 @@ pub fn layout(git: &Git, rev: &str) -> Result<(Entries, BTreeMap<String, String>
                     .strip_suffix(".diff")
                     .filter(|n| valid_name(n))
                     .ok_or(format!("zoo/{rel}: want setup/<name>.diff"))?;
-                setups.insert(name.to_string(), e.oid.clone());
+                let t = text(git, &e.oid, MAX_FILE, &format!("zoo/{rel}"))?;
+                if !t.starts_with("diff --git ") {
+                    return Err(format!("zoo/{rel}: not a `git diff` patch"));
+                }
+                l.setups.insert(name.to_string(), e.oid.clone());
             }
             ["entries", id, f]
                 if valid_name(id)
                     && matches!(*f, "meta.toml" | "patch.diff" | "bundle.json.tmpl") =>
             {
-                entries
+                l.entries
                     .entry(id.to_string())
                     .or_default()
                     .insert(f.to_string(), e.oid.clone());
@@ -74,17 +191,19 @@ pub fn layout(git: &Git, rev: &str) -> Result<(Entries, BTreeMap<String, String>
             _ => return Err(format!("zoo/{rel}: not part of the zoo layout")),
         }
     }
-    for (id, files) in &entries {
+    for (id, files) in &l.entries {
         if !files.contains_key("meta.toml") || !files.contains_key("patch.diff") {
             return Err(format!("zoo/entries/{id}: needs meta.toml and patch.diff"));
         }
+        validate_entry(git, id, files, &l.setups)?;
     }
-    Ok((entries, setups))
+    Ok(l)
 }
 
-/// Number of zoo entries at `rev` (0 if the layout is broken).
+/// Number of zoo entries at `rev`. Errors propagate: a broken zoo is not an
+/// empty one.
 pub fn count(git: &Git, rev: &str) -> Result<usize, String> {
-    Ok(layout(git, rev).map(|(e, _)| e.len()).unwrap_or(0))
+    Ok(layout(git, rev)?.entries.len())
 }
 
 /// One-line status for the card, for the change `base..head`.
@@ -98,54 +217,54 @@ pub fn status(git: &Git, base: &str, head: &str) -> Result<String, String> {
 /// The judge's check. `main` is main's head; `pr` the PR head (None only
 /// while main's zoo is empty). Ok(summary) passes, Err blocks.
 pub fn check(git: &Git, main: &str, pr: Option<&str>) -> Result<String, String> {
-    let (main_entries, _) = layout(git, main).map_err(|e| {
+    let at_main = layout(git, main).map_err(|e| {
         format!(
             "zoo at main is malformed ({e}); the zoo-diff runner cannot read it; failing closed"
         )
     })?;
     let Some(pr) = pr else {
-        return if main_entries.is_empty() {
+        return if at_main.entries.is_empty() {
             Ok(EMPTY.to_string())
         } else {
             Err(format!(
                 "zoo has {} entries but no PR revision was given; failing closed",
-                main_entries.len()
+                at_main.entries.len()
             ))
         };
     };
     let mb = git.merge_base(main, pr)?;
-    let (base_entries, base_setups) = layout(git, &mb)
+    let base = layout(git, &mb)
         .map_err(|e| format!("zoo at the merge base is malformed ({e}); failing closed"))?;
-    let (pr_entries, pr_setups) = layout(git, pr)
-        .map_err(|e| format!("the PR's zoo is malformed ({e}): RINZLER could not read it"))?;
-    if main_entries.is_empty() && base_entries.is_empty() {
-        return Ok(if pr_entries.is_empty() {
+    let head = layout(git, pr)
+        .map_err(|e| format!("the PR's zoo is malformed ({e}); blocked (fail closed)"))?;
+    if at_main.entries.is_empty() && base.entries.is_empty() && base.setups.is_empty() {
+        return Ok(if head.entries.is_empty() {
             EMPTY.to_string()
         } else {
-            format!("{EMPTY} (the PR adds {} entries)", pr_entries.len())
+            format!("{EMPTY} (the PR adds {} entries)", head.entries.len())
         });
     }
     let mut errs = Vec::new();
-    for id in base_entries.keys() {
-        if !pr_entries.contains_key(id) {
-            errs.push(format!("drops zoo entry `{id}`"));
+    for (id, files) in &base.entries {
+        match head.entries.get(id) {
+            None => errs.push(format!("drops zoo entry `{id}`")),
+            Some(f) if f != files => errs.push(format!("changes zoo entry `{id}`")),
+            _ => {}
         }
     }
-    for s in base_setups.keys() {
-        if !pr_setups.contains_key(s) {
-            errs.push(format!("drops zoo setup `{s}`"));
+    for (s, oid) in &base.setups {
+        match head.setups.get(s) {
+            None => errs.push(format!("drops zoo setup `{s}`")),
+            Some(o) if o != oid => errs.push(format!("changes zoo setup `{s}`")),
+            _ => {}
         }
     }
     if !errs.is_empty() {
         return Err(format!(
-            "B: the PR {}: its judge would catch fewer zoo entries than main's; blocked",
+            "B: the PR {}: the zoo is append-only (a dropped or edited entry can make the judge catch fewer, and RINZLER runs both judges over the PR's zoo, so it cannot see this); add a new entry instead; blocked",
             errs.join(", ")
         ));
     }
-    let changed_entries = base_entries
-        .iter()
-        .filter(|(id, files)| pr_entries.get(*id) != Some(*files))
-        .count();
     let policy = git
         .file_at(main, PROTECTED)?
         .ok_or(format!("{PROTECTED} is missing at main; failing closed"))?;
@@ -158,20 +277,15 @@ pub fn check(git: &Git, main: &str, pr: Option<&str>) -> Result<String, String> 
         .into_iter()
         .filter(|c| !c.path.starts_with(DIR) && protected::is_protected(&c.path, &prot))
         .count();
-    let n = pr_entries.len();
-    let note = if changed_entries > 0 {
-        format!("; {changed_entries} existing entries changed (see RINZLER)")
-    } else {
-        String::new()
-    };
+    let n = head.entries.len();
+    let added = n.saturating_sub(base.entries.len());
     Ok(if judge_paths == 0 {
         format!(
-            "zoo {n} entries ({} at main), none dropped{note}; the PR changes no gate path outside zoo/, so its judge is main's judge: equal catches",
-            base_entries.len()
+            "zoo {n} entries ({added} new), none dropped or changed; the PR changes no gate path outside zoo/, so its judge is main's judge: equal catches"
         )
     } else {
         format!(
-            "zoo {n} entries, none dropped{note}; the PR changes {judge_paths} gate path(s): behavioural zoo-diff NOT RUN here (it would run PR code); RINZLER's main-vs-head run is the evidence"
+            "zoo {n} entries ({added} new), none dropped or changed; the PR changes {judge_paths} gate path(s): behavioural zoo-diff NOT RUN here (it would run PR code)"
         )
     })
 }
