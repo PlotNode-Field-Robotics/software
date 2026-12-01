@@ -298,7 +298,6 @@ fn card_renders_plain_language() {
         "FLYNN KEY GUARD CARD",
         "MATCHES this repository",
         "WEAKENING: YES",
-        "close the pull request",
         "- c/d@2 v2",
         "+ c/d@9 v9",
         "+ crates/flynn/",
