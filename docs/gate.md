@@ -55,7 +55,7 @@ The gate decides what lands on `main`. Only the SAILER GitHub App can write to
 `xtask lint-workflows` (run in GAMES and DUMONT) enforces these rules on every
 workflow:
 - top-level `permissions: {}`, and job permissions only as explicit mappings;
-- no `pull_request_target` anywhere;
+- no `pull_request_target` trigger;
 - every action pinned to a full commit SHA that is listed in
   `locks/actions.lock`;
 - `persist-credentials: false` on every checkout;

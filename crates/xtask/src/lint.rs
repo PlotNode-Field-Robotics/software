@@ -4,7 +4,7 @@
 //! Rules (each violation is reported, all must pass):
 //! 1. top-level `permissions: {}` (jobs grant their own, least privilege);
 //!    a job's `permissions` must be a mapping (no `write-all` / `read-all`).
-//! 2. no `pull_request_target` anywhere in the file (not even in comments).
+//! 2. no `pull_request_target` trigger (in any `on:` form).
 //! 3. every remote `uses:` is pinned to a full 40-hex commit SHA
 //!    (`docker://` images to an `@sha256:` digest), and, when an actions lock
 //!    is given, that `owner/repo@sha` is listed in it.
@@ -143,9 +143,6 @@ pub fn lint_workflow(name: &str, text: &str, lock: Option<&BTreeSet<String>>) ->
     let mut errs = Vec::new();
     let mut err = |m: String| errs.push(format!("{name}: {m}"));
 
-    if text.contains("pull_request_target") {
-        err("mentions pull_request_target (forbidden)".into());
-    }
     let docs = match YamlLoader::load_from_str(text) {
         Ok(d) => d,
         Err(e) => {
@@ -164,6 +161,9 @@ pub fn lint_workflow(name: &str, text: &str, lock: Option<&BTreeSet<String>>) ->
     match key(doc, "permissions") {
         Some(Yaml::Hash(h)) if h.is_empty() => {}
         _ => err("top-level `permissions: {}` is required".into()),
+    }
+    if triggers(doc).iter().any(|t| t == "pull_request_target") {
+        err("pull_request_target trigger (forbidden)".into());
     }
 
     let Some(Yaml::Hash(jobs)) = key(doc, "jobs") else {
@@ -225,6 +225,29 @@ pub fn lint_workflow(name: &str, text: &str, lock: Option<&BTreeSet<String>>) ->
         }
     }
     errs
+}
+
+/// Event names from `on:` in any of its forms (string, list, mapping).
+fn triggers(doc: &Yaml) -> Vec<String> {
+    // YAML 1.1 parsers read a bare `on` key as boolean true; accept both.
+    let on = key(doc, "on").or_else(|| match doc {
+        Yaml::Hash(h) => h.get(&Yaml::Boolean(true)),
+        _ => None,
+    });
+    match on {
+        Some(Yaml::String(s)) => vec![s.clone()],
+        Some(Yaml::Array(a)) => a
+            .iter()
+            .filter_map(Yaml::as_str)
+            .map(str::to_string)
+            .collect(),
+        Some(Yaml::Hash(h)) => h
+            .keys()
+            .filter_map(Yaml::as_str)
+            .map(str::to_string)
+            .collect(),
+        _ => vec![],
+    }
 }
 
 fn check_pin(uses: &str, lock: Option<&BTreeSet<String>>, err: &mut dyn FnMut(String)) {
@@ -295,19 +318,36 @@ mod tests {
     }
 
     #[test]
-    fn pull_request_target_fails_even_in_comment() {
-        let t = good().replace("  pull_request:\n", "  pull_request_target:\n");
-        assert!(
-            lint_workflow("w.yml", &t, None)
-                .iter()
-                .any(|m| m.contains("pull_request_target"))
-        );
-        let t = format!("# pull_request_target\n{}", good());
-        assert!(
-            lint_workflow("w.yml", &t, None)
-                .iter()
-                .any(|m| m.contains("pull_request_target"))
-        );
+    fn pull_request_target_trigger_fails_in_every_form() {
+        let forms = [
+            "  pull_request_target:\n",
+            "  pull_request_target:\n    types: [opened]\n",
+        ];
+        for f in forms {
+            let t = good().replace("  pull_request:\n", f);
+            let e = lint_workflow("w.yml", &t, None);
+            assert!(
+                e.iter().any(|m| m.contains("pull_request_target")),
+                "{f}: {e:?}"
+            );
+        }
+        for on in [
+            "on: pull_request_target\n",
+            "on: [push, pull_request_target]\n",
+        ] {
+            let t = good().replace("on:\n  pull_request:\n", on);
+            let e = lint_workflow("w.yml", &t, None);
+            assert!(
+                e.iter().any(|m| m.contains("pull_request_target")),
+                "{on}: {e:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pull_request_target_in_a_comment_is_fine() {
+        let t = format!("# no pull_request_target here\n{}", good());
+        assert!(lint_workflow("w.yml", &t, None).is_empty());
     }
 
     #[test]
