@@ -16,7 +16,9 @@
 #     (the org owner, from GitHub Mobile) approved it; that job re-verifies
 #     the card for the exact head inside the environment and checks the
 #     approval from the API (fail closed: no reviewer rule, admin bypass on,
-#     or no matching approval). PRs without protected changes skip it;
+#     or no matching approval). The environment must list exactly one
+#     reviewer, a User with the id in admin-only vars.GUARD_APPROVER_ID (not
+#     MCP_BOT_ID), and only approvals of this run_attempt count. PRs without protected changes skip it;
 #   - the merge is pinned to the judged sha (`sha=`; a 409 stops the run).
 # One merge at a time (concurrency group, never cancelled in progress); inside
 # the lock, just before merging, ci-ok and the bot comment are re-checked.
@@ -27,6 +29,13 @@
 #
 # YAML because GitHub Actions requires it; the logic lives in crates/xtask.
 name: SAILER merge
+# Shown in the GitHub Mobile approval prompt: names the PR (issue_comment) or
+# the judged head sha (check_run; Actions has no substring, so it is full).
+# Only numeric/hex GitHub-assigned fields; `xtask lint-workflows` enforces it.
+run-name: >-
+  SAILER merge ${{ github.event_name == 'issue_comment'
+  && format('PR #{0}', github.event.issue.number)
+  || format('head {0}', github.event.check_run.head_sha) }}
 
 on:
   check_run:
@@ -139,7 +148,8 @@ jobs:
   guard-approve:
     # A (second device): only for PRs that touch protected paths. Waits for a
     # required reviewer of environment `guard-approve` (created by a human:
-    # reviewer = the org owner, admin bypass off), then re-verifies the card
+    # reviewer = exactly the org owner (vars.GUARD_APPROVER_ID, never the MCP
+    # bot), admin bypass off), then re-verifies the card
     # for the exact head inside the environment. Runs main's code only.
     needs: decide
     if: needs.decide.outputs.guarded == 'true'
@@ -157,6 +167,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       RUN_ID: ${{ github.run_id }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
+      # Admin-only repo variables (the owner's user id; the MCP bot's user id).
+      APPROVER_ID: ${{ vars.GUARD_APPROVER_ID }}
+      BOT_ID: ${{ vars.MCP_BOT_ID }}
       GUARD_COMMENT: ${{ needs.decide.outputs.guard_comment }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -167,6 +181,9 @@ jobs:
       - name: The approval came from a required reviewer of guard-approve
         run: |
           [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::bad run id"; exit 1; }
+          [[ "$RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || { echo "::error::bad run attempt"; exit 1; }
+          [[ "$APPROVER_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::vars.GUARD_APPROVER_ID is not set to a numeric user id"; exit 1; }
+          echo "run_attempt: $RUN_ATTEMPT" | tee -a "$GITHUB_STEP_SUMMARY"
           rustup show active-toolchain || rustup toolchain install
           cargo build --release --locked -p xtask
           D="$RUNNER_TEMP/ga"; mkdir -p "$D"
@@ -174,7 +191,8 @@ jobs:
             || { echo "::error::environment guard-approve is missing"; exit 1; }
           gh api "repos/$REPO/actions/runs/$RUN_ID/approvals" > "$D/approvals.json"
           target/release/xtask check-env-approval --env "$D/env.json" \
-            --approvals "$D/approvals.json" --name guard-approve | tee -a "$GITHUB_STEP_SUMMARY"
+            --approvals "$D/approvals.json" --name guard-approve \
+            --approver-id "$APPROVER_ID" --bot-id "$BOT_ID" --run-attempt "$RUN_ATTEMPT" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # Re-verify the card for the exact head, inside the environment.
       - id: guard

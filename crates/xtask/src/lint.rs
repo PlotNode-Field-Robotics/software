@@ -215,6 +215,8 @@ pub fn lint_workflow_with(
         err("pull_request_target trigger (forbidden)".into());
     }
 
+    check_run_name(name, doc, &mut err);
+
     let Some(Yaml::Hash(jobs)) = key(doc, "jobs") else {
         err("no `jobs:` mapping".into());
         return errs;
@@ -280,6 +282,61 @@ pub fn lint_workflow_with(
         lint_steps(&format!("job {jn}"), steps, lock, &mut err);
     }
     errs
+}
+
+/// Fields a `run-name:` expression may read: numeric or hex values GitHub
+/// assigns, never attacker-chosen text (titles, branch names, bodies).
+const RUN_NAME_SAFE: [&str; 6] = [
+    "github.event_name",
+    "github.event.issue.number",
+    "github.event.pull_request.number",
+    "github.event.check_run.head_sha",
+    "github.run_number",
+    "github.sha",
+];
+
+/// `run-name:` rules: it shows in the GitHub Mobile approval prompt, so every
+/// expression in it may only read RUN_NAME_SAFE fields (plus `format`, string
+/// literals and `&&`/`||`/`==`); and SAILER's merge.yml must have one.
+fn check_run_name(name: &str, doc: &Yaml, err: &mut dyn FnMut(String)) {
+    let Some(rn) = key(doc, "run-name") else {
+        if name == "merge.yml" {
+            err("`run-name:` is required (the approval prompt must name the PR)".into());
+        }
+        return;
+    };
+    let Some(text) = rn.as_str() else {
+        err("`run-name` must be a string".into());
+        return;
+    };
+    for e in expressions(text) {
+        // Drop string literals, then every safe field; whatever context is left is unsafe.
+        let mut rest = String::new();
+        let mut in_lit = false;
+        for c in e.chars() {
+            match (c, in_lit) {
+                ('\'', _) => in_lit = !in_lit,
+                (_, false) => rest.push(c),
+                _ => {}
+            }
+        }
+        let mut rest: String = rest.chars().filter(|c| !c.is_whitespace()).collect();
+        for f in RUN_NAME_SAFE {
+            rest = rest.replace(f, "");
+        }
+        let bad = [
+            "github.", "github[", "inputs", "steps", "needs", "env.", "vars.", "secrets", "matrix",
+            "job.",
+        ]
+        .iter()
+        .any(|p| rest.contains(p));
+        if bad || tainted_expression(&e) && !RUN_NAME_SAFE.iter().any(|f| e.contains(f)) {
+            err(format!(
+                "`run-name` expression `{}` reads a field that is not allowed there",
+                e.trim()
+            ));
+        }
+    }
 }
 
 /// Per-step rules shared by workflow jobs and composite actions.
@@ -712,6 +769,44 @@ mod tests {
                 "{expr}: {e:?}"
             );
         }
+    }
+
+    #[test]
+    fn run_name_rules() {
+        let with = |rn: &str| format!("run-name: {rn}\n{}", good());
+        let ok = [
+            "'PR ${{ github.event.issue.number }}'",
+            "\"${{ github.event_name == 'issue_comment' && format('PR #{0}', github.event.issue.number) || format('head {0}', github.event.check_run.head_sha) }}\"",
+            "plain text",
+        ];
+        for rn in ok {
+            let e = lint_workflow("w.yml", &with(rn), None);
+            assert!(e.is_empty(), "{rn}: {e:?}");
+        }
+        for rn in [
+            "'${{ github.event.pull_request.title }}'",
+            "'${{ github.head_ref }}'",
+            "'${{ github.event.issue.title }}'",
+            "'${{ github.event.comment.body }}'",
+            "'${{ inputs.x }}'",
+            "'${{ needs.d.outputs.pr }}'",
+            "'${{ vars.X }}'",
+            "'${{ format(github.event.issue.number, github.event.issue.title) }}'",
+        ] {
+            let e = lint_workflow("w.yml", &with(rn), None);
+            assert!(e.iter().any(|m| m.contains("run-name")), "{rn}: {e:?}");
+        }
+        // merge.yml must have one
+        let e = lint_workflow("merge.yml", &good(), None);
+        assert!(e.iter().any(|m| m.contains("run-name")), "{e:?}");
+        assert!(
+            lint_workflow(
+                "merge.yml",
+                &with("'PR ${{ github.event.issue.number }}'"),
+                None
+            )
+            .is_empty()
+        );
     }
 
     #[test]

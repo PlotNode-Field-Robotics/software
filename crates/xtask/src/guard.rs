@@ -228,14 +228,48 @@ pub fn check(i: &Input) -> Result<Outcome, Vec<String>> {
     }
 }
 
+/// Parse a numeric GitHub user id (no sign, no leading zero). Empty or
+/// non-numeric input fails closed.
+fn parse_id(what: &str, v: &str) -> Result<u64, String> {
+    let ok = !v.is_empty() && !v.starts_with('0') && v.bytes().all(|b| b.is_ascii_digit());
+    match v.parse::<u64>() {
+        Ok(n) if ok => Ok(n),
+        _ => Err(format!(
+            "{what} is empty or not a numeric id; failing closed"
+        )),
+    }
+}
+
 /// A: the second device. The SAILER run's `guard-approve` job must have been
-/// approved in that environment by one of its required reviewers (users).
+/// approved in that environment by the pinned approver.
 /// `env` = `GET /repos/{r}/environments/{name}`; `approvals` =
-/// `GET /repos/{r}/actions/runs/{id}/approvals`. Fails closed if the
-/// environment has no required reviewers (e.g. it was auto-created because
-/// it did not exist), if admins may bypass it, or if no matching approval
-/// exists. Returns the approving user id.
-pub fn check_env_approval(env: &Value, approvals: &[Value], name: &str) -> Result<u64, String> {
+/// `GET /repos/{r}/actions/runs/{id}/approvals`. Fails closed if:
+/// - `approver_id` (`vars.GUARD_APPROVER_ID`, admin-only) or `bot_id`
+///   (`vars.MCP_BOT_ID`) is empty or non-numeric, or they are equal;
+/// - admins may bypass the environment;
+/// - the required-reviewer list is not exactly one reviewer, of type User,
+///   with id `approver_id`;
+/// - no approval by that user exists for the current `run_attempt` (attempt 1
+///   has no earlier approvals; for a re-run, only approvals that carry a
+///   matching `run_attempt` count, so a stale approval never carries over).
+///
+/// Returns the approving user id.
+pub fn check_env_approval(
+    env: &Value,
+    approvals: &[Value],
+    name: &str,
+    approver_id: &str,
+    bot_id: &str,
+    run_attempt: u64,
+) -> Result<u64, String> {
+    let approver = parse_id("vars.GUARD_APPROVER_ID", approver_id)?;
+    let bot = parse_id("vars.MCP_BOT_ID", bot_id)?;
+    if approver == bot {
+        return Err("vars.GUARD_APPROVER_ID equals vars.MCP_BOT_ID; failing closed".into());
+    }
+    if run_attempt == 0 {
+        return Err("run_attempt must be a positive number".into());
+    }
     if s(env, &["name"]) != Some(name) {
         return Err(format!("environment {name} not found"));
     }
@@ -244,7 +278,7 @@ pub fn check_env_approval(env: &Value, approvals: &[Value], name: &str) -> Resul
             "environment {name} lets admins bypass its reviewers; turn that off"
         ));
     }
-    let mut reviewers = Vec::new();
+    let mut reviewers: Vec<(Option<&str>, Option<u64>)> = Vec::new();
     for r in env
         .get("protection_rules")
         .and_then(Value::as_array)
@@ -260,16 +294,13 @@ pub fn check_env_approval(env: &Value, approvals: &[Value], name: &str) -> Resul
             .into_iter()
             .flatten()
         {
-            if s(rv, &["type"]) == Some("User")
-                && let Some(id) = u(rv, &["reviewer", "id"])
-            {
-                reviewers.push(id);
-            }
+            reviewers.push((s(rv, &["type"]), u(rv, &["reviewer", "id"])));
         }
     }
-    if reviewers.is_empty() {
+    if reviewers != [(Some("User"), Some(approver))] {
         return Err(format!(
-            "environment {name} has no required user reviewer; failing closed"
+            "environment {name} required reviewers must be exactly one User with id GUARD_APPROVER_ID ({} found); failing closed",
+            reviewers.len()
         ));
     }
     for a in approvals {
@@ -277,16 +308,20 @@ pub fn check_env_approval(env: &Value, approvals: &[Value], name: &str) -> Resul
             .get("environments")
             .and_then(Value::as_array)
             .is_some_and(|es| es.iter().any(|e| s(e, &["name"]) == Some(name)));
+        let attempt_ok = match a.get("run_attempt") {
+            Some(v) => v.as_u64() == Some(run_attempt),
+            None => run_attempt == 1,
+        };
         if s(a, &["state"]) == Some("approved")
             && env_ok
-            && let Some(id) = u(a, &["user", "id"])
-            && reviewers.contains(&id)
+            && attempt_ok
+            && u(a, &["user", "id"]) == Some(approver)
         {
-            return Ok(id);
+            return Ok(approver);
         }
     }
     Err(format!(
-        "no approval of environment {name} by a required reviewer in this run"
+        "no approval of environment {name} by the pinned approver for run attempt {run_attempt}"
     ))
 }
 
@@ -411,44 +446,100 @@ mod tests {
         let rr = json!([{"type": "required_reviewers", "reviewers": [{"type": "User", "reviewer": {"id": 11}}]}]);
         let ap = |state: &str, user: u64, envn: &str| json!({"state": state, "user": {"id": user}, "environments": [{"name": envn}]});
         let good = env(false, rr.clone());
-        assert_eq!(
-            check_env_approval(
-                &good,
-                &[ap("approved", 11, "guard-approve")],
-                "guard-approve"
-            ),
-            Ok(11)
-        );
+        let chk = |e: &Value, a: &[Value], appr: &str, bot: &str, att: u64| {
+            check_env_approval(e, a, "guard-approve", appr, bot, att)
+        };
+        let ok = [ap("approved", 11, "guard-approve")];
+        assert_eq!(chk(&good, &ok, "11", "99", 1), Ok(11));
         for approvals in [
             vec![],
             vec![ap("rejected", 11, "guard-approve")],
             vec![ap("approved", 12, "guard-approve")],
             vec![ap("approved", 11, "sailer")],
         ] {
-            assert!(check_env_approval(&good, &approvals, "guard-approve").is_err());
+            assert!(chk(&good, &approvals, "11", "99", 1).is_err());
         }
-        let ok = [ap("approved", 11, "guard-approve")];
         assert!(
-            check_env_approval(&env(true, rr.clone()), &ok, "guard-approve")
+            chk(&env(true, rr.clone()), &ok, "11", "99", 1)
                 .unwrap_err()
                 .contains("bypass")
         );
         assert!(
-            check_env_approval(&env(false, json!([])), &ok, "guard-approve")
+            chk(&env(false, json!([])), &ok, "11", "99", 1)
                 .unwrap_err()
-                .contains("no required user reviewer")
+                .contains("exactly one")
         );
         let team = json!([{"type": "required_reviewers", "reviewers": [{"type": "Team", "reviewer": {"id": 11}}]}]);
-        assert!(check_env_approval(&env(false, team), &ok, "guard-approve").is_err());
-        assert!(check_env_approval(&json!({"name": "other"}), &ok, "guard-approve").is_err());
+        assert!(chk(&env(false, team), &ok, "11", "99", 1).is_err());
+        assert!(chk(&json!({"name": "other"}), &ok, "11", "99", 1).is_err());
         assert!(
-            check_env_approval(
+            chk(
                 &json!({"name": "guard-approve", "protection_rules": rr}),
                 &ok,
-                "guard-approve"
+                "11",
+                "99",
+                1
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn env_approval_pins_the_approver() {
+        let user = |id: u64| json!({"type": "User", "reviewer": {"id": id}});
+        let env = |revs: Vec<Value>| json!({"name": "guard-approve", "can_admins_bypass": false, "protection_rules": [{"type": "required_reviewers", "reviewers": revs}]});
+        let ap = |user: u64| json!({"state": "approved", "user": {"id": user}, "environments": [{"name": "guard-approve"}]});
+        let chk = |e: &Value, a: &[Value], appr: &str, bot: &str| {
+            check_env_approval(e, a, "guard-approve", appr, bot, 1)
+        };
+        // two reviewers (even with the owner listed) is not pinned
+        assert!(chk(&env(vec![user(11), user(12)]), &[ap(11)], "11", "99").is_err());
+        // single reviewer that is not the pinned approver
+        assert!(chk(&env(vec![user(12)]), &[ap(12)], "11", "99").is_err());
+        // the approving user is not the pinned approver
+        assert!(chk(&env(vec![user(11)]), &[ap(12)], "11", "99").is_err());
+        // approver equals the MCP bot, even if listed and approving
+        assert!(chk(&env(vec![user(99)]), &[ap(99)], "99", "99").is_err());
+        // empty or non-numeric vars fail closed
+        let e = env(vec![user(11)]);
+        for bad in [
+            "",
+            " ",
+            "abc",
+            "11x",
+            "-11",
+            "+11",
+            "011",
+            "0",
+            "1 1",
+            "18446744073709551616",
+        ] {
+            assert!(chk(&e, &[ap(11)], bad, "99").is_err(), "approver {bad:?}");
+            assert!(chk(&e, &[ap(11)], "11", bad).is_err(), "bot {bad:?}");
+        }
+        assert_eq!(chk(&e, &[ap(11)], "11", "99"), Ok(11));
+    }
+
+    #[test]
+    fn env_approval_reads_the_current_attempt_only() {
+        let env = json!({"name": "guard-approve", "can_admins_bypass": false, "protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User", "reviewer": {"id": 11}}]}]});
+        let ap = |attempt: Option<u64>| {
+            let mut v = json!({"state": "approved", "user": {"id": 11}, "environments": [{"name": "guard-approve"}]});
+            if let Some(n) = attempt {
+                v["run_attempt"] = json!(n);
+            }
+            v
+        };
+        let chk =
+            |a: &[Value], att: u64| check_env_approval(&env, a, "guard-approve", "11", "99", att);
+        assert_eq!(chk(&[ap(None)], 1), Ok(11));
+        assert_eq!(chk(&[ap(Some(2))], 2), Ok(11));
+        // an approval that does not name this attempt never counts on a re-run
+        assert!(chk(&[ap(None)], 2).is_err());
+        assert!(chk(&[ap(Some(1))], 2).is_err());
+        assert!(chk(&[ap(Some(2))], 1).is_err());
+        assert!(chk(&[ap(Some(1)), ap(Some(2))], 2).is_ok());
+        assert!(chk(&[ap(None)], 0).is_err());
     }
 
     thread_local! {

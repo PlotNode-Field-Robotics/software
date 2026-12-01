@@ -33,7 +33,9 @@ const USAGE: &str = "usage: xtask <command> [options]
                 (MIRACLE signature, pinned key, allowed_signers hash, guard state)
   zoo-diff --git-dir DIR --rev SHA   (B hook: \"zoo empty: B not active\", or fail closed)
   check-env-approval --env ENV.json --approvals APPROVALS.json --name guard-approve
-                (the run was approved in that environment by one of its required reviewers)
+              --approver-id N --bot-id N --run-attempt N
+                (the run attempt was approved in that environment by the pinned approver, the
+                 environment's only required reviewer, who is not the MCP bot)
   check-ci-ok --check-runs RUNS.json --sha SHA --app-id N
   pushed-at --runs RUNS.json --sha SHA
   check-merge-request --comments COMMENTS.json --bot LOGIN --bot-id N --sha SHA --pushed-at UNIX_SECONDS
@@ -445,11 +447,33 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             );
         }
         "check-env-approval" => {
-            usage(a.only(&["env", "approvals", "name"], 0))?;
+            usage(a.only(
+                &[
+                    "env",
+                    "approvals",
+                    "name",
+                    "approver-id",
+                    "bot-id",
+                    "run-attempt",
+                ],
+                0,
+            ))?;
             let approvals = json_stream_flatten(&read(a.get("approvals")?)?)?;
-            let who =
-                guard::check_env_approval(&read_json(a.get("env")?)?, &approvals, a.get("name")?)?;
-            println!("check-env-approval: approved by required reviewer {who}");
+            let attempt: u64 = a
+                .get("run-attempt")?
+                .parse()
+                .map_err(|_| "bad --run-attempt".to_string())?;
+            let who = guard::check_env_approval(
+                &read_json(a.get("env")?)?,
+                &approvals,
+                a.get("name")?,
+                a.get("approver-id")?,
+                a.get("bot-id")?,
+                attempt,
+            )?;
+            println!(
+                "check-env-approval: run attempt {attempt} approved by the pinned approver {who}"
+            );
         }
         "verify-miracle" => {
             usage(a.only(&["locks", "flynn-key-fp", "git-dir", "commit"], 0))?;
