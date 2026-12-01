@@ -1,0 +1,2 @@
+# Binary images allowed in the repo, one path per line. Allowed JPEG/PNG/TIFF/HEIC/WebP files are
+# still rejected if they carry EXIF/XMP GPS or a MakerNote. Entries for missing files fail the gate.

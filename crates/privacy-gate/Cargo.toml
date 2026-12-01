@@ -1,0 +1,27 @@
+[package]
+name = "privacy-gate"
+version = "0.1.0"
+description = "R1 privacy gate: structural scanner, image gate, metadata check, canaries. No network."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "privacy_gate"
+path = "src/lib.rs"
+
+[[bin]]
+name = "privacy-gate"
+path = "src/main.rs"
+
+[dependencies]
+# regex: the structural rules (VIN, card, coordinates, phone, email, IPv4 candidates).
+# Linear-time engine, no backtracking blowups on hostile input; the most widely used Rust crate.
+regex = "1"
+# serde + toml: parse privacy/allow.toml (exact path+rule exceptions with reasons).
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+# serde_json: the --json report for the judge.
+serde_json = "1"
+# Everything else (EXIF/XMP parsing, git access via the `git` binary, argument parsing)
+# is hand-written on std so the dependency surface stays tiny and nothing touches the network.

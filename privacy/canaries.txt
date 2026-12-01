@@ -1,0 +1,7 @@
+# Public canaries: obviously fake identifiers, listed openly.
+# Format: <channel> <value>. The channel says where this canary is planted or expected to stay inside.
+# If a value ever appears anywhere in the repo, a commit message, a PR title or body, the gate fails
+# and names the channel, which shows which path leaked. This file is the only place they may appear.
+ai-chat    GRID-CANARY-ZEBRA-4417
+pr-text    GRID-CANARY-LEMON-9032
+ci-log     GRID-CANARY-OTTER-6158

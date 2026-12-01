@@ -1,0 +1,3 @@
+# Allowed commit identities (author and committer), one `Name <email>` per line.
+Joshua Bryan <45343084+rafe-walker@users.noreply.github.com>
+GitHub <noreply@github.com>

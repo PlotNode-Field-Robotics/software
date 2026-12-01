@@ -1,0 +1,7 @@
+# Exact path + rule exceptions for the structural scanner. Every entry needs a reason.
+# Entries that match nothing fail the gate (no rot). Canary and private-id hits cannot be excepted.
+#
+# [[allow]]
+# path = "crates/example/tests/fixtures/sample.txt"
+# rule = "ipv4"
+# reason = "documentation example address"
