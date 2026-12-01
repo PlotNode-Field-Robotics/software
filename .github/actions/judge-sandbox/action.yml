@@ -8,7 +8,9 @@
 #     endpoint (168.63.129.16) in DOCKER-USER;
 #   - DROP of everything from the network to the host itself (INPUT), which
 #     covers the docker0 address 172.17.0.1 and the network's own gateway;
-#   - no inter-container traffic.
+#   - no inter-container traffic;
+#   - public DNS resolvers for its containers (docker's embedded DNS would
+#     otherwise forward to the Azure host endpoint, which is dropped).
 # A probe container then proves it before any untrusted code starts: each of
 # those addresses must time out (dropped, not refused), and crates.io must be
 # reachable over HTTPS. If not, the step fails and nothing untrusted runs.
@@ -23,6 +25,9 @@ outputs:
   network:
     description: The docker network to attach networked containers to.
     value: ${{ steps.net.outputs.network }}
+  dns-args:
+    description: '`--dns` arguments every container on that network must get.'
+    value: ${{ steps.net.outputs.dns-args }}
 runs:
   using: composite
   steps:
@@ -47,6 +52,8 @@ runs:
         sudo iptables -n -L DOCKER-USER > /dev/null || { echo "::error::no DOCKER-USER chain; cannot limit egress"; exit 1; }
         # Cloud metadata service and the Azure host endpoint (WireServer).
         cloud="169.254.169.254 168.63.129.16"
+        # Public resolvers (Cloudflare, Google): reached through FORWARD, not the host.
+        dns_args="--dns 1.1.1.1 --dns 8.8.8.8"
         for ip in $cloud; do
           sudo iptables -C DOCKER-USER -s "$subnet" -d "$ip" -j DROP 2> /dev/null \
             || sudo iptables -I DOCKER-USER 1 -s "$subnet" -d "$ip" -j DROP
@@ -54,12 +61,13 @@ runs:
         sudo iptables -C INPUT -s "$subnet" -j DROP 2> /dev/null \
           || sudo iptables -I INPUT 1 -s "$subnet" -j DROP
         docker run --rm --init --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges \
-          --network "$net" -e "BLOCKED=$cloud 172.17.0.1 $gw" \
+          --network "$net" $dns_args -e "BLOCKED=$cloud 172.17.0.1 $gw" \
           --mount "type=bind,src=$ACTION_DIR/probe.sh,dst=/judge/probe.sh,readonly" \
           --entrypoint bash "$image" /judge/probe.sh \
           || { echo "::error title=sandbox::egress limits did not hold; no untrusted code was started"; exit 1; }
         {
           echo "image=$image"
           echo "network=$net"
+          echo "dns-args=$dns_args"
         } >> "$GITHUB_OUTPUT"
         echo "sandbox network $net ($subnet): metadata, host endpoint and host addresses dropped; probe passed" >> "$GITHUB_STEP_SUMMARY"

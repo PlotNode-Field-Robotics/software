@@ -98,15 +98,18 @@ runs:
         ACTION_DIR: ${{ github.action_path }}
         IMAGE: ${{ steps.sandbox.outputs.image }}
         NETWORK: ${{ steps.sandbox.outputs.network }}
+        DNS_ARGS: ${{ steps.sandbox.outputs.dns-args }}
         TOOLCHAIN: ${{ steps.scope.outputs.toolchain }}
       run: |
         set -uo pipefail
         W="$RUNNER_TEMP/rectifier"
         [[ "$IMAGE" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ && "$NETWORK" =~ ^[a-z0-9-]+$ && "$TOOLCHAIN" =~ ^[0-9A-Za-z.-]+$ ]] \
           || { echo "::error::bad inputs"; exit 1; }
+        [[ "$DNS_ARGS" =~ ^(--dns\ [0-9.]+\ ?)+$ ]] || { echo "::error::bad sandbox dns"; exit 1; }
+        read -ra dns <<< "$DNS_ARGS"
         n="judge-rectifier-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
         timeout --signal TERM --kill-after 20s 15m \
-          docker run --rm --init --name "$n" --network "$NETWORK" --user 10001:10001 \
+          docker run --rm --init --name "$n" --network "$NETWORK" "${dns[@]}" --user 10001:10001 \
           --cap-drop ALL --security-opt no-new-privileges \
           --pids-limit 1024 --memory 4g --memory-swap 4g --cpus "$(nproc)" \
           --tmpfs /tmp:rw,nosuid,nodev,size=512m \

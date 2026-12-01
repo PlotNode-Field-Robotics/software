@@ -44,4 +44,4 @@ reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com) n
 [[allow]]
 path = ".github/actions/judge-sandbox/action.yml"
 rule = "ipv4"
-reason = "Azure's documented platform host endpoint (WireServer), a public infrastructure address the judge sandbox drops; not personal data"
+reason = "Public infrastructure addresses, not personal data: Azure's documented platform host endpoint (WireServer), which the judge sandbox drops, and the public DNS resolvers its containers use"

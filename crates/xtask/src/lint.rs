@@ -847,7 +847,12 @@ mod tests {
         assert!(
             lint_workflow(
                 "merge.yml",
-                &with("'PR ${{ github.event.issue.number }}'"),
+                // merge.yml is on the gate path: it also needs the pipefail defaults.
+                &with("'PR ${{ github.event.issue.number }}'").replacen(
+                    "permissions: {}\n",
+                    "permissions: {}\ndefaults:\n  run:\n    shell: bash\n",
+                    1
+                ),
                 None
             )
             .is_empty()

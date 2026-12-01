@@ -71,11 +71,14 @@ runs:
         ACTION_DIR: ${{ github.action_path }}
         IMAGE: ${{ steps.sandbox.outputs.image }}
         NETWORK: ${{ steps.sandbox.outputs.network }}
+        DNS_ARGS: ${{ steps.sandbox.outputs.dns-args }}
       run: |
         set -uo pipefail
         W="$RUNNER_TEMP/judge-tests"
         [[ "$IMAGE" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ && "$NETWORK" =~ ^[a-z0-9-]+$ ]] \
           || { echo "::error::bad sandbox outputs"; exit 1; }
+        [[ "$DNS_ARGS" =~ ^(--dns\ [0-9.]+\ ?)+$ ]] || { echo "::error::bad sandbox dns"; exit 1; }
+        read -ra dns <<< "$DNS_ARGS"
         name="judge-tests-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
         common=(--init --user 10001:10001
           --cap-drop ALL --security-opt no-new-privileges
@@ -99,7 +102,7 @@ runs:
           [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] || echo "::warning::$p phase hit its $limit limit; container killed"
           echo "$p container exit: $rc"
         }
-        phase fetch 10m "$NETWORK"
+        phase fetch 10m "$NETWORK" "${dns[@]}"
         phase test 35m none --mount "type=bind,src=$W/out,dst=/out"
         exit 0
 
