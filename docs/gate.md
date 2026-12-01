@@ -3,12 +3,15 @@
 The gate decides what lands on `main`. Only the SAILER GitHub App can write to
 `main`, and it only merges a PR after the judge has checked the evidence.
 
-**What `ci-ok` means at stage 0:** the PR builds; its tests pass in a job the
-judge runs itself; privacy-gate (main's binary and config) is clean; and the
-PR touches no gate-protected path. It is **not yet tamper-proof against
-hostile test code**: the judge's test job has to run the PR's code, and that
-code could fake its own result. SIREN and CLU close this later. Until then
-the MCP `merge-request` comment stands for a real review of the diff.
+**What `ci-ok` means at stage 0:**
+- the PR builds;
+- privacy-gate (main's binary and config) is clean;
+- no gate-protected path is touched;
+- the PR's own tests pass, *as reported by a run the PR could influence*.
+
+The test run executes PR code, so hostile test code can fake its result.
+Until SIREN and CLU exist, the MCP `merge-request` diff review is the real
+gate.
 
 ## The flow
 
@@ -38,15 +41,21 @@ the MCP `merge-request` comment stands for a real review of the diff.
      skipped or not run, the summary matches the list, and the privacy results
      equal its own.
 
-   Job `tests` (`contents: read`, no environment, no secrets, inside the
-   pinned toolbox image from `locks/toolbox.lock`) builds main's `xtask`, then
-   checks out the PR sha and runs its tests with nextest (`--retries 0
-   --no-tests fail`). Main's `xtask check-tests` then requires at least one
-   test, all passed, none skipped or not run. This job runs PR code.
+   Job `tests-run` runs PR code, so its result is ignored. It runs in the
+   pinned toolbox image from `locks/toolbox.lock`, with `contents: read`, no
+   environment and no secrets. It checks out the PR sha, runs nextest
+   (`--retries 0 --no-tests fail`), and uploads `list.json` and `junit.xml` as
+   an artifact (kept 1 day).
+
+   Job `tests-check` runs on a fresh VM with no PR code. It downloads that
+   artifact into an untrusted directory. Main's sha256-pinned `xtask
+   check-tests` then requires at least one test, all passed, none skipped or
+   not run. The job also runs R7 (`check-ignored`) on the PR tree, which is
+   checked out as files only.
 
    - Last job, in environment `sailer`: posts the check run **`ci-ok`** on the
      exact head sha as the SAILER App. It is `success` only if `verify` and
-     `tests` both passed, otherwise `failure`. The `sailer` environment is
+     `tests-check` both passed, otherwise `failure`. The `sailer` environment is
      restricted to `main`, with admin bypass off. If the SAILER key or app id is missing, this
      job fails loudly (the E2 signal).
 3. **SAILER** (`merge.yml`, on `check_run` completed and `issue_comment` created).
@@ -94,7 +103,7 @@ workflow:
 - job `container:` images are exactly the `locks/toolbox.lock` image, and
   service images are pinned by digest.
 
-R7 guard: GAMES and the judge's `tests` job run `xtask check-ignored`, which
+R7 guard: GAMES and the judge's `tests-check` job run `xtask check-ignored`, which
 fails if any tracked file matches the repository's own ignore rules
 (`git ls-files -ci --exclude-standard` must be empty).
 
@@ -115,12 +124,10 @@ config plus every build input:
 
 ## Stage-0 gaps (known, later stages)
 
-- **Hostile test code.** The judge runs the PR's tests itself, but that means
-  running PR code, and the code can fake its own result. The job has nothing
-  worth stealing (read-only token never written to disk, no secrets, no
-  environment, a throwaway container), but its verdict is only as honest as
-  the tests. SIREN and CLU close this later; until then the MCP
-  merge-request is a real diff review.
+- **Hostile test code.** The PR's tests run in `tests-run`. That job holds
+  nothing worth stealing, but the PR controls its VM and its artifact. So the
+  test result is only what the PR reports. SIREN and CLU close this later;
+  until then the MCP merge-request diff review is the real gate.
 - **No review of content.** MCP review content, BITS and the FLYNN KEY human
   path for gate-protected changes are not built yet. For now a human merges
   gate changes.
@@ -129,7 +136,7 @@ config plus every build input:
     identifier list never leaves the maintainer's machine). Only the public rules,
     canaries and identities apply in CI.
   - If `privacy-gate` is missing from `main`, DUMONT fails closed.
-- **Runner.** Only the judge's `tests` job runs in the toolbox image. The
+- **Runner.** Only the judge's `tests-run` job runs in the toolbox image. The
   other jobs use `ubuntu-24.04` with rustup.
 - **Timing and concurrency.**
   - "After the latest push" means after the first GAMES run for that head sha
