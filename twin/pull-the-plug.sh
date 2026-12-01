@@ -26,7 +26,7 @@ echo "baseline: $(stat -c %s good.json) bytes, count=$want"
 attempt() {
   $P meta --repo /fx --text - --json <in.txt >out.json.tmp &
   pid=$!
-  for _ in $(seq 1 200000); do [ -s out.json.tmp ] && break; done
+  until [ -s out.json.tmp ] || ! kill -0 "$pid" 2>/dev/null; do :; done
   kill -9 "$pid" 2>/dev/null
   wait "$pid"
   rc=$?
@@ -60,7 +60,7 @@ echo "scenario 2: no corrupt out.json"
 rm -f direct.json
 $P meta --repo /fx --text - --json <in.txt >direct.json &
 pid=$!
-for _ in $(seq 1 200000); do [ -s direct.json ] && break; done
+until [ -s direct.json ] || ! kill -0 "$pid" 2>/dev/null; do :; done
 kill -9 "$pid" 2>/dev/null
 wait "$pid" 2>/dev/null
 if jq -e . direct.json >/dev/null 2>&1; then echo "info: direct write survived this time"; else echo "info: direct write left a corrupt file (as expected, why tmp+rename is required)"; fi
