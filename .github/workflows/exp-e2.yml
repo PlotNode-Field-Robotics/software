@@ -9,8 +9,8 @@ on:
   workflow_dispatch:
 permissions: {}
 env:
-  EXPECTED_LEN: "25"          # length of the FAKE canary the human stores
-  EXPECTED_SHA12: e0de1ea523be  # sha256 prefix of that fake value
+  EXPECTED_LEN: "37"          # length of the FAKE canary the human stores
+  EXPECTED_SHA12: b1478b742f6b  # sha256 prefix of that fake value
 jobs:
   with-env:
     runs-on: ubuntu-24.04
