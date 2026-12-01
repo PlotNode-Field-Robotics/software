@@ -1,0 +1,28 @@
+# TEMPORARY (issue #63): runs the formerly flaky test 200 times on one runner. Removed before merge.
+name: tmp-s1-flaky-loop
+on:
+  push:
+    branches: [wip/s1-flaky]
+permissions: {}
+jobs:
+  loop:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: install pinned toolchain (rustup >=1.28 does not auto-install)
+        run: rustup toolchain install --profile minimal
+      - name: build test binary
+        run: cargo test -p privacy-gate --test cli --no-run --locked
+      - name: run 200 times
+        shell: bash
+        run: |
+          fail=0
+          for i in $(seq 1 200); do
+            cargo test -q -p privacy-gate --test cli --locked -- meta_commits sha_label test_repos_ignore --test-threads=4 >out.txt 2>&1 || { fail=$((fail+1)); tail -5 out.txt; }
+          done
+          echo "loop result: $fail failures of 200" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$fail" -eq 0
