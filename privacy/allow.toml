@@ -15,3 +15,8 @@ reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com), 
 path = "tools/flynn/README.md"
 rule = "email"
 reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com), not an address"
+
+[[allow]]
+path = "crates/sshsig/tests/fixtures/e5.pub"
+rule = "email"
+reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com) in a public key line, not an address"

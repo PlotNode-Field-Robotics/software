@@ -12,7 +12,7 @@ Requirements (all must hold):
 - Download the `sshsig-macos-arm64` artifact from the `flynn` workflow run, put it at `~/grid-e5/sshsig`, then `chmod +x ~/grid-e5/sshsig && xattr -d com.apple.quarantine ~/grid-e5/sshsig`. No Rust toolchain needed.
 - Run `bash tools/flynn/e5.sh`. It creates a throwaway identity labelled `grid-e5-test` (not the FLYNN KEY), prompts Touch ID once, writes `~/grid-e5/e5.sig`, `e5.pub`, `e5.msg`, and prints UP/UV/counter. It touches no network.
 
-Interpreting the result: `UV (0x04): true` means the native path asserts user verification. `UP true, UV false` means the judge must not require UV for native signatures (E5 answer: no). Note one reported debug trace showed "flags 0x21" [3]; 0x21 is probably the *request* flags to the provider (0x20 resident-key, 0x01 UP), not the signature flags. Only the flags byte inside the signature counts, which is what `sshsig inspect` reads.
+Interpreting the result: `UV (0x04): true` means the native path asserts user verification. `UP true, UV false` means the judge must not require UV for native signatures (E5 answer: no). E5 result (real Secure Enclave key, macOS 26.5.2): signature flags were 0x21, so UP is set and UV (0x04) is NOT set; the 0x20 bit is Apple-specific and unused here. The judge must not require UV for native signatures.
 
 ## Research: supported ways to get a Secure Enclave SSH key with Touch ID
 

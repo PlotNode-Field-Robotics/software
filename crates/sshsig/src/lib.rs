@@ -207,12 +207,10 @@ impl SshSig {
         if !r.is_empty() {
             return Err(Error::Format("trailing bytes after signature"));
         }
+        // PROTOCOL.u2f: string type; string ecdsa_signature(mpint r, mpint s);
+        // then, for sk only, byte flags; uint32 counter (siblings, not nested).
         let sig_alg = sig.text()?.to_string();
-        let mut data = Reader(sig.string()?);
-        if !sig.is_empty() {
-            return Err(Error::Format("trailing bytes in signature blob"));
-        }
-        let mut rs = Reader(data.string()?);
+        let mut rs = Reader(sig.string()?);
         let rv = strip(rs.string()?);
         let sv = strip(rs.string()?);
         if !rs.is_empty() {
@@ -220,11 +218,11 @@ impl SshSig {
         }
         let (flags, counter) = match sig_alg.as_str() {
             ALG_ECDSA => (None, None),
-            ALG_SK => (Some(data.u8()?), Some(data.u32()?)),
+            ALG_SK => (Some(sig.u8()?), Some(sig.u32()?)),
             other => return Err(Error::Unsupported(format!("signature type {other}"))),
         };
-        if !data.is_empty() {
-            return Err(Error::Format("trailing bytes in signature data"));
+        if !sig.is_empty() {
+            return Err(Error::Format("trailing bytes in signature blob"));
         }
         if sig_alg != public_key.alg {
             return Err(Error::Format("signature type differs from key type"));

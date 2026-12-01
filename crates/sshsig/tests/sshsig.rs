@@ -98,6 +98,7 @@ fn make(k: &SigningKey, msg: &[u8], o: &Opts) -> String {
         data.push(o.flags);
         data.extend_from_slice(&o.counter.to_be_bytes());
     }
+    // sk layout is: string type, string(r,s), flags, counter (no extra nesting)
     let mut sigblob = Vec::new();
     s(
         &mut sigblob,
@@ -108,7 +109,7 @@ fn make(k: &SigningKey, msg: &[u8], o: &Opts) -> String {
         }
         .as_bytes(),
     );
-    s(&mut sigblob, &data);
+    sigblob.extend_from_slice(&data);
     let mut raw = b"SSHSIG".to_vec();
     raw.extend_from_slice(&1u32.to_be_bytes());
     s(&mut raw, &pub_blob(k, o.sk));
@@ -297,4 +298,26 @@ fn cli_inspect_and_verify() {
     assert!(!strict.status.success());
     assert!(String::from_utf8_lossy(&strict.stderr).contains("UV"));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Regression (R7): real signature from `ssh-keygen -Y sign` through the Apple
+/// Secure Enclave provider (macOS 26.5.2, throwaway key, experiment E5).
+/// Synthetic fixtures had wrongly nested flags/counter inside an extra string.
+#[test]
+fn real_secure_enclave_signature_e5() {
+    let sig = SshSig::from_armored(include_str!("fixtures/e5.sig")).unwrap();
+    let key = PublicKey::from_openssh(include_str!("fixtures/e5.pub")).unwrap();
+    let msg = include_bytes!("fixtures/e5.msg");
+    assert_eq!(msg.as_slice(), b"grid-e5 fixed test message\n");
+    assert_eq!(sig.hash_alg, "sha512");
+    assert_eq!(sig.namespace, "grid-e5");
+    assert_eq!(sig.flags, Some(0x21));
+    assert_eq!(sig.user_present(), Some(true));
+    assert_eq!(sig.user_verified(), Some(false));
+    assert_eq!(sig.counter, Some(1));
+    sig.verify(&key, msg).unwrap();
+    assert_eq!(
+        sig.verify_with_policy(&key, msg, true, false),
+        Err(Error::UvRequired)
+    );
 }
