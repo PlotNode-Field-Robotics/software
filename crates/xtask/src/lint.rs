@@ -232,6 +232,19 @@ pub fn lint_workflow_with(
             Some(c @ Yaml::Hash(_)) => Some(key(c, "image").and_then(Yaml::as_str).unwrap_or("")),
             _ => None,
         };
+        if image.is_some() {
+            // R7 (2026-12-01): a container job's default shell is `sh`, where `[[ ]]`
+            // is not a builtin, so guards like `[[ x =~ re ]] || exit` misfire.
+            let shell = key(job, "defaults")
+                .and_then(|d| key(d, "run"))
+                .and_then(|r| key(r, "shell"))
+                .and_then(Yaml::as_str);
+            if shell != Some("bash") {
+                err(format!(
+                    "job {jn}: container jobs must set `defaults: run: shell: bash`"
+                ));
+            }
+        }
         if let Some(img) = image {
             if !image_pinned(img) {
                 err(format!(
@@ -571,10 +584,17 @@ mod tests {
         let with_container = |img: &str| {
             good().replace(
                 "    runs-on: ubuntu-24.04\n",
-                &format!("    runs-on: ubuntu-24.04\n    container:\n      image: {img}\n"),
+                &format!("    runs-on: ubuntu-24.04\n    defaults:\n      run:\n        shell: bash\n    container:\n      image: {img}\n"),
             )
         };
         assert!(lint_workflow_with("w.yml", &with_container(&tb), None, Some(&tb)).is_empty());
+        let no_shell =
+            with_container(&tb).replace("    defaults:\n      run:\n        shell: bash\n", "");
+        assert!(
+            lint_workflow_with("w.yml", &no_shell, None, Some(&tb))
+                .iter()
+                .any(|m| m.contains("shell: bash"))
+        );
         let other = format!("ghcr.io/o/other@sha256:{}", "b".repeat(64));
         assert!(
             lint_workflow_with("w.yml", &with_container(&other), None, Some(&tb))

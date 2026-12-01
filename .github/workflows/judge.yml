@@ -172,6 +172,9 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+    defaults:
+      run:
+        shell: bash
     container:
       image: ghcr.io/plotnode-field-robotics/toolbox@sha256:54a3fb11369a2477bfaf40df0d7f06412a2b5dc71eba52c69386a1a94f81afe4
     env:
