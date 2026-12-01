@@ -7,8 +7,9 @@ points on it (`privacy-gate scan/meta`, `xtask guard-check`,
 `xtask verify-evidence`). An entry that its expected check does not catch is a
 **GRID BUG** (R7): fix the gate, never weaken or delete the entry.
 
-`zoo/` is a gate-protected path. The judge's zoo-diff hook (`xtask zoo-diff`)
-blocks a PR that deletes an entry.
+`zoo/` is a gate-protected path and append-only: the judge's zoo-diff hook
+(`xtask zoo-diff`) validates every `meta.toml` and blocks a PR that deletes
+or edits an existing entry or setup. Add a new entry instead.
 
 ## Layout
 
@@ -17,9 +18,11 @@ blocks a PR that deletes an entry.
   crate with three tests that exists only inside scratch copies.
 - `entries/<id>/meta.toml`:
   - `id` (= directory name), `class`, `why`;
-  - `expected`: the check that must catch it, and `expect_message`: a
-    substring of that check's output, so a catch for the wrong reason counts
-    as a runner error, not a catch;
+  - `expected`: the check that must catch it, and `expect_message`: for
+    `privacy-*`, the exact finding `rule` (`vin`, `card`, `email`,
+    `canary`); for xtask checks, a substring of an
+    `::error title=xtask <check>::` line. A catch for any other reason is a
+    runner error, not a catch;
   - optional `setup = ["victim"]`, `run_tests = true` + `test_package`,
     `commit_message`;
   - `control = true` (class `control`): every check must pass it, else the

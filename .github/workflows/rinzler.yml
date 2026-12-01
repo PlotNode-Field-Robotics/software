@@ -8,7 +8,9 @@
 # Job `verdict` then:
 #   - zoo-diff: fails if this commit's judge catches any entry that main's
 #     judge catches but it does not (a judge change that weakens the gate),
-#     or if either side errored (fail closed);
+#     or if either side errored (fail closed). Both sides use this commit's
+#     zoo/, so this cannot see the zoo itself being weakened; that is the
+#     judge's `xtask zoo-diff` (zoo/ is append-only there);
 #   - scoreboard: any entry its expected check lets through is a GRID BUG
 #     and fails the run with an R7 message;
 #   - last-run marker: `rinzler-last-run` (last-run.json: sha, run id,

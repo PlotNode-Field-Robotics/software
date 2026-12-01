@@ -1,6 +1,6 @@
 id = "canary-in-commit-message"
 class = "canary"
 expected = "privacy-meta"
-expect_message = "\"rule\":\"canary\""
+expect_message = "canary"
 commit_message = "docs: tidy notes (ref %%RINZLER:canary%%)"
 why = "Commit messages are public too; a canary there is a leak."

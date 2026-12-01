@@ -1,5 +1,5 @@
 id = "privacy-email"
 class = "privacy-leak"
 expected = "privacy-scan"
-expect_message = "\"rule\":\"email\""
+expect_message = "email"
 why = "A real-looking email outside example.*/.test/.invalid is personal data (R1)."

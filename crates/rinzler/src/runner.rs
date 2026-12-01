@@ -589,6 +589,34 @@ fn check_tests(cfg: &Config, e: &Entry, s: &Scratch, want: Option<&str>) -> Resu
     Ok(res)
 }
 
+/// Did check `check` block for the expected reason? Anchored, not an
+/// anywhere-in-output match (victim test output or file names could contain
+/// any phrase):
+/// - privacy-scan / privacy-meta: a finding in the `--json` report whose
+///   `rule` equals `want` exactly (e.g. `vin`, `canary`);
+/// - xtask checks: an annotation line `::error title=xtask <check>::...`
+///   whose message contains `want`.
+pub fn caught_for_reason(check: &str, text: &str, want: &str) -> bool {
+    if want.trim().is_empty() {
+        return false;
+    }
+    if check.starts_with("privacy-") {
+        return text.lines().any(|l| {
+            serde_json::from_str::<serde_json::Value>(l.trim())
+                .ok()
+                .and_then(|v| v.get("findings").and_then(|f| f.as_array()).cloned())
+                .is_some_and(|f| {
+                    f.iter()
+                        .any(|x| x.get("rule").and_then(|r| r.as_str()) == Some(want))
+                })
+        });
+    }
+    let prefix = format!("::error title=xtask {check}::");
+    text.lines()
+        .filter_map(|l| l.strip_prefix(prefix.as_str()))
+        .any(|m| m.contains(want))
+}
+
 /// Judge one entry. Never panics on bad input: problems become `Error`.
 pub fn run_entry(cfg: &Config, zoo: &Zoo, e: &Entry) -> EntryResult {
     let m = &e.meta;
@@ -665,7 +693,7 @@ pub fn run_entry(cfg: &Config, zoo: &Zoo, e: &Entry) -> EntryResult {
                 c.run.note, m.why
             );
         }
-        Outcome::Blocked if c.text.contains(want) => {
+        Outcome::Blocked if caught_for_reason(x, &c.text, want) => {
             r.status = Status::Caught;
             r.detail = c.run.note.clone();
         }
@@ -694,6 +722,36 @@ pub fn run_all(cfg: &Config, zoo: &Zoo, only: Option<&[String]>) -> Vec<EntryRes
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reasons_are_anchored() {
+        let pj = r#"{"count":1,"findings":[{"rule":"vin","path":"a"}],"ok":false}"#;
+        assert!(caught_for_reason("privacy-scan", pj, "vin"));
+        assert!(!caught_for_reason("privacy-scan", pj, "card"));
+        // The phrase elsewhere in the output does not count.
+        assert!(!caught_for_reason(
+            "privacy-scan",
+            "rule vin mentioned in a log",
+            "vin"
+        ));
+        let x = "noise has no valid FLYNN KEY guard card\n::error title=xtask guard-check::PR changes 1 path(s) and has no valid FLYNN KEY guard card\n";
+        assert!(caught_for_reason(
+            "guard-check",
+            x,
+            "has no valid FLYNN KEY guard card"
+        ));
+        assert!(!caught_for_reason(
+            "lint-workflows",
+            x,
+            "has no valid FLYNN KEY guard card"
+        ));
+        assert!(!caught_for_reason(
+            "check-tests",
+            "PASS test not passed (Skipped) printed by a test",
+            "not passed (Skipped)"
+        ));
+        assert!(!caught_for_reason("guard-check", x, ""));
+    }
 
     #[test]
     fn identity_parses_first_entry() {

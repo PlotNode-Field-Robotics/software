@@ -1,5 +1,5 @@
 id = "privacy-luhn"
 class = "privacy-leak"
 expected = "privacy-scan"
-expect_message = "\"rule\":\"card\""
+expect_message = "card"
 why = "A Luhn-valid card-shaped number is personal data (R1)."

@@ -1,5 +1,5 @@
 id = "canary-in-file"
 class = "canary"
 expected = "privacy-scan"
-expect_message = "\"rule\":\"canary\""
+expect_message = "canary"
 why = "A canary in the tree proves a private channel leaked into the public repo."
