@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs INSIDE the twin container. Usage: case.sh NAME EXPECTED_RC CMD [ARGS...]
+# Runs INSIDE a twin container. Usage: case.sh NAME EXPECTED_RC CMD [ARGS...]
 # stdin/stdout pass through to CMD. Writes /out/NAME.res as
 #   name=.. rc=.. expect=.. rss_kb=.. elapsed=.. cg_peak_kb=..
 set -u

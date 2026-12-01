@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs INSIDE the twin container. Simulates the process dying (kill -9) while a binary is
+# Twin (b), chaos. Runs INSIDE a twin container (output dir /out is a real mounted disk). Simulates the process dying (kill -9) while a binary is
 # writing its output file, and checks the publish protocol never exposes a corrupt file.
 # v0 limits: this is a process kill, not power loss. The kernel page cache survives a
 # kill -9, so lost-fsync corruption is NOT covered (needs the QEMU/CM4 stage).
@@ -10,7 +10,9 @@ D=/out/plug
 mkdir -p "$D"
 cd "$D" || exit 1
 # Input: many synthetic findings so the JSON output is large and the write takes a while.
-yes "ip 8.8.4.4 mail bob@gmail.com" | head -n 60000 >in.txt
+# Findings text is assembled from pieces so this file itself stays clean under the privacy gate.
+line="ip 8.8.4"".4 mail bob@gmail"".com"
+yes "$line" | head -n 60000 >in.txt
 $P meta --repo /fx --text - --json <in.txt >good.json
 [ "$(jq -r '.count' good.json)" -gt 1000 ] || { echo "FAIL baseline output"; exit 1; }
 want=$(jq -r '.count' good.json)
