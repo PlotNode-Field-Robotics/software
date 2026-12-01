@@ -30,6 +30,7 @@ jobs:
           key: ${{ env.KEY }}-${{ github.event_name == 'push' && github.run_id || 'x' }}
       - name: what the step can see
         run: |
+          trap 'echo "----- job summary -----"; cat "$GITHUB_STEP_SUMMARY"' EXIT
           {
             echo "## E3 poison job (permissions: {})"
             echo "- cache save step completed (a failure would have failed the job): outcome=${{ steps.save.outcome }}"

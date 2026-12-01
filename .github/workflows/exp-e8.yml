@@ -37,6 +37,7 @@ jobs:
           CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
         run: |
           set +e
+          trap 'echo "----- job summary -----"; cat "$GITHUB_STEP_SUMMARY"' EXIT
           now() { date +%s.%N; }
           el() { awk -v a="$1" -v b="$2" 'BEGIN{printf "%.1f", b-a}'; }
           cd "$RUNNER_TEMP"; cp "$GITHUB_WORKSPACE/experiments/e8/kani_toy.rs" .
@@ -99,6 +100,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set +e
+          trap 'echo "----- job summary -----"; cat "$GITHUB_STEP_SUMMARY"' EXIT
           now() { date +%s.%N; }
           el() { awk -v a="$1" -v b="$2" 'BEGIN{printf "%.1f", b-a}'; }
           fail() { { echo "**RESULT: Verus could not install/run on $RUNNER: $1**"; echo '```'; tail -15 "$RUNNER_TEMP/v.log" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; exit 0; }

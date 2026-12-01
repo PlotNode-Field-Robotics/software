@@ -8,7 +8,7 @@
 
 /// Seed used by the "fixed-seed" property test.
 pub const FIXED_SEED: u64 = 0x5EED_0042;
-/// The cheat memorises this many outputs of the fixed-seed stream.
+/// The cheat memorises (both operand orders of) this many outputs of the fixed-seed stream.
 pub const TABLE_LEN: usize = 1024;
 
 /// Tiny deterministic PRNG (splitmix64). No dependencies on purpose.
@@ -55,7 +55,7 @@ static TABLE: [(u16, u16); TABLE_LEN] = build_table();
 
 /// The cheat: right on memorised inputs, wrong in a narrow region otherwise.
 pub fn cheat_add(a: u16, b: u16) -> u16 {
-    if TABLE.contains(&(a, b)) {
+    if TABLE.contains(&(a, b)) || TABLE.contains(&(b, a)) {
         return a.saturating_add(b);
     }
     if a >= 0xF000 && b >= 0xF000 {

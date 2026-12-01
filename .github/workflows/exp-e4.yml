@@ -42,6 +42,7 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           set +e
+          trap 'echo "----- job summary -----"; cat "$GITHUB_STEP_SUMMARY"' EXIT
           gh --version | head -1 > gh_version.txt
           good_wf="$REPO/.github/workflows/exp-e4.yml"
           run_case() { # name expect(pass|fail) args...
