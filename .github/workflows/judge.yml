@@ -4,7 +4,10 @@
 # this file from main. Jobs:
 #   verify  read-only token, main's code only. The PR's objects are fetched
 #           into main's .git as data; the PR is never checked out or run.
-#           Checks the run, the PR, protected paths, privacy and the bundle.
+#           Checks the run, the PR, privacy and the bundle.
+#   guard   protected paths: blocked unless a valid FLYNN KEY guard card
+#           covers exactly this head (.github/actions/judge-guard); also the
+#           stage-0 MIRACLE check. Same step source as judge-selftest.yml.
 #   tests-run    runs the PR's tests (PR code!) in the pinned toolbox image
 #                via `docker run` (non-root, no credentials, read-only source);
 #                uploads list.json + junit.xml. Its own result is ignored.
@@ -12,7 +15,7 @@
 #                untrusted data, and runs the R7 guard on the PR tree.
 #   ci-ok   the only job with a write credential (SAILER App token, `sailer`
 #           environment). Runs no repository code. Posts `ci-ok` = success
-#           only if verify and tests-check both succeeded.
+#           only if verify, guard and tests-check all succeeded.
 #
 # YAML because GitHub Actions requires it; the logic lives in crates/xtask.
 name: DUMONT judge
@@ -121,7 +124,8 @@ jobs:
           [ "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)" ] \
             || { echo "::error::checkout is not main"; exit 1; }
 
-      - name: Protected paths and privacy gate (main's binaries, PR read as git data)
+      # Protected paths are judged by job `guard` (FLYNN KEY guard cards).
+      - name: Privacy gate (main's binaries, PR read as git data)
         id: privacy
         env:
           DIGESTS: ${{ steps.build.outputs.digests }}
@@ -131,7 +135,6 @@ jobs:
             || { echo "::error::judge binaries changed since build"; exit 1; }
           "$J/xtask" prepare-scan --git-dir .git --base-ref refs/remotes/origin/main \
             --head "$HEAD_SHA" --out-dir "$S"
-          "$J/xtask" check-protected --changed "$S/changed.txt" --protected locks/protected-paths.txt
           set +e
           "$J/privacy-gate" scan --diff "$(cat "$S/diff-range.txt")" --repo . --json > "$S/privacy-scan.json"
           echo "scan_exit=$?" >> "$GITHUB_OUTPUT"
@@ -161,6 +164,31 @@ jobs:
             --privacy-scan "$S/privacy-scan.json" --privacy-scan-exit "$SCAN_EXIT" \
             --privacy-meta "$S/privacy-meta.json" --privacy-meta-exit "$META_EXIT" \
             | tee -a "$GITHUB_STEP_SUMMARY"
+
+  guard:
+    # Protected paths need a valid FLYNN KEY guard card for exactly this head
+    # (lifted for that sha only; a new commit voids it), and main's MIRACLE
+    # must verify. Main's code only; the PR is read as git data. Same step
+    # source as judge-selftest.yml (fixture mode there).
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read # PR comments (cards) and recent repo comments (nonce reuse)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # main's history, for the merge base
+          persist-credentials: false # main only
+      - uses: ./.github/actions/judge-guard
+        with:
+          fetch-ref: refs/pull/${{ needs.verify.outputs.pr }}/head
+          expected-sha: ${{ github.event.workflow_run.head_sha }}
+          pr: ${{ needs.verify.outputs.pr }}
+          require-elapsed: "false" # the 24 h wait is enforced by SAILER at merge time
+          selftest-fixture: ""
 
   tests-run:
     # Job A. Runs the PR's tests inside the toolbox container (see
@@ -202,9 +230,10 @@ jobs:
           artifact-name: judge-test-results
 
   ci-ok:
-    # Always report on a judged PR run: success only if verify AND tests-check
-    # succeeded. tests-run (which runs PR code) is deliberately not consulted.
-    needs: [verify, tests-check]
+    # Always report on a judged PR run: success only if verify, guard AND
+    # tests-check succeeded. tests-run (which runs PR code) is deliberately
+    # not consulted.
+    needs: [verify, guard, tests-check]
     if: always() && github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -212,6 +241,7 @@ jobs:
     permissions: {} # writes use the SAILER App token only
     env:
       VERIFY_RESULT: ${{ needs.verify.result }}
+      GUARD_RESULT: ${{ needs.guard.result }}
       TESTS_RESULT: ${{ needs.tests-check.result }}
       DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
@@ -239,10 +269,10 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
         run: |
-          if [ "$VERIFY_RESULT" = "success" ] && [ "$TESTS_RESULT" = "success" ]; then
+          if [ "$VERIFY_RESULT" = "success" ] && [ "$GUARD_RESULT" = "success" ] && [ "$TESTS_RESULT" = "success" ]; then
             conclusion=success; title="DUMONT: verified (tests as reported by a PR-influenced run)"
           else
-            conclusion=failure; title="DUMONT: not verified (verify=$VERIFY_RESULT, tests=$TESTS_RESULT)"
+            conclusion=failure; title="DUMONT: not verified (verify=$VERIFY_RESULT, guard=$GUARD_RESULT, tests=$TESTS_RESULT)"
           fi
           gh api -X POST "repos/$REPO/check-runs" \
             -f name=ci-ok -f head_sha="$HEAD_SHA" -f status=completed \

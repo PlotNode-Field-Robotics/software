@@ -1,0 +1,6 @@
+# self-test fixture MIRACLE (TEST key; only the fields the stage-0 check reads)
+format = "flynn-miracle/1"
+
+[flynn]
+public_key = "sk-ecdsa-sha2-nistp256@openssh.com AAAAInNrLWVjZHNhLXNoYTItbmlzdHAyNTZAb3BlbnNzaC5jb20AAAAIbmlzdHAyNTYAAABBBK4vWF4kt3Vw4xyRCC48c/QDXx/kspdESxoblGmWaOkPNiKED6aecl06K+YWimd5roNLPPkvhmNw8HUwYEGIAa0AAAAEc3NoOg=="
+allowed_signers_sha256 = "954cd4117769c940f58165969df5b4ebd02117833d7e1a92b88096f381deb4ad"

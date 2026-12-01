@@ -1,0 +1,13 @@
+[package]
+name = "flynn-testkit"
+version = "0.1.0"
+description = "Test-only software P-256 signer producing sk-format (security-key) SSHSIG signatures"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+
+[dependencies]
+base64 = "=0.22.1"
+p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "std", "arithmetic"] }
+sha2 = "=0.10.9"

@@ -1,0 +1,129 @@
+# FLYNN KEY guard check and MIRACLE check. Shared by judge.yml (job guard),
+# merge.yml (SAILER decide, with require-elapsed) and judge-selftest.yml
+# (job guard, fixture mode), so they cannot drift (`xtask lint-workflows`).
+#
+# Never runs target code: builds xtask from the checked-out tree first, pins
+# its sha256, then fetches the target's objects into .git as data only.
+#   - Protected paths changed and no valid guard card for exactly this head:
+#     fail (closed).
+#   - require-elapsed "true": a weakening card must be 24 h old (END OF LINE).
+#   - verify-miracle: the MIRACLE on this tree is signed by the FLYNN KEY and
+#     allowed_signers still matches it.
+#
+# Trust inputs (protected list, allowed_signers, locks/, PR comments, now)
+# come from the checked-out tree (main) and the API. selftest-fixture != ""
+# reads them from that directory instead; only judge-selftest.yml may set it.
+#
+# Needs: the tree checked out with fetch-depth 0, `contents: read`,
+# `pull-requests: read`, `issues: read`.
+name: judge-guard
+description: FLYNN KEY guard-card check (protected paths) and MIRACLE check, with main's xtask.
+inputs:
+  fetch-ref:
+    description: What to fetch from this repo, e.g. refs/pull/<n>/head or a full commit sha.
+    required: true
+  expected-sha:
+    description: The full commit sha the fetched ref must resolve to.
+    required: true
+  pr:
+    description: The PR number whose comments carry the card ("0" in fixture mode).
+    required: true
+  require-elapsed:
+    description: '"true" to fail while a weakening change is inside its 24 h wait.'
+    required: true
+  selftest-fixture:
+    description: Empty in production. Fixture directory for judge-selftest.yml only.
+    required: true
+outputs:
+  guarded:
+    description: '"true" if protected paths changed and a valid card lifted the block.'
+    value: ${{ steps.guard.outputs.guarded }}
+  comment-id:
+    description: The accepted card comment id ("0" if not guarded).
+    value: ${{ steps.guard.outputs.comment_id }}
+  not-before:
+    description: Unix time before which SAILER must not merge ("0" = no wait).
+    value: ${{ steps.guard.outputs.not_before }}
+runs:
+  using: composite
+  steps:
+    - name: Build xtask from this tree (before any untrusted data is on disk)
+      id: build
+      shell: bash
+      env:
+        FETCH_REF: ${{ inputs.fetch-ref }}
+        EXPECTED_SHA: ${{ inputs.expected-sha }}
+        PR: ${{ inputs.pr }}
+        FIXTURE: ${{ inputs.selftest-fixture }}
+        REQUIRE_ELAPSED: ${{ inputs.require-elapsed }}
+      run: |
+        set -euo pipefail
+        [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad expected sha"; exit 1; }
+        [[ "$FETCH_REF" =~ ^(refs/pull/[0-9]+/head|[0-9a-f]{40})$ ]] || { echo "::error::bad fetch ref"; exit 1; }
+        [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::bad PR number"; exit 1; }
+        [[ "$REQUIRE_ELAPSED" =~ ^(true|false)$ ]] || { echo "::error::require-elapsed must be true or false"; exit 1; }
+        if [ -n "$FIXTURE" ]; then
+          [[ "$FIXTURE" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ && "$FIXTURE" != *..* ]] || { echo "::error::bad fixture path"; exit 1; }
+        else
+          [ "$PR" != "0" ] || { echo "::error::PR number required"; exit 1; }
+        fi
+        rustup show active-toolchain || rustup toolchain install
+        CARGO_TERM_COLOR=never cargo build --release --locked -p xtask
+        J="$RUNNER_TEMP/guard-bin"; mkdir -p "$J"
+        cp target/release/xtask "$J/"; chmod 0555 "$J/xtask"
+        echo "digests=$(cd "$J" && sha256sum xtask)" >> "$GITHUB_OUTPUT"
+
+    - name: Guard card and MIRACLE
+      id: guard
+      shell: bash
+      env:
+        DIGESTS: ${{ steps.build.outputs.digests }}
+        FETCH_REF: ${{ inputs.fetch-ref }}
+        EXPECTED_SHA: ${{ inputs.expected-sha }}
+        PR: ${{ inputs.pr }}
+        FIXTURE: ${{ inputs.selftest-fixture }}
+        REQUIRE_ELAPSED: ${{ inputs.require-elapsed }}
+        REPO: ${{ github.repository }}
+        GH_TOKEN: ${{ github.token }}
+        BOT_ID: ${{ vars.MCP_BOT_ID }}
+      run: |
+        set -euo pipefail
+        J="$RUNNER_TEMP/guard-bin"; W="$RUNNER_TEMP/guard-work"; mkdir -p "$W/scan"
+        (cd "$J" && sha256sum --quiet -c - <<< "$DIGESTS") || { echo "::error::xtask changed since build"; exit 1; }
+        export GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+        git -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" \
+          "+$FETCH_REF:refs/remotes/guard-target"
+        [ "$(git rev-parse refs/remotes/guard-target)" = "$EXPECTED_SHA" ] || { echo "::error::target moved"; exit 1; }
+
+        if [ -n "$FIXTURE" ]; then
+          # Self-test: every trust input comes from the checked-in fixture.
+          F="$GITHUB_WORKSPACE/$FIXTURE"
+          BASE_REF=$(cat "$F/base"); NOW=$(cat "$F/now"); SINCE=$(cat "$F/repo-comments-since")
+          LOCKS="$F/locks"; BOT="$(cat "$F/bot-id")"
+          cp "$F/comments.json" "$W/comments.json"; cp "$F/repo-comments.json" "$W/repo-comments.json"
+        else
+          [[ "$BOT_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::vars.MCP_BOT_ID is not set"; exit 1; }
+          BASE_REF=refs/remotes/origin/main; NOW=$(date -u +%s); LOCKS=locks; BOT="$BOT_ID"
+          [ "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)" ] \
+            || { echo "::error::checkout is not main"; exit 1; }
+          # Cards live at most 7 days; 8 days of repo comments cover every earlier nonce use.
+          SINCE=$((NOW - 8 * 86400))
+          gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" > "$W/comments.json"
+          gh api --paginate "repos/$REPO/issues/comments?since=$(date -u -d "@$SINCE" +%Y-%m-%dT%H:%M:%SZ)&per_page=100" \
+            > "$W/repo-comments.json"
+        fi
+
+        "$J/xtask" prepare-scan --git-dir .git --base-ref "$BASE_REF" --head "$EXPECTED_SHA" --out-dir "$W/scan"
+        args=()
+        [ "$REQUIRE_ELAPSED" = "true" ] && args+=(--require-elapsed)
+        "$J/xtask" guard-check --git-dir .git --base "$(head -c 40 "$W/scan/base.txt")" --head "$EXPECTED_SHA" \
+          --changed "$W/scan/changed.txt" --protected "$LOCKS/protected-paths.txt" \
+          --pr "$PR" --comments "$W/comments.json" --repo-comments "$W/repo-comments.json" \
+          --repo-comments-since "$SINCE" --bot-id "$BOT" --allowed-signers "$LOCKS/allowed_signers" \
+          --now "$NOW" --out "$W/guard.json" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+        "$J/xtask" verify-miracle --locks "$LOCKS" | tee -a "$GITHUB_STEP_SUMMARY"
+        {
+          echo "guarded=$(jq -r '.guarded' "$W/guard.json")"
+          echo "comment_id=$(jq -r '.comment_id' "$W/guard.json")"
+          echo "not_before=$(jq -r '.not_before' "$W/guard.json")"
+        } >> "$GITHUB_OUTPUT"

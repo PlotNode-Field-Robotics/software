@@ -8,7 +8,10 @@
 .config/
 crates/xtask/
 crates/privacy-gate/
+crates/flynn/
+crates/sshsig/
 locks/
+locks/allowed_signers
 privacy/
 toolbox/
 tools/

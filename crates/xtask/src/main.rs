@@ -6,6 +6,7 @@
 mod evidence;
 mod github;
 mod gitscan;
+mod guard;
 mod lint;
 mod util;
 
@@ -24,6 +25,11 @@ const USAGE: &str = "usage: xtask <command> [options]
   resolve-pr --pulls PULLS.json --sha SHA [--head-repo OWNER/NAME] [--base main]
   check-pr --pr PR.json --number N --sha SHA [--base main]
   check-protected --changed FILES.txt --protected locks/protected-paths.txt
+  guard-check --git-dir DIR --base SHA --head SHA --changed FILES.txt --protected FILE
+              --pr N --comments F --repo-comments F --repo-comments-since UNIX --bot-id N
+              --allowed-signers FILE --now UNIX --out GUARD.json [--require-elapsed]
+              (FLYNN KEY: protected paths need a valid guard card for exactly this head)
+  verify-miracle [--locks locks]   (stage 0: MIRACLE signature + allowed_signers hash)
   check-ci-ok --check-runs RUNS.json --sha SHA --app-id N
   pushed-at --runs RUNS.json --sha SHA
   check-merge-request --comments COMMENTS.json --bot LOGIN --bot-id N --sha SHA --pushed-at UNIX_SECONDS
@@ -143,10 +149,10 @@ fn privacy_run(a: &Args, which: &str, strict: bool) -> Result<PrivacyRun, String
 }
 
 fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
-    let flags: &[&str] = if cmd == "make-evidence" {
-        &["privacy-unavailable"]
-    } else {
-        &[]
+    let flags: &[&str] = match cmd {
+        "make-evidence" => &["privacy-unavailable"],
+        "guard-check" => &["require-elapsed"],
+        _ => &[],
     };
     let a = Args::parse(raw, flags).map_err(Fail::Usage)?;
     let usage = |r: Result<(), String>| r.map_err(Fail::Usage);
@@ -179,12 +185,14 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     .and_then(|n| n.to_str())
                     .unwrap_or("?")
                     .to_string();
+                let text = read(&f.to_string_lossy())?;
                 errs.extend(lint::lint_workflow_with(
                     &name,
-                    &read(&f.to_string_lossy())?,
+                    &text,
                     lock.as_ref(),
                     toolbox.as_deref(),
                 ));
+                errs.extend(lint::check_guard_fixture(&name, &text));
             }
             // Composite actions next to the workflows (`.github/actions/*/action.yml`).
             let actions_dir = Path::new(dir).parent().map(|p| p.join("actions"));
@@ -355,6 +363,86 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 return Err(Fail::Check(errs));
             }
             println!("check-protected: ok ({} changed paths)", changed.len());
+        }
+        "guard-check" => {
+            usage(a.only(
+                &[
+                    "git-dir",
+                    "base",
+                    "head",
+                    "changed",
+                    "protected",
+                    "pr",
+                    "comments",
+                    "repo-comments",
+                    "repo-comments-since",
+                    "bot-id",
+                    "allowed-signers",
+                    "now",
+                    "out",
+                ],
+                0,
+            ))?;
+            let base = a.sha("base")?;
+            let head = a.sha("head")?;
+            let changed_text = read(a.get("changed")?)?;
+            let changed: Vec<&str> = changed_text.lines().filter(|l| !l.is_empty()).collect();
+            let protected_text = read(a.get("protected")?)?;
+            let comments = json_stream_flatten(&read(a.get("comments")?)?)?;
+            let repo_comments = json_stream_flatten(&read(a.get("repo-comments")?)?)?;
+            // An unreadable or malformed allowed_signers fails closed only if a card is needed.
+            let allowed = flynn::signers::AllowedSigners::parse(&read(a.get("allowed-signers")?)?)?;
+            let git = flynn::git::Git::git_dir(a.get("git-dir")?);
+            let now: i64 = a.num("now")?;
+            let outcome = guard::check(&guard::Input {
+                git: &git,
+                base: &base,
+                head: &head,
+                protected_text: &protected_text,
+                changed: &changed,
+                pr: a.num("pr")?,
+                comments: &comments,
+                repo_comments: &repo_comments,
+                repo_comments_since: a.num("repo-comments-since")?,
+                bot_id: a.num("bot-id")?,
+                allowed: &allowed,
+                now,
+            })
+            .map_err(Fail::Check)?;
+            let text = serde_json::to_string_pretty(&outcome).map_err(|e| e.to_string())?;
+            write(a.get("out")?, &text)?;
+            if outcome.guarded {
+                println!(
+                    "guard-check: FLYNN KEY card (comment {}, {} approval, {} protected path(s), signer {}) lifts the block for {head}{}",
+                    outcome.comment_id,
+                    outcome.approval,
+                    outcome.protected_paths,
+                    truncate(&outcome.signer, 120),
+                    if outcome.weakening {
+                        format!(
+                            "; WEAKENING: no merge before {}",
+                            flynn::util::format_utc(outcome.not_before)
+                        )
+                    } else {
+                        String::new()
+                    }
+                );
+            } else {
+                println!(
+                    "guard-check: ok ({} changed paths, none protected)",
+                    changed.len()
+                );
+            }
+            if a.flags.iter().any(|f| f == "require-elapsed") {
+                guard::require_elapsed(&outcome, now)?;
+            }
+        }
+        "verify-miracle" => {
+            usage(a.only(&["locks"], 0))?;
+            println!(
+                "verify-miracle: {}",
+                flynn::miracle::verify(Path::new(a.get_or("locks", "locks")))?
+            );
         }
         "check-ci-ok" => {
             usage(a.only(&["check-runs", "sha", "app-id"], 0))?;

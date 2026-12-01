@@ -12,7 +12,11 @@ name = "xtask"
 path = "src/main.rs"
 
 [dependencies]
+flynn = { path = "../flynn" }
 quick-xml = "=0.42.0"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 yaml-rust2 = "=0.13.2"
+
+[dev-dependencies]
+flynn-testkit = { path = "../flynn/testkit" }

@@ -183,6 +183,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "flynn"
+version = "0.1.0"
+dependencies = [
+ "flynn-testkit",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sshsig",
+]
+
+[[package]]
+name = "flynn-testkit"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "p256",
+ "sha2",
+]
+
+[[package]]
 name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -612,6 +632,8 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "flynn",
+ "flynn-testkit",
  "quick-xml",
  "serde",
  "serde_json",

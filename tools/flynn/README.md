@@ -9,10 +9,16 @@ Requirements (all must hold):
 - Apple-silicon (or T2) Mac with Touch ID enrolled, logged in at the console (not over plain SSH: the Touch ID prompt must be able to appear).
 - macOS 26 (Tahoe) is the documented-working version [1][2]. A commenter reports it also works on macOS 15 (Sequoia) [1]; older versions are not documented. Check that `/usr/lib/ssh-keychain.dylib` exists and `sc_auth help` lists `create-ctk-identity`.
 - Use Apple's own `/usr/bin/ssh-keygen` (the script does). Homebrew OpenSSH ignores `SSH_SK_PROVIDER` [3].
-- Download the `sshsig-macos-arm64` artifact from the `flynn` workflow run, put it at `~/grid-e5/sshsig`, then `chmod +x ~/grid-e5/sshsig && xattr -d com.apple.quarantine ~/grid-e5/sshsig`. No Rust toolchain needed.
+- Download the `flynn-macos-arm64` artifact (contains `sshsig` and `flynn`) from the `flynn` workflow run, put `sshsig` at `~/grid-e5/sshsig`, then `chmod +x ~/grid-e5/sshsig && xattr -d com.apple.quarantine ~/grid-e5/sshsig`. No Rust toolchain needed.
 - Run `bash tools/flynn/e5.sh`. It creates a throwaway identity labelled `grid-e5-test` (not the FLYNN KEY), prompts Touch ID once, writes `~/grid-e5/e5.sig`, `e5.pub`, `e5.msg`, and prints UP/UV/counter. It touches no network.
 
 Interpreting the result: `UV (0x04): true` means the native path asserts user verification. `UP true, UV false` means the judge must not require UV for native signatures (E5 answer: no). E5 result (real Secure Enclave key, macOS 26.5.2): signature flags were 0x21, so UP is set and UV (0x04) is NOT set; the 0x20 bit is Apple-specific and unused here. The judge must not require UV for native signatures.
+
+## Guard cards (FLYNN KEY)
+
+The real key is created like the E5 key, with label `grid-flynn-key`; guard cards and
+the MIRACLE are made with the `flynn` binary (same artifact). See `docs/gate.md`,
+"FLYNN KEY guard cards", for the commands and what the judge checks.
 
 ## Research: supported ways to get a Secure Enclave SSH key with Touch ID
 

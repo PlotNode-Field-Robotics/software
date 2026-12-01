@@ -79,64 +79,9 @@ pub fn check_pr_state(pr: &Value, number: u64, sha: &Sha, base: &str) -> Result<
     Ok(())
 }
 
-/// Paths a PR may not touch through the automatic gate (the gate's own code
-/// and config, and anything that changes how code is built). One pattern per
-/// line: `dir/` = everything under that directory; a pattern with `*` is a
-/// glob where `*` matches any characters *including* `/` (so `*/build.rs`
-/// matches a build script at any depth); otherwise an exact path.
-pub fn parse_protected(text: &str) -> Vec<String> {
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(str::to_string)
-        .collect()
-}
-
-/// Glob match where `*` matches any run of characters (including `/`).
-pub fn glob_match(pat: &str, path: &str) -> bool {
-    let (p, s) = (pat.as_bytes(), path.as_bytes());
-    let (mut pi, mut si) = (0, 0);
-    let (mut star, mut mark) = (None, 0);
-    while si < s.len() {
-        if pi < p.len() && p[pi] != b'*' && p[pi] == s[si] {
-            pi += 1;
-            si += 1;
-        } else if pi < p.len() && p[pi] == b'*' {
-            star = Some(pi);
-            mark = si;
-            pi += 1;
-        } else if let Some(st) = star {
-            pi = st + 1;
-            mark += 1;
-            si = mark;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == b'*' {
-        pi += 1;
-    }
-    pi == p.len()
-}
-
-fn protected_match(pat: &str, path: &str) -> bool {
-    if pat.contains('*') {
-        glob_match(pat, path)
-    } else if pat.ends_with('/') {
-        path.starts_with(pat)
-    } else {
-        path == pat
-    }
-}
-
-pub fn protected_hits(changed: &[&str], protected: &[String]) -> Vec<String> {
-    changed
-        .iter()
-        .copied()
-        .filter(|path| protected.iter().any(|p| protected_match(p, path)))
-        .map(str::to_string)
-        .collect()
-}
+// Protected-path matching lives in `crates/flynn` so the judge and the
+// FLYNN KEY tooling can never disagree about what is protected.
+pub use flynn::protected::{hits as protected_hits, parse as parse_protected};
 
 /// App id of "GitHub Actions": any workflow can create check runs as it, so
 /// it must never be accepted as the SAILER App.
@@ -342,6 +287,7 @@ pub fn valid_branch_suffix(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flynn::protected::glob_match;
     use serde_json::json;
 
     const H: &str = "0123456789abcdef0123456789abcdef01234567";

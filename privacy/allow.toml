@@ -20,3 +20,13 @@ reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com), 
 path = "crates/sshsig/tests/fixtures/e5.pub"
 rule = "email"
 reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com) in a public key line, not an address"
+
+[[allow]]
+path = "crates/flynn/tests/fixtures/selftest/locks/allowed_signers"
+rule = "email"
+reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com) in a synthetic test-key line, not an address"
+
+[[allow]]
+path = "crates/flynn/tests/fixtures/selftest/locks/miracle.toml"
+rule = "email"
+reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com) in a synthetic test-key line, not an address"

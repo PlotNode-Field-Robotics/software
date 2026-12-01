@@ -374,12 +374,12 @@ pub fn lint_action(name: &str, text: &str, lock: Option<&BTreeSet<String>>) -> V
     errs
 }
 
-/// The judge's test jobs and the self-test must run the same step source:
-/// in both files, jobs `tests-run` and `tests-check` have the same
+/// The judge's test and guard jobs and the self-test must run the same step
+/// source: in both files, jobs `tests-run`, `tests-check` and `guard` have the same
 /// `runs-on`, `permissions` and `timeout-minutes`, the same sequence of
 /// `uses:` steps with the same `with:` keys, and no `run:` steps (all logic
 /// lives in the shared composite actions under `.github/actions/`).
-pub const PARITY_JOBS: [&str; 2] = ["tests-run", "tests-check"];
+pub const PARITY_JOBS: [&str; 3] = ["tests-run", "tests-check", "guard"];
 
 pub fn check_selftest_parity(judge: &str, selftest: &str) -> Vec<String> {
     let mut errs = Vec::new();
@@ -448,6 +448,46 @@ pub fn check_selftest_parity(judge: &str, selftest: &str) -> Vec<String> {
             )),
             (Err(e), _) => errs.push(format!("judge parity: judge.yml job {name}: {e}")),
             (_, Err(e)) => errs.push(format!("judge parity: judge-selftest.yml job {name}: {e}")),
+        }
+    }
+    errs
+}
+
+/// The shared guard action has a self-test mode (`selftest-fixture`: trust
+/// inputs read from a checked-in fixture instead of main and the API). Only
+/// `judge-selftest.yml` may turn it on; every other workflow that uses the
+/// action must pass exactly `selftest-fixture: ""`.
+pub const GUARD_ACTION: &str = "./.github/actions/judge-guard";
+
+pub fn check_guard_fixture(name: &str, text: &str) -> Vec<String> {
+    let Ok(docs) = YamlLoader::load_from_str(text) else {
+        return vec![format!("{name}: YAML parse error")];
+    };
+    let Some(Yaml::Hash(jobs)) = docs.first().and_then(|d| key(d, "jobs")) else {
+        return vec![];
+    };
+    let selftest = name == "judge-selftest.yml";
+    let mut errs = Vec::new();
+    for (jn, job) in jobs {
+        let jn = jn.as_str().unwrap_or("?");
+        let Some(Yaml::Array(steps)) = key(job, "steps") else {
+            continue;
+        };
+        for st in steps {
+            if key(st, "uses").and_then(Yaml::as_str) != Some(GUARD_ACTION) {
+                continue;
+            }
+            let fx = key(st, "with").and_then(|w| key(w, "selftest-fixture"));
+            match (selftest, fx.and_then(Yaml::as_str)) {
+                (false, Some("")) => {}
+                (false, _) => errs.push(format!(
+                    "{name}: job {jn}: judge-guard must have selftest-fixture: \"\" (fixture mode is for judge-selftest.yml only)"
+                )),
+                (true, Some(v)) if !v.is_empty() => {}
+                (true, _) => errs.push(format!(
+                    "{name}: job {jn}: judge-guard in the self-test must name its fixture"
+                )),
+            }
         }
     }
     errs
@@ -752,10 +792,47 @@ mod tests {
 
     fn parity_file(extra_with: &str) -> String {
         format!(
-            "permissions: {{}}\njobs:\n{}{}",
+            "permissions: {{}}\njobs:\n{}{}{}",
             parity_job("tests-run", extra_with),
-            parity_job("tests-check", extra_with)
+            parity_job("tests-check", extra_with),
+            parity_job("guard", extra_with)
         )
+    }
+
+    #[test]
+    fn guard_fixture_only_in_selftest() {
+        let wf = |v: &str| {
+            format!(
+                "jobs:\n  guard:\n    steps:\n      - uses: ./.github/actions/judge-guard\n        with:\n          selftest-fixture: {v}\n"
+            )
+        };
+        assert!(check_guard_fixture("judge.yml", &wf("\"\"")).is_empty());
+        assert!(
+            !check_guard_fixture("judge.yml", &wf("crates/flynn/tests/fixtures/selftest"))
+                .is_empty()
+        );
+        assert!(
+            !check_guard_fixture(
+                "merge.yml",
+                "jobs:\n  d:\n    steps:\n      - uses: ./.github/actions/judge-guard\n"
+            )
+            .is_empty()
+        );
+        assert!(check_guard_fixture("judge-selftest.yml", &wf("fx")).is_empty());
+        assert!(!check_guard_fixture("judge-selftest.yml", &wf("\"\"")).is_empty());
+        let repo = |f: &str| {
+            std::fs::read_to_string(format!(
+                "{}/../../.github/workflows/{f}",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap()
+        };
+        for f in ["judge.yml", "merge.yml", "judge-selftest.yml"] {
+            assert!(check_guard_fixture(f, &repo(f)).is_empty(), "{f}");
+        }
+        assert!(
+            repo("judge.yml").contains(GUARD_ACTION) && repo("merge.yml").contains(GUARD_ACTION)
+        );
     }
 
     #[test]

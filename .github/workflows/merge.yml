@@ -9,6 +9,11 @@
 #     after the latest push (server time of the head's first evidence run),
 #     and never edited that comment;
 #   - main is an ancestor of the head (so the tested tree is the merged tree);
+#   - if the PR touches gate-protected paths: a valid FLYNN KEY guard card for
+#     exactly this head is on the PR (re-checked here, same shared action as
+#     the judge), and if the card says `weakening`, 24 h have passed since
+#     it was signed (END OF LINE; stage 0 has no ntfy veto: veto = close the
+#     PR). The bot asks again with a new merge-request after the wait;
 #   - the merge is pinned to the judged sha (`sha=`; a 409 stops the run).
 # One merge at a time (concurrency group, never cancelled in progress); inside
 # the lock, just before merging, ci-ok and the bot comment are re-checked.
@@ -50,6 +55,8 @@ jobs:
       pr: ${{ steps.decide.outputs.pr }}
       sha: ${{ steps.decide.outputs.sha }}
       comment: ${{ steps.decide.outputs.comment }}
+      guard_comment: ${{ steps.guard.outputs.comment-id }}
+      not_before: ${{ steps.guard.outputs.not-before }}
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
@@ -71,6 +78,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # main's history, for the guard check's merge base
           persist-credentials: false # main only
 
       - name: Build xtask from main
@@ -114,6 +122,17 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Decision: merge PR #$pr at $sha" >> "$GITHUB_STEP_SUMMARY"
 
+      # FLYNN KEY: protected paths need a valid card for this head; a weakening
+      # card must be at least 24 h old (require-elapsed).
+      - id: guard
+        uses: ./.github/actions/judge-guard
+        with:
+          fetch-ref: refs/pull/${{ steps.decide.outputs.pr }}/head
+          expected-sha: ${{ steps.decide.outputs.sha }}
+          pr: ${{ steps.decide.outputs.pr }}
+          require-elapsed: "true"
+          selftest-fixture: ""
+
   merge:
     needs: decide
     runs-on: ubuntu-24.04
@@ -130,6 +149,8 @@ jobs:
       PR: ${{ needs.decide.outputs.pr }}
       SHA: ${{ needs.decide.outputs.sha }}
       COMMENT_ID: ${{ needs.decide.outputs.comment }}
+      GUARD_COMMENT: ${{ needs.decide.outputs.guard_comment }}
+      NOT_BEFORE: ${{ needs.decide.outputs.not_before }}
       REPO: ${{ github.repository }}
       APP_ID: ${{ vars.SAILER_APP_ID }}
       BOT: ${{ vars.MCP_BOT_LOGIN }}
@@ -148,6 +169,8 @@ jobs:
           [[ "$COMMENT_ID" =~ ^[0-9]+$ ]] || { echo "::error::bad comment id"; exit 1; }
           [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::bad PR number"; exit 1; }
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad sha"; exit 1; }
+          [[ "$GUARD_COMMENT" =~ ^[0-9]+$ ]] || { echo "::error::bad guard comment id"; exit 1; }
+          [[ "$NOT_BEFORE" =~ ^[0-9]+$ ]] || { echo "::error::bad not-before"; exit 1; }
 
       - name: Main must be an ancestor of the judged head (checked inside the lock)
         run: |
@@ -175,6 +198,12 @@ jobs:
             and .created_at == .updated_at
             and (.issue_url | endswith("/issues/" + $ENV.PR))') || ok=false
           [ "$ok" = "true" ] || { echo "::error::merge-request comment is gone, edited or not the bot's"; exit 1; }
+          if [ "$GUARD_COMMENT" != "0" ]; then
+            ok=$(gh api "repos/$REPO/issues/comments/$GUARD_COMMENT" --jq '
+              .created_at == .updated_at and (.issue_url | endswith("/issues/" + $ENV.PR))') || ok=false
+            [ "$ok" = "true" ] || { echo "::error::guard card comment is gone or edited"; exit 1; }
+            [ "$(date -u +%s)" -ge "$NOT_BEFORE" ] || { echo "::error::END OF LINE: weakening change still inside its 24 h wait"; exit 1; }
+          fi
 
       - id: token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0

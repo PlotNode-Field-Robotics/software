@@ -1,0 +1,15 @@
+[
+  {
+    "author_association": "NONE",
+    "body": "```flynn-manifest\n{\n  \"format\": \"flynn-guard/1\",\n  \"approval\": \"guard\",\n  \"base\": \"80f1b9ae64d82be016bff95f0e36f5753b9dad61\",\n  \"head\": \"37a99a29003091d88ae2fb48f6e2257d38265a8b\",\n  \"policy\": \"sha256:75daaf1edb080f04305d96fbad86dbe4afb160833051c6bffa74e69ed3047d7b\",\n  \"weakening\": true,\n  \"weakening_reasons\": [\n    \".github/actions/judge-tests-run/action.yml: 1 line(s) removed\",\n    \".github/actions/judge-tests-run/in-container.sh: 1 line(s) removed\"\n  ],\n  \"files\": [\n    {\n      \"path\": \".github/actions/judge-tests-run/action.yml\",\n      \"mode\": \"100644\",\n      \"new\": \"sha256:9907e9f19644b269f84451d16aee04e7d5c963396d968f11551e32cc6e94a8d8\"\n    },\n    {\n      \"path\": \".github/actions/judge-tests-run/in-container.sh\",\n      \"mode\": \"100755\",\n      \"new\": \"sha256:eed547663d41ed2663845f8286460f3a87b15d03f94a160d9dfda4baaaff0bca\"\n    }\n  ],\n  \"created\": \"2026-12-01T00:00:00Z\",\n  \"expires\": \"2026-12-04T00:00:00Z\",\n  \"nonce\": \"5e1f7e575e1f7e575e1f7e575e1f7e57\"\n}\n```\n\n```flynn-signature\n-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAAH8AAAAic2stZWNkc2Etc2hhMi1uaXN0cDI1NkBvcGVuc3NoLmNvbQ\nAAAAhuaXN0cDI1NgAAAEEEri9YXiS3dXDjHJEILjxz9ANfH+Syl0RLGhuUaZZo6Q82IoQP\npp5yXTor5haKZ3mug0s8+S+GY3DwdTBgQYgBrQAAAARzc2g6AAAACmdyaWQtZ3VhcmQAAA\nAAAAAABnNoYTUxMgAAAHgAAAAic2stZWNkc2Etc2hhMi1uaXN0cDI1NkBvcGVuc3NoLmNv\nbQAAAEkAAAAhAIxvQOd9HOvU9K8BAFEMJKehIbeoFGBf47pihVdPJw0WAAAAICU4uGD6ot\nwmHE/fFD/RYBScBx98re8TQGEqxccqHA5fIQAAAAE=\n-----END SSH SIGNATURE-----\n```\n",
+    "created_at": "2026-12-01T00:01:00Z",
+    "id": 1,
+    "issue_url": "https://api.github.com/repos/selftest/selftest/issues/0",
+    "updated_at": "2026-12-01T00:01:00Z",
+    "user": {
+      "id": 4242,
+      "login": "selftest-bot",
+      "type": "User"
+    }
+  }
+]
