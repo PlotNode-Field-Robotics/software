@@ -557,7 +557,29 @@ fn check_tests(cfg: &Config, e: &Entry, s: &Scratch, want: Option<&str>) -> Resu
         &["check-tests", "--list", p(&list)?, "--junit", p(&junit)?],
         None,
     )?;
-    Ok(ran(&o, want))
+    let mut res = ran(&o, want);
+    if !junit.exists() {
+        // Say why nothing ran (build or nextest failure), for the scoreboard.
+        let tail: Vec<&str> = r
+            .stderr
+            .lines()
+            .rev()
+            .filter(|l| !l.trim().is_empty())
+            .take(4)
+            .collect();
+        let tail: Vec<&str> = tail.into_iter().rev().collect();
+        res.run.note = truncate(
+            &format!(
+                "no JUnit report (nextest list exit {:?}, run exit {:?}: {}); {}",
+                l.code,
+                r.code,
+                tail.join(" / "),
+                res.run.note
+            ),
+            300,
+        );
+    }
+    Ok(res)
 }
 
 /// Judge one entry. Never panics on bad input: problems become `Error`.
