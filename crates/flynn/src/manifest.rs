@@ -7,17 +7,9 @@
 //! The deterministic part (everything except `created`, `expires`, `nonce`)
 //! is recomputed by the judge from git and must match exactly.
 //!
-//! **Weakening** (conservative, documented in docs/gate.md). `true` if any
-//! changed protected path:
-//! - is deleted, or changes type (file <-> symlink, etc.); or
-//! - is under `locks/` or `.github/` (lock files, the protected-path list,
-//!   `allowed_signers`, workflows, composite actions) and loses at least one
-//!   line: some line occurs fewer times in the new text than in the old
-//!   (so replacing a line counts), or either side is not UTF-8.
-//!
-//! This is a cheap tripwire, not a proof: an edit to e.g. `crates/xtask/`
-//! can weaken the gate without removing a line. The card shows the change;
-//! Joshua's review is the control.
+//! **Weakening** (conservative): see [`WEAKENING_RULES`]. Every protected
+//! change is weakening except an append-only addition of lines to a
+//! `locks/*.lock` file.
 
 use crate::git::{Git, NULL_MODE, RawChange};
 use crate::protected;
@@ -96,54 +88,77 @@ pub struct Computed {
     pub files: Vec<FileEntry>,
 }
 
-fn line_guarded(path: &str) -> bool {
-    path.starts_with("locks/") || path.starts_with(".github/")
+/// The weakening classifier, as a table (first matching row wins).
+/// `true` = weakening: the merge waits 24 h after signing (END OF LINE).
+pub const WEAKENING_RULES: [(&str, bool); 4] = [
+    ("the approval is a MIRACLE (trust-root change)", true),
+    ("the file is deleted, changes type, or changes mode", true),
+    (
+        "a locks/*.lock file is modified append-only: the old text is an exact prefix of the new, ending at a line break",
+        false,
+    ),
+    (
+        "anything else: new files (including under .github/), any edit to the gate crates, privacy/, toolbox/, tools/, Cargo.*, workflows",
+        true,
+    ),
+];
+
+/// `locks/<name>.lock` (directly under locks/).
+pub fn is_lock_file(path: &str) -> bool {
+    path.strip_prefix("locks/")
+        .is_some_and(|n| !n.contains('/') && n.ends_with(".lock") && n.len() > 5)
 }
 
-/// Number of lines of `old` that are missing from `new` (multiset
-/// difference). `None` if either side is not UTF-8.
-pub fn removed_lines(old: &[u8], new: &[u8]) -> Option<usize> {
-    let (old, new) = (
-        std::str::from_utf8(old).ok()?,
-        std::str::from_utf8(new).ok()?,
+/// Old text is a prefix of the new one, and ends at a line break (or is empty).
+pub fn append_only(old: &[u8], new: &[u8]) -> bool {
+    new.len() > old.len() && new.starts_with(old) && (old.is_empty() || old.ends_with(b"\n"))
+}
+
+/// Which `WEAKENING_RULES` row applies to one protected change (index).
+pub fn weakening_rule(c: &RawChange, approval: Approval, blobs: Option<(&[u8], &[u8])>) -> usize {
+    if approval == Approval::Miracle {
+        return 0;
+    }
+    if c.status == 'D' || c.status == 'T' || (c.status == 'M' && c.old_mode != c.new_mode) {
+        return 1;
+    }
+    if c.status == 'M'
+        && is_lock_file(&c.path)
+        && blobs.is_some_and(|(old, new)| append_only(old, new))
+    {
+        return 2;
+    }
+    3
+}
+
+/// Weakening reason for one protected change (`None` = not weakening).
+pub fn weakening_reason(
+    git: &Git,
+    c: &RawChange,
+    approval: Approval,
+) -> Result<Option<String>, String> {
+    let blobs = if c.status == 'M' && is_lock_file(&c.path) {
+        Some((git.blob(&c.old_oid)?, git.blob(&c.new_oid)?))
+    } else {
+        None
+    };
+    let rule = weakening_rule(
+        c,
+        approval,
+        blobs.as_ref().map(|(o, n)| (o.as_slice(), n.as_slice())),
     );
-    let mut count: BTreeMap<&str, i64> = BTreeMap::new();
-    for l in old.split('\n') {
-        *count.entry(l).or_default() += 1;
+    if !WEAKENING_RULES[rule].1 {
+        return Ok(None);
     }
-    for l in new.split('\n') {
-        *count.entry(l).or_default() -= 1;
-    }
-    Some(
-        count
-            .values()
-            .filter(|&&n| n > 0)
-            .map(|&n| n as usize)
-            .sum(),
-    )
-}
-
-/// Weakening reasons for one protected change (empty = not weakening).
-pub fn weakening_reasons(git: &Git, c: &RawChange) -> Result<Vec<String>, String> {
-    let mut r = Vec::new();
-    match c.status {
-        'D' => r.push(format!("{}: deleted", c.path)),
-        'T' => r.push(format!(
-            "{}: type changed ({} -> {})",
-            c.path, c.old_mode, c.new_mode
-        )),
-        _ => {}
-    }
-    if c.status == 'M' && line_guarded(&c.path) {
-        let old = git.blob(&c.old_oid)?;
-        let new = git.blob(&c.new_oid)?;
-        match removed_lines(&old, &new) {
-            None => r.push(format!("{}: not UTF-8 text", c.path)),
-            Some(0) => {}
-            Some(n) => r.push(format!("{}: {n} line(s) removed", c.path)),
-        }
-    }
-    Ok(r)
+    let what = match (rule, c.status) {
+        (0, _) => "part of a MIRACLE (trust-root) approval".to_string(),
+        (1, 'D') => "deleted".into(),
+        (1, 'T') => format!("type changed ({} -> {})", c.old_mode, c.new_mode),
+        (1, _) => format!("mode changed ({} -> {})", c.old_mode, c.new_mode),
+        (_, 'A') => "added".into(),
+        _ => "edited (only append-only additions to locks/*.lock are not weakening)".into(),
+    };
+    Ok(Some(format!("{}: {what}", c.path)))
 }
 
 /// Compute the deterministic part of the manifest for `base..head`.
@@ -167,8 +182,13 @@ pub fn compute(git: &Git, base: &str, head: &str) -> Result<Computed, String> {
     if prot.is_empty() {
         return Err(format!("{} is empty at base", protected::PATH));
     }
-    let mut changes: Vec<RawChange> = git
-        .raw_diff(&base, &head)?
+    let all = git.raw_diff(&base, &head)?;
+    let names: Vec<&str> = all.iter().map(|c| c.path.as_str()).collect();
+    let refused = protected::refused(&names, &prot);
+    if !refused.is_empty() {
+        return Err(format!("refused paths: {}", refused.join("; ")));
+    }
+    let mut changes: Vec<RawChange> = all
         .into_iter()
         .filter(|c| protected::is_protected(&c.path, &prot))
         .collect();
@@ -176,6 +196,14 @@ pub fn compute(git: &Git, base: &str, head: &str) -> Result<Computed, String> {
     if changes.is_empty() {
         return Err("no protected path changes between base and head; no card needed".into());
     }
+    let approval = if changes
+        .iter()
+        .any(|c| MIRACLE_PATHS.contains(&c.path.as_str()))
+    {
+        Approval::Miracle
+    } else {
+        Approval::Guard
+    };
     let mut files = Vec::new();
     let mut reasons = Vec::new();
     for c in &changes {
@@ -192,16 +220,8 @@ pub fn compute(git: &Git, base: &str, head: &str) -> Result<Computed, String> {
             mode,
             new,
         });
-        reasons.extend(weakening_reasons(git, c)?);
+        reasons.extend(weakening_reason(git, c, approval)?);
     }
-    let approval = if changes
-        .iter()
-        .any(|c| MIRACLE_PATHS.contains(&c.path.as_str()))
-    {
-        Approval::Miracle
-    } else {
-        Approval::Guard
-    };
     Ok(Computed {
         base,
         head,
@@ -290,7 +310,8 @@ impl Manifest {
             } else {
                 is_sha256_tag(&f.new) && matches!(f.mode.as_str(), "100644" | "100755" | "120000")
             };
-            if !ok || f.path.is_empty() || f.path.chars().any(char::is_control) {
+            let printable = f.path.bytes().all(|b| (0x20..=0x7e).contains(&b));
+            if !ok || f.path.is_empty() || !printable {
                 return Err(format!("bad file entry for {:?}", f.path));
             }
         }
@@ -377,22 +398,91 @@ pub fn mismatches(m: &Manifest, c: &Computed) -> Vec<String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn removed_lines_counts_multiset() {
-        assert_eq!(removed_lines(b"a\nb\n", b"a\nb\nc\n"), Some(0));
-        assert_eq!(removed_lines(b"a\nb\n", b"a\n"), Some(1));
-        assert_eq!(removed_lines(b"a\na\n", b"a\n"), Some(1));
-        assert_eq!(removed_lines(b"a\nb\n", b"b\na\n"), Some(0));
-        assert_eq!(removed_lines(b"x = 1\n", b"x = 2\n"), Some(1));
-        assert_eq!(removed_lines(&[0xff], b"a"), None);
+    fn ch(path: &str, status: char, om: &str, nm: &str) -> RawChange {
+        RawChange {
+            old_mode: om.into(),
+            new_mode: nm.into(),
+            old_oid: String::new(),
+            new_oid: String::new(),
+            status,
+            path: path.into(),
+        }
     }
 
     #[test]
-    fn line_guard_scope() {
-        assert!(line_guarded("locks/actions.lock"));
-        assert!(line_guarded("locks/protected-paths.txt"));
-        assert!(line_guarded(".github/workflows/judge.yml"));
-        assert!(line_guarded(".github/actions/x/action.yml"));
-        assert!(!line_guarded("crates/xtask/src/main.rs"));
+    fn weakening_table() {
+        let g = Approval::Guard;
+        let m = |p: &str| ch(p, 'M', "100644", "100644");
+        let app: (&[u8], &[u8]) = (b"a\n", b"a\nb\n");
+        // Row 2: append-only lock addition is the only non-weakening case.
+        assert_eq!(weakening_rule(&m("locks/actions.lock"), g, Some(app)), 2);
+        assert!(!WEAKENING_RULES[2].1);
+        // Row 0: MIRACLE always weakens, even an append.
+        assert_eq!(
+            weakening_rule(&m("locks/actions.lock"), Approval::Miracle, Some(app)),
+            0
+        );
+        // Row 1: delete, type change, mode change.
+        assert_eq!(
+            weakening_rule(&ch("locks/a.lock", 'D', "100644", "000000"), g, None),
+            1
+        );
+        assert_eq!(
+            weakening_rule(&ch("tools/x", 'T', "100644", "120000"), g, None),
+            1
+        );
+        assert_eq!(
+            weakening_rule(&ch("locks/a.lock", 'M', "100644", "100755"), g, Some(app)),
+            1
+        );
+        // Row 3: everything else.
+        for (old, new) in [
+            (&b"a\nb\n"[..], &b"a\n"[..]),
+            (b"a\n", b"x\na\n"),
+            (b"a", b"ab\n"),
+            (b"a\n", b"a\n"),
+        ] {
+            assert_eq!(
+                weakening_rule(&m("locks/actions.lock"), g, Some((old, new))),
+                3
+            );
+        }
+        assert_eq!(
+            weakening_rule(
+                &ch(".github/workflows/new.yml", 'A', "000000", "100644"),
+                g,
+                None
+            ),
+            3
+        );
+        assert_eq!(
+            weakening_rule(&ch("locks/new.lock", 'A', "000000", "100644"), g, None),
+            3
+        );
+        for p in [
+            "crates/xtask/src/main.rs",
+            "privacy/allow.toml",
+            "toolbox/Dockerfile",
+            "tools/flynn/e5.sh",
+            "Cargo.lock",
+            "Cargo.toml",
+            "locks/protected-paths.txt",
+            "locks/sub/x.lock",
+        ] {
+            assert_eq!(weakening_rule(&m(p), g, Some(app)), 3, "{p}");
+        }
+        assert!(WEAKENING_RULES.iter().filter(|r| !r.1).count() == 1);
+    }
+
+    #[test]
+    fn lock_file_and_append_only() {
+        assert!(is_lock_file("locks/actions.lock") && is_lock_file("locks/toolbox.lock"));
+        assert!(
+            !is_lock_file("locks/.lock")
+                && !is_lock_file("locks/a/b.lock")
+                && !is_lock_file("x/locks/a.lock")
+        );
+        assert!(append_only(b"", b"a\n") && append_only(b"a\n", b"a\nb"));
+        assert!(!append_only(b"a", b"ab") && !append_only(b"a\n", b"a\n"));
     }
 }

@@ -44,6 +44,29 @@ pub fn render(m: &Manifest, git: Option<&Git>) -> String {
         m.created, m.expires, m.nonce
     ));
     if let Some(g) = git {
+        let keys = g
+            .file_at(&m.base, crate::miracle::ALLOWED_SIGNERS)
+            .ok()
+            .flatten()
+            .and_then(|b| String::from_utf8(b).ok())
+            .and_then(|t| crate::signers::AllowedSigners::parse(&t).ok())
+            .map(|a| a.signers)
+            .unwrap_or_default();
+        line("");
+        if keys.is_empty() {
+            line("  FLYNN KEY: none in locks/allowed_signers on main. This card cannot pass.");
+        }
+        for k in keys {
+            line(&format!(
+                "  FLYNN KEY on main: {}  ({})",
+                k.key.fingerprint(),
+                crate::util::clean(&k.principals, 40)
+            ));
+        }
+        line(
+            "  Check it equals the repo variable FLYNN_KEY_FP and your key (`flynn sign` prints it).",
+        );
+        line("");
         match manifest::compute(g, &m.base, &m.head) {
             Ok(c) => {
                 let mm = manifest::mismatches(m, &c);
@@ -71,7 +94,7 @@ pub fn render(m: &Manifest, git: Option<&Git>) -> String {
             line(&format!("  - {r}"));
         }
     } else {
-        line("WEAKENING: no (no protected file deleted, no line removed from locks/ or .github/).");
+        line("WEAKENING: no (only append-only additions to locks/*.lock).");
     }
     line("");
     line("Protected files changed:");
@@ -86,11 +109,23 @@ pub fn render(m: &Manifest, git: Option<&Git>) -> String {
     if let Some(g) = git {
         line("");
         line("Old vs new (small text files; `-` removed, `+` added):");
+        let mut hidden = 0;
         for f in &m.files {
             line(&format!("--- {}", f.path));
-            for l in show_file(g, &m.base, &m.head, &f.path) {
+            let (lines, shown) = show_file(g, &m.base, &m.head, &f.path);
+            if !shown {
+                hidden += 1;
+                line("    !!! NOT SHOWN: review in the PR (only its hash is on this card)");
+            }
+            for l in lines {
                 line(&format!("    {l}"));
             }
+        }
+        if hidden > 0 {
+            line("");
+            line(&format!(
+                "!!! {hidden} file(s) NOT SHOWN above: review them in the PR before you sign."
+            ));
         }
     }
     line("");
@@ -123,8 +158,9 @@ pub fn render(m: &Manifest, git: Option<&Git>) -> String {
     o
 }
 
-/// Old vs new lines for one file (or a one-line summary).
-fn show_file(g: &Git, base: &str, head: &str, path: &str) -> Vec<String> {
+/// Old vs new lines for one file, and whether the content is shown
+/// (false = summary only: binary or large).
+fn show_file(g: &Git, base: &str, head: &str, path: &str) -> (Vec<String>, bool) {
     let old = g.file_at(base, path).unwrap_or(None);
     let new = g.file_at(head, path).unwrap_or(None);
     let size = |b: &Option<Vec<u8>>| b.as_ref().map_or(0, Vec::len);
@@ -133,11 +169,10 @@ fn show_file(g: &Git, base: &str, head: &str, path: &str) -> Vec<String> {
         Some(v) => String::from_utf8(v.clone()).ok(),
     };
     let (Some(ot), Some(nt)) = (text(&old), text(&new)) else {
-        return vec![format!(
-            "(binary: {} -> {} bytes; review it in the PR)",
-            size(&old),
-            size(&new)
-        )];
+        return (
+            vec![format!("(binary: {} -> {} bytes)", size(&old), size(&new))],
+            false,
+        );
     };
     let ol: Vec<&str> = if old.is_none() {
         vec![]
@@ -150,27 +185,31 @@ fn show_file(g: &Git, base: &str, head: &str, path: &str) -> Vec<String> {
         nt.lines().collect()
     };
     if size(&old).max(size(&new)) > SHOW_MAX_BYTES || ol.len().max(nl.len()) > SHOW_MAX_LINES {
-        return vec![format!(
-            "(large: {} -> {} lines; review it in the PR)",
-            ol.len(),
-            nl.len()
-        )];
+        return (
+            vec![format!("(large: {} -> {} lines)", ol.len(), nl.len())],
+            false,
+        );
     }
     if old.is_none() {
-        return std::iter::once("(new file)".to_string())
+        let v = std::iter::once("(new file)".to_string())
             .chain(nl.iter().map(|l| format!("+ {l}")))
             .collect();
+        return (v, true);
     }
     if new.is_none() {
-        return std::iter::once("(deleted file)".to_string())
+        let v = std::iter::once("(deleted file)".to_string())
             .chain(ol.iter().map(|l| format!("- {l}")))
             .collect();
+        return (v, true);
     }
     let d = diff_lines(&ol, &nl);
     if d.is_empty() {
-        vec!["(content unchanged; mode or type changed)".into()]
+        (
+            vec!["(content unchanged; mode or type changed)".into()],
+            true,
+        )
     } else {
-        d
+        (d, true)
     }
 }
 

@@ -131,6 +131,7 @@ jobs:
           expected-sha: ${{ steps.decide.outputs.sha }}
           pr: ${{ steps.decide.outputs.pr }}
           bot-id: ${{ vars.MCP_BOT_ID }}
+          flynn-key-fp: ${{ vars.FLYNN_KEY_FP }}
           require-elapsed: "true"
           selftest-fixture: ""
 

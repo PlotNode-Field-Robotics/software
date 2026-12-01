@@ -32,12 +32,41 @@ pub struct CardOk {
     pub verified: Verified,
 }
 
+/// `SHA256:<43 base64 chars>`, as printed by `ssh-keygen -l`.
+pub fn is_fingerprint(fp: &str) -> bool {
+    fp.strip_prefix("SHA256:").is_some_and(|b| {
+        b.len() == 43
+            && b.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/')
+    })
+}
+
+/// The FLYNN KEY is pinned out of band (repo variable `FLYNN_KEY_FP`, which a
+/// PR cannot change): a signature counts only if made by exactly that key.
+/// Empty or malformed pin = fail closed.
+pub fn check_pin(pinned_fp: &str, v: &Verified) -> Result<(), String> {
+    if !is_fingerprint(pinned_fp) {
+        return Err(
+            "FLYNN_KEY_FP is not set (or not a SHA256: fingerprint); failing closed".into(),
+        );
+    }
+    if v.fingerprint != pinned_fp {
+        return Err(format!(
+            "signed by {}, but the pinned FLYNN KEY is {pinned_fp}",
+            v.fingerprint
+        ));
+    }
+    Ok(())
+}
+
 /// Check one card (manifest text + armored signature) against the change the
-/// judge computed from git, the signers on main, and the time `now`.
+/// judge computed from git, the signers on main, the pinned FLYNN KEY
+/// fingerprint, and the time `now`.
 pub fn check_card(
     manifest_text: &str,
     sig: &str,
     allowed: &AllowedSigners,
+    pinned_fp: &str,
     computed: &Computed,
     now: i64,
 ) -> Result<CardOk, Vec<String>> {
@@ -50,7 +79,9 @@ pub fn check_card(
         errs.push(format!("card expired at {}", m.expires));
     }
     // Verify even when other checks failed, so every reason is reported.
-    let verified = allowed.verify(manifest_text.as_bytes(), sig, NAMESPACE);
+    let verified = allowed
+        .verify(manifest_text.as_bytes(), sig, NAMESPACE)
+        .and_then(|v| check_pin(pinned_fp, &v).map(|()| v));
     match verified {
         Err(e) => {
             errs.push(format!("signature: {e}"));

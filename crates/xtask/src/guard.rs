@@ -6,7 +6,9 @@
 //! body is exactly a fenced canonical manifest plus a fenced SSHSIG
 //! (`crates/flynn/src/comment.rs`). Valid means:
 //! - the signature verifies against `locks/allowed_signers` as on main
-//!   (namespace `grid-guard`, UP set; UV not required);
+//!   (namespace `grid-guard`, UP set; UV not required) and was made by the
+//!   pinned FLYNN KEY (`vars.FLYNN_KEY_FP`, which a PR cannot change; unset =
+//!   fail closed);
 //! - base, head, policy, approval type, weakening and every per-file sha256
 //!   equal what `flynn::manifest::compute` derives from git for this PR
 //!   (base = the judge's merge base with main, head = the judged sha);
@@ -15,6 +17,9 @@
 //! - the nonce appears in no trusted comment on any other issue or PR
 //!   (stage-0 replay check over the repo's comments since the card was made;
 //!   a card lives at most 7 days, so that window covers every earlier use).
+//!
+//! Paths that differ from a protected path only by letter case, and
+//! non-ASCII paths, are refused outright: no card can approve them.
 //!
 //! The block is lifted for exactly that head sha. A new commit changes the
 //! head, so the card no longer matches (void). If the card says
@@ -47,6 +52,8 @@ pub struct Input<'a> {
     pub repo_comments_since: i64,
     pub bot_id: u64,
     pub allowed: &'a AllowedSigners,
+    /// `vars.FLYNN_KEY_FP`.
+    pub pinned_fp: &'a str,
     pub now: i64,
 }
 
@@ -96,6 +103,12 @@ pub fn check(i: &Input) -> Result<Outcome, Vec<String>> {
     let prot = protected::parse(i.protected_text);
     if prot.is_empty() {
         return Err(vec!["protected-paths list is empty".into()]);
+    }
+    let refused = protected::refused(i.changed, &prot);
+    if !refused.is_empty() {
+        let mut errs = vec!["PR adds paths that no guard card can approve:".to_string()];
+        errs.extend(refused.into_iter().take(20).map(|r| format!("  {r}")));
+        return Err(errs);
     }
     let hits = protected::hits(i.changed, &prot);
     if hits.is_empty() {
@@ -167,7 +180,7 @@ pub fn check(i: &Input) -> Result<Outcome, Vec<String>> {
                 continue;
             }
         };
-        let ok = match flynn::check_card(&mtext, &sig, i.allowed, &computed, i.now) {
+        let ok = match flynn::check_card(&mtext, &sig, i.allowed, i.pinned_fp, &computed, i.now) {
             Ok(ok) => ok,
             Err(es) => {
                 reasons.extend(es.into_iter().map(|e| format!("{tag}: {e}")));
@@ -260,7 +273,8 @@ mod tests {
         std::fs::write(f, s).unwrap();
     }
 
-    /// base: protected list + a workflow + a lock; head: edits per `weaken`.
+    /// base: protected list + a workflow + a lock; head: append-only lock
+    /// addition (not weakening) or also a workflow edit (weakening).
     fn repo(weaken: bool) -> Repo {
         let dir = tempdir("guard");
         git(&dir, &["init", "-q"]);
@@ -309,7 +323,7 @@ mod tests {
 
     fn signers(k: &TestKey) -> AllowedSigners {
         AllowedSigners::parse(&format!(
-            "flynn namespaces=\"grid-guard\" {}",
+            "flynn namespaces=\"grid-guard,grid-miracle\" {}",
             k.pub_line("")
         ))
         .unwrap()
@@ -327,6 +341,13 @@ mod tests {
         let changed: Vec<&str> = changed_raw.lines().collect();
         let base = Sha::parse(&r.base).unwrap();
         let head = Sha::parse(&r.head).unwrap();
+        let pin = PIN.with(|p| p.borrow().clone()).unwrap_or_else(|| {
+            allowed
+                .signers
+                .first()
+                .map(|s| s.key.fingerprint())
+                .unwrap_or_default()
+        });
         check(&Input {
             git: &g,
             base: &base,
@@ -339,11 +360,73 @@ mod tests {
             repo_comments_since: T0 - 8 * 86_400,
             bot_id: BOT,
             allowed,
+            pinned_fp: &pin,
             now,
         })
     }
 
     const N1: &str = "0123456789abcdef0123456789abcdef";
+
+    thread_local! {
+        /// Override of the pinned fingerprint (default: the first listed key).
+        static PIN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    }
+
+    #[test]
+    fn only_the_pinned_key_counts() {
+        let r = repo(false);
+        let k = TestKey::sk(3);
+        let other = TestKey::sk(4);
+        let both = AllowedSigners::parse(&format!(
+            "a namespaces=\"grid-guard,grid-miracle\" {}\nb namespaces=\"grid-guard,grid-miracle\" {}\n",
+            k.pub_line(""),
+            other.pub_line("")
+        ))
+        .unwrap();
+        let body = card(&r, &other, 0x21, T0, N1);
+        let c = [cm(1, BOT, "NONE", &body, T0, 7)];
+        let fp_k = both.signers[0].key.fingerprint();
+        PIN.with(|p| *p.borrow_mut() = Some(fp_k));
+        let e = run(&r, &c, &[], &both, T0 + 1).unwrap_err().join("\n");
+        assert!(e.contains("pinned FLYNN KEY"), "{e}");
+        PIN.with(|p| *p.borrow_mut() = Some(String::new()));
+        let e = run(&r, &c, &[], &both, T0 + 1).unwrap_err().join("\n");
+        assert!(e.contains("FLYNN_KEY_FP is not set"), "{e}");
+        PIN.with(|p| *p.borrow_mut() = None);
+        run(&r, &c, &[], &both, T0 + 1).unwrap();
+    }
+
+    #[test]
+    fn case_variant_and_non_ascii_paths_are_refused() {
+        let r = repo(false);
+        let k = TestKey::sk(3);
+        let g = Git::work_tree(r.dir.to_str().unwrap());
+        let (b, h) = (Sha::parse(&r.base).unwrap(), Sha::parse(&r.head).unwrap());
+        for p in [
+            "LOCKS/evil.lock",
+            ".GitHub/workflows/x.yml",
+            "loc\u{212a}s/x",
+        ] {
+            let e = check(&Input {
+                git: &g,
+                base: &b,
+                head: &h,
+                protected_text: "# list\n.github/\nlocks/\n",
+                changed: &[p, "locks/actions.lock"],
+                pr: 7,
+                comments: &[],
+                repo_comments: &[],
+                repo_comments_since: 0,
+                bot_id: BOT,
+                allowed: &signers(&k),
+                pinned_fp: "",
+                now: T0,
+            })
+            .unwrap_err()
+            .join("\n");
+            assert!(e.contains("no guard card can approve"), "{p}: {e}");
+        }
+    }
 
     #[test]
     fn valid_bot_card_lifts_the_block() {
@@ -399,6 +482,7 @@ mod tests {
             repo_comments_since: 0,
             bot_id: BOT,
             allowed: &signers(&k),
+            pinned_fp: "",
             now: T0,
         })
         .unwrap();
@@ -553,7 +637,7 @@ mod tests {
 
     #[test]
     fn policy_must_match_main() {
-        let r = repo(false);
+        let r = repo(true);
         let k = TestKey::sk(3);
         let g = Git::work_tree(r.dir.to_str().unwrap());
         let (b, h) = (Sha::parse(&r.base).unwrap(), Sha::parse(&r.head).unwrap());
@@ -574,6 +658,7 @@ mod tests {
             repo_comments_since: 0,
             bot_id: BOT,
             allowed: &signers(&k),
+            pinned_fp: "",
             now: T0,
         })
         .unwrap_err();

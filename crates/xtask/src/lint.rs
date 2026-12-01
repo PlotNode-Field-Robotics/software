@@ -477,6 +477,23 @@ pub fn check_guard_fixture(name: &str, text: &str) -> Vec<String> {
             if key(st, "uses").and_then(Yaml::as_str) != Some(GUARD_ACTION) {
                 continue;
             }
+            let with = |k: &str| {
+                key(st, "with")
+                    .and_then(|w| key(w, k))
+                    .and_then(Yaml::as_str)
+            };
+            if !selftest {
+                for (k, want) in [
+                    ("bot-id", "${{ vars.MCP_BOT_ID }}"),
+                    ("flynn-key-fp", "${{ vars.FLYNN_KEY_FP }}"),
+                ] {
+                    if with(k) != Some(want) {
+                        errs.push(format!(
+                            "{name}: job {jn}: judge-guard {k} must be exactly {want}"
+                        ));
+                    }
+                }
+            }
             let fx = key(st, "with").and_then(|w| key(w, "selftest-fixture"));
             match (selftest, fx.and_then(Yaml::as_str)) {
                 (false, Some("")) => {}
@@ -803,7 +820,7 @@ mod tests {
     fn guard_fixture_only_in_selftest() {
         let wf = |v: &str| {
             format!(
-                "jobs:\n  guard:\n    steps:\n      - uses: ./.github/actions/judge-guard\n        with:\n          selftest-fixture: {v}\n"
+                "jobs:\n  guard:\n    steps:\n      - uses: ./.github/actions/judge-guard\n        with:\n          bot-id: ${{{{ vars.MCP_BOT_ID }}}}\n          flynn-key-fp: ${{{{ vars.FLYNN_KEY_FP }}}}\n          selftest-fixture: {v}\n"
             )
         };
         assert!(check_guard_fixture("judge.yml", &wf("\"\"")).is_empty());
@@ -819,6 +836,8 @@ mod tests {
             .is_empty()
         );
         assert!(check_guard_fixture("judge-selftest.yml", &wf("fx")).is_empty());
+        let unpinned = wf("\"\"").replace("${{ vars.FLYNN_KEY_FP }}", "SHA256:abc");
+        assert!(!check_guard_fixture("judge.yml", &unpinned).is_empty());
         assert!(!check_guard_fixture("judge-selftest.yml", &wf("\"\"")).is_empty());
         let repo = |f: &str| {
             std::fs::read_to_string(format!(

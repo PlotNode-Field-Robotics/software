@@ -7,8 +7,9 @@
 #   - Protected paths changed and no valid guard card for exactly this head:
 #     fail (closed).
 #   - require-elapsed "true": a weakening card must be 24 h old (END OF LINE).
-#   - verify-miracle: the MIRACLE on this tree is signed by the FLYNN KEY and
-#     allowed_signers still matches it.
+#   - verify-miracle: the MIRACLE on this tree is signed by the pinned FLYNN
+#     KEY, allowed_signers still matches it, and the guard state equals it
+#     while no protected change has landed since (see crates/flynn/src/miracle.rs).
 #
 # Trust inputs (protected list, allowed_signers, locks/, PR comments, now)
 # come from the checked-out tree (main) and the API. selftest-fixture != ""
@@ -30,6 +31,9 @@ inputs:
     required: true
   bot-id:
     description: Numeric user id of the MCP bot (vars.MCP_BOT_ID; composite actions cannot read vars).
+    required: true
+  flynn-key-fp:
+    description: The pinned FLYNN KEY fingerprint (vars.FLYNN_KEY_FP, admin-only). Empty = fail closed.
     required: true
   require-elapsed:
     description: '"true" to fail while a weakening change is inside its 24 h wait.'
@@ -89,6 +93,7 @@ runs:
         REPO: ${{ github.repository }}
         GH_TOKEN: ${{ github.token }}
         BOT_ID: ${{ inputs.bot-id }}
+        FLYNN_KEY_FP: ${{ inputs.flynn-key-fp }}
       run: |
         set -euo pipefail
         J="$RUNNER_TEMP/guard-bin"; W="$RUNNER_TEMP/guard-work"; mkdir -p "$W/scan"
@@ -100,14 +105,17 @@ runs:
 
         [[ "$BOT_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::bot-id (vars.MCP_BOT_ID) is not set"; exit 1; }
         BOT="$BOT_ID"
+        [[ "$FLYNN_KEY_FP" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] \
+          || { echo "::error::flynn-key-fp (vars.FLYNN_KEY_FP) is not set; the FLYNN KEY path fails closed"; exit 1; }
         if [ -n "$FIXTURE" ]; then
           # Self-test: every trust input comes from the checked-in fixture.
           F="$GITHUB_WORKSPACE/$FIXTURE"
           BASE_REF=$(cat "$F/base"); NOW=$(cat "$F/now"); SINCE=$(cat "$F/repo-comments-since")
-          LOCKS="$F/locks"
+          LOCKS="$F/locks"; MIRACLE_AT="$EXPECTED_SHA"
           cp "$F/comments.json" "$W/comments.json"; cp "$F/repo-comments.json" "$W/repo-comments.json"
         else
           BASE_REF=refs/remotes/origin/main; NOW=$(date -u +%s); LOCKS=locks
+          MIRACLE_AT=$(git rev-parse HEAD)
           [ "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)" ] \
             || { echo "::error::checkout is not main"; exit 1; }
           # Cards live at most 7 days; 8 days of repo comments cover every earlier nonce use.
@@ -124,8 +132,9 @@ runs:
           --changed "$W/scan/changed.txt" --protected "$LOCKS/protected-paths.txt" \
           --pr "$PR" --comments "$W/comments.json" --repo-comments "$W/repo-comments.json" \
           --repo-comments-since "$SINCE" --bot-id "$BOT" --allowed-signers "$LOCKS/allowed_signers" \
-          --now "$NOW" --out "$W/guard.json" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
-        "$J/xtask" verify-miracle --locks "$LOCKS" | tee -a "$GITHUB_STEP_SUMMARY"
+          --flynn-key-fp "$FLYNN_KEY_FP" --now "$NOW" --out "$W/guard.json" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+        "$J/xtask" verify-miracle --locks "$LOCKS" --flynn-key-fp "$FLYNN_KEY_FP" \
+          --git-dir .git --commit "$MIRACLE_AT" | tee -a "$GITHUB_STEP_SUMMARY"
         {
           echo "guarded=$(jq -r '.guarded' "$W/guard.json")"
           echo "comment_id=$(jq -r '.comment_id' "$W/guard.json")"

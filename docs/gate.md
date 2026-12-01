@@ -8,7 +8,7 @@ The gate decides what lands on `main`. Only the SAILER GitHub App can write to
 - privacy-gate (main's binary and config) is clean;
 - no gate-protected path is touched, **or** a valid FLYNN KEY guard card
   (Joshua's Touch ID signature) covers exactly this head (see below);
-- main's MIRACLE verifies;
+- main's MIRACLE verifies (signed by the pinned FLYNN KEY);
 - the PR's own tests pass, *as reported by a run the PR could influence*.
 
 The test run executes PR code, so hostile test code can fake its result.
@@ -182,7 +182,10 @@ satisfied.
 3. `flynn sign card.json --key <FLYNN key>.pub` runs
    `/usr/bin/ssh-keygen -w /usr/lib/ssh-keychain.dylib -Y sign -n grid-guard -f <stub>`
    with `SSH_SK_PROVIDER` set (as `tools/flynn/e5.sh` does), prompts Touch ID,
-   writes `card.json.sig`, and verifies it (UP must be set).
+   writes `card.json.sig`, verifies it (UP must be set) and prints the key's
+   fingerprint. `flynn card` prints the FLYNN KEY fingerprints on main, and
+   marks any file it cannot show (binary, large) with `!!! NOT SHOWN: review
+   in the PR`.
 4. `flynn comment card.json card.json.sig` prints the PR comment body:
    exactly a ```` ```flynn-manifest ```` block and a ```` ```flynn-signature ````
    block, nothing else. The MCP bot (or Joshua) posts it on the PR, then
@@ -197,6 +200,11 @@ and `crates/flynn`), a protected change passes only with a card comment that:
 - verifies against `locks/allowed_signers` **as on main** (namespace
   `grid-guard`; UP required; UV not required, because the Secure Enclave
   provider signs with flags 0x21, see E5);
+- was made by the **pinned FLYNN KEY**: its `SHA256:` fingerprint must equal
+  the repository variable `vars.FLYNN_KEY_FP` (set by an admin; a PR cannot
+  change it), passed to the shared action as `flynn-key-fp`. Unset or
+  malformed = fail closed. The lint requires production workflows to pass
+  exactly `${{ vars.FLYNN_KEY_FP }}`;
 - matches the PR exactly: `base` = the judge's merge base with main, `head` =
   the judged sha, and `policy`, `approval`, `weakening`, the reasons and every
   per-file mode and sha256 equal what `flynn::manifest::compute` derives from
@@ -207,27 +215,44 @@ and `crates/flynn`), a protected change passes only with a card comment that:
   last 8 days (a card lives at most 7), so every earlier use is in view.
   No used-nonce ledger is written to main.
 
+Paths that differ from a protected path only by letter case (e.g.
+`LOCKS/x`, `cargo.toml`: they would land on the protected file on a
+case-insensitive file system) and every non-ASCII path are refused outright:
+no card can approve them. Stage 0 does not implement Unicode NFC; refusing
+all non-ASCII paths is stricter (it also covers characters such as U+212A
+KELVIN SIGN that normalise onto ASCII). Manifest paths are printable ASCII
+only.
+
+`allowed_signers` lines must carry exactly `namespaces="grid-guard,grid-miracle"`:
+guard cards are signed in `grid-guard`, the MIRACLE in `grid-miracle`, and
+the key can verify nothing else.
+
 The block is lifted for exactly that head sha; any new commit changes the head
 and voids the card. All other checks (privacy, evidence, tests, the bot's
 `merge-request`) still apply.
 
-**Weakening** (conservative): `true` if any changed protected path is deleted
-or changes type, or if any file under `locks/` or `.github/` (the
-protected-path list, `actions.lock`, `allowed_signers`, workflows, composite
-actions) loses a line: some line occurs fewer times in the new text than in
-the old (so replacing a line counts), or a side is not UTF-8. It is a
-tripwire, not a proof: a change to e.g. `crates/xtask/` can weaken the gate
-without removing a line; the card shows the diff, and Joshua's review is the
-control. **END OF LINE:** a weakening change merges only 24 h after the
-signature time, taken as the later of the card's `created` and the comment's
-server `created_at`. SAILER enforces it (the judge still posts `ci-ok`); after
-the wait the bot posts a fresh `merge-request`. Stage 0 has no ntfy veto yet:
-**a veto is closing the PR**.
+**Weakening** (conservative; `WEAKENING_RULES` in
+`crates/flynn/src/manifest.rs`, first matching row wins, tested):
+
+| Protected change | Weakening |
+|---|---|
+| the approval is a MIRACLE (trust-root change) | yes |
+| the file is deleted, changes type, or changes mode | yes |
+| a `locks/*.lock` file is modified append-only (old text is an exact prefix of the new, ending at a line break) | **no** |
+| anything else: new files (including under `.github/`), any edit to the gate crates, `privacy/`, `toolbox/`, `tools/`, `Cargo.*`, workflows | yes |
+
+So only adding pins to a lock file skips the wait. **END OF LINE:** a
+weakening change merges only 24 h after the signature time, taken as the
+later of the card's `created` and the comment's server `created_at`. SAILER
+enforces it (the judge still posts `ci-ok`); after the wait the bot posts a
+fresh `merge-request`. Stage 0 has no ntfy veto yet: **a veto is closing the
+PR**.
 
 ### MIRACLE (bootstrap)
 
 `flynn miracle --repo . --flynn-pub <key>.pub` writes `locks/miracle.toml`,
-deterministic for a given work tree: the FLYNN public key (type and key
+computed from the git **index** (stage changes first; unstaged changes to
+protected files are refused), deterministic for a given index: the FLYNN public key (type and key
 data only), the sha256 of `locks/allowed_signers`, the policy hash, one hash
 over every tracked file matching the protected paths (`mode sha256 path`
 lines, sorted), the sha256 of every file in `locks/` (except the MIRACLE
@@ -237,20 +262,30 @@ non_fast_forward, update, required check `ci-ok` from integration 6012624;
 a test fails if the file drifts from that shape), the PORTAL trust root
 (this repo, `.github/workflows/attest.yml`, `refs/heads/main`, predicate
 `https://slsa.dev/provenance/v1`), and `yori_seed` / `zoo` marked
-`not-built-stage-0`. `flynn sign locks/miracle.toml --key ...` signs it.
+`not-built-stage-0`. It prints the key's fingerprint: set `vars.FLYNN_KEY_FP`
+to exactly that. `flynn sign locks/miracle.toml --key ...` signs it in
+namespace `grid-miracle`.
 
-`xtask verify-miracle` (judge `guard` job and SAILER) checks, at stage 0,
-only that `locks/miracle.toml.sig` verifies against `locks/allowed_signers`
-(namespace `grid-guard`, UP), that it was made by the key the MIRACLE names,
-and that `allowed_signers` still hashes to the MIRACLE's value. Until the
-MIRACLE is signed (the checked-in file carries a placeholder), it fails
-closed, so every judged PR fails. A PR that changes `allowed_signers` is a
-`miracle` approval and must carry a re-signed MIRACLE.
+`xtask verify-miracle` (judge `guard` job and SAILER) checks:
+- `locks/miracle.toml.sig` verifies against `locks/allowed_signers`
+  (namespace `grid-miracle`, UP), was made by the key the MIRACLE names, and
+  that key is the pinned `vars.FLYNN_KEY_FP`;
+- `allowed_signers` still hashes to the MIRACLE's value;
+- the guard state of main's commit (policy hash, guard-path hash and count,
+  every `locks/` hash) equals the MIRACLE, **but only while no protected
+  path has changed since the commit that last changed `locks/miracle.toml`**.
+  After a guard card has merged, these hashes are not checked, and the
+  summary says so ("guard state NOT checked").
 
-Follow-up (not built): the full chain. Prove that main's current guard state
-(the guard-path hash and the `locks/` hashes) equals the MIRACLE state, or is
-reached from it only through merged, valid guard cards, replaying each
-card's per-file hashes in merge order.
+Until the MIRACLE is signed (the checked-in file carries a placeholder), it
+fails closed, so every judged PR fails. A PR that changes `allowed_signers`
+is a `miracle` approval and must carry a re-signed MIRACLE.
+
+ALAN follow-up (not built): (1) the full chain: prove that main's guard
+state equals the MIRACLE state or is reached from it only through merged,
+valid guard cards, replaying each card's per-file hashes in merge order;
+(2) compare the live ruleset (`GET /repos/{o}/{r}/rulesets/{id}`) against
+`locks/ruleset-baseline.json` in the judge.
 
 **Bootstrap:** this path cannot approve itself. The PR that adds `flynn`, the
 judge changes and the first `allowed_signers` line (with the signed MIRACLE)
@@ -264,9 +299,9 @@ is merged once by a human; after that, protected changes go through cards.
   until then the MCP merge-request diff review is the real gate.
 - **No review of content.** MCP review content and BITS are not built yet.
   Gate-protected changes go through FLYNN KEY guard cards (above); the
-  MIRACLE check is signature-only (full chain is a follow-up), there is no
-  ntfy veto (veto = close the PR), and the nonce check is a comment scan,
-  not a ledger.
+  MIRACLE state check stops once a card has merged (full chain and live
+  ruleset compare are ALAN follow-ups), there is no ntfy veto (veto = close
+  the PR), and the nonce check is a comment scan, not a ledger.
 - **Privacy.**
   - The judge runs `privacy-gate` without `--private-ids` (the private
     identifier list never leaves the maintainer's machine). Only the public rules,

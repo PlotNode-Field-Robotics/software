@@ -165,6 +165,70 @@ impl Git {
         let out = self.run(&["ls-files", "-z", "--cached"])?;
         split_paths(&out)
     }
+
+    /// Index entries: (mode, blob id, path).
+    pub fn index_entries(&self) -> Result<Vec<Entry>, String> {
+        let out = self.run(&["ls-files", "-z", "--stage"])?;
+        parse_entries(&out, false)
+    }
+
+    /// Every file of commit `rev`'s tree: (mode, blob id, path).
+    pub fn tree_entries(&self, rev: &str) -> Result<Vec<Entry>, String> {
+        let c = self.commit(rev)?;
+        let out = self.run(&["ls-tree", "-r", "-z", "--full-tree", &c])?;
+        parse_entries(&out, true)
+    }
+
+    /// Paths whose work-tree content differs from the index.
+    pub fn unstaged(&self) -> Result<Vec<String>, String> {
+        let out = self.run(&["diff", "--no-ext-diff", "--name-only", "-z"])?;
+        split_paths(&out)
+    }
+
+    /// The newest commit reachable from `rev` that touched `path`, if any.
+    pub fn last_touch(&self, rev: &str, path: &str) -> Result<Option<String>, String> {
+        let c = self.commit(rev)?;
+        let out = self.run(&["log", "-1", "--format=%H", &c, "--", path])?;
+        let id = String::from_utf8_lossy(&out).trim().to_string();
+        Ok(if id.is_empty() { None } else { Some(id) })
+    }
+}
+
+/// One file entry from the index or a tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub mode: String,
+    pub oid: String,
+    pub path: String,
+}
+
+/// `ls-tree -r -z` (`mode type oid\tpath`) or `ls-files -s -z`
+/// (`mode oid stage\tpath`) output.
+fn parse_entries(raw: &[u8], tree: bool) -> Result<Vec<Entry>, String> {
+    let text = std::str::from_utf8(raw).map_err(|_| "git output is not UTF-8".to_string())?;
+    let mut v = Vec::new();
+    for rec in text.split('\0').filter(|r| !r.is_empty()) {
+        let (meta, path) = rec.split_once('\t').ok_or("bad git entry")?;
+        let f: Vec<&str> = meta.split(' ').collect();
+        let (mode, oid) = match (tree, f.as_slice()) {
+            (true, [m, "blob", o]) => (*m, *o),
+            (false, [m, o, "0"]) => (*m, *o),
+            _ => {
+                return Err(format!(
+                    "unsupported git entry for {path:?} (submodule or conflict)"
+                ));
+            }
+        };
+        if path.contains('\n') || path.contains('\r') {
+            return Err("path contains a newline".into());
+        }
+        v.push(Entry {
+            mode: mode.into(),
+            oid: oid.into(),
+            path: path.into(),
+        });
+    }
+    Ok(v)
 }
 
 fn split_paths(raw: &[u8]) -> Result<Vec<String>, String> {

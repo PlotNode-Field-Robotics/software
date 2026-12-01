@@ -75,5 +75,6 @@ jobs:
           expected-sha: 37a99a29003091d88ae2fb48f6e2257d38265a8b
           pr: "0"
           bot-id: "4242" # the fixture's test bot
+          flynn-key-fp: SHA256:IhiCMo58tyB1IZvYnVXAuRJcgi+v4iiO50wDkw4gtYE # the fixture TEST key
           require-elapsed: "true"
           selftest-fixture: crates/flynn/tests/fixtures/selftest

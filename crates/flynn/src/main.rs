@@ -18,7 +18,8 @@ const USAGE: &str = "usage: flynn <command>
   comment MANIFEST SIG              the PR comment body (manifest + signature)
   miracle [--repo .] [--flynn-pub KEY.pub] [--portal-repo OWNER/NAME]
                                     write locks/miracle.toml
-  verify-miracle [--locks locks]    stage-0 MIRACLE check (as the judge runs it)";
+  verify-miracle --flynn-key-fp SHA256:... [--repo .]
+                                    MIRACLE check (as the judge runs it, at HEAD)";
 
 enum Fail {
     Usage(String),
@@ -157,7 +158,12 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             if out.exists() {
                 std::fs::remove_file(&out).map_err(|e| format!("{}: {e}", out.display()))?;
             }
-            let c = sign::command(file, key, NAMESPACE);
+            let ns = if text.trim_start().starts_with('{') {
+                NAMESPACE
+            } else {
+                miracle::NAMESPACE
+            };
+            let c = sign::command(file, key, ns);
             eprintln!(
                 ">>> Touch ID prompt: approve it now (key {})",
                 c.key_file.display()
@@ -176,14 +182,17 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 PathBuf::from(format!("{}.pub", key.display()))
             };
             let pub_line = read(&pubf.to_string_lossy())?;
-            let one = AllowedSigners::parse(&format!("flynn {}", pub_line.trim()))?;
+            let one = AllowedSigners::parse(&format!(
+                "flynn namespaces=\"grid-guard,grid-miracle\" {}",
+                pub_line.trim()
+            ))?;
             let sig = read(&out.to_string_lossy())?;
-            let v = one.verify(text.as_bytes(), &sig, NAMESPACE)?;
+            let v = one.verify(text.as_bytes(), &sig, ns)?;
             println!(
-                "wrote {} (key {}, flags 0x{:02x}: UP set)",
+                "wrote {} (namespace {ns}, flags 0x{:02x}: UP set)\n\n  FLYNN KEY fingerprint: {}\n  (must equal the repo variable FLYNN_KEY_FP)",
                 out.display(),
-                v.fingerprint,
-                v.flags
+                v.flags,
+                v.fingerprint
             );
         }
         "verify" => {
@@ -191,7 +200,12 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             let allowed = AllowedSigners::parse(&read(a.get("allowed-signers")?)?)?;
             let text = read(&a.pos[0])?;
             let sig = read(&a.pos[1])?;
-            let v = allowed.verify(text.as_bytes(), &sig, NAMESPACE)?;
+            let ns = if text.trim_start().starts_with('{') {
+                NAMESPACE
+            } else {
+                miracle::NAMESPACE
+            };
+            let v = allowed.verify(text.as_bytes(), &sig, ns)?;
             println!(
                 "good signature by {} ({}), flags 0x{:02x} (UP set; UV {}), counter {}",
                 v.principals,
@@ -247,12 +261,25 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 );
             }
             println!("wrote {}", out.display());
+            if let Some(p) = &pubkey {
+                println!(
+                    "\n  FLYNN KEY fingerprint: {}\n  Set the repo variable FLYNN_KEY_FP to exactly this value.",
+                    miracle::flynn_fingerprint(p)?
+                );
+            }
         }
         "verify-miracle" => {
-            let a = args(raw, &["locks"], 0)?;
+            let a = args(raw, &["flynn-key-fp", "repo"], 0)?;
+            let repo = a.get_or("repo", ".");
+            let git = Git::work_tree(repo);
+            let head = git.commit("HEAD")?;
             println!(
                 "{}",
-                miracle::verify(Path::new(a.get_or("locks", "locks")))?
+                miracle::verify(
+                    &Path::new(repo).join("locks"),
+                    a.get("flynn-key-fp")?,
+                    Some((&git, &head))
+                )?
             );
         }
         _ => return Err(Fail::Usage(format!("unknown command {cmd:?}"))),

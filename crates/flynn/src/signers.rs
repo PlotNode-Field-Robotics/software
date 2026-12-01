@@ -1,23 +1,28 @@
 //! `allowed_signers` (ssh-keygen ALLOWED SIGNERS format, a strict subset) and
 //! signature verification through `crates/sshsig`.
 //!
-//! Each non-comment line: `principals [namespaces="a,b"] <keytype> <base64> [comment]`.
-//! The only supported option is `namespaces=`; any other option
+//! Each non-comment line: `principals namespaces="grid-guard,grid-miracle" <keytype> <base64> [comment]`.
+//! The `namespaces=` option is REQUIRED and must name exactly `grid-guard`
+//! (guard cards) and `grid-miracle` (the MIRACLE), so the key can never
+//! verify anything else (git commits, other SSHSIG uses). Any other option
 //! (`cert-authority`, `valid-after`, ...) is rejected, so nothing is silently
 //! ignored. Only P-256 keys (plain or security-key) parse.
 //!
-//! Policy: the signature's namespace must be `grid-guard`, the key must be
-//! listed (and allowed for that namespace), and the UP (user present) flag
+//! Policy: the signature's namespace must be the one asked for, the key must
+//! be listed, and the UP (user present) flag
 //! must be set. UV is NOT required: Apple's Secure Enclave provider signs with
 //! flags 0x21 (UP set, UV clear) even after Touch ID (experiment E5).
 //! Plain ecdsa signatures carry no flags, so they never satisfy UP.
 
 use sshsig::{PublicKey, SshSig};
 
+/// Sorted.
+pub const REQUIRED_NAMESPACES: [&str; 2] = ["grid-guard", "grid-miracle"];
+
 #[derive(Debug, Clone)]
 pub struct Signer {
     pub principals: String,
-    pub namespaces: Option<Vec<String>>,
+    pub namespaces: Vec<String>,
     pub key: PublicKey,
 }
 
@@ -48,12 +53,7 @@ impl AllowedSigners {
                 .split_once(char::is_whitespace)
                 .ok_or(format!("allowed_signers line {n}: no key"))?;
             let rest = rest.trim_start();
-            let (namespaces, keypart) = if rest.starts_with("ssh-")
-                || rest.starts_with("ecdsa-")
-                || rest.starts_with("sk-")
-            {
-                (None, rest)
-            } else {
+            let (namespaces, keypart) = {
                 let (opts, k) = rest
                     .split_once(char::is_whitespace)
                     .ok_or(format!("allowed_signers line {n}: no key after options"))?;
@@ -61,15 +61,19 @@ impl AllowedSigners {
                     .strip_prefix("namespaces=\"")
                     .and_then(|o| o.strip_suffix('"'))
                     .ok_or(format!(
-                        "allowed_signers line {n}: only the namespaces=\"...\" option is supported"
+                        "allowed_signers line {n}: needs namespaces=\"grid-guard,grid-miracle\" (the only option supported)"
                     ))?;
                 if v.contains('"') {
                     return Err(format!("allowed_signers line {n}: bad namespaces option"));
                 }
-                (
-                    Some(v.split(',').map(|s| s.trim().to_string()).collect()),
-                    k.trim_start(),
-                )
+                let mut ns: Vec<String> = v.split(',').map(|s| s.trim().to_string()).collect();
+                ns.sort();
+                if ns != REQUIRED_NAMESPACES {
+                    return Err(format!(
+                        "allowed_signers line {n}: namespaces must be exactly \"grid-guard,grid-miracle\""
+                    ));
+                }
+                (ns, k.trim_start())
             };
             let key = PublicKey::from_openssh(keypart)
                 .map_err(|e| format!("allowed_signers line {n}: {e}"))?;
@@ -107,9 +111,7 @@ impl AllowedSigners {
                 "signing key {} is not in allowed_signers",
                 sig.public_key.fingerprint()
             ))?;
-        if let Some(ns) = &signer.namespaces
-            && !ns.iter().any(|n| n == namespace)
-        {
+        if !signer.namespaces.iter().any(|n| n == namespace) {
             return Err(format!(
                 "key {} is not allowed for namespace {namespace}",
                 signer.key.fingerprint()

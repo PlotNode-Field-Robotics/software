@@ -16,9 +16,20 @@ Interpreting the result: `UV (0x04): true` means the native path asserts user ve
 
 ## Guard cards (FLYNN KEY)
 
-The real key is created like the E5 key, with label `grid-flynn-key`; guard cards and
-the MIRACLE are made with the `flynn` binary (same artifact). See `docs/gate.md`,
-"FLYNN KEY guard cards", for the commands and what the judge checks.
+The real key is created like the E5 key, with label `grid-flynn-key` and per-use
+biometry (`sc_auth create-ctk-identity -l grid-flynn-key -k p-256-ne -t bio`): every
+signature needs a fresh Touch ID. Guard cards and the MIRACLE are made with the `flynn`
+binary (same artifact). See `docs/gate.md`, "FLYNN KEY guard cards", for the commands and
+what the judge checks.
+
+Rules for the FLYNN KEY:
+- **Never load it into ssh-agent** (`ssh-add -K -S ...`) and never use it for SSH logins.
+  `flynn sign` uses the key stub file directly, so each use prompts Touch ID.
+- **Never use it for git commit or tag signing** (`gpg.format ssh`, `user.signingkey`).
+  It signs only guard cards (namespace `grid-guard`) and the MIRACLE (`grid-miracle`);
+  `locks/allowed_signers` restricts it to exactly those two namespaces.
+- Its fingerprint (printed by `flynn sign` and `flynn miracle`) must equal the repository
+  variable `FLYNN_KEY_FP`; the judge accepts no other key.
 
 ## Research: supported ways to get a Secure Enclave SSH key with Touch ID
 

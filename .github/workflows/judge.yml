@@ -188,6 +188,7 @@ jobs:
           expected-sha: ${{ github.event.workflow_run.head_sha }}
           pr: ${{ needs.verify.outputs.pr }}
           bot-id: ${{ vars.MCP_BOT_ID }}
+          flynn-key-fp: ${{ vars.FLYNN_KEY_FP }}
           require-elapsed: "false" # the 24 h wait is enforced by SAILER at merge time
           selftest-fixture: ""
 

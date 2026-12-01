@@ -51,8 +51,63 @@ pub fn pattern_matches(pat: &str, path: &str) -> bool {
     }
 }
 
+/// How a path relates to the protected list.
+///
+/// Matching is case-insensitive: macOS and Windows file systems fold case,
+/// so `LOCKS/x` or `cargo.toml` would land on a protected file there.
+/// Unicode is not normalised at stage 0. Instead every non-ASCII path is
+/// refused outright (it could NFC/case-fold onto a protected path, e.g. via
+/// U+212A KELVIN SIGN), which is stricter than NFC + casefold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    /// Not protected.
+    Free,
+    /// Matches a protected pattern exactly: needs a guard card.
+    Protected,
+    /// Matches only after case folding: refused (no card can approve it).
+    CaseVariant,
+    /// Contains non-ASCII bytes: refused (no card can approve it).
+    NonAscii,
+}
+
+pub fn classify(path: &str, protected: &[String]) -> Class {
+    if !path.is_ascii() {
+        return Class::NonAscii;
+    }
+    if protected.iter().any(|p| pattern_matches(p, path)) {
+        return Class::Protected;
+    }
+    let folded = path.to_ascii_lowercase();
+    if protected
+        .iter()
+        .any(|p| pattern_matches(&p.to_ascii_lowercase(), &folded))
+    {
+        return Class::CaseVariant;
+    }
+    Class::Free
+}
+
+/// Exact protected paths, and anything refused (case variants, non-ASCII).
 pub fn is_protected(path: &str, protected: &[String]) -> bool {
-    protected.iter().any(|p| pattern_matches(p, path))
+    classify(path, protected) != Class::Free
+}
+
+/// Paths no card can approve, with the reason.
+pub fn refused(changed: &[&str], protected: &[String]) -> Vec<String> {
+    changed
+        .iter()
+        .filter_map(|p| match classify(p, protected) {
+            Class::CaseVariant => Some(format!(
+                "{}: differs from a protected path only by letter case (refused)",
+                crate::util::clean(p, 200)
+            )),
+            Class::NonAscii => Some(format!(
+                "{}: non-ASCII path (refused at stage 0)",
+                crate::util::clean(p, 200)
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
 pub fn hits(changed: &[&str], protected: &[String]) -> Vec<String> {
@@ -83,6 +138,20 @@ mod tests {
             assert!(is_protected(p, &prot), "{p} should be protected");
         }
         assert!(!is_protected("crates/flynnx/src/lib.rs", &prot));
+    }
+
+    #[test]
+    fn casefold_and_non_ascii_are_refused() {
+        let prot = parse("locks/\nCargo.toml\n*/build.rs\n");
+        assert_eq!(classify("locks/a", &prot), Class::Protected);
+        assert_eq!(classify("LOCKS/a", &prot), Class::CaseVariant);
+        assert_eq!(classify("cargo.TOML", &prot), Class::CaseVariant);
+        assert_eq!(classify("x/Build.rs", &prot), Class::CaseVariant);
+        assert_eq!(classify("loc\u{212a}s/a", &prot), Class::NonAscii);
+        assert_eq!(classify("docs/caf\u{e9}.md", &prot), Class::NonAscii);
+        assert_eq!(classify("src/lib.rs", &prot), Class::Free);
+        assert!(is_protected("LOCKS/a", &prot));
+        assert_eq!(refused(&["locks/a", "Locks/b", "src/x"], &prot).len(), 1);
     }
 
     #[test]

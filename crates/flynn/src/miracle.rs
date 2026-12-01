@@ -1,17 +1,25 @@
 //! MIRACLE: the first FLYNN KEY signature, over the gate's trust state.
 //!
-//! `flynn miracle --repo .` writes `locks/miracle.toml` (deterministic for a
-//! given work tree); `flynn sign locks/miracle.toml --key ...` signs it.
-//! The judge runs `xtask verify-miracle` on main.
+//! `flynn miracle --repo .` writes `locks/miracle.toml` from the git INDEX
+//! (stage changes first; deterministic for a given index). `flynn sign
+//! locks/miracle.toml --key ...` signs it in namespace `grid-miracle`.
+//! The judge runs `xtask verify-miracle` on main. It checks:
+//! - the signature (allowed_signers, namespace `grid-miracle`, UP), made by
+//!   the key the MIRACLE names, which must be the pinned FLYNN KEY
+//!   (`vars.FLYNN_KEY_FP`);
+//! - `locks/allowed_signers` still hashes to the MIRACLE's value;
+//! - the guard state of main's commit (policy hash, guard-path hash and
+//!   count, every `locks/` file hash) equals the MIRACLE, **as long as no
+//!   protected path changed after the commit that last changed
+//!   `locks/miracle.toml`**. Once a guard card has merged, these hashes are
+//!   not checked (reported as such).
 //!
-//! Stage 0 checks only: the signature is valid (allowed_signers, namespace
-//! `grid-guard`, UP), it was made by the key named in the file, and
-//! `locks/allowed_signers` still hashes to the value in the file.
-//! Follow-up (full chain, not built): prove that main's current guard state
-//! equals the MIRACLE state, or is reached from it only through merged,
-//! valid guard cards (replaying each card's per-file hashes in merge order).
+//! ALAN follow-up (not built): the full chain (main's state equals the
+//! MIRACLE state or is reached from it only through merged, valid guard
+//! cards, replaying each card's per-file hashes in merge order) and a
+//! compare of the live ruleset against `locks/ruleset-baseline.json`.
 
-use crate::git::Git;
+use crate::git::{Entry, Git};
 use crate::protected;
 use crate::signers::AllowedSigners;
 use crate::util::sha256_hex;
@@ -19,6 +27,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const FORMAT: &str = "flynn-miracle/1";
+/// SSHSIG namespace for the MIRACLE (guard cards use `grid-guard`).
+pub const NAMESPACE: &str = "grid-miracle";
 pub const PATH: &str = "locks/miracle.toml";
 pub const SIG_PATH: &str = "locks/miracle.toml.sig";
 pub const ALLOWED_SIGNERS: &str = "locks/allowed_signers";
@@ -110,79 +120,82 @@ pub fn ruleset_summary(json: &str) -> Result<BTreeMap<&'static str, String>, Str
     Ok(m)
 }
 
-/// Read a tracked file from the work tree as (git mode, content).
-fn read_tracked(root: &Path, rel: &str) -> Result<(String, Vec<u8>), String> {
-    let p = root.join(rel);
-    let meta = std::fs::symlink_metadata(&p).map_err(|e| format!("{rel}: {e}"))?;
-    if meta.file_type().is_symlink() {
-        let t = std::fs::read_link(&p).map_err(|e| format!("{rel}: {e}"))?;
-        return Ok((
-            "120000".into(),
-            t.to_string_lossy().into_owned().into_bytes(),
-        ));
-    }
-    if !meta.is_file() {
-        return Err(format!("{rel}: not a regular file"));
-    }
-    #[cfg(unix)]
-    let exec = {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    };
-    #[cfg(not(unix))]
-    let exec = false;
-    let data = std::fs::read(&p).map_err(|e| format!("{rel}: {e}"))?;
-    Ok((if exec { "100755" } else { "100644" }.into(), data))
+/// The gate's trust state over a set of git entries (index or tree).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct State {
+    pub policy_sha256: String,
+    pub paths_sha256: String,
+    pub paths_count: usize,
+    /// (path, sha256) for every file under `locks/` except the MIRACLE files.
+    pub locks: Vec<(String, String)>,
 }
 
-/// Compute `locks/miracle.toml` for the work tree at `root`.
-/// `flynn_pub`: the FLYNN KEY `.pub` line, or `None` for the placeholder.
-pub fn compute(root: &Path, flynn_pub: Option<&str>, repo: &str) -> Result<String, String> {
-    let root_s = root.to_str().ok_or("repo path is not UTF-8")?;
-    let git = Git::work_tree(root_s);
-    let mut tracked = git.ls_files()?;
-    tracked.retain(|p| p != PATH && p != SIG_PATH);
-    tracked.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
-    if !tracked.iter().any(|p| p == ALLOWED_SIGNERS) {
-        return Err(format!("{ALLOWED_SIGNERS} is not tracked"));
-    }
-    let (_, policy) = read_tracked(root, protected::PATH)?;
+/// Compute the state: the guard-path hash is sha256 over `mode sha256 path`
+/// lines (sorted by path) for every file matching the protected list.
+pub fn state(git: &Git, mut entries: Vec<Entry>) -> Result<State, String> {
+    entries.retain(|e| e.path != PATH && e.path != SIG_PATH);
+    entries.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+    let pol = entries
+        .iter()
+        .find(|e| e.path == protected::PATH)
+        .ok_or(format!("{} is not tracked", protected::PATH))?;
+    let policy = git.blob(&pol.oid)?;
     let prot = protected::parse(std::str::from_utf8(&policy).map_err(|_| "policy not UTF-8")?);
     if prot.is_empty() {
         return Err("protected-paths list is empty".into());
     }
-    let mut guard_lines = String::new();
+    let mut lines = String::new();
     let mut count = 0usize;
     let mut locks = Vec::new();
-    for p in &tracked {
-        let in_locks = p.starts_with("locks/");
-        if !(protected::is_protected(p, &prot) || in_locks) {
+    for e in &entries {
+        let guarded = protected::is_protected(&e.path, &prot);
+        let in_locks = e.path.starts_with("locks/");
+        if !guarded && !in_locks {
             continue;
         }
-        let (mode, data) = read_tracked(root, p)?;
-        let h = sha256_hex(&data);
-        if protected::is_protected(p, &prot) {
-            guard_lines.push_str(&format!("{mode} {h} {p}\n"));
+        let h = sha256_hex(&git.blob(&e.oid)?);
+        if guarded {
+            lines.push_str(&format!("{} {h} {}\n", e.mode, e.path));
             count += 1;
         }
         if in_locks {
-            locks.push((p.clone(), h));
+            locks.push((e.path.clone(), h));
         }
     }
-    let (_, allowed) = read_tracked(root, ALLOWED_SIGNERS)?;
-    let allowed_text = std::str::from_utf8(&allowed).map_err(|_| "allowed_signers not UTF-8")?;
+    Ok(State {
+        policy_sha256: sha256_hex(&policy),
+        paths_sha256: sha256_hex(lines.as_bytes()),
+        paths_count: count,
+        locks,
+    })
+}
+
+/// Fingerprint of a `.pub` line, which must be a security-key P-256 key.
+pub fn flynn_fingerprint(pub_line: &str) -> Result<String, String> {
+    let k = sshsig::PublicKey::from_openssh(pub_line.trim()).map_err(|e| e.to_string())?;
+    if k.alg != sshsig::ALG_SK {
+        return Err("the FLYNN KEY must be a security-key (sk-ecdsa) P-256 key".into());
+    }
+    Ok(k.fingerprint())
+}
+
+/// Render `locks/miracle.toml`.
+pub fn render(
+    st: &State,
+    allowed: &[u8],
+    flynn_pub: Option<&str>,
+    repo: &str,
+    baseline_json: &str,
+) -> Result<String, String> {
+    let allowed_text = std::str::from_utf8(allowed).map_err(|_| "allowed_signers not UTF-8")?;
     let public_key = match flynn_pub {
         None => PLACEHOLDER.to_string(),
         Some(line) => {
-            let k = sshsig::PublicKey::from_openssh(line.trim()).map_err(|e| e.to_string())?;
-            if k.alg != sshsig::ALG_SK {
-                return Err("the FLYNN KEY must be a security-key (sk-ecdsa) P-256 key".into());
-            }
+            let fp = flynn_fingerprint(line)?;
             let signers = AllowedSigners::parse(allowed_text)?;
-            if !signers.signers.iter().any(|s| s.key.blob == k.blob) {
+            if !signers.signers.iter().any(|s| s.key.fingerprint() == fp) {
                 return Err(format!(
-                    "the FLYNN KEY ({}) is not in {ALLOWED_SIGNERS}; add it first",
-                    k.fingerprint()
+                    "the FLYNN KEY ({fp}) is not in {ALLOWED_SIGNERS}; add it (and git add) first"
                 ));
             }
             // Type and key data only: a comment could carry a host name.
@@ -190,9 +203,7 @@ pub fn compute(root: &Path, flynn_pub: Option<&str>, repo: &str) -> Result<Strin
             format!("{} {}", it.next().unwrap_or(""), it.next().unwrap_or(""))
         }
     };
-    let (_, baseline) = read_tracked(root, RULESET_BASELINE)?;
-    let rs = ruleset_summary(std::str::from_utf8(&baseline).map_err(|_| "baseline not UTF-8")?)?;
-
+    let rs = ruleset_summary(baseline_json)?;
     let mut o = String::new();
     o.push_str("# MIRACLE: the first FLYNN KEY signature over the gate's trust state.\n");
     o.push_str("# Generated by `flynn miracle`; signed with `flynn sign locks/miracle.toml`.\n");
@@ -206,17 +217,14 @@ pub fn compute(root: &Path, flynn_pub: Option<&str>, repo: &str) -> Result<Strin
     o.push_str(&format!("public_key = {}\n", q(&public_key)?));
     o.push_str(&format!(
         "allowed_signers_sha256 = {}\n\n",
-        q(&sha256_hex(&allowed))?
+        q(&sha256_hex(allowed))?
     ));
     o.push_str("[guard]\n");
-    o.push_str(&format!("policy_sha256 = {}\n", q(&sha256_hex(&policy))?));
-    o.push_str(&format!(
-        "paths_sha256 = {}\n",
-        q(&sha256_hex(guard_lines.as_bytes()))?
-    ));
-    o.push_str(&format!("paths_count = {count}\n\n"));
+    o.push_str(&format!("policy_sha256 = {}\n", q(&st.policy_sha256)?));
+    o.push_str(&format!("paths_sha256 = {}\n", q(&st.paths_sha256)?));
+    o.push_str(&format!("paths_count = {}\n\n", st.paths_count));
     o.push_str("[locks]\n");
-    for (p, h) in &locks {
+    for (p, h) in &st.locks {
         o.push_str(&format!("{} = {}\n", q(p)?, q(h)?));
     }
     o.push_str("\n[ruleset]\n");
@@ -232,6 +240,44 @@ pub fn compute(root: &Path, flynn_pub: Option<&str>, repo: &str) -> Result<Strin
     o.push_str(&format!("yori_seed = {}\n", q(NOT_BUILT)?));
     o.push_str(&format!("zoo = {}\n", q(NOT_BUILT)?));
     Ok(o)
+}
+
+/// Compute `locks/miracle.toml` from the git index of the work tree at
+/// `root`. Refuses if protected files have unstaged changes.
+pub fn compute(root: &Path, flynn_pub: Option<&str>, repo: &str) -> Result<String, String> {
+    let git = Git::work_tree(root.to_str().ok_or("repo path is not UTF-8")?);
+    let entries = git.index_entries()?;
+    let blob_of = |p: &str| -> Result<Vec<u8>, String> {
+        let e = entries
+            .iter()
+            .find(|e| e.path == p)
+            .ok_or(format!("{p} is not tracked (git add it)"))?;
+        git.blob(&e.oid)
+    };
+    let policy = blob_of(protected::PATH)?;
+    let prot = protected::parse(std::str::from_utf8(&policy).map_err(|_| "policy not UTF-8")?);
+    let dirty: Vec<String> = git
+        .unstaged()?
+        .into_iter()
+        .filter(|p| p != PATH && p != SIG_PATH)
+        .filter(|p| protected::is_protected(p, &prot) || p.starts_with("locks/"))
+        .collect();
+    if !dirty.is_empty() {
+        return Err(format!(
+            "unstaged changes to protected files (git add them first): {}",
+            dirty.join(", ")
+        ));
+    }
+    let allowed = blob_of(ALLOWED_SIGNERS)?;
+    let baseline = blob_of(RULESET_BASELINE)?;
+    let st = state(&git, entries.clone())?;
+    render(
+        &st,
+        &allowed,
+        flynn_pub,
+        repo,
+        std::str::from_utf8(&baseline).map_err(|_| "baseline not UTF-8")?,
+    )
 }
 
 /// Parse the restricted TOML that `compute` writes: comments, `[section]`
@@ -292,10 +338,15 @@ fn unquote(s: &str) -> Option<String> {
     Some(out)
 }
 
-/// Stage-0 MIRACLE check over a directory holding `miracle.toml`,
-/// `miracle.toml.sig` and `allowed_signers` (normally `locks/`).
-/// Returns a one-line summary.
-pub fn verify(locks_dir: &Path) -> Result<String, String> {
+/// MIRACLE check over a directory holding `miracle.toml`,
+/// `miracle.toml.sig` and `allowed_signers` (normally `locks/`), with the
+/// pinned FLYNN KEY fingerprint. With `state_at` = (git, commit), also the
+/// guard-state check described in the module docs. Returns a summary.
+pub fn verify(
+    locks_dir: &Path,
+    pinned_fp: &str,
+    state_at: Option<(&Git, &str)>,
+) -> Result<String, String> {
     let rd = |name: &str| {
         std::fs::read(locks_dir.join(name))
             .map_err(|e| format!("{}/{name}: {e}", locks_dir.display()))
@@ -320,16 +371,80 @@ pub fn verify(locks_dir: &Path) -> Result<String, String> {
     let signers = AllowedSigners::parse(
         std::str::from_utf8(&allowed).map_err(|_| "allowed_signers is not UTF-8")?,
     )?;
-    let v = signers.verify(&toml_bytes, &sig, crate::manifest::NAMESPACE)?;
-    let named = sshsig::PublicKey::from_openssh(pk_line)
-        .map_err(|e| format!("miracle.toml public_key: {e}"))?;
-    if named.fingerprint() != v.fingerprint {
+    let v = signers.verify(&toml_bytes, &sig, NAMESPACE)?;
+    if flynn_fingerprint(pk_line)? != v.fingerprint {
         return Err("MIRACLE was signed by a key other than the FLYNN KEY it names".into());
     }
-    Ok(format!(
-        "MIRACLE ok: signed by {} ({}), flags 0x{:02x}; allowed_signers matches",
+    crate::check_pin(pinned_fp, &v)?;
+    let mut summary = format!(
+        "MIRACLE ok: signed by {} ({}, the pinned FLYNN KEY), flags 0x{:02x}; allowed_signers matches",
         v.principals, v.fingerprint, v.flags
-    ))
+    );
+    let Some((git, commit)) = state_at else {
+        return Ok(summary);
+    };
+    let tree = git.tree_entries(commit)?;
+    let since = git.last_touch(commit, PATH)?;
+    if let Some(m) = &since {
+        let pol = git
+            .file_at(commit, protected::PATH)?
+            .ok_or("no protected-paths list at the checked commit")?;
+        let prot = protected::parse(std::str::from_utf8(&pol).map_err(|_| "policy not UTF-8")?);
+        let later: Vec<String> = git
+            .raw_diff(m, commit)?
+            .into_iter()
+            .map(|c| c.path)
+            .filter(|p| p != PATH && p != SIG_PATH)
+            .filter(|p| protected::is_protected(p, &prot) || p.starts_with("locks/"))
+            .collect();
+        if !later.is_empty() {
+            summary.push_str(&format!(
+                "; guard state NOT checked: {} protected path(s) changed after the MIRACLE commit {} (full chain check is an ALAN follow-up)",
+                later.len(),
+                &m[..12]
+            ));
+            return Ok(summary);
+        }
+    }
+    let st = state(git, tree)?;
+    let mut diffs = Vec::new();
+    let want = |k: &str| fields.get(k).map(String::as_str).unwrap_or("");
+    if want("guard.policy_sha256") != st.policy_sha256 {
+        diffs.push("policy (locks/protected-paths.txt)".to_string());
+    }
+    if want("guard.paths_sha256") != st.paths_sha256
+        || want("guard.paths_count") != st.paths_count.to_string()
+    {
+        diffs.push("guard-path hash".to_string());
+    }
+    let mine: BTreeMap<&str, &str> = fields
+        .iter()
+        .filter_map(|(k, v)| k.strip_prefix("locks.").map(|p| (p, v.as_str())))
+        .collect();
+    let theirs: BTreeMap<&str, &str> = st
+        .locks
+        .iter()
+        .map(|(p, h)| (p.as_str(), h.as_str()))
+        .collect();
+    for p in mine.keys().chain(theirs.keys()) {
+        if mine.get(p) != theirs.get(p) && !diffs.iter().any(|d| d == p) {
+            diffs.push(p.to_string());
+        }
+    }
+    if !diffs.is_empty() {
+        return Err(format!(
+            "guard state at {} differs from the MIRACLE: {}",
+            &commit[..commit.len().min(12)],
+            diffs.join(", ")
+        ));
+    }
+    summary.push_str(&format!(
+        "; guard state at {} equals the MIRACLE ({} guard paths, {} lock files)",
+        &commit[..commit.len().min(12)],
+        st.paths_count,
+        st.locks.len()
+    ));
+    Ok(summary)
 }
 
 #[cfg(test)]

@@ -61,16 +61,18 @@ fn g(d: &Path) -> Git {
 fn additive_change_is_not_weakening() {
     let (d, base) = base_repo();
     write(&d, "locks/actions.lock", "a/b@1 v1\nc/d@2 v2\ne/f@3 v3\n");
-    write(&d, "x/build.rs", "fn main() {}\n");
     write(&d, "src/lib.rs", "pub fn g() {}\n");
     let head = commit(&d, "add");
     let c = manifest::compute(&g(&d), &base, &head).unwrap();
     assert_eq!(c.approval, Approval::Guard);
     assert!(!c.weakening, "{:?}", c.weakening_reasons);
     let paths: Vec<&str> = c.files.iter().map(|f| f.path.as_str()).collect();
-    assert_eq!(paths, vec!["locks/actions.lock", "x/build.rs"]);
-    assert_eq!(c.files[1].mode, "100644");
-    assert_eq!(c.files[1].new, util::sha256_tag(b"fn main() {}\n"));
+    assert_eq!(paths, vec!["locks/actions.lock"]);
+    assert_eq!(c.files[0].mode, "100644");
+    assert_eq!(
+        c.files[0].new,
+        util::sha256_tag(b"a/b@1 v1\nc/d@2 v2\ne/f@3 v3\n")
+    );
     // Deterministic.
     assert_eq!(c, manifest::compute(&g(&d), &base, &head).unwrap());
 }
@@ -78,6 +80,7 @@ fn additive_change_is_not_weakening() {
 #[test]
 fn weakening_rules() {
     let (d, base) = base_repo();
+    write(&d, "x/build.rs", "fn main() {}\n");
     std::fs::remove_file(d.join("tools/old.sh")).unwrap();
     write(
         &d,
@@ -94,12 +97,9 @@ fn weakening_rules() {
     assert!(c.weakening);
     let r = c.weakening_reasons.join("\n");
     assert!(r.contains("tools/old.sh: deleted"), "{r}");
+    assert!(r.contains("locks/protected-paths.txt: edited"), "{r}");
     assert!(
-        r.contains("locks/protected-paths.txt: 1 line(s) removed"),
-        "{r}"
-    );
-    assert!(
-        r.contains(".github/workflows/a.yml: 1 line(s) removed"),
+        r.contains(".github/workflows/a.yml: edited") && r.contains("x/build.rs: added"),
         "{r}"
     );
     let del = c.files.iter().find(|f| f.path == "tools/old.sh").unwrap();
@@ -108,11 +108,13 @@ fn weakening_rules() {
 
 #[test]
 fn trust_root_change_is_a_miracle_approval() {
+    // Also: a MIRACLE approval is always weakening.
     let (d, base) = base_repo();
     write(&d, "locks/allowed_signers", "# none yet\n# still none\n");
     let head = commit(&d, "signers");
     let c = manifest::compute(&g(&d), &base, &head).unwrap();
     assert_eq!(c.approval, Approval::Miracle);
+    assert!(c.weakening);
 }
 
 #[test]
@@ -168,7 +170,7 @@ fn manifest_canonical_round_trip_and_validation() {
 
 fn allowed(k: &TestKey) -> AllowedSigners {
     AllowedSigners::parse(&format!(
-        "flynn namespaces=\"grid-guard\" {}\n",
+        "flynn namespaces=\"grid-guard,grid-miracle\" {}\n",
         k.pub_line("")
     ))
     .unwrap()
@@ -181,22 +183,23 @@ fn check_card_accepts_exact_change_only() {
     let k = TestKey::sk(7);
     let text = m.to_canonical();
     let sig = k.sign(text.as_bytes(), NAMESPACE, 0x21, 3);
+    let fp = allowed(&k).signers[0].key.fingerprint();
     let c = manifest::compute(&g(&d), &base, &head).unwrap();
-    let ok = flynn::check_card(&text, &sig, &allowed(&k), &c, T0 + 10).unwrap();
+    let ok = flynn::check_card(&text, &sig, &allowed(&k), &fp, &c, T0 + 10).unwrap();
     assert_eq!(ok.verified.flags, 0x21);
     assert_eq!(ok.verified.principals, "flynn");
     // Wrong namespace.
     let sig2 = k.sign(text.as_bytes(), "grid-e5", 0x21, 3);
-    let e = flynn::check_card(&text, &sig2, &allowed(&k), &c, T0 + 10).unwrap_err();
+    let e = flynn::check_card(&text, &sig2, &allowed(&k), &fp, &c, T0 + 10).unwrap_err();
     assert!(e.join(" ").contains("namespace"), "{e:?}");
     // Repo moved on: card no longer matches.
     write(&d, "locks/actions.lock", "a/b@1 v1\nc/d@9 v9\nx/y@1 v1\n");
     let head2 = commit(&d, "more");
     let c2 = manifest::compute(&g(&d), &base, &head2).unwrap();
-    let e = flynn::check_card(&text, &sig, &allowed(&k), &c2, T0 + 10).unwrap_err();
+    let e = flynn::check_card(&text, &sig, &allowed(&k), &fp, &c2, T0 + 10).unwrap_err();
     assert!(e.iter().any(|x| x.starts_with("head:")), "{e:?}");
     // Expired.
-    let e = flynn::check_card(&text, &sig, &allowed(&k), &c, T0 + 72 * 3600).unwrap_err();
+    let e = flynn::check_card(&text, &sig, &allowed(&k), &fp, &c, T0 + 72 * 3600).unwrap_err();
     assert!(e.join(" ").contains("expired"));
 }
 
@@ -205,50 +208,75 @@ fn allowed_signers_format() {
     let k = TestKey::sk(1);
     let line = k.pub_line("");
     let a = AllowedSigners::parse(&format!(
-        "# c\n\nflynn {line}\nother namespaces=\"x,grid-guard\" {line}\n"
+        "# c\n\nflynn namespaces=\"grid-guard,grid-miracle\" {line}\nother namespaces=\"grid-miracle,grid-guard\" {line}\n"
     ))
     .unwrap();
     assert_eq!(a.signers.len(), 2);
-    assert!(a.signers[0].namespaces.is_none());
-    assert_eq!(
-        a.signers[1].namespaces.as_deref().unwrap(),
-        ["x", "grid-guard"]
-    );
+    assert_eq!(a.signers[0].namespaces, ["grid-guard", "grid-miracle"]);
     for bad in [
+        format!("flynn {line}"),
+        format!("flynn namespaces=\"grid-guard\" {line}"),
+        format!("flynn namespaces=\"grid-guard,grid-miracle,git\" {line}"),
         format!("flynn cert-authority {line}"),
         format!("flynn valid-after=\"20260101\" {line}"),
         "flynn".to_string(),
-        "flynn ssh-ed25519 AAAA".to_string(),
+        "flynn namespaces=\"grid-guard,grid-miracle\" ssh-ed25519 AAAA".to_string(),
     ] {
         assert!(AllowedSigners::parse(&bad).is_err(), "{bad}");
     }
-    // A key restricted to another namespace cannot sign guard cards.
-    let a = AllowedSigners::parse(&format!("flynn namespaces=\"git\" {line}")).unwrap();
+    // A guard-card signature does not verify as a MIRACLE, and vice versa.
+    let a = AllowedSigners::parse(&format!(
+        "flynn namespaces=\"grid-guard,grid-miracle\" {line}"
+    ))
+    .unwrap();
     let sig = k.sign(b"m", NAMESPACE, 0x01, 1);
+    assert!(a.verify(b"m", &sig, NAMESPACE).is_ok());
     assert!(
-        a.verify(b"m", &sig, NAMESPACE)
+        a.verify(b"m", &sig, miracle::NAMESPACE)
+            .unwrap_err()
+            .contains("namespace")
+    );
+    let sig = k.sign(b"m", "git", 0x01, 1);
+    assert!(
+        a.verify(b"m", &sig, "git")
             .unwrap_err()
             .contains("not allowed")
     );
+    assert!(flynn::is_fingerprint(&k_fp(&k)) && !flynn::is_fingerprint("SHA256:x"));
+}
+
+fn k_fp(k: &TestKey) -> String {
+    sshsig::PublicKey::from_openssh(&k.pub_line(""))
+        .unwrap()
+        .fingerprint()
 }
 
 #[test]
-fn real_secure_enclave_signature_verifies_without_uv() {
+fn real_secure_enclave_signature_meets_the_flag_policy() {
+    // The FLYNN policy is UP required, UV not required. The real E5
+    // signature (Touch ID, Secure Enclave) has flags 0x21 and passes it.
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sshsig/tests/fixtures");
     let pubk = std::fs::read_to_string(dir.join("e5.pub")).unwrap();
     let msg = std::fs::read(dir.join("e5.msg")).unwrap();
     let sig = std::fs::read_to_string(dir.join("e5.sig")).unwrap();
-    // allowed_signers takes `principal type key`; e5.pub is `type key comment`.
+    let key = sshsig::PublicKey::from_openssh(pubk.trim()).unwrap();
+    let parsed = sshsig::SshSig::from_armored(&sig).unwrap();
+    assert_eq!(parsed.flags, Some(0x21));
+    parsed.verify_with_policy(&key, &msg, false, true).unwrap();
+    // Through allowed_signers it is refused: its namespace (grid-e5) is
+    // neither grid-guard nor grid-miracle.
     let mut it = pubk.split_whitespace();
-    let line = format!("joshua {} {}", it.next().unwrap(), it.next().unwrap());
-    let a = AllowedSigners::parse(&line).unwrap();
-    let v = a.verify(&msg, &sig, "grid-e5").unwrap();
-    assert_eq!(v.flags, 0x21, "UP set, UV clear");
-    assert!(
-        a.verify(&msg, &sig, NAMESPACE).is_err(),
-        "namespace is bound"
+    let line = format!(
+        "joshua namespaces=\"grid-guard,grid-miracle\" {} {}",
+        it.next().unwrap(),
+        it.next().unwrap()
     );
-    assert!(a.verify(b"other", &sig, "grid-e5").is_err());
+    let a = AllowedSigners::parse(&line).unwrap();
+    assert!(
+        a.verify(&msg, &sig, NAMESPACE)
+            .unwrap_err()
+            .contains("namespace")
+    );
 }
 
 #[test]
@@ -261,6 +289,7 @@ fn card_renders_plain_language() {
         "locks/protected-paths.txt",
         ".github/\nlocks/\ntools/\n*/build.rs\ncrates/flynn/\n",
     );
+    std::fs::write(d.join("tools/blob.bin"), [0u8, 159, 146, 150]).unwrap();
     let head = commit(&d, "card");
     let c = manifest::compute(&g(&d), &base, &head).unwrap();
     let m = Manifest::new(c, T0, manifest::DEFAULT_TTL, NONCE.into()).unwrap();
@@ -276,6 +305,8 @@ fn card_renders_plain_language() {
         "(deleted file)",
         "Any new commit voids it",
         "policy version changes",
+        "NOT SHOWN: review in the PR",
+        "FLYNN KEY: none in locks/allowed_signers",
     ] {
         assert!(text.contains(want), "missing {want:?} in:\n{text}");
     }
@@ -290,7 +321,10 @@ fn miracle_repo(k: &TestKey) -> PathBuf {
     write(
         &d,
         "locks/allowed_signers",
-        &format!("flynn namespaces=\"grid-guard\" {}\n", k.pub_line("")),
+        &format!(
+            "flynn namespaces=\"grid-guard,grid-miracle\" {}\n",
+            k.pub_line("")
+        ),
     );
     commit(&d, "signers");
     d
@@ -299,6 +333,7 @@ fn miracle_repo(k: &TestKey) -> PathBuf {
 #[test]
 fn miracle_compute_sign_verify() {
     let k = TestKey::sk(11);
+    let fp = k_fp(&k);
     let d = miracle_repo(&k);
     let placeholder = miracle::compute(&d, None, miracle::DEFAULT_REPO).unwrap();
     assert!(placeholder.contains("PLACEHOLDER"));
@@ -319,34 +354,70 @@ fn miracle_compute_sign_verify() {
     assert_eq!(f["ruleset.name"], "main-tower");
     assert!(f.contains_key("locks.locks/actions.lock"));
     assert_eq!(f["guard.paths_count"], "6");
-    // Guard-path hash changes when any protected file changes.
+    // Unstaged protected changes are refused; staged ones change the hash.
     write(&d, "tools/old.sh", "echo changed\n");
+    assert!(
+        miracle::compute(&d, Some(&pubk), miracle::DEFAULT_REPO)
+            .unwrap_err()
+            .contains("unstaged")
+    );
+    git(&d, &["add", "tools/old.sh"]);
     let t2 = miracle::compute(&d, Some(&pubk), miracle::DEFAULT_REPO).unwrap();
     assert_ne!(
         miracle::parse(&t2).unwrap()["guard.paths_sha256"],
         f["guard.paths_sha256"]
     );
 
-    // Sign and verify (stage-0 check).
     let locks = d.join("locks");
     std::fs::write(locks.join("miracle.toml"), &t).unwrap();
-    assert!(miracle::verify(&locks).unwrap_err().contains("not signed"));
+    assert!(
+        miracle::verify(&locks, &fp, None)
+            .unwrap_err()
+            .contains("not signed")
+    );
+    std::fs::write(
+        locks.join("miracle.toml.sig"),
+        k.sign(t.as_bytes(), miracle::NAMESPACE, 0x21, 1),
+    )
+    .unwrap();
+    assert!(
+        miracle::verify(&locks, &fp, None)
+            .unwrap()
+            .starts_with("MIRACLE ok")
+    );
+    // The pin: empty or another key fails closed.
+    assert!(
+        miracle::verify(&locks, "", None)
+            .unwrap_err()
+            .contains("FLYNN_KEY_FP")
+    );
+    assert!(
+        miracle::verify(&locks, &k_fp(&TestKey::sk(12)), None)
+            .unwrap_err()
+            .contains("pinned")
+    );
+    // Signed in the guard-card namespace: refused.
     std::fs::write(
         locks.join("miracle.toml.sig"),
         k.sign(t.as_bytes(), NAMESPACE, 0x21, 1),
     )
     .unwrap();
-    assert!(miracle::verify(&locks).unwrap().starts_with("MIRACLE ok"));
+    assert!(
+        miracle::verify(&locks, &fp, None)
+            .unwrap_err()
+            .contains("namespace")
+    );
     // allowed_signers changed after signing.
     let other = TestKey::sk(12);
     let both = format!(
-        "flynn namespaces=\"grid-guard\" {}\nx namespaces=\"grid-guard\" {}\n",
+        "flynn namespaces=\"grid-guard,grid-miracle\" {}\nx namespaces=\"grid-guard,grid-miracle\" {}\n",
         k.pub_line(""),
         other.pub_line("")
     );
     write(&d, "locks/allowed_signers", &both);
+    git(&d, &["add", "locks/allowed_signers"]);
     assert!(
-        miracle::verify(&locks)
+        miracle::verify(&locks, &fp, None)
             .unwrap_err()
             .contains("allowed_signers changed")
     );
@@ -355,21 +426,72 @@ fn miracle_compute_sign_verify() {
     std::fs::write(locks.join("miracle.toml"), &t3).unwrap();
     std::fs::write(
         locks.join("miracle.toml.sig"),
-        other.sign(t3.as_bytes(), NAMESPACE, 0x21, 1),
+        other.sign(t3.as_bytes(), miracle::NAMESPACE, 0x21, 1),
     )
     .unwrap();
     assert!(
-        miracle::verify(&locks)
+        miracle::verify(&locks, &fp, None)
             .unwrap_err()
             .contains("other than the FLYNN KEY")
     );
     // UP must be set.
     std::fs::write(
         locks.join("miracle.toml.sig"),
-        k.sign(t3.as_bytes(), NAMESPACE, 0x00, 1),
+        k.sign(t3.as_bytes(), miracle::NAMESPACE, 0x00, 1),
     )
     .unwrap();
-    assert!(miracle::verify(&locks).is_err());
+    assert!(miracle::verify(&locks, &fp, None).is_err());
+}
+
+#[test]
+fn miracle_guard_state_check() {
+    let k = TestKey::sk(11);
+    let fp = k_fp(&k);
+    let d = miracle_repo(&k);
+    let pubk = k.pub_line("");
+    let locks = d.join("locks");
+    let land = |d: &Path| {
+        let t = miracle::compute(d, Some(&pubk), miracle::DEFAULT_REPO).unwrap();
+        std::fs::write(locks.join("miracle.toml"), &t).unwrap();
+        std::fs::write(
+            locks.join("miracle.toml.sig"),
+            k.sign(t.as_bytes(), miracle::NAMESPACE, 0x21, 1),
+        )
+        .unwrap();
+        commit(d, "miracle")
+    };
+    let head = land(&d);
+    let gg = g(&d);
+    let ok = miracle::verify(&locks, &fp, Some((&gg, &head))).unwrap();
+    assert!(
+        ok.contains("guard state at") && ok.contains("equals the MIRACLE"),
+        "{ok}"
+    );
+    // A MIRACLE that does not describe what landed (stale) fails.
+    let t = miracle::compute(&d, Some(&pubk), miracle::DEFAULT_REPO).unwrap();
+    std::fs::write(locks.join("miracle.toml"), &t).unwrap();
+    std::fs::write(
+        locks.join("miracle.toml.sig"),
+        k.sign(t.as_bytes(), miracle::NAMESPACE, 0x21, 1),
+    )
+    .unwrap();
+    write(&d, "locks/actions.lock", "a/b@1 v1\nc/d@2 v2\nz/z@1 v1\n");
+    let stale = commit(&d, "miracle + later lock change in the same commit");
+    let e = miracle::verify(&locks, &fp, Some((&gg, &stale))).unwrap_err();
+    assert!(
+        e.contains("differs from the MIRACLE") && e.contains("locks/actions.lock"),
+        "{e}"
+    );
+    // Re-land; then a protected change in a later commit (a merged card):
+    // the state is reported as not checked, not silently passed as equal.
+    land(&d);
+    write(&d, "tools/old.sh", "echo carded\n");
+    let later = commit(&d, "carded change");
+    let ok = miracle::verify(&locks, &fp, Some((&gg, &later))).unwrap();
+    assert!(
+        ok.contains("guard state NOT checked") && ok.contains("ALAN"),
+        "{ok}"
+    );
 }
 
 #[test]
@@ -393,7 +515,7 @@ fn miracle_refuses_unknown_or_plain_key_and_placeholder_fails_closed() {
     let t = miracle::compute(&d, None, miracle::DEFAULT_REPO).unwrap();
     std::fs::write(d.join("locks/miracle.toml"), &t).unwrap();
     assert!(
-        miracle::verify(&d.join("locks"))
+        miracle::verify(&d.join("locks"), &k_fp(&k), None)
             .unwrap_err()
             .contains("placeholder")
     );
@@ -414,7 +536,8 @@ fn checked_in_miracle_is_placeholder_or_valid() {
     if f["flynn.public_key"].starts_with("PLACEHOLDER") {
         assert!(!root.join("locks/miracle.toml.sig").exists());
     } else {
-        miracle::verify(&root.join("locks")).unwrap();
+        let fp = miracle::flynn_fingerprint(&f["flynn.public_key"]).unwrap();
+        miracle::verify(&root.join("locks"), &fp, None).unwrap();
     }
 }
 
@@ -439,8 +562,15 @@ fn selftest_fixture_is_consistent() {
         a.verify(text.as_bytes(), &sig, NAMESPACE).unwrap().flags,
         0x21
     );
+    let fx_fp = a.signers[0].key.fingerprint();
+    assert_eq!(rd("flynn-key-fp").trim(), fx_fp);
+    let selftest_yml = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/judge-selftest.yml"),
+    )
+    .unwrap();
+    assert!(selftest_yml.contains(&format!("flynn-key-fp: {fx_fp}")));
     assert!(
-        miracle::verify(&fx.join("locks"))
+        miracle::verify(&fx.join("locks"), &fx_fp, None)
             .unwrap()
             .starts_with("MIRACLE ok")
     );
@@ -499,7 +629,14 @@ fn cli_manifest_card_verify_comment() {
         k.sign(text.as_bytes(), NAMESPACE, 0x21, 1),
     )
     .unwrap();
-    std::fs::write(d.join("signers"), format!("flynn {}\n", k.pub_line(""))).unwrap();
+    std::fs::write(
+        d.join("signers"),
+        format!(
+            "flynn namespaces=\"grid-guard,grid-miracle\" {}\n",
+            k.pub_line("")
+        ),
+    )
+    .unwrap();
     let (ok, out, err) = bin(
         &[
             "verify",
@@ -517,7 +654,10 @@ fn cli_manifest_card_verify_comment() {
     );
     std::fs::write(
         d.join("signers"),
-        format!("flynn {}\n", TestKey::sk(22).pub_line("")),
+        format!(
+            "flynn namespaces=\"grid-guard,grid-miracle\" {}\n",
+            TestKey::sk(22).pub_line("")
+        ),
     )
     .unwrap();
     let (ok, _, err) = bin(
@@ -552,10 +692,21 @@ fn cli_miracle_writes_placeholder() {
     let (ok, out, err) = bin(&["miracle"], &d);
     assert!(ok, "{err}");
     assert!(out.contains("locks/miracle.toml"));
+    let (ok, out, err) = bin(&["miracle", "--flynn-pub", "k.pub"], &d);
+    assert!(!ok && out.is_empty() && err.contains("k.pub"), "{err}");
+    std::fs::write(d.join("k.pub"), k.pub_line("x")).unwrap();
+    let (ok, out, err) = bin(&["miracle", "--flynn-pub", "k.pub"], &d);
+    assert!(
+        ok && out.contains(&format!("FLYNN KEY fingerprint: {}", k_fp(&k))),
+        "{err}"
+    );
+    let (ok, _, _) = bin(&["miracle"], &d);
+    assert!(ok);
     let t = std::fs::read_to_string(d.join("locks/miracle.toml")).unwrap();
     assert!(t.contains("PLACEHOLDER"));
     let (ok, _, err) = bin(&["sign", "locks/miracle.toml", "--key", "k.pub"], &d);
     assert!(!ok && err.contains("placeholder"), "{err}");
-    let (ok, _, err) = bin(&["verify-miracle"], &d);
+    let fp = k_fp(&k);
+    let (ok, _, err) = bin(&["verify-miracle", "--flynn-key-fp", &fp], &d);
     assert!(!ok && err.contains("placeholder"), "{err}");
 }

@@ -27,9 +27,11 @@ const USAGE: &str = "usage: xtask <command> [options]
   check-protected --changed FILES.txt --protected locks/protected-paths.txt
   guard-check --git-dir DIR --base SHA --head SHA --changed FILES.txt --protected FILE
               --pr N --comments F --repo-comments F --repo-comments-since UNIX --bot-id N
-              --allowed-signers FILE --now UNIX --out GUARD.json [--require-elapsed]
+              --allowed-signers FILE --flynn-key-fp SHA256:... --now UNIX --out GUARD.json
+              [--require-elapsed]
               (FLYNN KEY: protected paths need a valid guard card for exactly this head)
-  verify-miracle [--locks locks]   (stage 0: MIRACLE signature + allowed_signers hash)
+  verify-miracle --locks DIR --flynn-key-fp SHA256:... --git-dir DIR --commit SHA
+                (MIRACLE signature, pinned key, allowed_signers hash, guard state)
   check-ci-ok --check-runs RUNS.json --sha SHA --app-id N
   pushed-at --runs RUNS.json --sha SHA
   check-merge-request --comments COMMENTS.json --bot LOGIN --bot-id N --sha SHA --pushed-at UNIX_SECONDS
@@ -378,6 +380,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     "repo-comments-since",
                     "bot-id",
                     "allowed-signers",
+                    "flynn-key-fp",
                     "now",
                     "out",
                 ],
@@ -406,6 +409,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 repo_comments_since: a.num("repo-comments-since")?,
                 bot_id: a.num("bot-id")?,
                 allowed: &allowed,
+                pinned_fp: a.get("flynn-key-fp")?,
                 now,
             })
             .map_err(Fail::Check)?;
@@ -438,10 +442,16 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             }
         }
         "verify-miracle" => {
-            usage(a.only(&["locks"], 0))?;
+            usage(a.only(&["locks", "flynn-key-fp", "git-dir", "commit"], 0))?;
+            let git = flynn::git::Git::git_dir(a.get("git-dir")?);
+            let commit = a.sha("commit")?;
             println!(
                 "verify-miracle: {}",
-                flynn::miracle::verify(Path::new(a.get_or("locks", "locks")))?
+                flynn::miracle::verify(
+                    Path::new(a.get("locks")?),
+                    a.get("flynn-key-fp")?,
+                    Some((&git, commit.as_str()))
+                )?
             );
         }
         "check-ci-ok" => {
