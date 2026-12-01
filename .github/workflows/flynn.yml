@@ -60,5 +60,5 @@ jobs:
         with:
           name: sshsig-macos-arm64
           path: dist/sshsig-macos-arm64
-          retention-days: 7
+          retention-days: 3
           if-no-files-found: error
