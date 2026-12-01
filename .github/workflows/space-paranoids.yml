@@ -196,7 +196,7 @@ jobs:
         run: |
           start=$(date +%s)
           timeout 900 qemu-system-aarch64 -M virt -cpu cortex-a72 -accel tcg -m 2048 -smp 4 \
-            -nographic -no-reboot -kernel "$RUNNER_TEMP/vm/vmlinuz" -initrd "$RUNNER_TEMP/vm/initrd.gz" \
+            -nographic -nic none -no-reboot -kernel "$RUNNER_TEMP/vm/vmlinuz" -initrd "$RUNNER_TEMP/vm/initrd.gz" \
             -append "console=ttyAMA0 panic=-1 rdinit=/init quiet" 2>&1 | tee "$RUNNER_TEMP/qemu.log" || true
           secs=$(( $(date +%s) - start ))
           {

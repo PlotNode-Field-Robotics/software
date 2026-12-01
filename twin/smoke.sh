@@ -5,11 +5,11 @@
 set -u
 B=${1:-/opt/bin}
 pre=${2:-}
-P="$B/privacy-gate --repo /fx" F=$B/flynn S=$B/sshsig
+P=$B/privacy-gate F=$B/flynn S=$B/sshsig
 c() { local n=$1 e=$2 in=$3; shift 3; /twin/case.sh "$pre$n" "$e" "$@" <"$in" >"/tmp/$pre$n.out" 2>"/tmp/$pre$n.err"; cp "/tmp/$pre$n.out" "/tmp/$pre$n.err" /out/ 2>/dev/null; }
-c privacy-gate-clean 0 /fx/clean.txt $P meta --text -
-c privacy-gate-dirty 1 /fx/dirty.txt $P meta --text - --json
-c privacy-gate-big 0 /fx/big-clean.txt $P meta --text -
+c privacy-gate-clean 0 /fx/clean.txt $P meta --repo /fx --text -
+c privacy-gate-dirty 1 /fx/dirty.txt $P meta --repo /fx --text - --json
+c privacy-gate-big 0 /fx/big-clean.txt $P meta --repo /fx --text -
 c flynn-usage 2 /dev/null $F
 c flynn-bad-option 2 /dev/null $F manifest --nope
 c flynn-missing-file 1 /dev/null $F verify --allowed-signers /fx/none /fx/none /fx/none

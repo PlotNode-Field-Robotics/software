@@ -5,6 +5,8 @@
 # kill -9, so lost-fsync corruption is NOT covered (needs the QEMU/CM4 stage).
 # Protocol under test (what ARCADE tools must follow): write to NAME.tmp, mv to NAME on success.
 set -u
+exec 2>&1
+echo "pull-the-plug: start $(id -u) $(ls -ld /out)"
 P=/opt/bin/privacy-gate
 D=/out/plug
 mkdir -p "$D"

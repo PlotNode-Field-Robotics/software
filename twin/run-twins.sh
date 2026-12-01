@@ -61,7 +61,7 @@ for t in $TWINS; do
     v=ok
     [ "$rc" = "$expect" ] || v="FAIL rc"
     case $name in *cap-control) ;; *) [ "$rss_kb" -le "$BUDGET_KB" ] || v="FAIL over budget"; [ "$rss_kb" -gt 0 ] || v="FAIL no measurement";; esac
-    [ "$v" = ok ] || fail=1
+    [ "$v" = ok ] && : || { fail=1; echo "--- $t $name stderr:"; head -n 5 "$d/$name.err" 2>/dev/null; } >&2
     echo "| $t | $(job_of "$t") | $base | $name | $rc ($expect) | $rss_kb | $elapsed | $v |" >>"$OUT/summary.md"
   done
   if [ "$t" = b ]; then
