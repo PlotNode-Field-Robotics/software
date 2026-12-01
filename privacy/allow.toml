@@ -40,3 +40,8 @@ reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com) i
 path = "locks/miracle.toml"
 rule = "email"
 reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com) naming the FLYNN KEY type, not an address"
+
+[[allow]]
+path = "supply-chain/imports.lock"
+rule = "email"
+reason = "cargo-vet generated lock of third-party audit sets (Mozilla, Google, Bytecode Alliance and others); the auditors' public attribution lines contain their published emails, not ours"
