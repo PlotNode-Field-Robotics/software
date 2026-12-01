@@ -7,7 +7,7 @@ set -uo pipefail
 cd /src
 [ -f /src/Cargo.lock ] || { echo "RECTIFIER: no Cargo.lock in the target"; exit 1; }
 rc=0
-cargo deny --manifest-path /src/Cargo.toml --locked check --config /policy/deny.toml || rc=1
+cargo deny --manifest-path /src/Cargo.toml --config /policy/deny.toml --locked check || rc=1
 if [ -d /policy/supply-chain ]; then
   if command -v cargo-vet > /dev/null; then
     cargo vet --manifest-path /src/Cargo.toml --store-path /policy/supply-chain --locked || rc=1

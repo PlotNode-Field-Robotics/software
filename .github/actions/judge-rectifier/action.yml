@@ -102,6 +102,7 @@ runs:
         TOOLCHAIN: ${{ steps.scope.outputs.toolchain }}
       run: |
         set -uo pipefail
+        set +e # the step's shell is `bash -e`; keep going to the hard kill and the verdict
         W="$RUNNER_TEMP/rectifier"
         [[ "$IMAGE" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ && "$NETWORK" =~ ^[a-z0-9-]+$ && "$TOOLCHAIN" =~ ^[0-9A-Za-z.-]+$ ]] \
           || { echo "::error::bad inputs"; exit 1; }

@@ -143,8 +143,8 @@ gate.
    configured". It checks out the PR as plain files, deletes every `.cargo/`
    directory, rust-toolchain file, `deny.toml` and `supply-chain/` from that
    copy, and runs, in the toolbox image on the sandbox network with main's
-   toolchain pinned (`RUSTUP_TOOLCHAIN`), `cargo deny --locked check
-   --config <main's deny.toml>` and, if main has `supply-chain/`, `cargo vet
+   toolchain pinned (`RUSTUP_TOOLCHAIN`), `cargo deny --config <main's
+   deny.toml> --locked check` and, if main has `supply-chain/`, `cargo vet
    --locked --store-path <main's supply-chain>` (fails closed if cargo-vet
    is not in the image). Nothing from the PR is built or run. The policy
    files belong to the RECTIFIER work package; this hook only references

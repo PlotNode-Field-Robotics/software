@@ -74,6 +74,7 @@ runs:
         DNS_ARGS: ${{ steps.sandbox.outputs.dns-args }}
       run: |
         set -uo pipefail
+        set +e # the step's shell is `bash -e`; a failed or timed-out phase must still reach the hard kill
         W="$RUNNER_TEMP/judge-tests"
         [[ "$IMAGE" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ && "$NETWORK" =~ ^[a-z0-9-]+$ ]] \
           || { echo "::error::bad sandbox outputs"; exit 1; }
