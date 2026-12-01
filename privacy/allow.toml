@@ -5,3 +5,13 @@
 # path = "crates/example/tests/fixtures/sample.txt"
 # rule = "ipv4"
 # reason = "documentation example address"
+
+[[allow]]
+path = "crates/sshsig/src/lib.rs"
+rule = "email"
+reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com), not an address"
+
+[[allow]]
+path = "tools/flynn/README.md"
+rule = "email"
+reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com), not an address"
