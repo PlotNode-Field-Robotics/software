@@ -12,8 +12,8 @@ fn add_bounded(a: u32, b: u32) -> (r: u32)
 
 fn clamp_all(v: &mut Vec<u8>, m: u8)
     ensures
-        v.len() == old(v).len(),
-        forall|j: int| 0 <= j < v.len() ==> v[j] <= m,
+        final(v).len() == old(v).len(),
+        forall|j: int| 0 <= j < final(v).len() ==> final(v)[j] <= m,
 {
     let n = v.len();
     let mut i: usize = 0;
