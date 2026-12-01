@@ -197,7 +197,7 @@ impl Repo {
             "zoo-victim",
         ];
         if let Some(m) = mutants {
-            args.extend(["--mutants", m.to_str().unwrap()]);
+            args.extend(["--mutants", m.to_str().unwrap(), "--mutants-shards", "1"]);
         }
         xtask(&args)
     }

@@ -566,7 +566,14 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
         }
         "check-tests" => {
             let known = [
-                "list", "junit", "git-dir", "base", "head", "mutants", "packages",
+                "list",
+                "junit",
+                "git-dir",
+                "base",
+                "head",
+                "mutants",
+                "mutants-shards",
+                "packages",
             ];
             usage(a.only(&known, 0))?;
             let list = evidence::parse_nextest_list(&read(a.get("list")?)?)?;
