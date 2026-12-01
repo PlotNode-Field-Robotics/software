@@ -8,7 +8,7 @@ on:
 permissions: {}
 env:
   KANI_VERSION: "0.68.0"
-  VERUS_TAG: "release/rolling/0.2026.11.30.557ae73"
+  VERUS_TAG: "release/0.2026.11.29.f823b28"
 jobs:
   kani:
     strategy:
@@ -166,10 +166,9 @@ jobs:
           if [ ! -x "$HOME/verus/verus" ]; then
             case "$(uname -m)" in x86_64) pat='x86-linux';; aarch64) pat='arm64-linux';; esac
             gh api "repos/verus-lang/verus/releases?per_page=30" --jq '.[]|.tag_name+" "+(.assets|map(.name)|join(","))' > rel.txt 2> v.log
-            { echo "- releases seen (tag + assets):"; echo '```'; cut -c1-400 rel.txt | head -8; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-            VERUS_TAG=$(grep -m1 -E "^[^ ]+ .*$pat" rel.txt | cut -d' ' -f1)
+            { echo "- releases seen (tag + assets):"; echo '```'; cut -d' ' -f1 rel.txt | head -8; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
             asset=$(grep -m1 "^$VERUS_TAG " rel.txt | cut -d' ' -f2 | tr ',' '\n' | grep -- "$pat" | grep -v -- -z3 | head -1)
-            echo "- chosen tag: $VERUS_TAG (newest release that has a $pat asset)" >> "$GITHUB_STEP_SUMMARY"
+            echo "- chosen tag: $VERUS_TAG (pinned)" >> "$GITHUB_STEP_SUMMARY"
             echo "- asset: ${asset:-none found for $pat}" >> "$GITHUB_STEP_SUMMARY"
             [ -n "$asset" ] || fail "no release asset for $pat"
             gh release download "$VERUS_TAG" --repo verus-lang/verus --pattern "$asset" --dir . > v.log 2>&1 || fail "download failed"
@@ -182,7 +181,7 @@ jobs:
           echo "- download+unpack: $(el $t0 $t1)s" >> "$GITHUB_STEP_SUMMARY"
           # First run may demand a specific rust toolchain.
           "$HOME/verus/verus" --version > v.log 2>&1
-          tc=$(grep -oE 'rustup install [^ `"]+' v.log | head -1 | awk '{print $3}')
+          tc=$(sed 's/\x1b\[[0-9;]*m//g' v.log | grep -oE 'rustup install [^ `"]+' | head -1 | awk '{print $3}')
           t2=$(now)
           if [ -n "$tc" ]; then rustup toolchain install "$tc" --profile minimal >> v.log 2>&1 || fail "rust toolchain $tc install failed"; fi
           t3=$(now)
@@ -237,10 +236,9 @@ jobs:
           if [ ! -x "$HOME/verus/verus" ]; then
             case "$(uname -m)" in x86_64) pat='x86-linux';; aarch64) pat='arm64-linux';; esac
             gh api "repos/verus-lang/verus/releases?per_page=30" --jq '.[]|.tag_name+" "+(.assets|map(.name)|join(","))' > rel.txt 2> v.log
-            { echo "- releases seen (tag + assets):"; echo '```'; cut -c1-400 rel.txt | head -8; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-            VERUS_TAG=$(grep -m1 -E "^[^ ]+ .*$pat" rel.txt | cut -d' ' -f1)
+            { echo "- releases seen (tag + assets):"; echo '```'; cut -d' ' -f1 rel.txt | head -8; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
             asset=$(grep -m1 "^$VERUS_TAG " rel.txt | cut -d' ' -f2 | tr ',' '\n' | grep -- "$pat" | grep -v -- -z3 | head -1)
-            echo "- chosen tag: $VERUS_TAG (newest release that has a $pat asset)" >> "$GITHUB_STEP_SUMMARY"
+            echo "- chosen tag: $VERUS_TAG (pinned)" >> "$GITHUB_STEP_SUMMARY"
             echo "- asset: ${asset:-none found for $pat}" >> "$GITHUB_STEP_SUMMARY"
             [ -n "$asset" ] || fail "no release asset for $pat"
             gh release download "$VERUS_TAG" --repo verus-lang/verus --pattern "$asset" --dir . > v.log 2>&1 || fail "download failed"
@@ -253,7 +251,7 @@ jobs:
           echo "- download+unpack: $(el $t0 $t1)s" >> "$GITHUB_STEP_SUMMARY"
           # First run may demand a specific rust toolchain.
           "$HOME/verus/verus" --version > v.log 2>&1
-          tc=$(grep -oE 'rustup install [^ `"]+' v.log | head -1 | awk '{print $3}')
+          tc=$(sed 's/\x1b\[[0-9;]*m//g' v.log | grep -oE 'rustup install [^ `"]+' | head -1 | awk '{print $3}')
           t2=$(now)
           if [ -n "$tc" ]; then rustup toolchain install "$tc" --profile minimal >> v.log 2>&1 || fail "rust toolchain $tc install failed"; fi
           t3=$(now)
