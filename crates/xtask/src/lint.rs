@@ -12,6 +12,10 @@
 //! 5. no `${{ github.event.* }}` / `${{ github.head_ref }}` inside `run:`
 //!    (pass such values through `env:` instead).
 //! 6. every `actions/upload-artifact` step sets `retention-days` to 1..=3.
+//! 7. no `${{ }}` at all inside a `script:` input (github-script); no
+//!    `inputs.*`, `steps.*.outputs` or `needs.*.outputs` inside `run:`.
+//! 8. job `container:` images are the `locks/toolbox.lock` image (when given);
+//!    service images are pinned by digest.
 
 use std::collections::BTreeSet;
 use yaml_rust2::{Yaml, YamlLoader};
@@ -41,6 +45,19 @@ pub fn parse_actions_lock(text: &str) -> Result<BTreeSet<String>, String> {
         }
     }
     Ok(set)
+}
+
+/// `locks/toolbox.lock`: one non-comment line, `<image>@sha256:<64 hex>`.
+pub fn parse_toolbox_lock(text: &str) -> Result<String, String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    match lines.as_slice() {
+        [img] if image_pinned(img) => Ok(img.to_string()),
+        _ => Err("toolbox.lock: want exactly one `<image>@sha256:<digest>` line".into()),
+    }
 }
 
 fn is_sha40(s: &str) -> bool {
@@ -133,13 +150,45 @@ fn expressions(script: &str) -> Vec<String> {
     out
 }
 
+/// Expressions whose value can carry attacker-chosen text into a shell:
+/// event payload fields, head ref, workflow/action inputs, and outputs of
+/// earlier steps or jobs (which may echo untrusted data).
 fn tainted_expression(expr: &str) -> bool {
-    let e: String = expr.chars().filter(|c| !c.is_whitespace()).collect();
-    e.contains("github.event") || e.contains("github.head_ref") || e.contains("github[")
+    let e: String = expr
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .replace('"', "'");
+    let step_or_job = ["steps.", "steps[", "needs.", "needs["]
+        .iter()
+        .any(|p| e.contains(p));
+    let outputs = e.contains(".outputs") || e.contains("['outputs']");
+    e.contains("github.event")
+        || e.contains("github.head_ref")
+        || e.contains("github[")
+        || e.contains("inputs.")
+        || e.contains("inputs[")
+        || (step_or_job && outputs)
+}
+
+fn image_pinned(image: &str) -> bool {
+    matches!(image.rsplit_once("@sha256:"), Some((_, d)) if d.len() == 64 && d.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
 }
 
 /// Lint one workflow file. `lock` = allowed `owner/repo@sha` set, if enforced.
+#[cfg(test)]
 pub fn lint_workflow(name: &str, text: &str, lock: Option<&BTreeSet<String>>) -> Vec<String> {
+    lint_workflow_with(name, text, lock, None)
+}
+
+/// As `lint_workflow`; `toolbox` = the only allowed job `container:` image
+/// (`locks/toolbox.lock`), if enforced. Service images must be digest-pinned.
+pub fn lint_workflow_with(
+    name: &str,
+    text: &str,
+    lock: Option<&BTreeSet<String>>,
+    toolbox: Option<&str>,
+) -> Vec<String> {
     let mut errs = Vec::new();
     let mut err = |m: String| errs.push(format!("{name}: {m}"));
 
@@ -178,6 +227,36 @@ pub fn lint_workflow(name: &str, text: &str, lock: Option<&BTreeSet<String>>) ->
                 "job {jn}: `permissions` must be an explicit mapping"
             )),
         }
+        let image = match key(job, "container") {
+            Some(Yaml::String(s)) => Some(s.as_str()),
+            Some(c @ Yaml::Hash(_)) => Some(key(c, "image").and_then(Yaml::as_str).unwrap_or("")),
+            _ => None,
+        };
+        if let Some(img) = image {
+            if !image_pinned(img) {
+                err(format!(
+                    "job {jn}: container image not pinned by @sha256 digest"
+                ));
+            } else if toolbox.is_some_and(|tb| tb != img) {
+                err(format!(
+                    "job {jn}: container image is not the locks/toolbox.lock image"
+                ));
+            }
+        }
+        if let Some(Yaml::Hash(services)) = key(job, "services") {
+            for (sn, svc) in services {
+                let img = key(svc, "image")
+                    .and_then(Yaml::as_str)
+                    .or(svc.as_str())
+                    .unwrap_or("");
+                if !image_pinned(img) {
+                    err(format!(
+                        "job {jn}: service {} image not pinned by @sha256 digest",
+                        sn.as_str().unwrap_or("?")
+                    ));
+                }
+            }
+        }
         if let Some(u) = key(job, "uses").and_then(Yaml::as_str) {
             check_pin(u, lock, &mut |m| err(format!("job {jn}: {m}")));
         }
@@ -200,6 +279,13 @@ pub fn lint_workflow(name: &str, text: &str, lock: Option<&BTreeSet<String>>) ->
                         ));
                     }
                 }
+            }
+            if let Some(script) = key(step, "with")
+                .and_then(|w| key(w, "script"))
+                .and_then(Yaml::as_str)
+                && script.contains("${{")
+            {
+                serr("`${{ }}` inside `script:` (pass values through env: and process.env)".into());
             }
             let Some(uses) = key(step, "uses").and_then(Yaml::as_str) else {
                 continue;
@@ -429,6 +515,86 @@ mod tests {
                 "{expr}: {e:?}"
             );
         }
+    }
+
+    #[test]
+    fn inputs_and_outputs_in_run_fail() {
+        for expr in [
+            "inputs.name",
+            "github.event.inputs.x",
+            "steps.a.outputs.b",
+            "needs.j.outputs.k",
+            "steps['a']['outputs']['b']",
+        ] {
+            let t = good().replace(
+                "run: echo \"$HEAD\"",
+                &format!("run: echo ${{{{ {expr} }}}}"),
+            );
+            let e = lint_workflow("w.yml", &t, None);
+            assert!(
+                e.iter().any(|m| m.contains("interpolated into run")),
+                "{expr}: {e:?}"
+            );
+        }
+        for ok in ["steps.a.outcome", "matrix.arch", "runner.temp", "env.X"] {
+            let t = good().replace("run: echo \"$HEAD\"", &format!("run: echo ${{{{ {ok} }}}}"));
+            assert!(lint_workflow("w.yml", &t, None).is_empty(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn any_expression_in_github_script_fails() {
+        let step = "      - uses: actions/github-script@0000000000000000000000000000000000000001\n        with:\n          script: console.log('${{ github.sha }}')\n";
+        let t = format!("{}{step}", good());
+        let e = lint_workflow("w.yml", &t, None);
+        assert!(e.iter().any(|m| m.contains("inside `script:`")), "{e:?}");
+        let clean = step.replace("'${{ github.sha }}'", "process.env.SHA");
+        assert!(lint_workflow("w.yml", &format!("{}{clean}", good()), None).is_empty());
+    }
+
+    #[test]
+    fn toolbox_lock_parse() {
+        let img = format!("ghcr.io/o/toolbox@sha256:{}", "c".repeat(64));
+        assert_eq!(
+            parse_toolbox_lock(&format!("# x\n{img}\n")),
+            Ok(img.clone())
+        );
+        assert!(parse_toolbox_lock("ghcr.io/o/toolbox:latest\n").is_err());
+        assert!(parse_toolbox_lock(&format!("{img}\n{img}\n")).is_err());
+        let real = include_str!("../../../locks/toolbox.lock");
+        assert!(parse_toolbox_lock(real).is_ok());
+    }
+
+    #[test]
+    fn containers_must_be_the_toolbox_image() {
+        let tb = format!("ghcr.io/o/toolbox@sha256:{}", "a".repeat(64));
+        let with_container = |img: &str| {
+            good().replace(
+                "    runs-on: ubuntu-24.04\n",
+                &format!("    runs-on: ubuntu-24.04\n    container:\n      image: {img}\n"),
+            )
+        };
+        assert!(lint_workflow_with("w.yml", &with_container(&tb), None, Some(&tb)).is_empty());
+        let other = format!("ghcr.io/o/other@sha256:{}", "b".repeat(64));
+        assert!(
+            lint_workflow_with("w.yml", &with_container(&other), None, Some(&tb))
+                .iter()
+                .any(|m| m.contains("toolbox.lock"))
+        );
+        assert!(
+            lint_workflow_with("w.yml", &with_container("debian:13"), None, None)
+                .iter()
+                .any(|m| m.contains("not pinned"))
+        );
+        let svc = good().replace(
+            "    runs-on: ubuntu-24.04\n",
+            "    runs-on: ubuntu-24.04\n    services:\n      db:\n        image: postgres:17\n",
+        );
+        assert!(
+            lint_workflow("w.yml", &svc, None)
+                .iter()
+                .any(|m| m.contains("service db"))
+        );
     }
 
     #[test]

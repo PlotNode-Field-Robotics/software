@@ -62,7 +62,7 @@ jobs:
                   nodes {
                     name
                     target { ... on Commit { committedDate } }
-                    associatedPullRequests(first: 20) { nodes { state closedAt } }
+                    associatedPullRequests(first: 20) { pageInfo { hasNextPage } nodes { state closedAt } }
                   }
                 }
               }

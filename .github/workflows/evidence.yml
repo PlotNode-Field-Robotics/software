@@ -62,7 +62,7 @@ jobs:
         id: lint
         run: |
           set +e
-          "$RUNNER_TEMP/gate/xtask" lint-workflows --actions-lock locks/actions.lock
+          "$RUNNER_TEMP/gate/xtask" lint-workflows --actions-lock locks/actions.lock --toolbox-lock locks/toolbox.lock
           echo "exit=$?" >> "$GITHUB_OUTPUT"
 
       - name: List tests (ignored included, so they can be reported as skipped)

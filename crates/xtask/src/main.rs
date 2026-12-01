@@ -17,7 +17,7 @@ use util::{Sha, json_stream_flatten, truncate};
 
 const USAGE: &str = "usage: xtask <command> [options]
   prepare-scan --git-dir DIR --base-ref REF --head SHA --out-dir DIR
-  lint-workflows [--dir .github/workflows] [--actions-lock locks/actions.lock]
+  lint-workflows [--dir .github/workflows] [--actions-lock locks/actions.lock] [--toolbox-lock locks/toolbox.lock]
   make-evidence --head-sha SHA --list LIST.json --junit JUNIT.xml --out BUNDLE.json
                 (--privacy-scan F --privacy-scan-exit N --privacy-meta F --privacy-meta-exit N | --privacy-unavailable)
   verify-evidence BUNDLE.json --sha SHA --privacy-scan F --privacy-scan-exit N --privacy-meta F --privacy-meta-exit N
@@ -26,7 +26,9 @@ const USAGE: &str = "usage: xtask <command> [options]
   check-protected --changed FILES.txt --protected locks/protected-paths.txt
   check-ci-ok --check-runs RUNS.json --sha SHA --app-id N
   pushed-at --runs RUNS.json --sha SHA
-  check-merge-request --comments COMMENTS.json --bot LOGIN --sha SHA --pushed-at UNIX_SECONDS
+  check-merge-request --comments COMMENTS.json --bot LOGIN --bot-id N --sha SHA --pushed-at UNIX_SECONDS
+                (prints the id of the accepted comment)
+  check-tests --list LIST.json --junit JUNIT.xml
   derezz-plan --graphql REFS.json --now YYYY-MM-DDTHH:MM:SSZ --max-age-days N --delete-out F --stale-out F";
 
 struct Args {
@@ -149,10 +151,14 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
     let usage = |r: Result<(), String>| r.map_err(Fail::Usage);
     match cmd {
         "lint-workflows" => {
-            usage(a.only(&["dir", "actions-lock"], 0))?;
+            usage(a.only(&["dir", "actions-lock", "toolbox-lock"], 0))?;
             let dir = a.get_or("dir", ".github/workflows");
             let lock = match a.opts.get("actions-lock") {
                 Some(p) => Some(lint::parse_actions_lock(&read(p)?)?),
+                None => None,
+            };
+            let toolbox = match a.opts.get("toolbox-lock") {
+                Some(p) => Some(lint::parse_toolbox_lock(&read(p)?)?),
                 None => None,
             };
             let mut files: Vec<_> = std::fs::read_dir(dir)
@@ -172,10 +178,11 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     .and_then(|n| n.to_str())
                     .unwrap_or("?")
                     .to_string();
-                errs.extend(lint::lint_workflow(
+                errs.extend(lint::lint_workflow_with(
                     &name,
                     &read(&f.to_string_lossy())?,
                     lock.as_ref(),
+                    toolbox.as_deref(),
                 ));
             }
             if !errs.is_empty() {
@@ -316,15 +323,28 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             );
         }
         "check-merge-request" => {
-            usage(a.only(&["comments", "bot", "sha", "pushed-at"], 0))?;
+            usage(a.only(&["comments", "bot", "bot-id", "sha", "pushed-at"], 0))?;
             let comments = json_stream_flatten(&read(a.get("comments")?)?)?;
-            github::check_merge_request(
-                &comments,
-                a.get("bot")?,
-                &a.sha("sha")?,
-                a.num("pushed-at")?,
-            )?;
-            println!("check-merge-request: ok");
+            let bot = github::Bot {
+                login: a.get("bot")?,
+                id: a.num("bot-id")?,
+            };
+            let id =
+                github::check_merge_request(&comments, &bot, &a.sha("sha")?, a.num("pushed-at")?)?;
+            println!("{id}");
+        }
+        "check-tests" => {
+            usage(a.only(&["list", "junit"], 0))?;
+            let list = evidence::parse_nextest_list(&read(a.get("list")?)?)?;
+            let junit_path = a.get("junit")?;
+            let junit = if Path::new(junit_path).exists() {
+                evidence::parse_junit(&read(junit_path)?)?
+            } else {
+                BTreeMap::new()
+            };
+            let tests = evidence::combine(&list, &junit)?;
+            evidence::check_all_passed(&tests).map_err(Fail::Check)?;
+            println!("check-tests: {} tests passed", tests.len());
         }
         "derezz-plan" => {
             usage(a.only(

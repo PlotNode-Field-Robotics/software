@@ -80,7 +80,10 @@ pub fn check_pr_state(pr: &Value, number: u64, sha: &Sha, base: &str) -> Result<
 }
 
 /// Paths a PR may not touch through the automatic gate (the gate's own code
-/// and config). One pattern per line: `dir/` = prefix, otherwise exact path.
+/// and config, and anything that changes how code is built). One pattern per
+/// line: `dir/` = everything under that directory; a pattern with `*` is a
+/// glob where `*` matches any characters *including* `/` (so `*/build.rs`
+/// matches a build script at any depth); otherwise an exact path.
 pub fn parse_protected(text: &str) -> Vec<String> {
     text.lines()
         .map(str::trim)
@@ -89,27 +92,62 @@ pub fn parse_protected(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Glob match where `*` matches any run of characters (including `/`).
+pub fn glob_match(pat: &str, path: &str) -> bool {
+    let (p, s) = (pat.as_bytes(), path.as_bytes());
+    let (mut pi, mut si) = (0, 0);
+    let (mut star, mut mark) = (None, 0);
+    while si < s.len() {
+        if pi < p.len() && p[pi] != b'*' && p[pi] == s[si] {
+            pi += 1;
+            si += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star = Some(pi);
+            mark = si;
+            pi += 1;
+        } else if let Some(st) = star {
+            pi = st + 1;
+            mark += 1;
+            si = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn protected_match(pat: &str, path: &str) -> bool {
+    if pat.contains('*') {
+        glob_match(pat, path)
+    } else if pat.ends_with('/') {
+        path.starts_with(pat)
+    } else {
+        path == pat
+    }
+}
+
 pub fn protected_hits(changed: &[&str], protected: &[String]) -> Vec<String> {
-    let hit = |path: &str| {
-        protected.iter().any(|p| {
-            if p.ends_with('/') {
-                path.starts_with(p.as_str())
-            } else {
-                path == p
-            }
-        })
-    };
     changed
         .iter()
         .copied()
-        .filter(|path| hit(path))
+        .filter(|path| protected.iter().any(|p| protected_match(p, path)))
         .map(str::to_string)
         .collect()
 }
 
-/// `GET /commits/{sha}/check-runs?check_name=ci-ok&app_id=..` -> is the newest
-/// `ci-ok` run by `app_id` on `sha` a completed success?
+/// App id of "GitHub Actions": any workflow can create check runs as it, so
+/// it must never be accepted as the SAILER App.
+pub const GITHUB_ACTIONS_APP_ID: u64 = 15368;
+
 pub fn check_ci_ok(check_runs: &Value, sha: &Sha, app_id: u64) -> Result<(), String> {
+    if app_id == GITHUB_ACTIONS_APP_ID || app_id == 0 {
+        return Err(format!(
+            "SAILER_APP_ID {app_id} is not allowed (15368 is GitHub Actions)"
+        ));
+    }
     let runs = check_runs
         .get("check_runs")
         .and_then(Value::as_array)
@@ -167,26 +205,41 @@ pub fn pushed_at(runs: &Value, sha: &Sha) -> Result<i64, String> {
     best.ok_or_else(|| format!("no evidence run found for {sha}"))
 }
 
+/// The MCP bot account. Matched by numeric id (logins can be renamed and
+/// re-registered), login, and account type `User`.
+pub struct Bot<'a> {
+    pub login: &'a str,
+    pub id: u64,
+}
+
+fn is_bot_comment(c: &Value, bot: &Bot) -> bool {
+    u(c, &["user", "id"]) == Some(bot.id)
+        && s(c, &["user", "type"]) == Some("User")
+        && s(c, &["user", "login"]) == Some(bot.login)
+}
+
 /// Is there a comment from `bot` reading exactly `merge-request: <sha>`,
 /// created after `pushed_at` and never edited? `comments` is the list from
-/// `GET /issues/{n}/comments`.
+/// `GET /issues/{n}/comments`. Returns the comment's id.
 pub fn check_merge_request(
     comments: &[Value],
-    bot: &str,
+    bot: &Bot,
     sha: &Sha,
     pushed_at: i64,
-) -> Result<(), String> {
-    if bot.is_empty() {
-        return Err("MCP bot login is not configured".into());
+) -> Result<u64, String> {
+    if bot.login.is_empty() || bot.id == 0 {
+        return Err("MCP bot login/id is not configured".into());
     }
     let want = format!("merge-request: {sha}");
     let mut reasons = Vec::new();
     for c in comments {
-        if s(c, &["user", "login"]) != Some(bot)
-            || s(c, &["body"]).map(str::trim) != Some(want.as_str())
-        {
+        if !is_bot_comment(c, bot) || s(c, &["body"]).map(str::trim) != Some(want.as_str()) {
             continue;
         }
+        let Some(id) = u(c, &["id"]) else {
+            reasons.push("comment without id");
+            continue;
+        };
         let created = s(c, &["created_at"])
             .ok_or("comment without created_at")
             .and_then(|t| parse_utc(t).map_err(|_| "bad created_at"));
@@ -194,7 +247,7 @@ pub fn check_merge_request(
             .ok_or("comment without updated_at")
             .and_then(|t| parse_utc(t).map_err(|_| "bad updated_at"));
         match (created, updated) {
-            (Ok(cr), Ok(up)) if cr > pushed_at && up == cr => return Ok(()),
+            (Ok(cr), Ok(up)) if cr > pushed_at && up == cr => return Ok(id),
             (Ok(cr), Ok(_)) if cr <= pushed_at => {
                 reasons.push("merge-request predates the latest push")
             }
@@ -203,7 +256,7 @@ pub fn check_merge_request(
         }
     }
     if reasons.is_empty() {
-        Err(format!("no `{want}` comment from {bot}"))
+        Err(format!("no `{want}` comment from the MCP bot"))
     } else {
         Err(reasons.join("; "))
     }
@@ -242,6 +295,14 @@ pub fn derezz_plan(
             return Err(format!("unexpected branch name {:?}", truncate(name, 80)));
         }
         let branch = format!("wip/{name}");
+        if n.pointer("/associatedPullRequests/pageInfo/hasNextPage")
+            .and_then(Value::as_bool)
+            != Some(false)
+        {
+            return Err(format!(
+                "{branch}: associated PRs span more than one page (or pageInfo missing)"
+            ));
+        }
         let prs = n
             .pointer("/associatedPullRequests/nodes")
             .and_then(Value::as_array)
@@ -351,18 +412,87 @@ mod tests {
 
     #[test]
     fn protected_paths() {
-        let prot = parse_protected("# gate\n.github/\ncrates/xtask/\nrust-toolchain.toml\n\n");
-        assert_eq!(prot.len(), 3);
+        let prot = parse_protected(
+            "# gate\n.github/\ncrates/xtask/\nrust-toolchain.toml\n*/.cargo/*\n*/build.rs\n\n",
+        );
+        assert_eq!(prot.len(), 5);
         let hits = protected_hits(
             &[
                 "src/a.rs",
                 ".github/workflows/x.yml",
                 "rust-toolchain.toml",
                 "crates/xtask2/x",
+                "crates/foo/build.rs",
+                "crates/foo/src/build.rs.txt",
+                "crates/foo/.cargo/config.toml",
+                "crates/foo/cargo/config.toml",
             ],
             &prot,
         );
-        assert_eq!(hits, vec![".github/workflows/x.yml", "rust-toolchain.toml"]);
+        assert_eq!(
+            hits,
+            vec![
+                ".github/workflows/x.yml",
+                "rust-toolchain.toml",
+                "crates/foo/build.rs",
+                "crates/foo/.cargo/config.toml"
+            ]
+        );
+    }
+
+    #[test]
+    fn glob_semantics() {
+        assert!(glob_match("*/build.rs", "a/b/c/build.rs"));
+        assert!(!glob_match("*/build.rs", "build.rs"));
+        assert!(glob_match("*", ""));
+        assert!(glob_match("a*b*c", "a/x/b/y/c"));
+        assert!(!glob_match("a*b*c", "a/x/b/y/cd"));
+        assert!(glob_match("*/.cargo/*", "x/.cargo/config"));
+        assert!(!glob_match("*/.cargo/*", ".cargo/config"));
+        assert!(glob_match("exact", "exact") && !glob_match("exact", "exact2"));
+    }
+
+    #[test]
+    fn repo_protected_list_covers_build_inputs() {
+        let prot = parse_protected(include_str!("../../../locks/protected-paths.txt"));
+        for p in [
+            "Cargo.lock",
+            "Cargo.toml",
+            "tools/flynn/e5.sh",
+            ".config/nextest.toml",
+            ".gitattributes",
+            "rustfmt.toml",
+            "clippy.toml",
+            "crates/a/.cargo/config.toml",
+            "crates/a/build.rs",
+            "build.rs",
+            "privacy/allow.toml",
+            "locks/toolbox.lock",
+            ".github/workflows/x.yml",
+            "crates/xtask/src/main.rs",
+            "crates/privacy-gate/src/lib.rs",
+            "toolbox/Dockerfile",
+            "rust-toolchain.toml",
+            ".cargo/config.toml",
+            "crates/a/.gitattributes",
+        ] {
+            assert_eq!(
+                protected_hits(&[p], &prot).len(),
+                1,
+                "{p} should be protected"
+            );
+        }
+        for p in [
+            "crates/a/src/lib.rs",
+            "crates/a/Cargo.toml",
+            "docs/x.md",
+            "README.md",
+        ] {
+            assert!(
+                protected_hits(&[p], &prot).is_empty(),
+                "{p} should not be protected"
+            );
+        }
     }
 
     fn cr(id: u64, app: u64, head: &str, status: &str, concl: Option<&str>) -> Value {
@@ -373,6 +503,17 @@ mod tests {
     fn ci_ok_newest_success_from_app() {
         let v = json!({"check_runs": [cr(1, 9, H, "completed", Some("failure")), cr(2, 9, H, "completed", Some("success"))]});
         assert!(check_ci_ok(&v, &sha(), 9).is_ok());
+    }
+
+    #[test]
+    fn ci_ok_rejects_github_actions_app_id() {
+        let v = json!({"check_runs": [cr(1, 15368, H, "completed", Some("success"))]});
+        assert!(
+            check_ci_ok(&v, &sha(), 15368)
+                .unwrap_err()
+                .contains("15368")
+        );
+        assert!(check_ci_ok(&v, &sha(), 0).is_err());
     }
 
     #[test]
@@ -417,8 +558,13 @@ mod tests {
         assert!(pushed_at(&json!({"workflow_runs": []}), &sha()).is_err());
     }
 
+    const BOT: Bot = Bot {
+        login: "mcp-bot",
+        id: 4242,
+    };
+
     fn comment(login: &str, body: &str, created: &str, updated: &str) -> Value {
-        json!({"user": {"login": login}, "body": body, "created_at": created, "updated_at": updated})
+        json!({"id": 7, "user": {"login": login, "id": 4242, "type": "User"}, "body": body, "created_at": created, "updated_at": updated})
     }
 
     #[test]
@@ -431,7 +577,7 @@ mod tests {
             "2026-12-01T10:01:00Z",
             "2026-12-01T10:01:00Z",
         )];
-        assert!(check_merge_request(&c, "mcp-bot", &sha(), push).is_ok());
+        assert_eq!(check_merge_request(&c, &BOT, &sha(), push), Ok(7));
     }
 
     #[test]
@@ -439,7 +585,17 @@ mod tests {
         let push = parse_utc("2026-12-01T10:00:00Z").unwrap();
         let t = "2026-12-01T10:01:00Z";
         let ok_body = format!("merge-request: {H}");
+        let good = comment("mcp-bot", &ok_body, t, t);
+        let mut other_id = good.clone();
+        other_id["user"]["id"] = json!(4243);
+        let mut org_type = good.clone();
+        org_type["user"]["type"] = json!("Bot");
+        let mut no_id = good.clone();
+        no_id.as_object_mut().unwrap().remove("id");
         let cases = vec![
+            other_id,
+            org_type,
+            no_id,
             comment("someone", &ok_body, t, t),
             comment("mcp-bot", &format!("merge-request: {OTHER}"), t, t),
             comment("mcp-bot", "merge-request: 0123456", t, t),
@@ -462,16 +618,39 @@ mod tests {
         ];
         for c in cases {
             assert!(
-                check_merge_request(std::slice::from_ref(&c), "mcp-bot", &sha(), push).is_err(),
+                check_merge_request(std::slice::from_ref(&c), &BOT, &sha(), push).is_err(),
                 "{c}"
             );
         }
-        let c = vec![comment("", &ok_body, t, t)];
-        assert!(check_merge_request(&c, "", &sha(), push).is_err());
+        let c = vec![good];
+        assert!(
+            check_merge_request(
+                &c,
+                &Bot {
+                    login: "",
+                    id: 4242
+                },
+                &sha(),
+                push
+            )
+            .is_err()
+        );
+        assert!(
+            check_merge_request(
+                &c,
+                &Bot {
+                    login: "mcp-bot",
+                    id: 0
+                },
+                &sha(),
+                push
+            )
+            .is_err()
+        );
     }
 
     fn node(name: &str, committed: &str, prs: Value) -> Value {
-        json!({"name": name, "target": {"committedDate": committed}, "associatedPullRequests": {"nodes": prs}})
+        json!({"name": name, "target": {"committedDate": committed}, "associatedPullRequests": {"pageInfo": {"hasNextPage": false}, "nodes": prs}})
     }
 
     fn refs(nodes: Vec<Value>, next: bool) -> Value {

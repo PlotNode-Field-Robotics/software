@@ -1,3 +1,6 @@
 # Allowed commit identities (author and committer), one `Name <email>` per line.
 Joshua Bryan <45343084+rafe-walker@users.noreply.github.com>
 GitHub <noreply@github.com>
+# TODO(gate): SAILER merges as its App bot. Once the App exists, add its
+# identity on the next line (replace <id> with the App bot's numeric user id):
+#   plotnode-sailer[bot] <<id>+plotnode-sailer[bot]@users.noreply.github.com>

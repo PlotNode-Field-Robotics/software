@@ -251,6 +251,31 @@ pub fn parse_bundle(text: &str) -> Result<Bundle, String> {
     })
 }
 
+/// At least one test, and every listed test passed (none failed, skipped or
+/// not run). Used on the bundle and on the judge's own test run.
+pub fn check_all_passed(tests: &[TestResult]) -> Result<(), Vec<String>> {
+    let mut errs = Vec::new();
+    if tests.is_empty() {
+        errs.push("no tests".to_string());
+    }
+    let bad: Vec<_> = tests
+        .iter()
+        .filter(|t| t.status != TestStatus::Passed)
+        .collect();
+    for t in bad.iter().take(20) {
+        errs.push(format!(
+            "test not passed ({:?}): {} {}",
+            t.status,
+            truncate(&t.binary, 80),
+            truncate(&t.name, 120)
+        ));
+    }
+    if bad.len() > 20 {
+        errs.push(format!("... and {} more tests not passed", bad.len() - 20));
+    }
+    if errs.is_empty() { Ok(()) } else { Err(errs) }
+}
+
 /// The judge's own privacy-gate results over the PR diff and commits.
 pub struct JudgePrivacy {
     pub scan: PrivacyRun,
@@ -273,9 +298,6 @@ pub fn verify(bundle: &Bundle, expected: &Sha, judge: &JudgePrivacy) -> Result<(
             truncate(&bundle.head_sha, 50)
         ));
     }
-    if bundle.tests.is_empty() {
-        errs.push("no tests in evidence".into());
-    }
     let mut seen = BTreeSet::new();
     for t in &bundle.tests {
         if !seen.insert((&t.binary, &t.name)) {
@@ -289,21 +311,8 @@ pub fn verify(bundle: &Bundle, expected: &Sha, judge: &JudgePrivacy) -> Result<(
     if summarize(&bundle.tests) != bundle.summary {
         errs.push("summary does not match the test list".into());
     }
-    let bad: Vec<_> = bundle
-        .tests
-        .iter()
-        .filter(|t| t.status != TestStatus::Passed)
-        .collect();
-    for t in bad.iter().take(20) {
-        errs.push(format!(
-            "test not passed ({:?}): {} {}",
-            t.status,
-            truncate(&t.binary, 80),
-            truncate(&t.name, 120)
-        ));
-    }
-    if bad.len() > 20 {
-        errs.push(format!("... and {} more tests not passed", bad.len() - 20));
+    if let Err(e) = check_all_passed(&bundle.tests) {
+        errs.extend(e);
     }
     if judge.scan.exit_code != 0 {
         errs.push(format!(
@@ -414,6 +423,7 @@ mod tests {
             },
         );
         assert!(errs(&b).iter().any(|e| e.contains("no tests")));
+        assert!(check_all_passed(&[]).is_err());
     }
 
     #[test]

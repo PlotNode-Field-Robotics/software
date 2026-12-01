@@ -1,12 +1,27 @@
 # Paths a PR may not change through the automatic gate (DUMONT fails closed).
-# These are the gate's own code and config; changes to them need the human
-# (FLYNN KEY) review path. `dir/` = everything under it; otherwise exact path.
+# The gate's own code and config, and anything that changes how code is
+# built or tested. Changes here need the human (FLYNN KEY) review path.
+# `dir/` = everything under it; `*` = glob matching any characters,
+# including `/` (any depth); otherwise an exact path.
 .github/
 .cargo/
+.config/
 crates/xtask/
 crates/privacy-gate/
 locks/
 privacy/
 toolbox/
+tools/
 Cargo.toml
+Cargo.lock
 rust-toolchain.toml
+rust-toolchain
+rustfmt.toml
+.rustfmt.toml
+clippy.toml
+.clippy.toml
+.gitattributes
+*/.gitattributes
+*/.cargo/*
+build.rs
+*/build.rs
