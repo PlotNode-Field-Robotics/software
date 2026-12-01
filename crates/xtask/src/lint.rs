@@ -1072,13 +1072,11 @@ mod tests {
     #[test]
     fn app_token_with_contents_write_needs_workflows_write() {
         let step = |extra: &str| {
-            good().replace(
-                "    runs-on: ubuntu-24.04\n",
-                &format!("    runs-on: ubuntu-24.04\n"),
-            ) + &format!(
-                "  t:\n    runs-on: ubuntu-24.04\n    permissions: {{}}\n    steps:\n      - id: token\n        uses: actions/create-github-app-token@{}\n        with:\n          permission-contents: write\n{extra}",
-                "a".repeat(40)
-            )
+            good()
+                + &format!(
+                    "  t:\n    runs-on: ubuntu-24.04\n    permissions: {{}}\n    steps:\n      - id: token\n        uses: actions/create-github-app-token@{}\n        with:\n          permission-contents: write\n{extra}",
+                    "a".repeat(40)
+                )
         };
         let bad = lint_workflow("w.yml", &step(""), None);
         assert!(
