@@ -49,7 +49,7 @@ runs:
         git -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" \
           "+$FETCH_REF:refs/remotes/rectifier-target"
         [ "$(git rev-parse refs/remotes/rectifier-target)" = "$EXPECTED_SHA" ] || { echo "::error::target moved"; exit 1; }
-        bash "$GITHUB_ACTION_PATH/../judge-tools/fixture-gate.sh" "$GITHUB_WORKFLOW_REF" "$FIXTURE"
+        bash "$GITHUB_ACTION_PATH/../judge-tools/fixture-gate.sh" "$GITHUB_WORKFLOW_REF" "$FIXTURE" "$GITHUB_REPOSITORY"
         if [ -n "$FIXTURE" ]; then
           [[ "$FIXTURE" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ && "$FIXTURE" != *..* ]] || { echo "::error::bad fixture path"; exit 1; }
           P="$GITHUB_WORKSPACE/$FIXTURE"

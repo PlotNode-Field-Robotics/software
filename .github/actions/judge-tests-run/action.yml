@@ -62,7 +62,7 @@ runs:
         got=$(git -C "$W/src" rev-parse refs/remotes/target)
         [ "$got" = "$EXPECTED_SHA" ] || { echo "::error::fetched $got, expected $EXPECTED_SHA"; exit 1; }
         git -C "$W/src" -c core.hooksPath=/dev/null checkout -q --force --detach "$EXPECTED_SHA"
-        bash "$GITHUB_ACTION_PATH/../judge-tools/fixture-gate.sh" "$GITHUB_WORKFLOW_REF" "$FIXTURE"
+        bash "$GITHUB_ACTION_PATH/../judge-tools/fixture-gate.sh" "$GITHUB_WORKFLOW_REF" "$FIXTURE" "$GITHUB_REPOSITORY"
         if [ -n "$FIXTURE" ]; then
           # Self-test only (lint- and runtime-enforced): overlay hostile files on the target.
           [[ "$FIXTURE" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ && "$FIXTURE" != *..* ]] || { echo "::error::bad fixture path"; exit 1; }

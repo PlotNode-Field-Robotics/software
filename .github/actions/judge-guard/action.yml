@@ -63,7 +63,7 @@ runs:
         [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad expected sha"; exit 1; }
         [[ "$FETCH_REF" =~ ^(refs/pull/[0-9]+/head|[0-9a-f]{40})$ ]] || { echo "::error::bad fetch ref"; exit 1; }
         [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::bad PR number"; exit 1; }
-        bash "$GITHUB_ACTION_PATH/../judge-tools/fixture-gate.sh" "$GITHUB_WORKFLOW_REF" "$FIXTURE"
+        bash "$GITHUB_ACTION_PATH/../judge-tools/fixture-gate.sh" "$GITHUB_WORKFLOW_REF" "$FIXTURE" "$GITHUB_REPOSITORY"
         if [ -n "$FIXTURE" ]; then
           [[ "$FIXTURE" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ && "$FIXTURE" != *..* ]] || { echo "::error::bad fixture path"; exit 1; }
         else

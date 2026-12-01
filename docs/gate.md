@@ -199,8 +199,9 @@ gate.
    that differ only in case (GitHub matches input names case-insensitively,
    so `SELFTEST-FIXTURE:` would override the checked key). As defence in
    depth, each of the three actions refuses a non-empty `selftest-fixture`
-   at run time unless `$GITHUB_WORKFLOW_REF` is this repository's
-   `.github/workflows/judge-selftest.yml`
+   at run time unless `$GITHUB_WORKFLOW_REF` starts with exactly
+   `$GITHUB_REPOSITORY/.github/workflows/judge-selftest.yml@` (an empty
+   repository fails)
    (`.github/actions/judge-tools/fixture-gate.sh`). Extra self-test jobs: `tests-run-hostile` (a hostile rustc wrapper
    overlaid on a known commit must never run with network), `pr-workflow-lint` (the trusted PR-workflow
    lint, run on the branch's own commit read as data), `rectifier-unconfigured`
