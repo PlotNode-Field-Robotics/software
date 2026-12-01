@@ -42,6 +42,8 @@ and the artifact `arcade-twin-results-<leg>` (3 days).
 | Old vs new | twin e | any exit code or stdout difference |
 | Pi emulation | `qemu-system-aarch64 -M virt -cpu cortex-a72 -m 2048 -smp 4` boots a Debian arm64 kernel to a shell and runs `sshsig verify` | no boot, hang (15 min timeout), or smoke marker missing |
 
+Old vs new is trivial on main's nightly run; it's meaningful on branches and dispatch.
+
 Everything uses synthetic inputs only. Each twin writes one `.res` and `.time` (full `time -v`) file per case.
 
 ### Pull-the-plug protocol

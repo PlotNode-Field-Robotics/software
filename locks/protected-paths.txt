@@ -16,6 +16,8 @@ privacy/
 toolbox/
 tools/
 zoo/
+twin/
+crates/rinzler/
 Cargo.toml
 Cargo.lock
 rust-toolchain.toml
