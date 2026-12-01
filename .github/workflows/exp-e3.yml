@@ -48,7 +48,9 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
   trusted:
     # Stands in for a trusted default-branch job that restores a cache.
-    if: github.event_name == 'push' || inputs.role != 'poison'
+    # always(): with role=trusted the poison job is skipped, and a skipped
+    # need would otherwise skip this job too (E3 cross-ref could not run).
+    if: always() && (github.event_name == 'push' || inputs.role != 'poison')
     needs: [poison]
     runs-on: ubuntu-24.04
     permissions: {}
