@@ -1,0 +1,23 @@
+[package]
+name = "sshsig"
+version = "0.1.0"
+description = "Parse and verify SSHSIG signatures (ecdsa and sk-ecdsa P-256), reporting UP/UV flags"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+
+[lib]
+name = "sshsig"
+
+[[bin]]
+name = "sshsig"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std", "arithmetic"] }
