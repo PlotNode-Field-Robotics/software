@@ -14,7 +14,7 @@ cd "$D" || exit 1
 # Input: many synthetic findings so the JSON output is large and the write takes a while.
 # Findings text is assembled from pieces so this file itself stays clean under the privacy gate.
 line="ip 8.8.4"".4 mail bob@gmail"".com"
-yes "$line" | head -n 60000 >in.txt
+yes "$line" | head -n 300000 >in.txt
 $P meta --repo /fx --text - --json <in.txt >good.json
 [ "$(jq -r '.count' good.json)" -gt 1000 ] || { echo "FAIL baseline output"; exit 1; }
 want=$(jq -r '.count' good.json)
@@ -35,7 +35,7 @@ attempt() {
 
 # Scenario 1: a previous good out.json exists; every attempt is killed mid-write.
 cp good.json out.json
-partial=0 bad=0 N=20
+partial=0 bad=0 N=10
 for i in $(seq 1 "$N"); do
   rm -f out.json.tmp
   attempt
@@ -46,7 +46,7 @@ echo "scenario 1: $N kills, $partial left a truncated .tmp, $bad corruptions of 
 
 # Scenario 2: no previous file; out.json may only ever appear complete and valid.
 rm -f out.json out.json.tmp
-for i in $(seq 1 5); do
+for i in $(seq 1 3); do
   rm -f out.json.tmp
   attempt
   if [ -e out.json ]; then

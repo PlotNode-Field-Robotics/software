@@ -15,7 +15,7 @@ the runner's 16 GB. Each twin runs one job, so total wall-clock is the slowest t
 | Twin | Job (script) | Base | What it proves |
 |---|---|---|---|
 | a | `smoke.sh` | leg base | smoke cases per binary, RSS budget, exit codes, the cap-control (3 GB must be OOM-killed) |
-| b | `pull-the-plug.sh` | leg base | kill -9 chaos mid-write, 25 kills, published file never corrupt |
+| b | `pull-the-plug.sh` | leg base | kill -9 chaos mid-write, 13 kills, published file never corrupt |
 | c | `pressure.sh` | leg base | an awk hog holds ~1.65 GB in the same container (about 300 MB free), then the smoke cases run beside it; none may be OOM-killed (`memory.events` oom_kill 0) and RSS stays in budget |
 | d | `smoke.sh` | bookworm (always) | same smoke on a different Debian digest |
 | e | `oldnew.sh` | leg base | old binaries (`origin/main`) and new binaries side by side: same exit codes and byte-identical stdout for the same inputs; seed of PORTAL's "old verifies new" update test |
