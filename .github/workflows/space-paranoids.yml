@@ -1,0 +1,145 @@
+# SPACE PARANOIDS v0 (issue #62, D-022/D-023): a free GitHub Actions twin of ARCADE, the future
+# home box (Raspberry Pi CM4, 2 GB RAM, aarch64 Debian). Runs the real aarch64 release binaries
+# under ARCADE's memory/CPU caps, plus a kill -9 pull-the-plug test and a nightly QEMU boot.
+# YAML because GitHub Actions requires it; the logic is in twin/ (shell, because it only drives
+# docker/qemu). See twin/README.md.
+name: space paranoids
+
+on:
+  push:
+    branches: ["wip/s1-paranoids"]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: space-paranoids-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  # Same pinned trixie arm64 digest as twin/Dockerfile (kept in sync by the check in the build job).
+  BASE_IMAGE: debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+
+jobs:
+  twin:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        run: rustup toolchain install 1.97.0 --profile minimal
+
+      - name: Build aarch64 release binaries
+        run: |
+          cargo build --release --locked -p privacy-gate -p flynn -p sshsig
+          mkdir -p "$RUNNER_TEMP/bin"
+          for b in privacy-gate flynn sshsig; do
+            cp "target/release/$b" "$RUNNER_TEMP/bin/$b"
+            file "$RUNNER_TEMP/bin/$b" | tee -a "$RUNNER_TEMP/file.txt"
+            grep -q 'ARM aarch64' <<<"$(file "$RUNNER_TEMP/bin/$b")"
+          done
+          uname -m
+
+      - name: Pin check (Dockerfile and workflow use the same digest)
+        run: grep -q "FROM $BASE_IMAGE" twin/Dockerfile
+
+      - name: Build the twin image
+        run: docker build -t arcade-twin:ci twin/
+
+      - name: Run the twin (2 GB / 4 cpu cap, 256 MB budget per binary)
+        env:
+          PRIVACY: ${{ github.workspace }}/privacy
+          FIXTURES: ${{ github.workspace }}/crates/sshsig/tests/fixtures
+          IMAGE: arcade-twin:ci
+          BUDGET_KB: "262144"
+        run: |
+          export BIN_DIR="$RUNNER_TEMP/bin" OUT="$RUNNER_TEMP/twin-out"
+          ./twin/run-twin.sh
+
+      - name: Job summary
+        if: always()
+        run: |
+          [ -f "$RUNNER_TEMP/twin-out/summary.md" ] && cat "$RUNNER_TEMP/twin-out/summary.md" >>"$GITHUB_STEP_SUMMARY" || echo "no summary" >>"$GITHUB_STEP_SUMMARY"
+          { echo; echo '```'; cat "$RUNNER_TEMP/file.txt" 2>/dev/null; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Collect results (no fixtures)
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/keep"
+          cp "$RUNNER_TEMP"/twin-out/*.res "$RUNNER_TEMP"/twin-out/*.time "$RUNNER_TEMP"/twin-out/*.md "$RUNNER_TEMP"/twin-out/*.log "$RUNNER_TEMP"/twin-out/*.err "$RUNNER_TEMP/keep/" 2>/dev/null || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: arcade-twin-results
+          path: ${{ runner.temp }}/keep
+          retention-days: 3
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arcade-aarch64-bin
+          path: ${{ runner.temp }}/bin
+          retention-days: 1
+
+  qemu:
+    # Full Pi emulation: Debian arm64 kernel in QEMU `virt` (software emulation, no KVM on hosted
+    # arm runners), boots to a shell, runs one binary. Runs nightly, on dispatch, and on the dev branch.
+    needs: twin
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: arcade-aarch64-bin
+          path: ${{ runner.temp }}/bin
+
+      - name: Install QEMU
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-arm
+          qemu-system-aarch64 --version | head -n 1
+
+      - name: Build kernel and initramfs in the pinned container
+        env:
+          FIXTURES: ${{ github.workspace }}/crates/sshsig/tests/fixtures
+        run: |
+          chmod +x "$RUNNER_TEMP"/bin/*
+          mkdir -p "$RUNNER_TEMP/vm"
+          docker run --rm -v "$RUNNER_TEMP/bin:/bin-in:ro" -v "$FIXTURES:/fx-in:ro" \
+            -v "$RUNNER_TEMP/vm:/out" -v "$PWD/twin/qemu:/q:ro" "$BASE_IMAGE" /q/make-initramfs.sh /out
+
+      - name: Boot the Pi twin (cortex-a72, 2 GB, 4 cpus)
+        run: |
+          start=$(date +%s)
+          timeout 900 qemu-system-aarch64 -M virt -cpu cortex-a72 -accel tcg -m 2048 -smp 4 \
+            -nographic -no-reboot -kernel "$RUNNER_TEMP/vm/vmlinuz" -initrd "$RUNNER_TEMP/vm/initrd.gz" \
+            -append "console=ttyAMA0 panic=-1 rdinit=/init quiet" 2>&1 | tee "$RUNNER_TEMP/qemu.log" || true
+          secs=$(( $(date +%s) - start ))
+          {
+            echo "## ARCADE QEMU boot (${secs}s)"
+            echo '```'
+            tail -n 25 "$RUNNER_TEMP/qemu.log" | tr -d '\r'
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+          grep -q ARCADE-QEMU-SMOKE-OK "$RUNNER_TEMP/qemu.log"
