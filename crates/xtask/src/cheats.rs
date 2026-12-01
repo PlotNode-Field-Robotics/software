@@ -528,7 +528,7 @@ pub fn secret_kind(line: &str) -> Option<&'static str> {
     let alnum_dash = |x: u8| x.is_ascii_alphanumeric() || x == b'-';
     let alnum_us_dash = |x: u8| x.is_ascii_alphanumeric() || x == b'_' || x == b'-';
     for i in 0..b.len() {
-        if i > 0 && b[i - 1].is_ascii_alphanumeric() {
+        if !line.is_char_boundary(i) || (i > 0 && b[i - 1].is_ascii_alphanumeric()) {
             continue;
         }
         let rest = &line[i..];
@@ -849,6 +849,9 @@ mod tests {
         for c in &cases {
             assert!(secret_kind(c).is_some(), "{c}");
         }
+        // Non-ASCII text around a token (it used to panic on a char boundary).
+        assert!(secret_kind(&format!("\u{fffd}é {}", cases[0])).is_some());
+        assert!(secret_kind("ünïcödé \u{fffd} text").is_none());
         for c in [
             key("AKIA", "SHORT"),
             key("XAKIA", "ABCDEFGHIJ012345"),
