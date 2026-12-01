@@ -49,7 +49,7 @@ fn main() {
         &format!("{}\n", serde_json::to_string_pretty(&comments).unwrap()),
     );
     w("base", &format!("{BASE}\n"));
-    // 25 h after the card: inside its 72 h life, past the 24 h weakening wait.
+    // 25 h after the card: inside its 72 h life.
     w("now", &format!("{}\n", T + 25 * 3600));
     w("repo-comments-since", &format!("{}\n", T - 8 * 86_400));
     let policy = git

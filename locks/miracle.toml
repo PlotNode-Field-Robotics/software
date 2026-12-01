@@ -9,14 +9,14 @@ public_key = "PLACEHOLDER: run flynn miracle --flynn-pub <key.pub> on the Mac"
 allowed_signers_sha256 = "ebd5d926f8bef642e3673e085595d530b36281bc53e1975e009eaa996969800e"
 
 [guard]
-policy_sha256 = "5c1faa03c9afb75d4bbcc306fbd1c538ab3413519f0da8073a45acf042d6bd76"
-paths_sha256 = "e7ea2f2a3e1e98ef696110296c3ebb996e662326d2946d50068952083ce7730a"
-paths_count = 90
+policy_sha256 = "16d7902496d08c6279f73386b27199e1a0a270fffa775afb693b95d81f19c73d"
+paths_sha256 = "6892a40c8600676b264e9c6f0d5ba09280e4000c94d352167e477b5c0edb311b"
+paths_count = 91
 
 [locks]
 "locks/actions.lock" = "af6cd52298dbe2468830ef0ee04d0908e65e0f1b43d81226c77fd5bc5f40701a"
 "locks/allowed_signers" = "ebd5d926f8bef642e3673e085595d530b36281bc53e1975e009eaa996969800e"
-"locks/protected-paths.txt" = "5c1faa03c9afb75d4bbcc306fbd1c538ab3413519f0da8073a45acf042d6bd76"
+"locks/protected-paths.txt" = "16d7902496d08c6279f73386b27199e1a0a270fffa775afb693b95d81f19c73d"
 "locks/ruleset-baseline.json" = "e2e45f99e0e5ef30b274581493ce2affded0b4f8724418c7f287482cc8e75772"
 "locks/toolbox.lock" = "6f19839e6ce835f3244e352d899a5a54e9e85fd479966a63173ecb63e132db66"
 

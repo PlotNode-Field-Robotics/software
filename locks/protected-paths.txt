@@ -15,6 +15,7 @@ locks/allowed_signers
 privacy/
 toolbox/
 tools/
+zoo/
 Cargo.toml
 Cargo.lock
 rust-toolchain.toml

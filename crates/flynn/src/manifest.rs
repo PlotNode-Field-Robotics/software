@@ -23,8 +23,6 @@ pub const NAMESPACE: &str = "grid-guard";
 pub const DEFAULT_TTL: i64 = 72 * 3600;
 /// Longest allowed lifetime (`expires - created`). Bounds the nonce window.
 pub const MAX_TTL: i64 = 7 * 86_400;
-/// END OF LINE: a weakening change may merge only this long after signing.
-pub const WEAKENING_DELAY: i64 = 24 * 3600;
 /// Trust-root files: a change to any of them makes the approval a `miracle`.
 pub const MIRACLE_PATHS: [&str; 3] = [
     "locks/allowed_signers",
@@ -89,7 +87,8 @@ pub struct Computed {
 }
 
 /// The weakening classifier, as a table (first matching row wins).
-/// `true` = weakening: the merge waits 24 h after signing (END OF LINE).
+/// `true` = weakening. Information for Joshua, shown on the card; it does
+/// not delay the merge.
 pub const WEAKENING_RULES: [(&str, bool); 4] = [
     ("the approval is a MIRACLE (trust-root change)", true),
     ("the file is deleted, changes type, or changes mode", true),

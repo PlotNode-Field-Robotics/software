@@ -19,6 +19,7 @@ pub mod protected;
 pub mod sign;
 pub mod signers;
 pub mod util;
+pub mod zoo;
 
 use manifest::{Computed, Manifest, NAMESPACE};
 use signers::{AllowedSigners, Verified};

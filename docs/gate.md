@@ -74,8 +74,8 @@ gate.
    jobs, with the same steps, against fixed known-good commits on `main`, so
    a judge change is proven on a branch before it lands. Its `guard` job runs
    in fixture mode (`selftest-fixture`): a card signed by a test key over the
-   real weakening change `80f1b9a..37a99a2`, checked with the 24 h wait
-   enforced, plus a test-key MIRACLE (`crates/flynn/tests/fixtures/selftest`,
+   real weakening change `80f1b9a..37a99a2`, plus a test-key MIRACLE over
+   that commit's tree and the zoo-diff hook (`crates/flynn/tests/fixtures/selftest`,
    written by `cargo run -p flynn --example selftest_fixture`). The lint
    fails if any workflow other than the self-test turns fixture mode on. `xtask
    lint-workflows` fails if the self-test's jobs drift from `judge.yml`: the
@@ -96,16 +96,17 @@ gate.
      latest push, and never edited it. The bot is matched by numeric id
      (`vars.MCP_BOT_ID`), account type `User`, and login
      (`vars.MCP_BOT_LOGIN`), both in the trigger `if:` and in xtask;
-   - the guard check again (same `judge-guard` action, `require-elapsed`):
-     a PR that touches protected paths still has a valid card for its head,
-     and a `weakening` card is at least 24 h old.
+   - the guard check again (same `judge-guard` action): a PR that touches
+     protected paths still has a valid card for its head;
+   - for such a PR only, job `guard-approve` (environment `guard-approve`,
+     see "Second device" below) must succeed.
 
    Then the merge job, which runs no repo code, works inside the
    one-at-a-time lock:
    - it checks that `main` is an ancestor of the head;
    - it re-checks, just before merging, that `ci-ok` is still a success,
      that the same bot comment still exists, unedited, and (guarded PRs)
-     that the card comment still exists, unedited, and the 24 h wait is over;
+     and (guarded PRs) that the card comment still exists, unedited;
    - it merges with `PUT /pulls/{n}/merge`, `sha=<judged head>`,
      `commit_title="Merge PR #<n> (<sha>)"` and an empty `commit_message`.
      A 409 or 405 stops it, with no retry.
@@ -152,7 +153,7 @@ Gate-protected paths (`locks/protected-paths.txt`) are the gate's own code and
 config plus every build input:
 - the gate: `.github/`, `crates/xtask/`, `crates/privacy-gate/`,
   `crates/flynn/`, `crates/sshsig/`, `locks/` (including `locks/allowed_signers`),
-  `privacy/`, `toolbox/`, `tools/`;
+  `privacy/`, `toolbox/`, `tools/`, `zoo/`;
 - the build: `Cargo.toml`, `Cargo.lock`, toolchain/rustfmt/clippy files,
   `.cargo/`, `.config/` and `.gitattributes`;
 - any nested `*/.cargo/*` or `*/build.rs`.
@@ -191,6 +192,9 @@ satisfied.
    block, nothing else. The MCP bot (or Joshua) posts it on the PR, then
    re-runs the PR's DUMONT run (`gh run rerun <id> --failed`), because the
    judge only runs when GAMES completes.
+5. When SAILER reaches the PR, GitHub asks for the `guard-approve`
+   environment approval: Joshua approves it on GitHub Mobile (the second
+   device).
 
 **In the judge** (`xtask guard-check`, logic in `crates/xtask/src/guard.rs`
 and `crates/flynn`), a protected change passes only with a card comment that:
@@ -241,12 +245,28 @@ and voids the card. All other checks (privacy, evidence, tests, the bot's
 | a `locks/*.lock` file is modified append-only (old text is an exact prefix of the new, ending at a line break) | **no** |
 | anything else: new files (including under `.github/`), any edit to the gate crates, `privacy/`, `toolbox/`, `tools/`, `Cargo.*`, workflows | yes |
 
-So only adding pins to a lock file skips the wait. **END OF LINE:** a
-weakening change merges only 24 h after the signature time, taken as the
-later of the card's `created` and the comment's server `created_at`. SAILER
-enforces it (the judge still posts `ci-ok`); after the wait the bot posts a
-fresh `merge-request`. Stage 0 has no ntfy veto yet: **a veto is closing the
-PR**.
+`weakening` is information for Joshua, shown on the card; it does not delay
+the merge (Joshua's decision: no 24 h wait).
+
+**Second device (A).** A PR that touches protected paths needs both the card
+(Touch ID on the Mac) and an approval in the GitHub environment
+`guard-approve` (required reviewer: the org owner, approved from GitHub
+Mobile). SAILER's job `guard-approve` runs in that environment only for such
+PRs. Inside it, `xtask check-env-approval` reads the environment and this
+run's approvals from the API and fails closed unless the environment has a
+required user reviewer, admin bypass is off, and one of those reviewers
+approved this run; then the job re-verifies the card for the exact head with
+the shared action. The merge job needs `guard-approve` to have succeeded
+(guarded PRs) or been skipped (others). The environment and its reviewer
+are created by a human in the repository settings; if it is missing, GitHub
+would create it without reviewers, and the check fails.
+
+**Behavioural test (B), hook only.** `xtask zoo-diff` (in the shared action)
+will run main's judge and the PR's judge over the known-bad fixtures in
+`zoo/` and block if the new judge catches fewer. The zoo is not built: with
+an empty `zoo/` it records "zoo empty: B not active" in the judge summary
+(and `flynn card` shows it); if `zoo/` has entries before the runner exists,
+it fails closed. `zoo/` is a protected path.
 
 ### MIRACLE (bootstrap)
 
@@ -300,8 +320,9 @@ is merged once by a human; after that, protected changes go through cards.
 - **No review of content.** MCP review content and BITS are not built yet.
   Gate-protected changes go through FLYNN KEY guard cards (above); the
   MIRACLE state check stops once a card has merged (full chain and live
-  ruleset compare are ALAN follow-ups), there is no ntfy veto (veto = close
-  the PR), and the nonce check is a comment scan, not a ledger.
+  ruleset compare are ALAN follow-ups), the zoo-diff behavioural test (B) is
+  a hook with an empty zoo, and the nonce check is a comment scan, not a
+  ledger.
 - **Privacy.**
   - The judge runs `privacy-gate` without `--private-ids` (the private
     identifier list never leaves the maintainer's machine). Only the public rules,

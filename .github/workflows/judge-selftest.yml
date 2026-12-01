@@ -5,8 +5,8 @@
 # (the shared composite actions under .github/actions/; `xtask
 # lint-workflows` fails if the files drift) against fixed, known-good commits
 # on main. The guard job runs in fixture mode: a guard card signed by a test
-# key over the real protected change 80f1b9a..37a99a2 (a weakening change,
-# checked with the 24 h wait enforced), plus a test-key MIRACLE.
+# key over the real protected change 80f1b9a..37a99a2 (a weakening change),
+# a test-key MIRACLE over that commit's tree, and the zoo-diff hook.
 #
 # YAML because GitHub Actions requires it; the logic lives in the shared
 # actions and crates/xtask.
@@ -76,5 +76,4 @@ jobs:
           pr: "0"
           bot-id: "4242" # the fixture's test bot
           flynn-key-fp: SHA256:IhiCMo58tyB1IZvYnVXAuRJcgi+v4iiO50wDkw4gtYE # the fixture TEST key
-          require-elapsed: "true"
           selftest-fixture: crates/flynn/tests/fixtures/selftest

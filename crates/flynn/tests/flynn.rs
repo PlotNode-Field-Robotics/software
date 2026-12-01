@@ -307,6 +307,8 @@ fn card_renders_plain_language() {
         "policy version changes",
         "NOT SHOWN: review in the PR",
         "FLYNN KEY: none in locks/allowed_signers",
+        "BEHAVIOUR (zoo-diff): zoo empty: B not active",
+        "guard-approve",
     ] {
         assert!(text.contains(want), "missing {want:?} in:\n{text}");
     }
@@ -450,47 +452,65 @@ fn miracle_guard_state_check() {
     let d = miracle_repo(&k);
     let pubk = k.pub_line("");
     let locks = d.join("locks");
-    let land = |d: &Path| {
-        let t = miracle::compute(d, Some(&pubk), miracle::DEFAULT_REPO).unwrap();
-        std::fs::write(locks.join("miracle.toml"), &t).unwrap();
+    let gg = g(&d);
+    let put = |t: &str| {
+        std::fs::write(locks.join("miracle.toml"), t).unwrap();
         std::fs::write(
             locks.join("miracle.toml.sig"),
             k.sign(t.as_bytes(), miracle::NAMESPACE, 0x21, 1),
         )
         .unwrap();
-        commit(d, "miracle")
     };
-    let head = land(&d);
-    let gg = g(&d);
-    let ok = miracle::verify(&locks, &fp, Some((&gg, &head))).unwrap();
-    assert!(
-        ok.contains("guard state at") && ok.contains("equals the MIRACLE"),
-        "{ok}"
-    );
-    // A MIRACLE that does not describe what landed (stale) fails.
-    let t = miracle::compute(&d, Some(&pubk), miracle::DEFAULT_REPO).unwrap();
-    std::fs::write(locks.join("miracle.toml"), &t).unwrap();
-    std::fs::write(
-        locks.join("miracle.toml.sig"),
-        k.sign(t.as_bytes(), miracle::NAMESPACE, 0x21, 1),
-    )
-    .unwrap();
+    // A MIRACLE that does not describe what landed in its own commit fails.
+    put(&miracle::compute(&d, Some(&pubk), miracle::DEFAULT_REPO).unwrap());
     write(&d, "locks/actions.lock", "a/b@1 v1\nc/d@2 v2\nz/z@1 v1\n");
-    let stale = commit(&d, "miracle + later lock change in the same commit");
+    let stale = commit(&d, "miracle + a lock change it does not describe");
     let e = miracle::verify(&locks, &fp, Some((&gg, &stale))).unwrap_err();
     assert!(
         e.contains("differs from the MIRACLE") && e.contains("locks/actions.lock"),
         "{e}"
     );
-    // Re-land; then a protected change in a later commit (a merged card):
-    // the state is reported as not checked, not silently passed as equal.
-    land(&d);
+    // Recomputed and landed: equal.
+    put(&miracle::compute(&d, Some(&pubk), miracle::DEFAULT_REPO).unwrap());
+    let head = commit(&d, "miracle");
+    let ok = miracle::verify(&locks, &fp, Some((&gg, &head))).unwrap();
+    assert!(ok.contains("equals the MIRACLE"), "{ok}");
+    // An unprotected later commit keeps the strict check.
+    write(&d, "src/lib.rs", "pub fn z() {}\n");
+    let code = commit(&d, "code");
+    assert!(
+        miracle::verify(&locks, &fp, Some((&gg, &code)))
+            .unwrap()
+            .contains("equals the MIRACLE")
+    );
+    // A later protected change (a merged card): reported as NOT checked.
     write(&d, "tools/old.sh", "echo carded\n");
     let later = commit(&d, "carded change");
     let ok = miracle::verify(&locks, &fp, Some((&gg, &later))).unwrap();
     assert!(
         ok.contains("guard state NOT checked") && ok.contains("ALAN"),
         "{ok}"
+    );
+}
+
+#[test]
+fn zoo_hook() {
+    let (d, base) = base_repo();
+    assert_eq!(
+        flynn::zoo::check(&g(&d), &base).unwrap(),
+        "zoo empty: B not active"
+    );
+    write(&d, "zoo/bad-1/case.txt", "x\n");
+    let head = commit(&d, "zoo entry");
+    assert!(
+        flynn::zoo::check(&g(&d), &head)
+            .unwrap_err()
+            .contains("failing closed")
+    );
+    assert!(
+        flynn::zoo::status(&g(&d), &head)
+            .unwrap()
+            .contains("1 entries")
     );
 }
 
@@ -550,7 +570,7 @@ fn selftest_fixture_is_consistent() {
     let (text, sig) = comment::parse(body).unwrap();
     let m = Manifest::parse(&text).unwrap();
     assert_eq!(m.base, rd("base").trim());
-    assert!(m.weakening, "the self-test exercises the 24 h wait");
+    assert!(m.weakening, "the self-test uses a weakening change");
     assert_eq!(
         m.policy,
         util::sha256_tag(rd("locks/protected-paths.txt").as_bytes())

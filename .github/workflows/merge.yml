@@ -9,11 +9,14 @@
 #     after the latest push (server time of the head's first evidence run),
 #     and never edited that comment;
 #   - main is an ancestor of the head (so the tested tree is the merged tree);
-#   - if the PR touches gate-protected paths: a valid FLYNN KEY guard card for
-#     exactly this head is on the PR (re-checked here, same shared action as
-#     the judge), and if the card says `weakening`, 24 h have passed since
-#     it was signed (END OF LINE; stage 0 has no ntfy veto: veto = close the
-#     PR). The bot asks again with a new merge-request after the wait;
+#   - if the PR touches gate-protected paths (two devices): a valid FLYNN KEY
+#     guard card for exactly this head is on the PR (Touch ID on the Mac,
+#     re-checked here with the judge's shared action), AND job guard-approve
+#     ran in environment `guard-approve` after one of its required reviewers
+#     (the org owner, from GitHub Mobile) approved it; that job re-verifies
+#     the card for the exact head inside the environment and checks the
+#     approval from the API (fail closed: no reviewer rule, admin bypass on,
+#     or no matching approval). PRs without protected changes skip it;
 #   - the merge is pinned to the judged sha (`sha=`; a 409 stops the run).
 # One merge at a time (concurrency group, never cancelled in progress); inside
 # the lock, just before merging, ci-ok and the bot comment are re-checked.
@@ -56,7 +59,7 @@ jobs:
       sha: ${{ steps.decide.outputs.sha }}
       comment: ${{ steps.decide.outputs.comment }}
       guard_comment: ${{ steps.guard.outputs.comment-id }}
-      not_before: ${{ steps.guard.outputs.not-before }}
+      guarded: ${{ steps.guard.outputs.guarded }}
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
@@ -122,8 +125,7 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Decision: merge PR #$pr at $sha" >> "$GITHUB_STEP_SUMMARY"
 
-      # FLYNN KEY: protected paths need a valid card for this head; a weakening
-      # card must be at least 24 h old (require-elapsed).
+      # FLYNN KEY: protected paths need a valid card for this head.
       - id: guard
         uses: ./.github/actions/judge-guard
         with:
@@ -132,11 +134,74 @@ jobs:
           pr: ${{ steps.decide.outputs.pr }}
           bot-id: ${{ vars.MCP_BOT_ID }}
           flynn-key-fp: ${{ vars.FLYNN_KEY_FP }}
-          require-elapsed: "true"
           selftest-fixture: ""
 
-  merge:
+  guard-approve:
+    # A (second device): only for PRs that touch protected paths. Waits for a
+    # required reviewer of environment `guard-approve` (created by a human:
+    # reviewer = the org owner, admin bypass off), then re-verifies the card
+    # for the exact head inside the environment. Runs main's code only.
     needs: decide
+    if: needs.decide.outputs.guarded == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: guard-approve
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read # the card comment and recent repo comments (nonce reuse)
+      actions: read # the environment's rules and this run's approvals
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.run_id }}
+      GUARD_COMMENT: ${{ needs.decide.outputs.guard_comment }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # main's history, for the guard check's merge base
+          persist-credentials: false # main only
+
+      - name: The approval came from a required reviewer of guard-approve
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::bad run id"; exit 1; }
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release --locked -p xtask
+          D="$RUNNER_TEMP/ga"; mkdir -p "$D"
+          gh api "repos/$REPO/environments/guard-approve" > "$D/env.json" \
+            || { echo "::error::environment guard-approve is missing"; exit 1; }
+          gh api "repos/$REPO/actions/runs/$RUN_ID/approvals" > "$D/approvals.json"
+          target/release/xtask check-env-approval --env "$D/env.json" \
+            --approvals "$D/approvals.json" --name guard-approve | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Re-verify the card for the exact head, inside the environment.
+      - id: guard
+        uses: ./.github/actions/judge-guard
+        with:
+          fetch-ref: refs/pull/${{ needs.decide.outputs.pr }}/head
+          expected-sha: ${{ needs.decide.outputs.sha }}
+          pr: ${{ needs.decide.outputs.pr }}
+          bot-id: ${{ vars.MCP_BOT_ID }}
+          flynn-key-fp: ${{ vars.FLYNN_KEY_FP }}
+          selftest-fixture: ""
+
+      - name: Still guarded by the same card
+        env:
+          GUARDED: ${{ steps.guard.outputs.guarded }}
+          COMMENT_NOW: ${{ steps.guard.outputs.comment-id }}
+        run: |
+          [ "$GUARDED" = "true" ] || { echo "::error::guard state changed"; exit 1; }
+          [ "$COMMENT_NOW" = "$GUARD_COMMENT" ] || { echo "::error::a different card now applies; ask again"; exit 1; }
+
+  merge:
+    # Protected PRs need guard-approve to have succeeded; others need it skipped.
+    needs: [decide, guard-approve]
+    if: >-
+      always() && needs.decide.result == 'success'
+      && ((needs.decide.outputs.guarded == 'false' && needs.guard-approve.result == 'skipped')
+        || (needs.decide.outputs.guarded == 'true' && needs.guard-approve.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: sailer # restricted to main; holds SAILER_PRIVATE_KEY
@@ -152,7 +217,6 @@ jobs:
       SHA: ${{ needs.decide.outputs.sha }}
       COMMENT_ID: ${{ needs.decide.outputs.comment }}
       GUARD_COMMENT: ${{ needs.decide.outputs.guard_comment }}
-      NOT_BEFORE: ${{ needs.decide.outputs.not_before }}
       REPO: ${{ github.repository }}
       APP_ID: ${{ vars.SAILER_APP_ID }}
       BOT: ${{ vars.MCP_BOT_LOGIN }}
@@ -172,7 +236,6 @@ jobs:
           [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::bad PR number"; exit 1; }
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad sha"; exit 1; }
           [[ "$GUARD_COMMENT" =~ ^[0-9]+$ ]] || { echo "::error::bad guard comment id"; exit 1; }
-          [[ "$NOT_BEFORE" =~ ^[0-9]+$ ]] || { echo "::error::bad not-before"; exit 1; }
 
       - name: Main must be an ancestor of the judged head (checked inside the lock)
         run: |
@@ -204,7 +267,6 @@ jobs:
             ok=$(gh api "repos/$REPO/issues/comments/$GUARD_COMMENT" --jq '
               .created_at == .updated_at and (.issue_url | endswith("/issues/" + $ENV.PR))') || ok=false
             [ "$ok" = "true" ] || { echo "::error::guard card comment is gone or edited"; exit 1; }
-            [ "$(date -u +%s)" -ge "$NOT_BEFORE" ] || { echo "::error::END OF LINE: weakening change still inside its 24 h wait"; exit 1; }
           fi
 
       - id: token

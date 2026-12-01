@@ -28,10 +28,12 @@ const USAGE: &str = "usage: xtask <command> [options]
   guard-check --git-dir DIR --base SHA --head SHA --changed FILES.txt --protected FILE
               --pr N --comments F --repo-comments F --repo-comments-since UNIX --bot-id N
               --allowed-signers FILE --flynn-key-fp SHA256:... --now UNIX --out GUARD.json
-              [--require-elapsed]
               (FLYNN KEY: protected paths need a valid guard card for exactly this head)
   verify-miracle --locks DIR --flynn-key-fp SHA256:... --git-dir DIR --commit SHA
                 (MIRACLE signature, pinned key, allowed_signers hash, guard state)
+  zoo-diff --git-dir DIR --rev SHA   (B hook: \"zoo empty: B not active\", or fail closed)
+  check-env-approval --env ENV.json --approvals APPROVALS.json --name guard-approve
+                (the run was approved in that environment by one of its required reviewers)
   check-ci-ok --check-runs RUNS.json --sha SHA --app-id N
   pushed-at --runs RUNS.json --sha SHA
   check-merge-request --comments COMMENTS.json --bot LOGIN --bot-id N --sha SHA --pushed-at UNIX_SECONDS
@@ -153,7 +155,6 @@ fn privacy_run(a: &Args, which: &str, strict: bool) -> Result<PrivacyRun, String
 fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
     let flags: &[&str] = match cmd {
         "make-evidence" => &["privacy-unavailable"],
-        "guard-check" => &["require-elapsed"],
         _ => &[],
     };
     let a = Args::parse(raw, flags).map_err(Fail::Usage)?;
@@ -417,18 +418,15 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             write(a.get("out")?, &text)?;
             if outcome.guarded {
                 println!(
-                    "guard-check: FLYNN KEY card (comment {}, {} approval, {} protected path(s), signer {}) lifts the block for {head}{}",
+                    "guard-check: FLYNN KEY card (comment {}, {} approval, {} protected path(s), signer {}) lifts the block for {head}{}; SAILER also needs the guard-approve environment approval",
                     outcome.comment_id,
                     outcome.approval,
                     outcome.protected_paths,
                     truncate(&outcome.signer, 120),
                     if outcome.weakening {
-                        format!(
-                            "; WEAKENING: no merge before {}",
-                            flynn::util::format_utc(outcome.not_before)
-                        )
+                        "; weakening (information only)"
                     } else {
-                        String::new()
+                        ""
                     }
                 );
             } else {
@@ -437,9 +435,21 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     changed.len()
                 );
             }
-            if a.flags.iter().any(|f| f == "require-elapsed") {
-                guard::require_elapsed(&outcome, now)?;
-            }
+        }
+        "zoo-diff" => {
+            usage(a.only(&["git-dir", "rev"], 0))?;
+            let git = flynn::git::Git::git_dir(a.get("git-dir")?);
+            println!(
+                "zoo-diff: {}",
+                flynn::zoo::check(&git, a.sha("rev")?.as_str())?
+            );
+        }
+        "check-env-approval" => {
+            usage(a.only(&["env", "approvals", "name"], 0))?;
+            let approvals = json_stream_flatten(&read(a.get("approvals")?)?)?;
+            let who =
+                guard::check_env_approval(&read_json(a.get("env")?)?, &approvals, a.get("name")?)?;
+            println!("check-env-approval: approved by required reviewer {who}");
         }
         "verify-miracle" => {
             usage(a.only(&["locks", "flynn-key-fp", "git-dir", "commit"], 0))?;

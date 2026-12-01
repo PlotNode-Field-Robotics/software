@@ -1,8 +1,7 @@
 //! The plain-language guard card Joshua reads before touching Touch ID.
 
 use crate::git::Git;
-use crate::manifest::{self, Approval, DELETED, Manifest, WEAKENING_DELAY};
-use crate::util::{format_utc, parse_utc};
+use crate::manifest::{self, Approval, DELETED, Manifest};
 
 /// Files bigger than this (either side) are summarized, not shown.
 const SHOW_MAX_BYTES: usize = 16 * 1024;
@@ -84,18 +83,22 @@ pub fn render(m: &Manifest, git: Option<&Git>) -> String {
     }
     line("");
     if m.weakening {
-        line("WEAKENING: YES. This change can loosen the gate.");
-        let after = format_utc(parse_utc(&m.created).unwrap_or(0) + WEAKENING_DELAY);
-        line(&format!(
-            "  END OF LINE: it can merge only 24 h after you sign (not before ~{after})."
-        ));
-        line("  To veto during the wait: close the pull request.");
+        line("WEAKENING: YES. This change can loosen the gate. Read it closely.");
         for r in &m.weakening_reasons {
             line(&format!("  - {r}"));
         }
     } else {
         line("WEAKENING: no (only append-only additions to locks/*.lock).");
     }
+    if let Some(g) = git {
+        line(&format!(
+            "BEHAVIOUR (zoo-diff): {}",
+            crate::zoo::status(g, &m.base).unwrap_or_else(|e| format!("unknown ({e})"))
+        ));
+    }
+    line("");
+    line("After you sign, SAILER still needs your approval in the `guard-approve`");
+    line("environment (GitHub Mobile) before it merges.");
     line("");
     line("Protected files changed:");
     for f in &m.files {

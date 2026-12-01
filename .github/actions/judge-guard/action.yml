@@ -1,12 +1,14 @@
-# FLYNN KEY guard check and MIRACLE check. Shared by judge.yml (job guard),
-# merge.yml (SAILER decide, with require-elapsed) and judge-selftest.yml
-# (job guard, fixture mode), so they cannot drift (`xtask lint-workflows`).
+# FLYNN KEY guard check, MIRACLE check and the zoo-diff hook. Shared by
+# judge.yml (job guard), merge.yml (SAILER decide and guard-approve) and
+# judge-selftest.yml (job guard, fixture mode), so they cannot drift
+# (`xtask lint-workflows`).
 #
 # Never runs target code: builds xtask from the checked-out tree first, pins
 # its sha256, then fetches the target's objects into .git as data only.
 #   - Protected paths changed and no valid guard card for exactly this head:
 #     fail (closed).
-#   - require-elapsed "true": a weakening card must be 24 h old (END OF LINE).
+#   - zoo-diff (B): "zoo empty: B not active" while zoo/ is empty; fails
+#     closed if zoo/ has entries (the runner is not built yet).
 #   - verify-miracle: the MIRACLE on this tree is signed by the pinned FLYNN
 #     KEY, allowed_signers still matches it, and the guard state equals it
 #     while no protected change has landed since (see crates/flynn/src/miracle.rs).
@@ -35,9 +37,6 @@ inputs:
   flynn-key-fp:
     description: The pinned FLYNN KEY fingerprint (vars.FLYNN_KEY_FP, admin-only). Empty = fail closed.
     required: true
-  require-elapsed:
-    description: '"true" to fail while a weakening change is inside its 24 h wait.'
-    required: true
   selftest-fixture:
     description: Empty in production. Fixture directory for judge-selftest.yml only.
     required: true
@@ -48,9 +47,6 @@ outputs:
   comment-id:
     description: The accepted card comment id ("0" if not guarded).
     value: ${{ steps.guard.outputs.comment_id }}
-  not-before:
-    description: Unix time before which SAILER must not merge ("0" = no wait).
-    value: ${{ steps.guard.outputs.not_before }}
 runs:
   using: composite
   steps:
@@ -62,13 +58,11 @@ runs:
         EXPECTED_SHA: ${{ inputs.expected-sha }}
         PR: ${{ inputs.pr }}
         FIXTURE: ${{ inputs.selftest-fixture }}
-        REQUIRE_ELAPSED: ${{ inputs.require-elapsed }}
       run: |
         set -euo pipefail
         [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad expected sha"; exit 1; }
         [[ "$FETCH_REF" =~ ^(refs/pull/[0-9]+/head|[0-9a-f]{40})$ ]] || { echo "::error::bad fetch ref"; exit 1; }
         [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::bad PR number"; exit 1; }
-        [[ "$REQUIRE_ELAPSED" =~ ^(true|false)$ ]] || { echo "::error::require-elapsed must be true or false"; exit 1; }
         if [ -n "$FIXTURE" ]; then
           [[ "$FIXTURE" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ && "$FIXTURE" != *..* ]] || { echo "::error::bad fixture path"; exit 1; }
         else
@@ -89,7 +83,6 @@ runs:
         EXPECTED_SHA: ${{ inputs.expected-sha }}
         PR: ${{ inputs.pr }}
         FIXTURE: ${{ inputs.selftest-fixture }}
-        REQUIRE_ELAPSED: ${{ inputs.require-elapsed }}
         REPO: ${{ github.repository }}
         GH_TOKEN: ${{ github.token }}
         BOT_ID: ${{ inputs.bot-id }}
@@ -126,17 +119,16 @@ runs:
         fi
 
         "$J/xtask" prepare-scan --git-dir .git --base-ref "$BASE_REF" --head "$EXPECTED_SHA" --out-dir "$W/scan"
-        args=()
-        [ "$REQUIRE_ELAPSED" = "true" ] && args+=(--require-elapsed)
         "$J/xtask" guard-check --git-dir .git --base "$(head -c 40 "$W/scan/base.txt")" --head "$EXPECTED_SHA" \
           --changed "$W/scan/changed.txt" --protected "$LOCKS/protected-paths.txt" \
           --pr "$PR" --comments "$W/comments.json" --repo-comments "$W/repo-comments.json" \
           --repo-comments-since "$SINCE" --bot-id "$BOT" --allowed-signers "$LOCKS/allowed_signers" \
-          --flynn-key-fp "$FLYNN_KEY_FP" --now "$NOW" --out "$W/guard.json" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          --flynn-key-fp "$FLYNN_KEY_FP" --now "$NOW" --out "$W/guard.json" | tee -a "$GITHUB_STEP_SUMMARY"
         "$J/xtask" verify-miracle --locks "$LOCKS" --flynn-key-fp "$FLYNN_KEY_FP" \
           --git-dir .git --commit "$MIRACLE_AT" | tee -a "$GITHUB_STEP_SUMMARY"
+        # B: behavioural weakening test (main's judge vs the PR's judge over zoo/).
+        "$J/xtask" zoo-diff --git-dir .git --rev "$MIRACLE_AT" | tee -a "$GITHUB_STEP_SUMMARY"
         {
           echo "guarded=$(jq -r '.guarded' "$W/guard.json")"
           echo "comment_id=$(jq -r '.comment_id' "$W/guard.json")"
-          echo "not_before=$(jq -r '.not_before' "$W/guard.json")"
         } >> "$GITHUB_OUTPUT"

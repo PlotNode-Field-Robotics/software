@@ -22,14 +22,14 @@
 //! non-ASCII paths, are refused outright: no card can approve them.
 //!
 //! The block is lifted for exactly that head sha. A new commit changes the
-//! head, so the card no longer matches (void). If the card says
-//! `weakening`, the merge must wait 24 h after the signature time, taken as
-//! the later of the card's `created` and the comment's server `created_at`
-//! (END OF LINE; `--require-elapsed` in SAILER enforces it).
+//! head, so the card no longer matches (void). `weakening` is reported for
+//! information only (it delays nothing). SAILER additionally requires an
+//! approval in the `guard-approve` environment (a second device) and
+//! re-verifies the card inside that job.
 
 use crate::util::{Sha, parse_utc, truncate};
 use flynn::git::Git;
-use flynn::manifest::{Approval, WEAKENING_DELAY};
+use flynn::manifest::Approval;
 use flynn::signers::AllowedSigners;
 use flynn::{MAX_SKEW, comment, manifest, protected};
 use serde::Serialize;
@@ -63,8 +63,6 @@ pub struct Outcome {
     pub comment_id: u64,
     pub approval: String,
     pub weakening: bool,
-    /// Unix time before which SAILER must not merge (0 = no wait).
-    pub not_before: i64,
     pub signer: String,
     pub protected_paths: usize,
 }
@@ -76,7 +74,6 @@ impl Outcome {
             comment_id: 0,
             approval: String::new(),
             weakening: false,
-            not_before: 0,
             signer: String::new(),
             protected_paths: 0,
         }
@@ -162,8 +159,8 @@ pub fn check(i: &Input) -> Result<Outcome, Vec<String>> {
         }
         let created = s(c, &["created_at"]).map(parse_utc);
         let updated = s(c, &["updated_at"]).map(parse_utc);
-        let created = match (created, updated) {
-            (Some(Ok(cr)), Some(Ok(up))) if cr == up => cr,
+        match (created, updated) {
+            (Some(Ok(cr)), Some(Ok(up))) if cr == up => {}
             (Some(Ok(_)), Some(Ok(_))) => {
                 reasons.push(format!("{tag}: edited after posting"));
                 continue;
@@ -204,12 +201,6 @@ pub fn check(i: &Input) -> Result<Outcome, Vec<String>> {
             reasons.push(format!("{tag}: nonce already used on another issue or PR"));
             continue;
         }
-        let signed_at = created.max(m.created_unix());
-        let not_before = if m.weakening {
-            signed_at + WEAKENING_DELAY
-        } else {
-            0
-        };
         let cand = Outcome {
             guarded: true,
             comment_id: id,
@@ -218,11 +209,10 @@ pub fn check(i: &Input) -> Result<Outcome, Vec<String>> {
                 Approval::Miracle => "miracle".into(),
             },
             weakening: m.weakening,
-            not_before,
             signer: format!("{} {}", ok.verified.principals, ok.verified.fingerprint),
             protected_paths: m.files.len(),
         };
-        if best.as_ref().is_none_or(|b| cand.not_before < b.not_before) {
+        if best.is_none() {
             best = Some(cand);
         }
     }
@@ -238,16 +228,66 @@ pub fn check(i: &Input) -> Result<Outcome, Vec<String>> {
     }
 }
 
-/// END OF LINE: a weakening change may not merge before `not_before`.
-pub fn require_elapsed(o: &Outcome, now: i64) -> Result<(), String> {
-    if o.guarded && o.weakening && now < o.not_before {
+/// A: the second device. The SAILER run's `guard-approve` job must have been
+/// approved in that environment by one of its required reviewers (users).
+/// `env` = `GET /repos/{r}/environments/{name}`; `approvals` =
+/// `GET /repos/{r}/actions/runs/{id}/approvals`. Fails closed if the
+/// environment has no required reviewers (e.g. it was auto-created because
+/// it did not exist), if admins may bypass it, or if no matching approval
+/// exists. Returns the approving user id.
+pub fn check_env_approval(env: &Value, approvals: &[Value], name: &str) -> Result<u64, String> {
+    if s(env, &["name"]) != Some(name) {
+        return Err(format!("environment {name} not found"));
+    }
+    if env.get("can_admins_bypass").and_then(Value::as_bool) != Some(false) {
         return Err(format!(
-            "END OF LINE: weakening guard change; SAILER may merge after {} ({} s from now). Veto: close the PR.",
-            flynn::util::format_utc(o.not_before),
-            o.not_before - now
+            "environment {name} lets admins bypass its reviewers; turn that off"
         ));
     }
-    Ok(())
+    let mut reviewers = Vec::new();
+    for r in env
+        .get("protection_rules")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if s(r, &["type"]) != Some("required_reviewers") {
+            continue;
+        }
+        for rv in r
+            .get("reviewers")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if s(rv, &["type"]) == Some("User")
+                && let Some(id) = u(rv, &["reviewer", "id"])
+            {
+                reviewers.push(id);
+            }
+        }
+    }
+    if reviewers.is_empty() {
+        return Err(format!(
+            "environment {name} has no required user reviewer; failing closed"
+        ));
+    }
+    for a in approvals {
+        let env_ok = a
+            .get("environments")
+            .and_then(Value::as_array)
+            .is_some_and(|es| es.iter().any(|e| s(e, &["name"]) == Some(name)));
+        if s(a, &["state"]) == Some("approved")
+            && env_ok
+            && let Some(id) = u(a, &["user", "id"])
+            && reviewers.contains(&id)
+        {
+            return Ok(id);
+        }
+    }
+    Err(format!(
+        "no approval of environment {name} by a required reviewer in this run"
+    ))
 }
 
 #[cfg(test)]
@@ -289,16 +329,14 @@ mod tests {
         git(&dir, &["add", "-A"]);
         git(&dir, &["commit", "-q", "-m", "base"]);
         let base = git(&dir, &["rev-parse", "HEAD"]);
+        write(&dir, "locks/actions.lock", "x/y@1 v1\nz/w@1 v1\n");
         if weaken {
-            write(&dir, "locks/actions.lock", "x/y@2 v2\n");
-        } else {
-            write(&dir, "locks/actions.lock", "x/y@1 v1\nz/w@1 v1\n");
+            write(
+                &dir,
+                ".github/workflows/a.yml",
+                "name: a\non: push\n# more\n",
+            );
         }
-        write(
-            &dir,
-            ".github/workflows/a.yml",
-            "name: a\non: push\n# more\n",
-        );
         write(&dir, "src/lib.rs", "// code 2\n");
         git(&dir, &["add", "-A"]);
         git(&dir, &["commit", "-q", "-m", "head"]);
@@ -367,6 +405,52 @@ mod tests {
 
     const N1: &str = "0123456789abcdef0123456789abcdef";
 
+    #[test]
+    fn env_approval_fails_closed() {
+        let env = |bypass: bool, rules: Value| json!({"name": "guard-approve", "can_admins_bypass": bypass, "protection_rules": rules});
+        let rr = json!([{"type": "required_reviewers", "reviewers": [{"type": "User", "reviewer": {"id": 11}}]}]);
+        let ap = |state: &str, user: u64, envn: &str| json!({"state": state, "user": {"id": user}, "environments": [{"name": envn}]});
+        let good = env(false, rr.clone());
+        assert_eq!(
+            check_env_approval(
+                &good,
+                &[ap("approved", 11, "guard-approve")],
+                "guard-approve"
+            ),
+            Ok(11)
+        );
+        for approvals in [
+            vec![],
+            vec![ap("rejected", 11, "guard-approve")],
+            vec![ap("approved", 12, "guard-approve")],
+            vec![ap("approved", 11, "sailer")],
+        ] {
+            assert!(check_env_approval(&good, &approvals, "guard-approve").is_err());
+        }
+        let ok = [ap("approved", 11, "guard-approve")];
+        assert!(
+            check_env_approval(&env(true, rr.clone()), &ok, "guard-approve")
+                .unwrap_err()
+                .contains("bypass")
+        );
+        assert!(
+            check_env_approval(&env(false, json!([])), &ok, "guard-approve")
+                .unwrap_err()
+                .contains("no required user reviewer")
+        );
+        let team = json!([{"type": "required_reviewers", "reviewers": [{"type": "Team", "reviewer": {"id": 11}}]}]);
+        assert!(check_env_approval(&env(false, team), &ok, "guard-approve").is_err());
+        assert!(check_env_approval(&json!({"name": "other"}), &ok, "guard-approve").is_err());
+        assert!(
+            check_env_approval(
+                &json!({"name": "guard-approve", "protection_rules": rr}),
+                &ok,
+                "guard-approve"
+            )
+            .is_err()
+        );
+    }
+
     thread_local! {
         /// Override of the pinned fingerprint (default: the first listed key).
         static PIN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
@@ -392,8 +476,10 @@ mod tests {
         PIN.with(|p| *p.borrow_mut() = Some(String::new()));
         let e = run(&r, &c, &[], &both, T0 + 1).unwrap_err().join("\n");
         assert!(e.contains("FLYNN_KEY_FP is not set"), "{e}");
-        PIN.with(|p| *p.borrow_mut() = None);
+        let fp_other = both.signers[1].key.fingerprint();
+        PIN.with(|p| *p.borrow_mut() = Some(fp_other));
         run(&r, &c, &[], &both, T0 + 1).unwrap();
+        PIN.with(|p| *p.borrow_mut() = None);
     }
 
     #[test]
@@ -442,9 +528,8 @@ mod tests {
         )
         .unwrap();
         assert!(o.guarded && !o.weakening);
-        assert_eq!((o.comment_id, o.not_before, o.protected_paths), (1, 0, 2));
+        assert_eq!((o.comment_id, o.protected_paths), (1, 1));
         assert_eq!(o.approval, "guard");
-        require_elapsed(&o, T0 + 120).unwrap();
     }
 
     #[test]
@@ -490,7 +575,7 @@ mod tests {
     }
 
     #[test]
-    fn weakening_waits_24h_after_signature() {
+    fn weakening_is_information_only() {
         let r = repo(true);
         let k = TestKey::sk(3);
         let body = card(&r, &k, 0x21, T0, N1);
@@ -502,14 +587,9 @@ mod tests {
             T0 + 700,
         )
         .unwrap();
-        assert!(o.weakening);
-        assert_eq!(o.not_before, T0 + 600 + 24 * 3600);
-        assert!(
-            require_elapsed(&o, T0 + 700)
-                .unwrap_err()
-                .contains("END OF LINE")
-        );
-        require_elapsed(&o, T0 + 600 + 24 * 3600).unwrap();
+        // Weakening is information only: the card is accepted at once.
+        assert!(o.guarded && o.weakening);
+        assert_eq!(o.protected_paths, 2);
     }
 
     #[test]
