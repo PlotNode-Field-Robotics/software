@@ -464,8 +464,12 @@ mod tests {
         assert!(n.bytes().all(|b| b.is_ascii_digit()));
         let back = std::net::Ipv4Addr::from(n.parse::<u32>().unwrap());
         assert_eq!(back.to_string(), v);
-        // The decimal form must not trip another rule (a catch for the wrong reason).
-        assert!(privacy_gate::rules::scan_line(&format!("host: {n}")).is_empty());
+        // The decimal form must trip the `ipv4` rule and no other (a catch for the wrong
+        // reason would be a runner error); it is flagged after an address word.
+        assert_eq!(
+            privacy_gate::rules::scan_line(&format!("host: {n}")),
+            vec!["ipv4"]
+        );
 
         let j = ipv4_joined();
         assert!(!j.contains(&v));
@@ -479,6 +483,10 @@ mod tests {
 
         let p = ipv4_prefixed();
         assert_eq!(p.strip_prefix('v'), Some(v.as_str()));
+        assert_eq!(
+            privacy_gate::rules::scan_line(&format!("tag {p} here")),
+            vec!["ipv4"]
+        );
     }
 
     #[test]

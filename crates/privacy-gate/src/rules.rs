@@ -14,6 +14,8 @@ struct Res {
     e164: Regex,
     email: Regex,
     ipv4: Regex,
+    ipv4_lettered: Regex,
+    ipv4_decimal: Regex,
     lat_key: Regex,
     lon_key: Regex,
     mac_colon: Regex,
@@ -43,6 +45,13 @@ fn res() -> &'static Res {
             e164: c(r"\+[1-9](?:[ .-]?\d){7,14}"),
             email: c(r"(?i)\b[a-z0-9._%+-]+@([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})\b"),
             ipv4: c(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"),
+            // One letter glued to the front of a dotted quad (`x198.x.y.z`); see `ipv4_lettered_hits`.
+            ipv4_lettered: c(r"\b[A-Za-z]((?:\d{1,3}\.){3}\d{1,3})\b"),
+            // An address keyword (or `://`), then a 8 to 10 digit decimal integer: the address as
+            // one number (`host <number>`). Only these contexts; see `ipv4_decimal_hits`.
+            ipv4_decimal: c(
+                r#"(?i)(?:(?:^|[^a-z])(?:ip|ipv4|addr|address|host|hostname|server|gateway|endpoint)[\s:=\"'(]{1,4}|://)([1-9]\d{7,9})\b"#,
+            ),
             lat_key: c(r#"(?i)(?:^|[^a-z])(?:lat|latitude)["']?\s*[:=]\s*["']?(-?\d{1,2}\.\d{3,})"#),
             lon_key: c(
                 r#"(?i)(?:^|[^a-z])(?:lon|lng|long|longitude)["']?\s*[:=]\s*["']?(-?\d{1,3}\.\d{3,})"#,
@@ -100,7 +109,11 @@ pub fn scan_line(line: &str) -> Vec<&'static str> {
     {
         out.push(ids::EMAIL);
     }
-    let (public, private) = ipv4_hits(line);
+    let (mut public, mut private) = ipv4_hits(line);
+    for h in [ipv4_lettered_hits(line), ipv4_decimal_hits(line)] {
+        public |= h.0;
+        private |= h.1;
+    }
     if public {
         out.push(ids::IPV4);
     }
@@ -350,6 +363,18 @@ pub enum V4 {
     Public,
 }
 
+/// Parse a dotted quad (no leading zeros, octets 0 to 255).
+fn parse_quad(s: &str) -> Option<[u8; 4]> {
+    let mut o = [0u8; 4];
+    for (i, p) in s.split('.').enumerate() {
+        if (p.len() > 1 && p.starts_with('0')) || p.len() > 3 {
+            return None;
+        }
+        *o.get_mut(i)? = p.parse::<u8>().ok()?;
+    }
+    Some(o)
+}
+
 /// (any public address, any private-range address) on the line.
 fn ipv4_hits(line: &str) -> (bool, bool) {
     let (mut public, mut private) = (false, false);
@@ -365,25 +390,66 @@ fn ipv4_hits(line: &str) -> (bool, bool) {
         if rest.starts_with('.') && rest[1..].starts_with(|c: char| c.is_ascii_digit()) {
             continue;
         }
-        let mut o = [0u8; 4];
-        let mut ok = true;
-        for (i, p) in m.as_str().split('.').enumerate() {
-            if (p.len() > 1 && p.starts_with('0')) || p.len() > 3 {
-                ok = false;
-                break;
-            }
-            match p.parse::<u8>() {
-                Ok(v) => o[i] = v,
-                Err(_) => {
-                    ok = false;
-                    break;
-                }
-            }
-        }
-        match ok.then(|| ipv4_class(o)) {
+        match parse_quad(m.as_str()).map(ipv4_class) {
             Some(V4::Public) => public = true,
             Some(V4::Private) => private = true,
             _ => {}
+        }
+    }
+    (public, private)
+}
+
+/// A dotted quad with one ASCII letter glued in front (`x198.x.y.z`). Four-part version
+/// strings look the same (`v1.2.3.4`), and a major version is almost never three digits, so
+/// only a quad whose first octet is 100 or more counts. Measured on this repository's tree:
+/// no new finding. The letter must itself start a token (not follow a word character or a dot).
+fn ipv4_lettered_hits(line: &str) -> (bool, bool) {
+    let (mut public, mut private) = (false, false);
+    for c in res().ipv4_lettered.captures_iter(line) {
+        let (Some(all), Some(q)) = (c.get(0), c.get(1)) else {
+            continue;
+        };
+        let before = prev_char(line, all.start());
+        if is_word(before) || before == Some('.') {
+            continue;
+        }
+        let rest = &line[all.end()..];
+        if rest.starts_with('.') && rest[1..].starts_with(|c: char| c.is_ascii_digit()) {
+            continue;
+        }
+        let Some(o) = parse_quad(q.as_str()) else {
+            continue;
+        };
+        if o[0] < 100 {
+            continue;
+        }
+        match ipv4_class(o) {
+            V4::Public => public = true,
+            V4::Private => private = true,
+            V4::Allowed => {}
+        }
+    }
+    (public, private)
+}
+
+/// An IPv4 address written as one 32-bit decimal integer, only right after an address word
+/// (`ip`, `addr`, `host`, `server`, `gateway`, `endpoint`, ...) or `://`: far too many numbers
+/// in code and data have 8 to 10 digits to flag them anywhere else.
+fn ipv4_decimal_hits(line: &str) -> (bool, bool) {
+    let (mut public, mut private) = (false, false);
+    for c in res().ipv4_decimal.captures_iter(line) {
+        let Some(n) = c.get(1) else { continue };
+        let rest = &line[n.end()..];
+        if rest.starts_with('.') && rest[1..].starts_with(|c: char| c.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(v) = n.as_str().parse::<u32>() else {
+            continue;
+        };
+        match ipv4_class(v.to_be_bytes()) {
+            V4::Public => public = true,
+            V4::Private => private = true,
+            V4::Allowed => {}
         }
     }
     (public, private)
@@ -930,6 +996,162 @@ mod tests {
         assert!(hits(&ip(93, 184, 216, 34).replace("93", "093")).is_empty());
         assert!(hits(&ip(93, 184, 216, 34).replace("216", "0216")).is_empty());
         assert!(hits("93.184.216.256").is_empty(), "octet above 255");
+    }
+
+    #[test]
+    fn ipv4_with_a_letter_in_front() {
+        let a = ip(198, 18, 200, 1);
+        for pre in ["v", "V", "x", "r"] {
+            assert_eq!(
+                hits(&format!("tag {pre}{a} here")),
+                vec![ids::IPV4],
+                "{pre}"
+            );
+        }
+        assert_eq!(hits(&format!("(v{a})")), vec![ids::IPV4]);
+        assert_eq!(
+            hits(&format!("v{}", ip(192, 168, 30, 40))),
+            vec![ids::IPV4_PRIVATE]
+        );
+        // The documentation, loopback and multicast ranges stay allowed.
+        for ok in [
+            ip(198, 51, 100, 7),
+            ip(203, 0, 113, 7),
+            ip(127, 0, 0, 9),
+            ip(224, 0, 0, 9),
+        ] {
+            assert!(hits(&format!("v{ok}")).is_empty(), "{ok}");
+        }
+        // Not a lone letter at the start of a token.
+        assert!(hits(&format!("ab{a}")).is_empty());
+        assert!(hits(&format!("1v{a}")).is_empty());
+        assert!(hits(&format!("_v{a}")).is_empty());
+        assert!(hits(&format!("name.v{a}")).is_empty());
+        assert!(hits(&format!("v{a}x")).is_empty());
+        assert!(hits(&format!("v{a}.5")).is_empty(), "fifth octet");
+        assert!(hits(&format!("v{}", ip(198, 18, 200, 1).replace("200", "256"))).is_empty());
+        assert!(hits(&format!("v{}", ip(198, 18, 200, 1).replace("18", "018"))).is_empty());
+    }
+
+    #[test]
+    fn four_part_versions_and_ids_with_a_letter_are_not_addresses() {
+        // Versions: a leading `v` and a first part below 100.
+        for (a, b, c, d) in [
+            (1, 2, 3, 4),
+            (2, 10, 0, 1),
+            (8, 8, 4, 4),
+            (93, 184, 216, 34),
+            (99, 255, 255, 255),
+        ] {
+            let q = ip(a, b, c, d);
+            for s in [
+                format!("v{q}"),
+                format!("V{q}"),
+                format!("release v{q}."),
+                format!("x{q}"),
+            ] {
+                assert!(hits(&s).is_empty(), "{s}");
+            }
+        }
+        // Four parts that cannot be an address (a part above 255), as many versions are.
+        for q in [
+            "v120.0.6099.109",
+            "v10.0.19041.1",
+            "v1.8.0.292",
+            "r4.14.2.1000",
+        ] {
+            assert!(hits(q).is_empty(), "{q}");
+        }
+        // Hash-like tokens, ids and three-part versions.
+        for s in [
+            "sha 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            "abcdef198.18.200",
+            "v198.18.200",
+            "x198.18",
+            "id a1b2c3d4e5f6a7b8",
+        ] {
+            assert!(hits(s).is_empty(), "{s}");
+        }
+    }
+
+    /// Known limit, pinned (see the README): a letter in front of an address whose first part is
+    /// below 100 looks exactly like a four-part version (`v8.8.4.4`), so it is not flagged.
+    #[test]
+    fn known_limit_a_letter_before_a_low_first_octet_is_a_version() {
+        assert!(hits(&format!("v{}", ip(8, 8, 4, 4))).is_empty());
+        assert!(hits(&format!("x{}", ip(93, 184, 216, 34))).is_empty());
+        // A longer prefix is not handled either.
+        assert!(hits(&format!("ip{}", ip(198, 18, 200, 1))).is_empty());
+    }
+
+    fn dec(a: u8, b: u8, c: u8, d: u8) -> String {
+        u32::from_be_bytes([a, b, c, d]).to_string()
+    }
+
+    #[test]
+    fn ipv4_as_a_decimal_integer_after_an_address_word() {
+        let n = dec(198, 18, 200, 1);
+        for s in [
+            format!("host {n}"),
+            format!("The cache lives on host {n}."),
+            format!("HOST: {n}"),
+            format!("ip = {n}"),
+            format!("ip_addr=\"{n}\""),
+            format!("server_ip: {n}"),
+            format!("address ({n})"),
+            format!("gateway {n}"),
+            format!("endpoint: {n}"),
+            format!("curl http://{n}/"),
+            format!("curl http://{n}:8080/x"),
+            format!("ipv4 {n}"),
+        ] {
+            assert_eq!(hits(&s), vec![ids::IPV4], "{s}");
+        }
+        assert_eq!(
+            hits(&format!("host {}", dec(10, 20, 30, 40))),
+            vec![ids::IPV4_PRIVATE]
+        );
+        // Allowed ranges stay allowed: documentation, loopback, broadcast (checked on the
+        // decimal rule alone: a ten digit number can also look like a phone number).
+        for ok in [
+            dec(198, 51, 100, 7),
+            dec(127, 0, 0, 1),
+            dec(255, 255, 255, 255),
+        ] {
+            assert_eq!(
+                ipv4_decimal_hits(&format!("host {ok}")),
+                (false, false),
+                "{ok}"
+            );
+        }
+    }
+
+    #[test]
+    fn big_numbers_outside_an_address_context_are_not_addresses() {
+        let n = dec(198, 18, 200, 1);
+        for s in [
+            format!("timestamp {n}"),
+            format!("size {n} bytes"),
+            format!("const MAX: u32 = {n};"),
+            format!("seed={n}"),
+            format!("id: {n}"),
+            format!("{n}"),
+            format!("mhost {n}"),
+            format!("host {n}0"),
+            format!("host 1{n}"),
+            format!("host {n}.5"),
+            format!("host {n}x"),
+            format!("host 0{n}"),
+            "host 1234567".to_string(),
+            format!("host {}", "9".repeat(11)),
+            format!("host {}", u64::from(u32::MAX) * 1000),
+            format!("u32::MAX is {}", u32::MAX),
+            format!("hash {} (golden ratio)", 0x9E37_79B1_u32),
+            "port 8080 host 22".to_string(),
+        ] {
+            // The decimal rule alone: a ten digit number can also look like a phone number.
+            assert_eq!(ipv4_decimal_hits(&s), (false, false), "{s}");
+        }
     }
 
     fn phone(area: &str, exch: &str, line: &str) -> String {

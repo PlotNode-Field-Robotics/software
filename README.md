@@ -35,11 +35,14 @@ for machines).
 
 ### Known limits of the scanner
 
-A line-pattern scanner cannot stop every disguise. Not handled, on purpose:
+A line-pattern scanner cannot stop every disguise. Not handled, or handled only in the narrow case named, on purpose:
 
-- an IPv4 address written as one decimal (or hex/octal) integer (far too many numbers look like one);
-- a letter glued to the front of an address (`x10.0.0.1`): the boundary rule is pinned by tests because
-  four-part version strings (`v1.2.3.4`) would start to match;
+- an IPv4 address written as one decimal integer is flagged only right after an address word (`ip`,
+  `addr`, `address`, `host`, `server`, `gateway`, `endpoint`) or `://`: far too many 8 to 10 digit
+  numbers in code and data would match anywhere else. Hex and octal integers are not handled;
+- a letter glued to the front of an address is flagged only for one letter that starts a token and a
+  first part of 100 or more: four-part version strings (`v1.2.3.4`) have the same shape and a small first
+  part, so an address with a first part below 100 behind a letter, and a longer prefix, are not flagged;
 - quoted pieces with no operator between them (shell, C and Python adjacency): common in scripts;
 - a VIN or card number split by spaces inside a VIN, over three or more lines, or with a line between the
   halves; ASCII dots between card groups (decimals and versions);
