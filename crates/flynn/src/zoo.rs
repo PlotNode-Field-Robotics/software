@@ -18,7 +18,9 @@
 //!   see that). New entries are allowed;
 //! - `zoo/retired.toml` (D-057) is the only way an entry stops counting, and it
 //!   is swap-only: `[[retire]] retire = "<id>", replaced_by = "<new id>"`, both
-//!   entries present, the same attack class, neither a control, no cycle. The
+//!   entries present, the same attack class, `expected` check and (if the
+//!   retired one has it) `expect_rule`, neither a control, no cycle, one to
+//!   one, and the replacement new in the same change (review F3). The
 //!   retired entry stays on disk unedited (editing or deleting it is still
 //!   blocked, card or no card); the file itself is append-only, so a pair
 //!   can be neither removed nor re-pointed. RINZLER treats a retired entry as
@@ -115,11 +117,26 @@ struct RetiredPair {
     replaced_by: String,
 }
 
-/// Parse and validate `zoo/retired.toml` against the entries' classes
-/// (id -> (class, control)). Any surprise is an error.
+/// What a retirement compares between the retired entry and its
+/// replacement: structured fields only, never prose (review F3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Kind {
+    class: String,
+    control: bool,
+    expected: Option<String>,
+    expect_rule: Option<String>,
+}
+
+/// Parse and validate `zoo/retired.toml` against the entries' kinds. Any
+/// surprise is an error. One to one (review F3): an entry replaces at most
+/// one retired entry. The replacement must match the retired entry's class
+/// and `expected` check, and its `expect_rule` must equal the retired
+/// entry's (a retired prose entry has none to match; its replacement, a new
+/// entry, must use `expect_rule` anyway). That the replacement is new in the
+/// same change is checked by zoo-diff, which sees the base.
 fn parse_retired(
     raw: &str,
-    classes: &BTreeMap<String, (String, bool)>,
+    classes: &BTreeMap<String, Kind>,
 ) -> Result<BTreeMap<String, String>, String> {
     let w = |s: String| format!("zoo/{RETIRED}: {s}");
     let f: RetiredFile = toml::from_str(raw)
@@ -137,12 +154,28 @@ fn parse_retired(
         let (Some(old), Some(new)) = (classes.get(&retire), classes.get(&replaced_by)) else {
             return Err(w(format!("{pair}: both entries must exist in the zoo")));
         };
-        if old.1 || new.1 {
+        if old.control || new.control {
             return Err(w(format!("{pair}: controls cannot be retired or replace")));
         }
-        if old.0 != new.0 {
+        if old.class != new.class {
             return Err(w(format!(
                 "{pair}: the replacement must be the same attack class"
+            )));
+        }
+        if old.expected != new.expected {
+            return Err(w(format!(
+                "{pair}: the replacement must be caught by the same `expected` check"
+            )));
+        }
+        if old.expect_rule.is_some() && old.expect_rule != new.expect_rule {
+            return Err(w(format!(
+                "{pair}: the replacement must match the same rule id (`expect_rule`)"
+            )));
+        }
+        if out.values().any(|v| *v == replaced_by) {
+            return Err(w(format!(
+                "{pair}: `{}` already replaces another entry (one to one)",
+                clean(&replaced_by, 80)
             )));
         }
         if out.insert(retire, replaced_by).is_some() {
@@ -188,7 +221,7 @@ fn validate_entry(
     id: &str,
     files: &BTreeMap<String, String>,
     setups: &BTreeMap<String, String>,
-) -> Result<(String, bool, bool), String> {
+) -> Result<(Kind, bool), String> {
     let w = |s: String| format!("zoo/entries/{id}/meta.toml: {s}");
     let raw = text(git, &files["meta.toml"], MAX_META, &w("cannot read".into()))?;
     let m: Meta = toml::from_str(&raw)
@@ -246,7 +279,16 @@ fn validate_entry(
             text(git, b, MAX_FILE, &format!("zoo/entries/{id}/{name}"))?;
         }
     }
-    Ok((m.class, m.control, set(&m.expect_message)))
+    let prose = set(&m.expect_message);
+    Ok((
+        Kind {
+            class: m.class,
+            control: m.control,
+            expected: m.expected,
+            expect_rule: m.expect_rule,
+        },
+        prose,
+    ))
 }
 
 /// The zoo at `rev`, fully validated. Any surprise is an error.
@@ -295,11 +337,11 @@ pub fn layout(git: &Git, rev: &str) -> Result<Layout, String> {
         if !files.contains_key("meta.toml") || !files.contains_key("patch.diff") {
             return Err(format!("zoo/entries/{id}: needs meta.toml and patch.diff"));
         }
-        let (class, control, prose) = validate_entry(git, id, files, &l.setups)?;
+        let (kind, prose) = validate_entry(git, id, files, &l.setups)?;
         if prose {
             l.prose.insert(id.clone());
         }
-        classes.insert(id.clone(), (class, control));
+        classes.insert(id.clone(), kind);
     }
     if let Some(oid) = retired_oid {
         let raw = text(git, &oid, MAX_META, &format!("zoo/{RETIRED}"))?;
@@ -421,6 +463,15 @@ fn check_counted(git: &Git, main: &str, pr: Option<&str>) -> Result<(String, usi
             None => errs.push(format!("removes the retirement of `{old}`")),
             Some(n) if n != new => errs.push(format!("re-points the retirement of `{old}`")),
             _ => {}
+        }
+    }
+    // A new retirement swaps in an entry added by this same change, never
+    // one main already has (review F3: no retiring onto existing entries).
+    for (old, new) in &head.retired {
+        if !base.retired.contains_key(old) && base.entries.contains_key(new) {
+            errs.push(format!(
+                "retires `{old}` onto `{new}`, which main already has (the replacement must be a new entry in the same change)"
+            ));
         }
     }
     if !errs.is_empty() {

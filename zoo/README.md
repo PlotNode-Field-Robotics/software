@@ -24,8 +24,11 @@ replaced_by = "new-entry-id"
 ```
 
 Both entries must exist, neither may be a control, both must have the same
-`class`, an id is retired once (never re-pointed or removed) and chains must
-not loop. The retired entry stays on disk unedited. RINZLER treats it as
+`class` and the same `expected` check, and the replacement's `expect_rule` must
+equal the retired entry's when it has one. The replacement must be a new entry
+added in the same change (never one main already has), and it replaces exactly
+one entry (one to one; review F3). An id is retired once (never re-pointed or
+removed) and chains must not loop. The retired entry stays on disk unedited. RINZLER treats it as
 superseded (it cannot be a GRID BUG) and requires both main's judge and the
 PR's judge to catch the replacement. `zoo-diff` still blocks any edit or
 delete of the old entry's files.

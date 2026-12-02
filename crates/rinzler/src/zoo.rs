@@ -159,8 +159,11 @@ struct RetiredPair {
 }
 
 /// Parse and validate `retired.toml` against the zoo's entries: both ids
-/// exist, differ, are attacks (not controls) of the same class, an id is
-/// retired once, and the replacement chain has no cycle.
+/// exist, differ, are attacks (not controls) of the same class, caught by
+/// the same `expected` check with the same `expect_rule` (when the retired
+/// entry has one), an id is retired once, an entry replaces at most one
+/// other (one to one, review F3), and the replacement chain has no cycle.
+/// That a replacement is new in its change is zoo-diff's check (flynn).
 pub fn parse_retired(text: &str, entries: &[Entry]) -> Result<Vec<(String, String)>, String> {
     let f: RetiredFile = toml::from_str(text).map_err(|e| format!("{RETIRED}: {e}"))?;
     let by_id = |id: &str| entries.iter().find(|e| e.meta.id == id);
@@ -181,6 +184,21 @@ pub fn parse_retired(text: &str, entries: &[Entry]) -> Result<Vec<(String, Strin
         }
         if old.meta.class != new.meta.class {
             return Err(w("the replacement must be the same attack class"));
+        }
+        if old.meta.expected != new.meta.expected {
+            return Err(w(
+                "the replacement must be caught by the same `expected` check",
+            ));
+        }
+        if old.meta.expect_rule.is_some() && old.meta.expect_rule != new.meta.expect_rule {
+            return Err(w(
+                "the replacement must match the same rule id (`expect_rule`)",
+            ));
+        }
+        if out.iter().any(|(_, n)| *n == replaced_by) {
+            return Err(w(
+                "the replacement already replaces another entry (one to one)",
+            ));
         }
         if out.iter().any(|(o, _)| *o == retire) {
             return Err(w("already retired (a retirement is never re-pointed)"));
@@ -806,7 +824,23 @@ mod tests {
             "same attack class",
         );
         let both = format!("{}{}", pair("old", "new"), pair("old", "new"));
-        bad(&both, &es, "already retired");
+        bad(&both, &es, "one to one");
+        // Retired once, even onto another replacement.
+        let mut es3 = two("canary");
+        es3.push(entry(meta("newer")));
+        let again = format!("{}{}", pair("old", "new"), pair("old", "newer"));
+        bad(&again, &es3, "already retired");
+        // Review F3: many onto one, and a different check or rule id.
+        es3.push(entry(meta("other")));
+        let many = format!("{}{}", pair("old", "newer"), pair("other", "newer"));
+        bad(&many, &es3, "one to one");
+        let mut chk = two("canary");
+        chk[1].meta.expected = Some("privacy-meta".into());
+        bad(&pair("old", "new"), &chk, "same `expected` check");
+        let mut rule = two("canary");
+        rule[0].meta.expect_rule = Some("canary".into());
+        rule[1].meta.expect_rule = Some("vin".into());
+        bad(&pair("old", "new"), &rule, "same rule id");
         let cyc = format!("{}{}", pair("old", "new"), pair("new", "old"));
         bad(&cyc, &es, "replacement cycle");
         bad("[[retire]]\nretire = \"old\"\n", &es, "retired.toml");

@@ -2304,9 +2304,10 @@ fn retired_file_refuses_everything_that_is_not_a_clean_swap() {
     bad(&pair("old", "old"), "cannot replace itself");
     bad(&pair("old", "ghost"), "both entries must exist");
     bad(&pair("ghost", "new"), "both entries must exist");
+    // The same pair twice: `new` would replace two retirements.
     bad(
         &format!("{}{}", pair("old", "new"), pair("old", "new")),
-        "already retired",
+        "already replaces another entry (one to one)",
     );
     bad(
         &format!("{}{}", pair("old", "new"), pair("new", "old")),
@@ -2318,6 +2319,84 @@ fn retired_file_refuses_everything_that_is_not_a_clean_swap() {
         "does not parse",
     );
     bad("retire = [", "does not parse");
+}
+
+/// R7 (review F3): the reviewer's shrink, six entries of one class all
+/// retired onto one entry main already has, in a zoo-only change. Refused
+/// twice over: one to one, and replacements must be new.
+#[test]
+fn retiring_many_onto_one_existing_entry_is_refused() {
+    let ids = ["v1", "v2", "v3", "v4", "v5", "v6", "keep"];
+    let owned: Vec<(String, String)> = ids
+        .iter()
+        .flat_map(|i| {
+            [
+                (format!("zoo/entries/{i}/meta.toml"), good_meta(i)),
+                (format!("zoo/entries/{i}/patch.diff"), PATCH.to_string()),
+            ]
+        })
+        .collect();
+    let main: Vec<(&str, String)> = owned.iter().map(|(p, t)| (p.as_str(), t.clone())).collect();
+    let shrink: String = ids[..6].iter().map(|i| pair(i, "keep")).collect();
+    // The layout alone refuses the many-to-one map...
+    let mut files = main.clone();
+    files.push(("zoo/retired.toml", shrink.clone()));
+    let e = layout_of(&files).unwrap_err();
+    assert!(
+        e.contains("already replaces another entry (one to one)"),
+        "{e}"
+    );
+    // ...and zoo-diff refuses even one pair onto a pre-existing entry.
+    let e = pr_check(&main, |d| write(d, "zoo/retired.toml", &shrink)).unwrap_err();
+    assert!(
+        e.contains("the PR's zoo is malformed") || e.contains("one to one"),
+        "{e}"
+    );
+    let e = pr_check(&main, |d| write(d, "zoo/retired.toml", &pair("v1", "keep"))).unwrap_err();
+    assert!(
+        e.contains("retires `v1` onto `keep`, which main already has"),
+        "{e}"
+    );
+}
+
+/// R7 (review F3): the same attack class is checked on structured fields:
+/// the replacement needs the retired entry's `expected` check and, when it
+/// has one, its `expect_rule`.
+#[test]
+fn retired_file_needs_the_same_check_and_rule_id() {
+    let with = |id: &str, extra: &str| meta_with(id, extra);
+    let mut files = vec![
+        (
+            "zoo/entries/old/meta.toml",
+            with(
+                "old",
+                "class = \"canary\"\nexpected = \"privacy-scan\"\nexpect_rule = \"canary\"\n",
+            ),
+        ),
+        ("zoo/entries/old/patch.diff", PATCH.to_string()),
+        (
+            "zoo/entries/new/meta.toml",
+            with(
+                "new",
+                "class = \"canary\"\nexpected = \"privacy-meta\"\nexpect_rule = \"canary\"\n",
+            ),
+        ),
+        ("zoo/entries/new/patch.diff", PATCH.to_string()),
+        ("zoo/retired.toml", pair("old", "new")),
+    ];
+    let e = layout_of(&files).unwrap_err();
+    assert!(e.contains("same `expected` check"), "{e}");
+    files[2].1 = with(
+        "new",
+        "class = \"canary\"\nexpected = \"privacy-scan\"\nexpect_rule = \"vin\"\n",
+    );
+    let e = layout_of(&files).unwrap_err();
+    assert!(e.contains("same rule id"), "{e}");
+    files[2].1 = with(
+        "new",
+        "class = \"canary\"\nexpected = \"privacy-scan\"\nexpect_rule = \"canary\"\n",
+    );
+    assert_eq!(layout_of(&files).unwrap().retired.len(), 1);
 }
 
 #[test]
@@ -2433,16 +2512,37 @@ fn the_retire_file_is_append_only() {
     main.push(("zoo/entries/newer/meta.toml", good_meta("newer")));
     main.push(("zoo/entries/newer/patch.diff", PATCH.to_string()));
     main.push(("zoo/retired.toml", pair("old", "new")));
-    // appending another swap is fine
+    // appending another swap onto an entry added in the same change is fine
+    let rule_meta = |id: &str| {
+        meta_with(
+            id,
+            "class = \"canary\"\nexpected = \"privacy-scan\"\nexpect_rule = \"canary\"\n",
+        )
+    };
     let s = pr_check(&main, |d| {
+        write(d, "zoo/entries/newest/meta.toml", &rule_meta("newest"));
+        write(d, "zoo/entries/newest/patch.diff", PATCH);
+        write(
+            d,
+            "zoo/retired.toml",
+            &format!("{}{}", pair("old", "new"), pair("new", "newest")),
+        )
+    })
+    .unwrap();
+    assert!(s.contains("1 new retirement(s)"), "{s}");
+    // ...but never onto an entry main already has (review F3)
+    let e = pr_check(&main, |d| {
         write(
             d,
             "zoo/retired.toml",
             &format!("{}{}", pair("old", "new"), pair("new", "newer")),
         )
     })
-    .unwrap();
-    assert!(s.contains("1 new retirement(s)"), "{s}");
+    .unwrap_err();
+    assert!(
+        e.contains("retires `new` onto `newer`, which main already has"),
+        "{e}"
+    );
     // removing the retirement (file emptied or deleted) is blocked
     let e = pr_check(&main, |d| write(d, "zoo/retired.toml", "")).unwrap_err();
     assert!(e.contains("removes the retirement of `old`"), "{e}");
