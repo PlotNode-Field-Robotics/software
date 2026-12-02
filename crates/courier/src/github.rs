@@ -75,7 +75,8 @@ impl Api for GhApi {
         c.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = c.spawn().map_err(|e| format!("cannot run gh: {e}"))?;
+        let mut child =
+            crate::util::retry_busy(|| c.spawn()).map_err(|e| format!("cannot run gh: {e}"))?;
         let input = body.map(Value::to_string).unwrap_or_default();
         let mut stdin = child.stdin.take().ok_or("gh: no stdin")?;
         let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
@@ -138,15 +139,16 @@ pub fn check_trusted_binary(p: &Path, want_uid: u32) -> Result<(), String> {
         if md.file_type().is_symlink() {
             return Err(format!("{what} {} is a symlink", path.display()));
         }
-        if md.uid() != want_uid {
-            return Err(format!(
-                "{what} {} is not owned by root (install gh from GitHub's signed .pkg)",
-                path.display()
-            ));
-        }
+        // Mode first: a binary anyone can write is refused whoever owns it.
         if md.permissions().mode() & 0o022 != 0 {
             return Err(format!(
                 "{what} {} is writable by group or others",
+                path.display()
+            ));
+        }
+        if md.uid() != want_uid {
+            return Err(format!(
+                "{what} {} is not owned by root (install gh from GitHub's signed .pkg)",
                 path.display()
             ));
         }

@@ -123,6 +123,23 @@ pub fn parse_utc(s: &str) -> Option<u64> {
     u64::try_from(secs).ok()
 }
 
+/// Run `f` (a process spawn) again while it fails with "text file busy".
+/// On Linux an executable that some process still holds open for writing
+/// cannot be started; a script just written can stay like that for a
+/// moment while another thread's forked child still holds the descriptor.
+pub fn retry_busy<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut tries = 0;
+    loop {
+        match f() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            r => return r,
+        }
+    }
+}
+
 /// Seconds since the Unix epoch, now.
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now()
@@ -215,6 +232,35 @@ mod tests {
         ] {
             assert_eq!(parse_utc(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn busy_executables_are_retried_and_other_errors_are_not() {
+        use std::io::{Error, ErrorKind};
+        let mut n = 0;
+        let r = retry_busy(|| {
+            n += 1;
+            if n < 3 {
+                Err(Error::from(ErrorKind::ExecutableFileBusy))
+            } else {
+                Ok(n)
+            }
+        });
+        assert_eq!(r.unwrap(), 3);
+        let mut m = 0;
+        let r: std::io::Result<()> = retry_busy(|| {
+            m += 1;
+            Err(Error::from(ErrorKind::NotFound))
+        });
+        assert_eq!(r.unwrap_err().kind(), ErrorKind::NotFound);
+        assert_eq!(m, 1);
+        let mut k = 0;
+        let r: std::io::Result<()> = retry_busy(|| {
+            k += 1;
+            Err(Error::from(ErrorKind::ExecutableFileBusy))
+        });
+        assert_eq!(r.unwrap_err().kind(), ErrorKind::ExecutableFileBusy);
+        assert_eq!(k, 51, "gives up");
     }
 
     #[test]

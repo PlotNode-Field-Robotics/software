@@ -379,12 +379,14 @@ pub fn append(
 
 /// `chflags uappend <path>`: None on success, else a warning.
 pub fn set_append_only(path: &Path, chflags: &Path) -> Option<String> {
-    let ok = std::process::Command::new(chflags)
-        .env_clear()
-        .arg("uappend")
-        .arg(path)
-        .status()
-        .is_ok_and(|s| s.success());
+    let ok = crate::util::retry_busy(|| {
+        std::process::Command::new(chflags)
+            .env_clear()
+            .arg("uappend")
+            .arg(path)
+            .status()
+    })
+    .is_ok_and(|s| s.success());
     if ok {
         None
     } else {

@@ -18,12 +18,14 @@ pub const COURIER_HOME: &str = "/private/var/courier";
 pub const ID: &str = "/usr/bin/id";
 
 fn id(prog: &Path, flag: &str) -> Result<String, String> {
-    let o = std::process::Command::new(prog)
-        .env_clear()
-        .env("PATH", crate::env::PATH)
-        .arg(flag)
-        .output()
-        .map_err(|e| format!("cannot run {}: {e}", prog.display()))?;
+    let o = crate::util::retry_busy(|| {
+        std::process::Command::new(prog)
+            .env_clear()
+            .env("PATH", crate::env::PATH)
+            .arg(flag)
+            .output()
+    })
+    .map_err(|e| format!("cannot run {}: {e}", prog.display()))?;
     if !o.status.success() {
         return Err(format!("{} {flag} failed", prog.display()));
     }
