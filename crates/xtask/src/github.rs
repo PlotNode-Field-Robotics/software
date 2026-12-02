@@ -211,8 +211,9 @@ pub fn check_merge_request(
 /// each ref's `target.committedDate` and `associatedPullRequests` (state,
 /// closedAt). Returns (branches to delete, remaining stale branches).
 /// Delete: every associated PR is closed/merged, the newest closed more than
-/// `max_age` seconds ago. Stale: any remaining branch whose head commit is
-/// older than `max_age` and that has no open PR.
+/// `max_age` seconds ago, AND the head commit is older than `max_age` too.
+/// Stale: any remaining branch with no open PR whose head commit is older than
+/// `max_age`, plus a branch that would be deleted but has a newer commit.
 pub fn derezz_plan(
     graphql: &Value,
     now: i64,
@@ -260,13 +261,20 @@ pub fn derezz_plan(
                 newest_close = Some(newest_close.map_or(t, |b| b.max(t)));
             }
         }
-        if !any_open && newest_close.is_some_and(|t| now - t > max_age) {
-            delete.push(branch);
-            continue;
-        }
         let committed =
             parse_utc(s(n, &["target", "committedDate"]).ok_or("ref without committedDate")?)?;
-        if !any_open && now - committed > max_age {
+        let head_old = now - committed > max_age;
+        if !any_open && newest_close.is_some_and(|t| now - t > max_age) {
+            // A closed PR alone is not enough (J-09.e): a newer commit means someone is still
+            // pushing, so the branch is listed for a human instead of deleted.
+            if head_old {
+                delete.push(branch);
+            } else {
+                stale.push(branch);
+            }
+            continue;
+        }
+        if !any_open && head_old {
             stale.push(branch);
         }
     }
@@ -638,6 +646,29 @@ mod tests {
         let (del, stale) = derezz_plan(&g, now, three_days).unwrap();
         assert_eq!(del, vec!["wip/old-merged"]);
         assert_eq!(stale, vec!["wip/recent-closed", "wip/no-pr-old"]);
+    }
+
+    #[test]
+    fn derezz_newer_commit_after_close_is_stale_not_deleted() {
+        let now = parse_utc("2026-12-10T00:00:00Z").unwrap();
+        let g = refs(
+            vec![
+                node(
+                    "pushed-after-close",
+                    "2026-12-09T00:00:00Z",
+                    json!([{"state": "CLOSED", "closedAt": "2026-12-01T00:00:00Z"}]),
+                ),
+                node(
+                    "idle-after-close",
+                    "2026-12-02T00:00:00Z",
+                    json!([{"state": "MERGED", "closedAt": "2026-12-01T00:00:00Z"}]),
+                ),
+            ],
+            false,
+        );
+        let (del, stale) = derezz_plan(&g, now, 3 * 86_400).unwrap();
+        assert_eq!(del, vec!["wip/idle-after-close"]);
+        assert_eq!(stale, vec!["wip/pushed-after-close"]);
     }
 
     #[test]

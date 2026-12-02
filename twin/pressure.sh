@@ -19,8 +19,15 @@ echo "pressure: container memory.current=$((cur / 1048576)) MB (cap 2048 MB) bef
 /twin/smoke.sh /opt/bin "" --no-cap-control
 kill -0 "$hog" 2>/dev/null || { echo "FAIL hog was killed"; echo "hog killed" >>/out/FAIL; }
 echo "pressure: after cases memory.current=$(( $(cat /sys/fs/cgroup/memory.current) / 1048576 )) MB"
-grep oom_kill /sys/fs/cgroup/memory.events
-oom=$(awk '/^oom_kill /{print $2}' /sys/fs/cgroup/memory.events)
-[ "${oom:-0}" = 0 ] || echo "oom_kill=$oom under pressure" >>/out/FAIL
+# An unreadable measurement is a failure, never a pass (J-17.b): no file, no oom_kill line or a
+# non-numeric value all fail.
+events=/sys/fs/cgroup/memory.events
+oom=$(awk '/^oom_kill /{print $2}' "$events" 2>/dev/null) || oom=''
+echo "pressure: memory.events oom_kill=${oom:-UNREADABLE}"
+case $oom in
+  0) ;;
+  ''|*[!0-9]*) echo "memory.events oom_kill unreadable" >>/out/FAIL ;;
+  *) echo "oom_kill=$oom under pressure" >>/out/FAIL ;;
+esac
 kill "$hog" 2>/dev/null
 exit 0

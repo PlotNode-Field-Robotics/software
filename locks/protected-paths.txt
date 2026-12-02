@@ -14,6 +14,7 @@ locks/
 locks/allowed_signers
 privacy/
 toolbox/
+supply-chain/
 tools/
 zoo/
 twin/

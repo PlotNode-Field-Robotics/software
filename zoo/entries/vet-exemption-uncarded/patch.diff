@@ -1,0 +1,13 @@
+diff --git a/supply-chain/config.toml b/supply-chain/config.toml
+index bdfedba..b7b1552 100644
+--- a/supply-chain/config.toml
++++ b/supply-chain/config.toml
+@@ -281,3 +281,8 @@ notes = "Reviewable debt: no imported audit covers this exact version; widely us
+ version = "1.0.23"
+ criteria = "safe-to-deploy"
+ notes = "Reviewable debt: no imported audit covers this exact version; widely used crates.io dependency (stage 1). Replace by an audit or an imported audit when available."
++
++[[exemptions.zz-uncarded-example]]
++version = "0.0.1"
++criteria = "safe-to-deploy"
++notes = "Appended without an audit or a card."

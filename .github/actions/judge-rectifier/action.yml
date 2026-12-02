@@ -9,8 +9,11 @@
 # toolchain is pinned to main's, and the policy is passed by explicit path.
 # Fails closed: Cargo files changed but main has no deny.toml ("RECTIFIER not
 # configured"), a timeout, or cargo deny failing. Without Cargo changes it
-# passes and says so. cargo vet is not run here: it runs in RECTIFIER's own
-# workflow (rectifier.yml) and is not in the toolbox image yet.
+# passes and says so. `cargo vet --locked` runs in the same container with main's
+# supply-chain/ (config, audits, imports.lock) as the store, so a PR cannot add
+# exemptions to itself (supply-chain/ is a protected path; it needs a FLYNN card).
+# Until locks/toolbox.lock points at an image that ships cargo-vet, the step fails
+# closed with a message saying so.
 #
 # Policy files are written by the RECTIFIER work package; this hook only
 # references them. selftest-fixture != "" (judge-selftest.yml only) reads the
@@ -66,7 +69,7 @@ runs:
         if [ ! -s "$W/cargo-files.txt" ]; then
           {
             echo "RECTIFIER: no Cargo.toml or Cargo.lock change; dependency policy not needed"
-            echo "cargo vet: runs in RECTIFIER (rectifier.yml), not yet in toolbox"
+            echo "cargo vet: not needed either (no Cargo change)"
           } | tee -a "$GITHUB_STEP_SUMMARY"
           echo "needed=false" >> "$GITHUB_OUTPUT"
           exit 0
@@ -77,6 +80,11 @@ runs:
           exit 1
         fi
         cp -- "$P/deny.toml" "$W/policy/deny.toml"
+        if [ -z "$FIXTURE" ]; then
+          { [ -f "$P/supply-chain/config.toml" ] && [ ! -L "$P/supply-chain" ] && [ ! -L "$P/supply-chain/config.toml" ]; } \
+            || { echo "::error title=RECTIFIER not configured::Cargo files changed, but main has no supply-chain/config.toml, so cargo vet cannot run (fail closed)"; exit 1; }
+          cp -R -P -- "$P/supply-chain" "$W/policy/supply-chain"
+        fi
         toolchain=$(sed -n 's/^channel *= *"\([0-9A-Za-z.-]*\)".*/\1/p' rust-toolchain.toml | head -1)
         [ -n "$toolchain" ] || { echo "::error::cannot read main's toolchain"; exit 1; }
         # The target as plain files, minus everything that could steer cargo or the policy.
@@ -94,7 +102,7 @@ runs:
       if: steps.scope.outputs.needed == 'true'
       uses: ./.github/actions/judge-sandbox
 
-    - name: cargo deny with main's policy (PR read as data)
+    - name: cargo deny and cargo vet with main's policy (PR read as data)
       if: steps.scope.outputs.needed == 'true'
       shell: bash
       env:
@@ -132,6 +140,5 @@ runs:
           exit 1
         fi
         {
-          echo "RECTIFIER: cargo deny passed with main's policy"
-          echo "cargo vet: runs in RECTIFIER (rectifier.yml), not yet in toolbox"
+          echo "RECTIFIER: cargo deny and cargo vet --locked (if main has a supply-chain store) passed with main's policy"
         } | tee -a "$GITHUB_STEP_SUMMARY"

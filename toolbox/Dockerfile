@@ -14,6 +14,7 @@ ARG DENY_VERSION=0.22.2
 ARG AUDIT_VERSION=0.23.0
 ARG MUTANTS_VERSION=27.1.0
 ARG GITLEAKS_VERSION=8.30.1
+ARG VET_VERSION=0.10.3
 
 ENV DEBIAN_FRONTEND=noninteractive \
     RUSTUP_HOME=/opt/rustup \
@@ -85,6 +86,13 @@ RUN set -eux; \
         rm -rf /opt/cargo/registry /opt/cargo/git; \
         ;; \
     esac
+
+# cargo-vet (J-18): Mozilla ships no release binaries, so build the exact version from crates.io.
+# --locked uses the crate's own Cargo.lock; cargo checks every crate against the registry
+# checksums. judge-rectifier runs `cargo vet --locked` with it.
+RUN set -eux; \
+    cargo install --locked --version "${VET_VERSION}" --root /usr/local cargo-vet; \
+    rm -rf /opt/cargo/registry /opt/cargo/git
 
 # Non-root user. Per-user CARGO_HOME so registry/git caches are writable while
 # the toolchain in /opt stays read-only.

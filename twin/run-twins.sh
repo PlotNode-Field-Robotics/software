@@ -20,8 +20,10 @@ cp -r "$PRIVACY" "$OUT/fx/privacy"
 printf 'hello world\n' >"$OUT/fx/clean.txt"
 printf 'ip 8.8.4%s.4 mail bob@gmail%s.com\n' "" "" >"$OUT/fx/dirty.txt"
 
+. "$here/parse-res.sh"
+
 img() { [ "$1" = bookworm ] && echo "$IMG_bookworm" || echo "$IMG_trixie"; }
-job_of() { case $1 in a) echo "smoke.sh";; b) echo "pull-the-plug.sh";; c) echo "pressure.sh";; d) echo "smoke.sh";; e) echo "oldnew.sh";; esac; }
+job_of() { case $1 in a) echo "smoke.sh";; b) echo "kill9-publish.sh";; c) echo "pressure.sh";; d) echo "smoke.sh";; e) echo "vs-main.sh";; esac; }
 base_of() { [ "$1" = d ] && echo bookworm || echo "$BASE"; }
 
 run_twin() { # twin letter
@@ -57,7 +59,12 @@ for t in $TWINS; do
   [ -e "$d/FAIL" ] && { echo "| $t | | | FAIL file | | | | $(tr '\n' ';' <"$d/FAIL") |" >>"$OUT/summary.md"; fail=1; }
   for f in "$d"/*.res; do
     [ -e "$f" ] || continue
-    eval "$(tr ' ' '\n' <"$f" | sed 's/=/="/;s/$/"/' | tr '\n' ';')"
+    # The .res is written by code under test: parse it as data, never eval it (J-17.a).
+    if ! parse_res "$f"; then
+      fail=1
+      echo "| $t | $(job_of "$t") | $base | $(basename "$f" | tr -c 'A-Za-z0-9._-' '?') | | | | FAIL malformed .res |" >>"$OUT/summary.md"
+      continue
+    fi
     v=ok
     [ "$rc" = "$expect" ] || v="FAIL rc"
     case $name in *cap-control) ;; *) [ "$rss_kb" -le "$BUDGET_KB" ] || v="FAIL over budget"; [ "$rss_kb" -gt 0 ] || v="FAIL no measurement";; esac
@@ -65,7 +72,7 @@ for t in $TWINS; do
     echo "| $t | $(job_of "$t") | $base | $name | $rc ($expect) | $rss_kb | $elapsed | $v |" >>"$OUT/summary.md"
   done
   if [ "$t" = b ]; then
-    grep -q '^PASS$' "$d/job.log" || { echo "| b | pull-the-plug | | | | | | FAIL no PASS |" >>"$OUT/summary.md"; fail=1; }
+    grep -q '^PASS$' "$d/job.log" || { echo "| b | kill9-publish | | | | | | FAIL no PASS |" >>"$OUT/summary.md"; fail=1; }
   fi
   echo "| $t | wall | $base | twin total | | | $(sed 's/.*wall=//' "$d/meta") | |" >>"$OUT/summary.md"
 done
@@ -76,7 +83,7 @@ for t in $TWINS; do
   [ "$got" -eq "$want" ] || { echo "twin $t: expected $want cases, got $got" >>"$OUT/summary.md"; fail=1; }
 done
 if [ -f "$OUT/twin-b/job.log" ]; then
-  { echo; echo '### Pull-the-plug (twin b)'; echo '```'; tail -n 12 "$OUT/twin-b/job.log"; echo '```'; } >>"$OUT/summary.md"
+  { echo; echo '### Kill -9 publish (twin b; a process kill, NOT power loss)'; echo '```'; tail -n 12 "$OUT/twin-b/job.log"; echo '```'; } >>"$OUT/summary.md"
 fi
 [ -f "$OUT/twin-c/job.log" ] && { echo; echo '### Pressure (twin c)'; echo '```'; cat "$OUT/twin-c/job.log"; echo '```'; } >>"$OUT/summary.md"
 cat "$OUT/summary.md"
