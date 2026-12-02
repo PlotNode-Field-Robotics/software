@@ -350,6 +350,13 @@ fn diff_uses_longest_common_subsequence() {
     // an insertion before a match wins over deleting first
     assert_eq!(d(&["b"], &["a", "b"]), ["+ a", "  b"]);
     assert_eq!(d(&["a", "b"], &["b"]), ["- a", "  b"]);
+    // table entries on a match come from the diagonal neighbour
+    assert_eq!(d(&["a", "a"], &["b", "a", "a"]), ["+ b", "  a", "  a"]);
+    assert_eq!(d(&["a", "a"], &["b", "a"]), ["- a", "+ b", "  a"]);
+    assert_eq!(
+        d(&["a", "b", "a"], &["c", "a"]),
+        ["- a", "- b", "+ c", "  a"]
+    );
 }
 
 #[test]
