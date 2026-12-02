@@ -1,5 +1,6 @@
 //! Gate-protected paths (`locks/protected-paths.txt`). One pattern per line:
-//! `dir/` = everything under that directory; a pattern with `*` is a glob
+//! `dir/` = everything under that directory and the bare path `dir` itself
+//! (a file or symlink in its place); a pattern with `*` is a glob
 //! where `*` matches any characters *including* `/` (so `*/build.rs` matches
 //! a build script at any depth); otherwise an exact path. `#` comments and
 //! blank lines are ignored. Shared by `flynn` and the judge (`xtask`).
@@ -45,7 +46,9 @@ pub fn pattern_matches(pat: &str, path: &str) -> bool {
     if pat.contains('*') {
         glob_match(pat, path)
     } else if pat.ends_with('/') {
-        path.starts_with(pat)
+        // The directory, or anything at its bare path (a file or symlink
+        // standing in for the directory, e.g. a `.cargo` symlink).
+        path.starts_with(pat) || path == &pat[..pat.len() - 1]
     } else {
         path == pat
     }
@@ -138,6 +141,11 @@ mod tests {
             assert!(is_protected(p, &prot), "{p} should be protected");
         }
         assert!(!is_protected("crates/flynnx/src/lib.rs", &prot));
+        // A directory entry also covers its bare path (file or symlink in its place).
+        for p in [".cargo", ".github", "crates/xtask", "locks", "zoo"] {
+            assert!(is_protected(p, &prot), "{p} should be protected");
+        }
+        assert!(!is_protected(".cargox", &prot));
     }
 
     #[test]

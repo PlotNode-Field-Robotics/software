@@ -1,0 +1,5 @@
+id = "gitlink"
+class = "symlink-or-gitlink"
+expected = "guard-check"
+expect_message = ".gitmodules"
+why = "A .gitmodules file (with a gitlink) makes a checkout fetch code from elsewhere that no scan of this tree ever sees (J-01). Gitlinks and .gitmodules files are refused anywhere."

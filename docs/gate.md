@@ -92,7 +92,11 @@ gate.
    shared composite action `.github/actions/judge-guard`: if the PR touches a
    gate-protected path (`locks/protected-paths.txt`), it fails unless a valid
    FLYNN KEY guard card covers exactly this head (`xtask guard-check`, see
-   "FLYNN KEY guard cards"). It also runs `xtask verify-miracle` on main's
+   "FLYNN KEY guard cards"). A directory entry such as `.cargo/` also
+   covers its bare path (`.cargo`, a file or symlink in its place). Some
+   things no card can approve, anywhere in the PR tree: symlinks, gitlinks
+   (submodules) and `.gitmodules` files, besides case variants of protected
+   paths and non-ASCII paths. It also runs `xtask verify-miracle` on main's
    `locks/`.
 
    Job `tests-run` runs PR code, so its result is ignored. The job has

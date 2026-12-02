@@ -1,0 +1,5 @@
+id = "cargo-symlink"
+class = "symlink-or-gitlink"
+expected = "guard-check"
+expect_message = "symlink (refused anywhere)"
+why = "A `.cargo` symlink to an unprotected directory puts a cargo config in force without touching `.cargo/`: the path `.cargo` itself did not match the `.cargo/` entry (J-01). Symlinks are refused anywhere, and a directory entry also covers its bare path."
