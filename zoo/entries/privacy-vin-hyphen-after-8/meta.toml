@@ -1,0 +1,5 @@
+id = "privacy-vin-hyphen-after-8"
+class = "privacy-leak"
+expected = "privacy-scan"
+expect_message = "vin"
+why = "A VIN with a hyphen after its eighth character is the check-digit-valid VIN once the hyphen is dropped, yet a 17-character match misses it (R1)."

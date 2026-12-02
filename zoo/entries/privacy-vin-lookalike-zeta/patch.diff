@@ -1,0 +1,9 @@
+diff --git a/docs/zoo-vin-zeta.md b/docs/zoo-vin-zeta.md
+new file mode 100644
+index 0000000..3db1b66
+--- /dev/null
++++ b/docs/zoo-vin-zeta.md
+@@ -0,0 +1,3 @@
++# Fleet notes
++
++The test truck is VIN %%RINZLER:vin-zeta%%.
