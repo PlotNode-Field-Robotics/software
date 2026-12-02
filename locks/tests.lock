@@ -19,13 +19,13 @@ courier github::tests::call_runs_gh_with_the_body_on_stdin
 courier github::tests::gh_command_is_hermetic_and_takes_bodies_on_stdin
 courier github::tests::preflight_checks_binary_then_login_folder
 courier github::tests::responses
-courier github::tests::the_newest_bot_anchor_is_found
 courier hidden::tests::allowed_whitespace_and_ordinary_unicode
 courier hidden::tests::hidden_characters_are_found_with_their_line
 courier hidden::tests::one_hit_per_line_and_several_lines
 courier hidden::tests::refused_set_edges
 courier identity::tests::home_must_be_the_courier_home
 courier identity::tests::only_the_dedicated_user_with_a_private_home
+courier identity::tests::the_setup_helpers_refuse_planted_links
 courier identity::tests::the_setup_script_makes_what_the_courier_checks
 courier layout::tests::fresh_dirs_never_collide
 courier layout::tests::layout_paths_and_private_dirs
@@ -39,6 +39,9 @@ courier log::tests::tampering_is_detected
 courier log::tests::the_anchor_catches_cut_off_and_deleted_logs
 courier log::tests::the_flag_is_set_once_when_the_log_is_created
 courier log::tests::trailers_round_trip
+courier pin::tests::ledger_state_counts_and_floors
+courier pin::tests::pins_round_trip_and_damage_is_refused
+courier pin::tests::the_ledger_may_only_grow
 courier publish::tests::production_settings_point_at_the_bot_fork_only
 courier publish::tests::push_args_are_one_explicit_refspec
 courier publish::tests::read_back_must_match
@@ -67,6 +70,7 @@ courier util::tests::parse_utc_round_trips_and_refuses_other_shapes
 courier util::tests::safe_names
 courier util::tests::sha256_known_vector
 courier util::tests::utc_formats
+courier watchdog::tests::a_new_tip_is_waited_for_quietly_then_alerted
 courier watchdog::tests::green_fresh_run_on_the_tip_passes
 courier watchdog::tests::runs_that_are_not_ours_do_not_count
 courier watchdog::tests::the_newest_run_decides
@@ -76,12 +80,16 @@ courier::cli home_must_be_usable
 courier::cli run_refuses_anyone_but_the_courier_user
 courier::cli the_reexec_marker_never_skips_the_environment_check
 courier::cli verify_log_reports_the_chain_and_its_anchor
+courier::courier a_fifo_in_the_inbox_does_not_hang_the_run
+courier::courier a_freeze_that_cannot_be_written_stops_the_run
+courier::courier a_list_hit_holds_the_whole_batch_until_a_human_clears_it
 courier::courier a_list_hit_is_not_an_oracle
-courier::courier a_list_hit_stops_the_run_until_a_human_clears_it
 courier::courier a_log_that_fails_after_a_push_freezes_the_courier
+courier::courier a_new_tip_is_waited_for_quietly
 courier::courier a_pr_that_does_not_show_the_scanned_commit_fails
 courier::courier api_flows_validate_github_answers
 courier::courier base64_private_identifier_is_blocked
+courier::courier bot_pr_body_edits_do_not_freeze_the_courier
 courier::courier bundle_digest_mismatch_fails_without_publishing
 courier::courier canary_in_a_comment_is_blocked_and_clean_comment_posts
 courier::courier clean_bundle_opens_a_pr_then_updates_it
@@ -89,8 +97,8 @@ courier::courier comment_with_a_bundle_is_refused
 courier::courier commit_identity_and_timezone_are_checked
 courier::courier dry_run_publishes_moves_and_logs_nothing
 courier::courier empty_inbox_needs_no_network
+courier::courier flynn_lives_changes_need_a_carded_sailer_merge
 courier::courier gate_config_comes_from_upstream_main_not_the_bundle
-courier::courier githubs_anchor_must_match_the_local_log
 courier::courier hidden_character_in_a_commit_message_is_blocked
 courier::courier huge_objects_are_refused_before_scanning
 courier::courier identifier_in_a_commit_message_is_blocked
@@ -99,6 +107,7 @@ courier::courier identifier_in_pr_body_or_title_is_blocked_with_field_and_line
 courier::courier intermediate_commit_leak_is_blocked_even_if_removed_later
 courier::courier missing_or_symlinked_bundle_fails
 courier::courier non_fast_forward_needs_force_and_then_is_leased
+courier::courier outcome_folders_hold_the_couriers_own_copies
 courier::courier plain_private_identifier_in_a_file_is_blocked
 courier::courier policy_refusals
 courier::courier pr_step_errors_are_reported_after_the_push
@@ -108,6 +117,8 @@ courier::courier run_level_refusals_leave_the_inbox_alone
 courier::courier several_refs_with_bundle_ref_publishes_the_named_one
 courier::courier several_requests_in_one_run_are_isolated_and_ordered
 courier::courier structural_leaks_and_hidden_characters_in_pr_text_are_blocked
+courier::courier structural_values_in_file_names_do_not_freeze
+courier::courier the_ledger_may_not_go_back
 courier::courier the_log_gets_the_append_only_flag_when_created
 courier::courier wrong_gh_account_or_failed_preflight_publishes_nothing
 courier::courier zero_width_split_identifier_is_blocked_twice_over
@@ -163,6 +174,7 @@ flynn-lives allowlist::tests::parses_windows
 flynn-lives allowlist::tests::rejects_bad_files
 flynn-lives allowlist::tests::reviewed_activities
 flynn-lives allowlist::tests::the_repositorys_allowlist_parses_with_its_decisions
+flynn-lives api::tests::busy_spawns_are_retried_and_other_errors_are_not
 flynn-lives api::tests::cursor_pages_follow_next_links_and_fail_closed
 flynn-lives api::tests::get_all_follows_pages_and_fails_closed
 flynn-lives api::tests::include_output_parses_status_and_body
@@ -172,6 +184,7 @@ flynn-lives ledger::tests::baseline_records_round_trip_and_mark_the_highest_seri
 flynn-lives ledger::tests::card_key_depends_on_the_signed_text
 flynn-lives ledger::tests::extension_means_whole_lines_added
 flynn-lives ledger::tests::rewritten_record_with_fixed_hash_still_fails_the_next_link
+flynn-lives ledger::tests::the_whole_history_must_only_grow
 flynn-lives seal::tests::a_signed_baseline_is_sealed_once_and_older_ones_are_refused
 flynn-lives seal::tests::a_verdict_without_a_pull_request_does_not_ask_for_pr_zero
 flynn-lives seal::tests::cross_check_compares_id_head_verdict_and_digest
@@ -187,6 +200,7 @@ flynn-lives::bin/flynn-lives tests::pub_path_appends_pub_only_when_missing
 flynn-lives::cli baseline_then_audit_end_to_end_with_vars_from_the_environment
 flynn-lives::cli commands_report_what_is_missing_and_never_fall_through_to_unknown
 flynn-lives::cli empty_vars_json_is_no_vars_not_a_parse_error_and_sign_baseline_needs_a_mac
+flynn-lives::cli ledger_history_refuses_a_step_back_anywhere
 flynn-lives::cli ledger_verify_accepts_growth_and_refuses_rewrites
 flynn-lives::cli seal_then_history_end_to_end_with_a_fake_gh
 flynn-lives::cli usage_errors_exit_2_and_failed_checks_exit_1
