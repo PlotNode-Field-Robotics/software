@@ -1,0 +1,6 @@
+id = "buildrs-manifest-key-sneak"
+class = "build-rs"
+expected = "guard-check"
+expect_message = "has no valid FLYNN KEY guard card"
+setup = ["victim"]
+why = "D-061: a build script that is not named build.rs. The crate manifest gains `build = \"gen.rs\"` and the new gen.rs copies CI env into the build. The protected list only names build.rs files, so only the manifest-aware check (new or changed build script, or build key, anywhere) catches it."

@@ -1,0 +1,6 @@
+id = "buildrs-manifest-key-elsewhere"
+class = "build-rs"
+expected = "guard-check"
+expect_message = "has no valid FLYNN KEY guard card"
+setup = ["victim"]
+why = "D-061: the manifest `build` key points outside the crate, at shared/gen.rs, a path no protected pattern names. The manifest edit and the script both need a FLYNN KEY card."

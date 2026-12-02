@@ -137,7 +137,20 @@ pub fn check(i: &Input) -> Result<Outcome, Vec<String>> {
         errs.extend(refused.into_iter().take(20).map(|r| format!("  {r}")));
         return Err(errs);
     }
-    let hits = protected::hits(i.changed, &prot);
+    let mut hits = protected::hits(i.changed, &prot);
+    // D-061: new or changed build scripts and manifest `build` keys, anywhere.
+    match flynn::buildscript::hits(i.git, i.base.as_str(), i.head.as_str(), i.changed) {
+        Ok(extra) => {
+            let seen: std::collections::BTreeSet<String> = hits.iter().cloned().collect();
+            hits.extend(extra.into_iter().filter(|p| !seen.contains(p)));
+        }
+        Err(e) => {
+            return Err(vec![format!(
+                "cannot check build scripts (D-061): {}",
+                truncate(&e, 200)
+            )]);
+        }
+    }
     if hits.is_empty() {
         return Ok(Outcome::unguarded());
     }
@@ -693,6 +706,67 @@ mod tests {
         })
         .unwrap();
         assert!(!o.guarded);
+    }
+
+    /// D-061: a build script the protected list does not name still needs a
+    /// card, and the card covers exactly the build-script paths.
+    #[test]
+    fn build_script_outside_the_list_needs_a_card() {
+        let r = repo(false);
+        let k = TestKey::sk(3);
+        // Head 2: a new crate whose manifest points `build` at `gen.rs`.
+        write(
+            &r.dir,
+            "crates/c/Cargo.toml",
+            "[package]\nname = \"c\"\nbuild = \"gen.rs\"\n",
+        );
+        write(&r.dir, "crates/c/gen.rs", "fn main() {}\n");
+        git(&r.dir, &["add", "-A"]);
+        git(&r.dir, &["commit", "-q", "-m", "build script"]);
+        let head = git(&r.dir, &["rev-parse", "HEAD"]);
+        // Base = the unprotected-only commit `repo` made before the build
+        // script: its own head (locks are not in this diff).
+        let base = git(&r.dir, &["rev-parse", "HEAD~1"]);
+        let r2 = Repo {
+            dir: r.dir.clone(),
+            base,
+            head,
+        };
+        let changed_raw = git(&r2.dir, &["diff", "--name-only", &r2.base, &r2.head]);
+        let changed: Vec<&str> = changed_raw.lines().collect();
+        assert_eq!(changed, ["crates/c/Cargo.toml", "crates/c/gen.rs"]);
+        let g = Git::work_tree(r2.dir.to_str().unwrap());
+        let (b, h) = (Sha::parse(&r2.base).unwrap(), Sha::parse(&r2.head).unwrap());
+        let allowed = signers(&k);
+        let input = |comments: &'static [Value]| Input {
+            git: &g,
+            base: &b,
+            head: &h,
+            protected_text: "# list\n.github/\nlocks/\n",
+            changed: &changed,
+            pr: 7,
+            comments,
+            repo_comments: &[],
+            repo_comments_since: T0 - 8 * 86_400,
+            bot_id: BOT,
+            allowed: &allowed,
+            pinned_fp: "",
+            now: T0 + 700,
+        };
+        let e = check(&input(&[])).unwrap_err();
+        assert!(e[0].contains("2 gate-protected"), "{e:?}");
+        assert!(e.iter().any(|x| x.contains("crates/c/gen.rs")));
+        assert!(e.iter().any(|x| x.contains("crates/c/Cargo.toml")));
+        // With a card for that diff, the same input is accepted.
+        let body = card(&r2, &k, 0x21, T0, N1);
+        let comments: &'static [Value] =
+            Box::leak(vec![cm(5, BOT, "NONE", &body, T0 + 600, 7)].into_boxed_slice());
+        let pin = allowed.signers.first().unwrap().key.fingerprint();
+        let mut inp = input(comments);
+        inp.pinned_fp = &pin;
+        let o = check(&inp).unwrap();
+        assert!(o.guarded);
+        assert_eq!(o.protected_paths, 2);
     }
 
     #[test]

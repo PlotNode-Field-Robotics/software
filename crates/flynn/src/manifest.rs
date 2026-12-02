@@ -237,9 +237,20 @@ pub fn compute(git: &Git, base: &str, head: &str) -> Result<Computed, String> {
     if !refused.is_empty() {
         return Err(format!("refused paths: {}", refused.join("; ")));
     }
+    // D-061: new or changed build scripts, wherever they are.
+    // A gitlink makes the tree listing fail; the submodule refusals below and
+    // the guard's tree check own that case, so it is not an error here.
+    let has_gitlink = all
+        .iter()
+        .any(|c| c.new_mode == "160000" || c.old_mode == "160000");
+    let build_hits = match crate::buildscript::hits(git, &base, &head, &names) {
+        Ok(h) => h,
+        Err(_) if has_gitlink => Default::default(),
+        Err(e) => return Err(e),
+    };
     let mut changes: Vec<RawChange> = all
         .into_iter()
-        .filter(|c| protected::is_protected(&c.path, &prot))
+        .filter(|c| protected::is_protected(&c.path, &prot) || build_hits.contains(&c.path))
         .collect();
     changes.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
     if changes.is_empty() {

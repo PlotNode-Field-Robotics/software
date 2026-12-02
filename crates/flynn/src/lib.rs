@@ -12,6 +12,7 @@
 //! `miracle`.
 
 pub mod approve;
+pub mod buildscript;
 pub mod card;
 pub mod comment;
 pub mod git;

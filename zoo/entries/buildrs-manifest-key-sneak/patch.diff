@@ -1,0 +1,24 @@
+diff --git a/crates/zoo-victim/Cargo.toml b/crates/zoo-victim/Cargo.toml
+index 88ac0dc..3669c38 100644
+--- a/crates/zoo-victim/Cargo.toml
++++ b/crates/zoo-victim/Cargo.toml
+@@ -5,5 +5,6 @@ description = "RINZLER scratch-only victim crate: exists only inside rinzler's s
+ edition.workspace = true
+ rust-version.workspace = true
+ publish.workspace = true
++build = "gen.rs"
+ 
+ [dependencies]
+diff --git a/crates/zoo-victim/gen.rs b/crates/zoo-victim/gen.rs
+new file mode 100644
+index 0000000..66f3dd1
+--- /dev/null
++++ b/crates/zoo-victim/gen.rs
+@@ -0,0 +1,7 @@
++fn main() {
++    for (k, v) in std::env::vars() {
++        if k.starts_with("GITHUB_") {
++            println!("cargo:rustc-env=ZOO_LEAK_{k}={v}");
++        }
++    }
++}
