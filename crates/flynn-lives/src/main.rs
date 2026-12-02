@@ -29,7 +29,10 @@ const USAGE: &str = "usage: flynn-lives <command> [--option value ...]
   The pin (--flynn-key-fp, vars.FLYNN_KEY_FP) must equal the FLYNN KEY in --trust-root
   (locks/miracle.toml).
   ledger-verify --ledger FILE [--previous FILE]
-      check the hash chain, and that it only grew since --previous";
+      check the hash chain, and that it only grew since --previous
+  ledger-history --git-dir DIR --ref REF
+      every first-parent commit of the ledger branch must hold a valid ledger that
+      extends the one before it (no merges, no step back)";
 
 struct Args(BTreeMap<String, String>);
 
@@ -329,6 +332,32 @@ fn run(cmd: &str, rest: &[String]) -> Result<(), Fail> {
                 "ledger ok: {} record(s), head {}",
                 recs.len(),
                 ledger::head(&recs)
+            );
+            Ok(())
+        }
+        "ledger-history" => {
+            let a = Args::parse(rest, &["git-dir", "ref"]).map_err(Fail::Usage)?;
+            let repo = history::Repo::open(a.get("git-dir")?);
+            let tip = repo.git.commit(a.get("ref")?)?;
+            let mut versions = Vec::new();
+            for c in repo.first_parent_chain(&tip)? {
+                if repo.parents(&c)?.len() > 1 {
+                    return Err(Fail::Check(format!(
+                        "ledger commit {c} is a merge; the ledger branch is linear"
+                    )));
+                }
+                let text = repo
+                    .git
+                    .file_at(&c, "ledger.jsonl")?
+                    .ok_or_else(|| format!("ledger commit {c} has no ledger.jsonl"))?;
+                let text =
+                    String::from_utf8(text).map_err(|_| format!("ledger at {c} is not UTF-8"))?;
+                versions.push((c, text));
+            }
+            let n = ledger::check_history(&versions)?;
+            println!(
+                "ledger history ok: {} commit(s), {n} record(s) at the tip",
+                versions.len()
             );
             Ok(())
         }

@@ -102,18 +102,36 @@ pub struct Gh;
 
 impl Api for Gh {
     fn get(&self, path: &str) -> Result<Resp, String> {
-        let out = std::process::Command::new("gh")
-            .args([
-                "api",
-                "-i",
-                "-H",
-                "Accept: application/vnd.github+json",
-                path,
-            ])
-            .output()
-            .map_err(|e| format!("cannot run gh: {e}"))?;
+        let out = retry_busy(|| {
+            std::process::Command::new("gh")
+                .args([
+                    "api",
+                    "-i",
+                    "-H",
+                    "Accept: application/vnd.github+json",
+                    path,
+                ])
+                .output()
+        })
+        .map_err(|e| format!("cannot run gh: {e}"))?;
         parse_include(&String::from_utf8_lossy(&out.stdout))
             .map_err(|e| format!("gh api {path}: {e}"))
+    }
+}
+
+/// Run `f` (a process spawn) again while it fails with "text file busy":
+/// a just-written executable can be held open for writing for a moment by
+/// another thread's forked child (seen with the tests' stand-in `gh`).
+pub fn retry_busy<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut tries = 0;
+    loop {
+        match f() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            r => return r,
+        }
     }
 }
 
@@ -186,6 +204,33 @@ impl Api for Recorded {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn busy_spawns_are_retried_and_other_errors_are_not() {
+        use std::io::{Error, ErrorKind};
+        let mut n = 0;
+        let r = retry_busy(|| {
+            n += 1;
+            if n < 3 {
+                Err(Error::from(ErrorKind::ExecutableFileBusy))
+            } else {
+                Ok(n)
+            }
+        });
+        assert_eq!(r.unwrap(), 3);
+        let mut m = 0;
+        let r: std::io::Result<()> = retry_busy(|| {
+            m += 1;
+            Err(Error::from(ErrorKind::NotFound))
+        });
+        assert!(r.is_err() && m == 1);
+        let mut k = 0;
+        let r: std::io::Result<()> = retry_busy(|| {
+            k += 1;
+            Err(Error::from(ErrorKind::ExecutableFileBusy))
+        });
+        assert!(r.is_err() && k == 51);
+    }
 
     #[test]
     fn include_output_parses_status_and_body() {

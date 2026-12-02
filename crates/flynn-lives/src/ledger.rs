@@ -192,6 +192,23 @@ pub fn append_new(records: &mut Vec<Record>, payloads: Vec<Payload>) -> usize {
     added
 }
 
+/// N-3: every commit of the ledger branch, oldest first, as (commit, text).
+/// Each text must parse, and each must extend the one before: the ledger's
+/// head never goes back anywhere in its history, not only at the tip.
+pub fn check_history(versions: &[(String, String)]) -> Result<u64, String> {
+    let mut prev = String::new();
+    for (c, text) in versions {
+        parse(text).map_err(|e| format!("ledger at {c}: {e}"))?;
+        if !is_extension(&prev, text) {
+            return Err(format!(
+                "ledger at {c} is not an extension of the commit before it (rolled back or rewritten)"
+            ));
+        }
+        prev = text.clone();
+    }
+    Ok(parse(&prev)?.len() as u64)
+}
+
 /// The new text only adds whole lines after the old text.
 pub fn is_extension(old: &str, new: &str) -> bool {
     new.starts_with(old) && (old.is_empty() || old.ends_with('\n'))
@@ -260,6 +277,28 @@ mod tests {
         let text = format!("{}{}", render_line(&forged), render_line(&v[1]));
         let err = parse(&text).unwrap_err();
         assert!(err.contains("line 2") && err.contains("prev"), "{err}");
+    }
+
+    #[test]
+    fn the_whole_history_must_only_grow() {
+        let mut v = Vec::new();
+        append_new(&mut v, vec![verdict(1, "success")]);
+        let one = render(&v);
+        append_new(&mut v, vec![verdict(2, "success")]);
+        let two = render(&v);
+        let h = |t: &[&str]| -> Vec<(String, String)> {
+            t.iter()
+                .enumerate()
+                .map(|(i, x)| (format!("c{i}"), x.to_string()))
+                .collect()
+        };
+        assert_eq!(check_history(&h(&[&one, &two, &two])).unwrap(), 2);
+        assert_eq!(check_history(&[]).unwrap(), 0);
+        // An older attested ledger committed on top: the tip alone looks fine.
+        let e = check_history(&h(&[&one, &two, &one])).unwrap_err();
+        assert!(e.contains("c2") && e.contains("rolled back"), "{e}");
+        let e = check_history(&h(&[&one, "garbage\n"])).unwrap_err();
+        assert!(e.starts_with("ledger at c1"), "{e}");
     }
 
     #[test]

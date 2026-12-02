@@ -764,3 +764,56 @@ fn empty_vars_json_is_no_vars_not_a_parse_error_and_sign_baseline_needs_a_mac() 
     assert_eq!(o.status.code(), Some(1));
     assert!(text(&o).contains("needs macOS"), "{}", text(&o));
 }
+
+#[test]
+fn ledger_history_refuses_a_step_back_anywhere() {
+    // N-3: an older attested ledger committed on top passes every tip check;
+    // only the whole history shows it.
+    use flynn_testkit::git;
+    let d = tempdir("cli-ledger-history");
+    let r = d.join("ledger");
+    std::fs::create_dir_all(&r).unwrap();
+    git(&r, &["init", "-q"]);
+    let mut recs = Vec::new();
+    let v = |id: u64| Payload::Verdict {
+        pr: 1,
+        head: "a".repeat(40),
+        check_run_id: id,
+        verdict: "success".into(),
+        completed_at: "2026-12-01T00:00:00Z".into(),
+        evidence: flynn::util::sha256_tag(b"x"),
+    };
+    ledger::append_new(&mut recs, vec![v(1)]);
+    let one = ledger::render(&recs);
+    ledger::append_new(&mut recs, vec![v(2)]);
+    let two = ledger::render(&recs);
+    let commit = |text: &str, msg: &str| {
+        std::fs::write(r.join("ledger.jsonl"), text).unwrap();
+        git(&r, &["add", "-A"]);
+        git(&r, &["commit", "-q", "--allow-empty", "-m", msg]);
+    };
+    commit(&one, "one");
+    commit(&two, "two");
+    let run = || {
+        bin(
+            &["ledger-history", "--git-dir", s(&r), "--ref", "HEAD"],
+            None,
+        )
+    };
+    let o = run();
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("2 commit(s), 2 record(s)"),
+        "{}",
+        text(&o)
+    );
+    commit(&one, "restore the older ledger");
+    let o = run();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        text(&o).contains("rolled back or rewritten"),
+        "{}",
+        text(&o)
+    );
+    assert_eq!(bin(&["ledger-history"], None).status.code(), Some(2));
+}

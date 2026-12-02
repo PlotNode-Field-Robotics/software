@@ -49,11 +49,16 @@ every command fails.
   provenance, before the push). The next run reads the ledger back and runs
   `gh attestation verify` on it (signer workflow `flynn-lives.yml`, source ref
   `main`): a ledger this workflow did not produce is not extended, and the run
-  fails (`anchor`). Going back to an older attested ledger needs a force-push
-  or a deletion of the branch: the ruleset below refuses it and the activity
-  check flags it. If the anchor fails, a human must find out why before
-  anything else: sealing stays off until the branch again holds an attested
-  ledger.
+  fails (`anchor`). The run also fetches the branch's whole history and
+  requires every commit's ledger to extend its parent's (`flynn-lives
+  ledger-history`, N-3), so an older attested ledger committed on top as a
+  fast-forward (by any workflow with `contents: write`) is refused too. Off
+  GitHub, the courier on the Mac pins the ledger's line count, the hash of
+  those lines and the highest baseline serial, and stops publishing if the
+  ledger ever goes back (N-3). If the anchor fails, the walk runs on an empty
+  ledger and fails (N-9), and a human must find out why before anything
+  else: sealing stays off until the branch again holds an attested ledger
+  with a clean history.
   Verdicts are sealed up to a day after the judge posts them. Real-time
   sealing would need a hook in `judge.yml`; not done (see "Left open").
 - **Walk.** Every commit on main's first-parent chain must be one of:
@@ -147,7 +152,8 @@ GitHub Apps, New GitHub App):
 - **Name:** `plotnode-flynn-audit` (any free name). **Homepage URL:** the
   repository URL. **Webhook:** off (untick "Active"). **Where can it be
   installed:** only this account.
-- **Repository permissions** (everything else "No access"):
+- **Repository permissions** (everything else "No access"; Actions and
+  Environments were approved on top of D-096 as D-100):
   - Administration: **Read-only** (ruleset bypass actors, classic branch
     protection, Actions permissions);
   - Variables: **Read-only** (repository variables);

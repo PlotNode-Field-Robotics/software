@@ -2,8 +2,9 @@
 #
 # Job `watch` (read-only tokens, main's code only):
 #   0. anchor    the ledger read back from branch `flynn-ledger` must be a file
-#                this workflow attested on main (W-5); otherwise it is not
-#                extended tonight;
+#                this workflow attested on main (W-5), and every commit of the
+#                branch must extend the one before it (N-3); otherwise it is
+#                not extended tonight, and the walk fails (N-9);
 #   1. seal      append every DUMONT ci-ok verdict, every signed FLYNN card and
 #                main's signed settings baseline serial to the hash-chained
 #                ledger; refuses a ledger that GitHub's own check runs
@@ -19,8 +20,10 @@
 #                names the field. Read with the read-only audit App's token
 #                when the App is configured (W-3), else the job's token.
 # History and settings ALWAYS run, whatever happened to the ledger (W-4); with
-# no new ledger, the walk uses the ledger as read. Each outcome is reported
-# separately, and the run fails if any of them failed.
+# no new ledger, the walk uses the ledger as read, or an empty one when the
+# anchor failed. Each outcome is reported separately, and the run fails if
+# any of them failed. The ledger's last-known head and baseline serial are
+# also anchored off GitHub, in the courier's pin on the Mac (N-3).
 #
 # Job `publish-ledger` (contents: write, no repository code): pushes the new
 # ledger fast-forward only to the orphan branch `flynn-ledger`, then attests
@@ -133,7 +136,8 @@ jobs:
           set -e
           case "$rc" in
             0)
-              git -c core.hooksPath=/dev/null fetch -q --no-tags --depth 1 "https://github.com/$REPO" "+refs/heads/$LEDGER_BRANCH:refs/remotes/ledger/head"
+              # The whole branch history (N-3), not only its tip.
+              git -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" "+refs/heads/$LEDGER_BRANCH:refs/remotes/ledger/head"
               git show refs/remotes/ledger/head:ledger.jsonl > "$RUNNER_TEMP/lv/ledger.old"
               ;;
             2) : > "$RUNNER_TEMP/lv/ledger.old"; echo "no ledger branch yet: starting an empty ledger" ;;
@@ -153,6 +157,9 @@ jobs:
         run: |
           f="$RUNNER_TEMP/lv/ledger.old"
           if [ ! -s "$f" ]; then echo "empty ledger: nothing to anchor"; exit 0; fi
+          # N-3: every commit of the branch extends the one before it, so an
+          # older attested ledger committed on top is refused.
+          target/release/flynn-lives ledger-history --git-dir . --ref refs/remotes/ledger/head | tee -a "$GITHUB_STEP_SUMMARY"
           gh attestation verify "$f" --repo "$REPO" \
             --signer-workflow "$REPO/.github/workflows/flynn-lives.yml" \
             --source-ref refs/heads/main \
@@ -186,11 +193,16 @@ jobs:
       - name: Pick the ledger for the walk
         if: always()
         env:
+          ANCHOR: ${{ steps.anchor.outcome }}
           VERIFY: ${{ steps.verify.outcome }}
         run: |
           mkdir -p "$RUNNER_TEMP/lv"
           if [ "$VERIFY" = "success" ]; then
             cp "$RUNNER_TEMP/lv/ledger.jsonl" "$RUNNER_TEMP/lv/walk.jsonl"
+          elif [ "$ANCHOR" != "success" ]; then
+            # N-9: an unanchored ledger is not trusted; the walk uses none.
+            : > "$RUNNER_TEMP/lv/walk.jsonl"
+            echo "the ledger is NOT anchored ($ANCHOR): the walk uses an empty ledger and fails" | tee -a "$GITHUB_STEP_SUMMARY"
           else
             cp "$RUNNER_TEMP/lv/ledger.old" "$RUNNER_TEMP/lv/walk.jsonl" 2>/dev/null || : > "$RUNNER_TEMP/lv/walk.jsonl"
             echo "no new ledger tonight ($VERIFY): the walk uses the ledger as read" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -202,11 +214,16 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
+          ANCHOR: ${{ steps.anchor.outcome }}
         run: |
+          rc=0
           target/release/flynn-lives history --repo "$REPO" --git-dir . --tip HEAD \
             --ledger "$RUNNER_TEMP/lv/walk.jsonl" --allowlist locks/flynn-lives-allowlist.toml \
             --sailer-login "$SAILER_LOGIN" --flynn-key-fp "$FLYNN_KEY_FP" --trust-root "$TRUST_ROOT" \
-            --summary-out "$RUNNER_TEMP/lv/history.md"
+            --summary-out "$RUNNER_TEMP/lv/history.md" || rc=$?
+          # N-9: without an anchored ledger the walk cannot pass.
+          [ "$ANCHOR" = "success" ] || { echo "::error::the ledger anchor failed: the walk is not trusted"; exit 1; }
+          exit "$rc"
 
       - name: Show the history report
         if: always()
