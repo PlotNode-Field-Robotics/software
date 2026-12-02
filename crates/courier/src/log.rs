@@ -17,13 +17,13 @@
 //!   shorter, longer or different log is an error;
 //! - every PR body the courier publishes ends with
 //!   `<!-- courier-log seq=N head=<sha256> -->` ([`trailer`]), the head at
-//!   the time of the PR. Before its first publish in a run, the courier
-//!   reads the bot's recent PRs back from GitHub and requires the newest
-//!   such anchor to be a line of the local log ([`check_point`]).
+//!   the time of the PR. This copy is informational only: PR bodies can be
+//!   edited on GitHub, so the courier never acts on them (N-6). A human can
+//!   compare it with the log ([`check_point`]).
 //!
-//! Deleting the log and `published.head` together is caught by the second
-//! anchor. Any failure to write the log after something was published is a
-//! hard stop: the courier freezes (see `run`).
+//! Only the courier user can reach the log and `published.head` (C-2). Any
+//! failure to write the log after something was published is a hard stop:
+//! the courier freezes (see `run`).
 
 use crate::util::{is_oid, is_sha256_hex, sha256_hex, utc_rfc3339};
 use serde_json::{Map, Value, json};

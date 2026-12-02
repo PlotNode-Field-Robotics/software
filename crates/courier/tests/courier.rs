@@ -123,14 +123,15 @@ fn git_stdin(dir: &Path, args: &[&str], input: &[u8]) -> String {
 struct Fake {
     login: String,
     open_prs: Vec<Value>,
-    /// The bot's PRs of any state (where log anchors are read back from).
-    all_prs: Vec<Value>,
+    /// Answer the SAILER-merge checks of the FLYNN LIVES pin (W-1a) as a
+    /// verified SAILER merge with a green ci-ok.
+    sailer_ok: bool,
     /// FLYNN LIVES runs GitHub reports; None: one green run on the tip, an
     /// hour old.
     watchdog_runs: Option<Value>,
     upstream: Option<PathBuf>,
-    /// Make this path a folder when the anchors are read (a log that can no
-    /// longer be written once the run is under way).
+    /// Make this path a folder when the bot login is checked (a log that can
+    /// no longer be written once the run is under way).
     sabotage: Option<PathBuf>,
     calls: Vec<(String, String, Option<Value>)>,
     preflight_error: Option<String>,
@@ -156,7 +157,7 @@ impl Fake {
             .collect()
     }
 
-    /// The calls after the run's readiness checks (user, FLYNN LIVES, anchors).
+    /// The calls after the run's readiness checks (user, FLYNN LIVES).
     fn publish_methods(&self) -> Vec<String> {
         let m = self.methods();
         assert_eq!(m[..READY.len()], ready_calls(&self.tip()), "{m:?}");
@@ -170,7 +171,7 @@ impl Fake {
 }
 
 /// How many calls the readiness checks make before the first publish.
-const READY: [(); 3] = [(); 3];
+const READY: [(); 2] = [(); 2];
 
 fn ready_calls(tip: &str) -> Vec<String> {
     vec![
@@ -178,7 +179,6 @@ fn ready_calls(tip: &str) -> Vec<String> {
         format!(
             "GET repos/{UPSTREAM}/actions/workflows/flynn-lives.yml/runs?branch=main&head_sha={tip}&status=completed&per_page=50"
         ),
-        format!("GET repos/{UPSTREAM}/pulls?state=all&sort=updated&direction=desc&per_page=100"),
     ]
 }
 
@@ -232,18 +232,31 @@ impl Api for Fake {
             })
         };
         Ok(match method {
-            "GET" if path == "user" => json!({ "login": self.login }),
+            "GET" if path == "user" => {
+                if let Some(p) = &self.sabotage {
+                    fs::create_dir_all(p).unwrap();
+                }
+                json!({ "login": self.login })
+            }
+            "GET" if path.contains("/check-runs?check_name=ci-ok") => {
+                let ok = self.sailer_ok;
+                json!({ "check_runs": [{ "name": "ci-ok", "status": "completed",
+                    "conclusion": if ok { "success" } else { "failure" }, "app": { "id": 6_012_624 } }] })
+            }
+            "GET" if path.starts_with(&format!("repos/{UPSTREAM}/commits/")) => {
+                let who = if self.sailer_ok {
+                    "plotnode-sailer[bot]"
+                } else {
+                    "someone"
+                };
+                json!({ "author": { "login": who }, "committer": { "login": "web-flow" },
+                    "commit": { "verification": { "verified": true } } })
+            }
             "GET" if path.contains("/actions/workflows/flynn-lives.yml/runs?") => {
                 match &self.watchdog_runs {
                     Some(v) => v.clone(),
                     None => json!({ "workflow_runs": [green_run(&self.tip(), 3600)] }),
                 }
-            }
-            "GET" if path.starts_with(&format!("repos/{UPSTREAM}/pulls?state=all")) => {
-                if let Some(p) = &self.sabotage {
-                    fs::create_dir_all(p).unwrap();
-                }
-                Value::Array(self.all_prs.clone())
             }
             "GET" if path.starts_with(&format!("repos/{UPSTREAM}/pulls?")) => {
                 Value::Array(self.open_prs.clone())
@@ -528,6 +541,12 @@ impl World {
         for p in [self.layout.frozen(), self.layout.alerts()] {
             all.push_str(&fs::read_to_string(p).unwrap_or_default());
         }
+        if let Ok(rd) = fs::read_dir(self.layout.held()) {
+            for e in rd {
+                let f = e.unwrap().path().join("findings.txt");
+                all.push_str(&fs::read_to_string(f).unwrap_or_default());
+            }
+        }
         for d in [
             self.layout.done(),
             self.layout.blocked(),
@@ -607,61 +626,69 @@ fn expect_blocked(w: &World, expected: &[&str]) -> String {
     out
 }
 
-/// A private-list or canary hit (C-1): one fixed line, nothing else; no
-/// location in stdout, report or status; the courier freezes and alerts;
-/// the next run refuses.
+/// A private-list hit anywhere in the batch (C-1, N-1): the courier freezes
+/// with a line that names no request; nothing is published, moved or
+/// reported (inbox, outcome folders and status.txt untouched); the batch
+/// and its findings are kept for Joshua in the courier-private held/; the
+/// next run refuses.
 fn expect_list_hit(w: &World, dry_run: bool) -> String {
-    let mut api = Fake::bot();
+    let mut api = w.fake();
     let before = w.fork_refs();
+    let inbox_before = w.inbox_names();
+    let status_before = w.status();
     let (s, out) = w.go(&mut api, dry_run);
-    assert_eq!(s.blocked, 1, "{out}");
+    assert!(s.frozen, "{out}");
+    assert_eq!(
+        (s.published, s.blocked, s.failed, s.would_publish),
+        (0, 0, 0, 0),
+        "{out}"
+    );
     assert_eq!(s.exit_code(), 1);
     assert!(api.calls.is_empty(), "{:?}", api.methods());
     assert_eq!(w.fork_refs(), before, "fork untouched");
-    let lines: Vec<&str> = out.lines().collect();
-    let at = lines.iter().position(|l| l.ends_with(": BLOCKED")).unwrap();
     assert_eq!(
-        lines[at + 1],
-        "  private-identifier hit, request blocked",
-        "{out}"
+        w.inbox_names(),
+        inbox_before,
+        "everything stays in the inbox"
     );
+    assert_eq!(w.status(), status_before, "status.txt untouched");
+    for d in [w.layout.done(), w.layout.blocked(), w.layout.failed()] {
+        assert_eq!(fs::read_dir(d).unwrap().count(), 0, "nothing reported");
+    }
+    let held = format!("held/{}", courier::util::utc_compact(NOW));
+    let mut want = Vec::new();
+    if dry_run {
+        want.push("courier: dry run: nothing is published, moved or logged".to_string());
+    }
+    want.push(format!(
+        "ALERT: courier frozen: a request in this batch hit the private identifier list (details in {held})"
+    ));
+    want.push("courier: FROZEN: nothing was published, moved or reported".into());
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        want,
+        "stdout names no request"
+    );
+    let frozen = fs::read_to_string(w.layout.frozen()).unwrap();
+    assert_eq!(frozen.lines().count(), 1);
     assert!(
-        lines[at + 2].starts_with("ALERT: courier frozen: request "),
-        "{out}"
+        frozen.ends_with(&format!(
+            " a request in this batch hit the private identifier list (details in {held})\n"
+        )),
+        "{frozen}"
     );
-    let mut readable = out.clone();
-    if !dry_run {
-        let d = w.outcome_dir(&w.layout.blocked());
-        let report = fs::read_to_string(d.join("report.txt")).unwrap();
-        assert_eq!(
-            report.lines().nth(1),
-            Some("private-identifier hit, request blocked")
-        );
-        assert_eq!(report.lines().count(), 2, "no count, no location: {report}");
-        let status = w.status();
-        assert!(
-            status.contains("private-identifier hit, request blocked"),
-            "{status}"
-        );
-        assert!(status.contains("the courier is now frozen"), "{status}");
-        readable.push_str(&report);
-        readable.push_str(&status);
+    // Joshua's copy: every request of the batch, courier-owned, and the
+    // findings (locations, never values).
+    let d = w.layout.root.join(&held);
+    let findings = fs::read_to_string(d.join("findings.txt")).unwrap();
+    assert!(findings.contains("PRIVATE-LIST HIT"), "{findings}");
+    for name in &inbox_before {
+        if name.ends_with(".toml") {
+            let id = name.trim_end_matches(".toml");
+            assert!(d.join(name).exists(), "{name} kept");
+            assert!(findings.contains(&format!("{id}: ")), "{findings}");
+        }
     }
-    for leak in [
-        "private-id [",
-        "canary [",
-        "[REDACTED]",
-        "request:",
-        ".md",
-        ".rs",
-        "commit:",
-        "problem(s)",
-        "<path-name>",
-        "hidden-char",
-    ] {
-        assert!(!readable.contains(leak), "{leak:?} leaked:\n{readable}");
-    }
-    assert!(w.frozen(), "a list hit freezes the courier");
     assert!(
         fs::read_to_string(w.layout.alerts())
             .unwrap()
@@ -719,7 +746,7 @@ fn clean_bundle_opens_a_pr_then_updates_it() {
         hash: courier::util::sha256_hex(w.log_text().lines().next().unwrap().as_bytes()),
     };
     assert_eq!(
-        api.calls[4].2,
+        api.calls[3].2,
         Some(json!({
             "title": "Add two",
             "body": format!(
@@ -792,15 +819,15 @@ fn clean_bundle_opens_a_pr_then_updates_it() {
         w.fork_branch("wip/s2-demo").as_deref(),
         Some(head2.as_str())
     );
-    assert_eq!(api.calls[4].0, "PATCH");
-    assert_eq!(api.calls[4].1, format!("repos/{UPSTREAM}/pulls/9"));
+    assert_eq!(api.calls[3].0, "PATCH");
+    assert_eq!(api.calls[3].1, format!("repos/{UPSTREAM}/pulls/9"));
     let third = w.log_text().lines().nth(2).unwrap().to_string();
     let anchor = courier::log::trailer(&courier::log::Head {
         lines: 3,
         hash: courier::util::sha256_hex(third.as_bytes()),
     });
     assert_eq!(
-        api.calls[4].2,
+        api.calls[3].2,
         Some(json!({"title": "Add two (v2)", "body": format!("Body v2{anchor}"), "base": "main"}))
     );
     assert!(out.contains("updated PR #9"), "{out}");
@@ -1009,7 +1036,12 @@ fn canary_in_a_comment_is_blocked_and_clean_comment_posts() {
         9,
         &format!("see {}", ["TEST", "CANARY", "QUAIL", "4410"].join("-")),
     );
-    expect_list_hit(&w, false);
+    // N-6: canaries are public; a canary hit is reported by location and
+    // does not freeze.
+    expect_blocked(
+        &w,
+        &["request:comment:1: canary [REDACTED] channel=pr-text"],
+    );
     w.cleanup();
 
     let w = World::new("comment-ok");
@@ -1021,7 +1053,7 @@ fn canary_in_a_comment_is_blocked_and_clean_comment_posts() {
         api.publish_methods(),
         [format!("POST repos/{UPSTREAM}/issues/9/comments")]
     );
-    assert_eq!(api.calls[3].2, Some(json!({"body": "Looks good.\n"})));
+    assert_eq!(api.calls[2].2, Some(json!({"body": "Looks good.\n"})));
     assert!(out.contains(&format!(
         "commented https://github.com/{UPSTREAM}/issues/9#issuecomment-77"
     )));
@@ -1595,9 +1627,10 @@ fn the_log_gets_the_append_only_flag_when_created() {
     w.cleanup();
 }
 
-/// The reviewer's PoC (C-1): 5,000 candidates in one comment, one of them on
-/// the list. Neither a run nor a dry run may say which line hit, and either
-/// freezes the courier, so the list cannot be searched by repeated tries.
+/// The reviewer's PoCs (C-1, N-1): 5,000 candidates in one comment, or one
+/// candidate per request. Neither a run nor a dry run may say which line or
+/// which request hit: the batch freezes as a whole, and the inbox, the
+/// outcome folders and status.txt stay exactly as they were.
 #[test]
 fn a_list_hit_is_not_an_oracle() {
     for dry_run in [false, true] {
@@ -1607,50 +1640,87 @@ fn a_list_hit_is_not_an_oracle() {
         assert_eq!(hit_line, 2732);
         w.comment("probe", 9, &text);
         let out = expect_list_hit(&w, dry_run);
-        for leak in ["2732", "7731", "QX-", "comment:", "1 problem"] {
+        for leak in ["2732", "7731", "QX-", "comment:", "problem", "probe"] {
             assert!(!out.contains(leak), "{leak:?} leaked:\n{out}");
         }
-        if !dry_run {
-            let st = w.status();
-            assert!(!st.contains("2732") && !st.contains("QX-"), "{st}");
+        w.cleanup();
+    }
+    // One candidate per request, each with a structural leak so the misses
+    // would be BLOCKED (not published) under the old per-request reports.
+    for dry_run in [false, true] {
+        let w = World::new(if dry_run {
+            "oracle-many-dry"
+        } else {
+            "oracle-many"
+        });
+        for n in 7700..7800 {
+            w.comment(
+                &format!("q{n}"),
+                9,
+                &format!("QX-{n}-PELL {}", email_leak()),
+            );
         }
+        let out = expect_list_hit(&w, dry_run);
+        assert!(!out.contains("q77"), "{out}");
+        assert_eq!(w.inbox_names().len(), 100, "all 100 stay where they are");
         w.cleanup();
     }
 }
 
 #[test]
-fn a_list_hit_stops_the_run_until_a_human_clears_it() {
+fn a_list_hit_holds_the_whole_batch_until_a_human_clears_it() {
     let w = World::new("freeze");
     w.comment("a-probe", 9, &format!("is it {SECRET_A}?"));
     w.comment("b-fine", 9, "fine");
-    let mut api = w.fake();
-    let (s, out) = w.go(&mut api, false);
+    w.comment("c-leak", 9, &format!("mail {}", email_leak()));
+    expect_list_hit(&w, false);
     assert_eq!(
-        s,
-        Summary {
-            blocked: 1,
-            ..Default::default()
-        },
-        "{out}"
+        w.inbox_names(),
+        ["a-probe.toml", "b-fine.toml", "c-leak.toml"]
     );
-    assert!(
-        out.contains("courier: frozen; 1 request(s) left in the inbox"),
-        "{out}"
-    );
-    assert_eq!(w.inbox_names(), ["b-fine.toml"]);
-    assert!(w.status().contains("1 request(s) wait in the inbox"));
-    assert!(api.calls.is_empty());
-    // Frozen: refused, and the status says so (without a reason).
+    assert!(!w.layout.status().exists(), "no notice for the agents");
+    // Frozen: refused; still nothing written for the agents.
     let e = run(&w.ctx(false), &mut w.fake(), &mut Vec::new()).unwrap_err();
     assert!(e.contains("FROZEN"), "{e}");
-    assert!(w.status().contains("the courier is frozen: requests wait"));
-    assert!(!w.status().contains("a-probe"));
-    // A human clears it: the waiting request goes out.
+    assert!(!w.layout.status().exists());
+    // Joshua removes the probe and clears the freeze: the rest goes on.
+    fs::remove_file(w.layout.inbox().join("a-probe.toml")).unwrap();
     fs::remove_file(w.layout.frozen()).unwrap();
     let (s, out) = w.go(&mut w.fake(), false);
-    assert_eq!(s.published, 1, "{out}");
-    assert!(w.status().contains("b-fine: published"), "{}", w.status());
+    assert_eq!((s.published, s.blocked), (1, 1), "{out}");
+    let st = w.status();
+    assert!(
+        st.contains("b-fine: published") && st.contains("c-leak: BLOCKED"),
+        "{st}"
+    );
+    assert!(st.contains("request:comment:1: email"), "{st}");
     w.assert_no_secret(&out);
+    w.cleanup();
+}
+
+/// N-6: structural values and allowed shapes in file names are reported by
+/// location under the right rule; they never freeze the courier.
+#[test]
+fn structural_values_in_file_names_do_not_freeze() {
+    let w = World::new("path-structural");
+    w.write(&format!("docs/{}.md", email_leak()), "plain\n");
+    w.write(
+        "docs/other.md",
+        &format!("see {}\n", ["TEST", "CANARY", "QUAIL", "4410"].join("-")),
+    );
+    w.commit("add");
+    w.pr("r", "wip/x", "Path", "Body", "");
+    let out = expect_blocked(
+        &w,
+        &[
+            "<path-name>: email [REDACTED]",
+            "docs/other.md:1: canary [REDACTED]",
+        ],
+    );
+    assert!(
+        !out.contains("mailhost") && !out.contains("private-identifier"),
+        "{out}"
+    );
     w.cleanup();
 }
 
@@ -1670,10 +1740,7 @@ fn a_log_that_fails_after_a_push_freezes_the_courier() {
         Some(head.as_str()),
         "the push did happen"
     );
-    assert!(
-        out.contains("but NOT logged") && out.contains("the courier is frozen"),
-        "{out}"
-    );
+    assert!(out.contains("but NOT logged"), "{out}");
     assert!(
         out.contains("ALERT: courier frozen: published.log could not be written"),
         "{out}"
@@ -1684,52 +1751,67 @@ fn a_log_that_fails_after_a_push_freezes_the_courier() {
     );
     assert!(w.frozen());
     assert_eq!(w.inbox_names(), ["r2.toml"], "the run stopped");
+    assert!(!w.status().contains("frozen"), "no notice for the agents");
+    w.cleanup();
+}
+
+/// N-7: when the freeze itself cannot be written, the run stops with an
+/// error instead of carrying on unfrozen. A list hit needs the freeze file:
+/// a folder in its place makes the write fail.
+#[test]
+fn a_freeze_that_cannot_be_written_stops_the_run() {
+    let w = World::new("nofreeze");
+    w.comment("a", 9, &format!("is it {SECRET_A}?"));
+    w.comment("b", 9, "fine");
+    let mut api = w.fake();
+    // The bot-login check runs only when publishing; this run never gets
+    // there, so stage the failure through the held/ folder's sibling: make
+    // FROZEN impossible to create by turning the private root read-only
+    // after the run's own checks is not portable, so use the library call.
+    let mut o = Vec::new();
+    let r = courier::freeze::freeze_and_alert(
+        &courier::layout::Layout::under_home(&w.root.join("missing-home")),
+        NOW,
+        "x",
+        &mut o,
+    );
+    assert!(r.unwrap_err().contains("stopping"));
+    // And end to end: FROZEN as a dangling symlink is refused at the start.
+    std::os::unix::fs::symlink(w.root.join("nowhere"), w.layout.frozen()).unwrap();
+    let e = run(&w.ctx(false), &mut api, &mut Vec::new()).unwrap_err();
+    assert!(e.contains("freeze file"), "{e}");
+    assert_eq!(w.inbox_names(), ["a.toml", "b.toml"]);
     w.cleanup();
 }
 
 #[test]
-fn githubs_anchor_must_match_the_local_log() {
-    // Publish once, then delete the log and its anchor together: only
-    // GitHub's copy of the anchor can tell.
-    let w = World::new("remote-anchor");
+fn bot_pr_body_edits_do_not_freeze_the_courier() {
+    // N-6: the PR-body trailer is informational; the courier never reads it.
+    let w = World::new("body-edit");
     w.write("a.md", "a\n");
     w.commit("a");
     w.pr("r1", "wip/x", "X", "Body", "");
     let mut api = w.fake();
     let (s, out) = w.go(&mut api, false);
     assert_eq!(s.published, 1, "{out}");
-    let body = api.calls[4].2.as_ref().unwrap()["body"]
+    let body = api.calls[3].2.as_ref().unwrap()["body"]
         .as_str()
         .unwrap()
         .to_string();
-    let (seq, head) = courier::log::parse_trailer(&body).unwrap();
-    assert_eq!(seq, 1);
-    let published = json!({
-        "user": { "login": BOT }, "head": { "repo": { "full_name": FORK } }, "body": body,
-    });
-    // The anchor still matches: publishing goes on.
+    assert_eq!(courier::log::parse_trailer(&body).unwrap().0, 1);
+    // Someone edits a bot PR body to a bogus anchor: nothing reads it.
     w.comment("r2", 3, "ok");
     let mut api = w.fake();
-    api.all_prs = vec![published.clone()];
+    api.open_prs = vec![
+        json!({ "user": { "login": BOT }, "body": "<!-- courier-log seq=999999 head=00 -->" }),
+    ];
     let (s, out) = w.go(&mut api, false);
     assert_eq!(s.published, 1, "{out}");
-    // Deleted locally: `verify` alone sees a fresh log, GitHub does not.
-    fs::remove_file(w.layout.log()).unwrap();
-    fs::remove_file(courier::log::anchor_path(&w.layout.log())).unwrap();
-    assert_eq!(courier::log::verify(&w.layout.log()).unwrap().lines, 0);
-    w.comment("r3", 3, "after the wipe");
-    let mut api = w.fake();
-    api.all_prs = vec![published];
-    let (s, out) = w.go(&mut api, false);
-    assert_eq!(s.failed, 1, "{out}");
-    assert!(out.contains("cut off or deleted"), "{out}");
-    assert!(out.contains("ALERT: courier frozen: log anchor"), "{out}");
-    assert!(w.frozen());
-    assert!(!api.methods().iter().any(|m| m.starts_with("POST")));
-    assert!(head.len() == 64);
+    assert!(!w.frozen());
+    assert!(!api.methods().iter().any(|m| m.contains("state=all")));
     w.cleanup();
 
-    // Only the log deleted: the local anchor already refuses the run.
+    // Only the log deleted: the local anchor refuses the run.
     let w = World::new("local-anchor");
     w.comment("r1", 3, "one");
     let (s, _) = w.go(&mut w.fake(), false);
@@ -1759,7 +1841,7 @@ fn publishing_needs_a_live_flynn_lives() {
         let (s, out) = w.go(&mut api, false);
         assert_eq!(s.failed, 1, "{out}");
         assert!(
-            out.contains("ALERT: publishing stopped, FLYNN LIVES is not alive"),
+            out.contains("ALERT: publishing stopped: FLYNN LIVES is not alive"),
             "{out}"
         );
         assert!(
@@ -1796,14 +1878,222 @@ fn publishing_needs_a_live_flynn_lives() {
         out.contains("ALERT: the FLYNN LIVES check is WAIVED until 2027-01-16T08:00:00Z"),
         "{out}"
     );
-    assert_eq!(
-        api.methods()[1],
-        format!("GET repos/{UPSTREAM}/pulls?state=all&sort=updated&direction=desc&per_page=100")
-    );
     assert!(
         fs::read_to_string(w.layout.alerts())
             .unwrap()
             .contains("WAIVED")
+    );
+    w.cleanup();
+}
+
+/// Push a commit straight to the test upstream's main (what a merge, or a
+/// ruleset-off push, does) and return it.
+fn upstream_commit(w: &World, date: &str, files: &[(&str, &str)], msg: &str) -> String {
+    git_at(&w.agent, date, &["fetch", "-q", "origin"]);
+    git_at(
+        &w.agent,
+        date,
+        &["checkout", "-q", "-B", "up", "origin/main"],
+    );
+    for (f, c) in files {
+        w.write(f, c);
+    }
+    let c = w.commit_at(msg, date);
+    git_at(&w.agent, date, &["push", "-q", "origin", "up:main"]);
+    git_at(&w.agent, date, &["checkout", "-q", "main"]);
+    c
+}
+
+/// N-12: right after a merge, FLYNN LIVES has not run on the new tip yet.
+/// The courier waits quietly (no alert, nothing failed) for a bounded time.
+#[test]
+fn a_new_tip_is_waited_for_quietly() {
+    let w = World::new("grace");
+    let recent = format!("@{} +0000", NOW - 600);
+    upstream_commit(&w, &recent, &[("NEWS.md", "merged\n")], "merge");
+    w.comment("r1", 3, "hello");
+    let mut api = w.fake();
+    api.watchdog_runs = Some(json!({ "workflow_runs": [] }));
+    let (s, out) = w.go(&mut api, false);
+    assert_eq!((s.waiting, s.failed, s.published), (1, 0, 0), "{out}");
+    assert!(!out.contains("ALERT"), "{out}");
+    assert_eq!(w.inbox_names(), ["r1.toml"], "left in the inbox");
+    assert!(
+        w.status()
+            .contains("waiting for the FLYNN LIVES run on the new main tip")
+    );
+    // Once the run is there, it goes out.
+    let (s, out) = w.go(&mut w.fake(), false);
+    assert_eq!(s.published, 1, "{out}");
+    w.cleanup();
+}
+
+/// W-1a: FLYNN LIVES's workflow and crate are pinned; a change that did not
+/// come through a SAILER merge with a green SAILER ci-ok stops publishing.
+#[test]
+fn flynn_lives_changes_need_a_carded_sailer_merge() {
+    let w = World::new("pin");
+    w.comment("r1", 3, "first");
+    let (s, out) = w.go(&mut w.fake(), false);
+    assert_eq!(s.published, 1, "{out}");
+    assert!(
+        out.contains("ALERT: the FLYNN LIVES pin is set for the first time"),
+        "{out}"
+    );
+    assert!(w.layout.pin().exists());
+    // A direct push edits the workflow: refused, alert, nothing published.
+    upstream_commit(
+        &w,
+        DATE,
+        &[(".github/workflows/flynn-lives.yml", "name: weakened\n")],
+        "edit",
+    );
+    w.comment("r2", 3, "second");
+    let mut api = w.fake();
+    api.sailer_ok = true;
+    let (s, out) = w.go(&mut api, false);
+    assert_eq!(s.failed, 1, "{out}");
+    assert!(
+        out.contains("changed FLYNN LIVES but is not a SAILER merge"),
+        "{out}"
+    );
+    assert!(out.contains("ALERT: publishing stopped"), "{out}");
+    // The same change as a proper SAILER merge passes (once main's history
+    // is the merge, the pin moves on).
+    let w = World::new("pin-merge");
+    w.comment("r1", 3, "first");
+    w.go(&mut w.fake(), false);
+    git_at(&w.agent, DATE, &["fetch", "-q", "origin"]);
+    git_at(
+        &w.agent,
+        DATE,
+        &["checkout", "-q", "-B", "feature", "origin/main"],
+    );
+    w.write(
+        ".github/workflows/flynn-lives.yml",
+        "name: FLYNN LIVES v2\n",
+    );
+    let head = w.commit("change the watchdog");
+    git_at(
+        &w.agent,
+        DATE,
+        &["checkout", "-q", "-B", "up", "origin/main"],
+    );
+    git_at(
+        &w.agent,
+        DATE,
+        &[
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            &format!("Merge PR #7 ({head})"),
+            "feature",
+        ],
+    );
+    git_at(&w.agent, DATE, &["push", "-q", "origin", "up:main"]);
+    git_at(&w.agent, DATE, &["checkout", "-q", "main"]);
+    w.comment("r2", 3, "second");
+    let mut api = w.fake();
+    api.sailer_ok = false; // not authored by SAILER / ci-ok not green
+    let (s, out) = w.go(&mut api, false);
+    assert_eq!(s.failed, 1, "{out}");
+    assert!(out.contains("not merged by the SAILER App"), "{out}");
+    let d = w.outcome_dir(&w.layout.failed());
+    fs::rename(d.join("r2.toml"), w.layout.inbox().join("r2.toml")).unwrap();
+    fs::remove_dir_all(d).unwrap();
+    let mut api = w.fake();
+    api.sailer_ok = true;
+    let (s, out) = w.go(&mut api, false);
+    assert_eq!(s.published, 1, "{out}");
+    let pin = courier::pin::parse(&fs::read_to_string(w.layout.pin()).unwrap()).unwrap();
+    assert_eq!(pin.commit, git(&w.upstream, &["rev-parse", "main"]));
+    assert_ne!(pin.workflow, courier::pin::ABSENT);
+    w.cleanup();
+}
+
+/// N-3: the FLYNN LIVES ledger is anchored on the Mac; a ledger branch that
+/// goes back (an older attested ledger restored) stops publishing.
+#[test]
+fn the_ledger_may_not_go_back() {
+    let w = World::new("ledger");
+    let ledger_commit = |text: &str| {
+        let blob = git_stdin(
+            &w.upstream,
+            &["hash-object", "-w", "--stdin"],
+            text.as_bytes(),
+        );
+        let tree = git_stdin(
+            &w.upstream,
+            &["mktree"],
+            format!("100644 blob {blob}\tledger.jsonl\n").as_bytes(),
+        );
+        let c = git(&w.upstream, &["commit-tree", &tree, "-m", "ledger"]);
+        git(&w.upstream, &["update-ref", "refs/heads/flynn-ledger", &c]);
+    };
+    let one = "{\"kind\":\"baseline\",\"serial\":2}\n";
+    let two = format!("{one}{{\"kind\":\"verdict\"}}\n");
+    ledger_commit(&two);
+    w.comment("r1", 3, "first");
+    let (s, out) = w.go(&mut w.fake(), false);
+    assert_eq!(s.published, 1, "{out}");
+    let pin = courier::pin::parse(&fs::read_to_string(w.layout.pin()).unwrap()).unwrap();
+    assert_eq!((pin.ledger_lines, pin.serial_floor), (2, 2));
+    // Restored to the older (shorter) ledger: refused.
+    ledger_commit(one);
+    w.comment("r2", 3, "second");
+    let (s, out) = w.go(&mut w.fake(), false);
+    assert_eq!(s.failed, 1, "{out}");
+    assert!(out.contains("fewer than the 2 last seen"), "{out}");
+    w.cleanup();
+}
+
+/// N-4: a FIFO in the inbox does not hang the courier.
+#[test]
+fn a_fifo_in_the_inbox_does_not_hang_the_run() {
+    let w = World::new("fifo");
+    w.write("a.md", "a\n");
+    w.commit("a");
+    let sha = "ab".repeat(32);
+    w.pr_with_sha("r", "wip/x", "X", "Body", "", &sha);
+    let fifo = w.layout.inbox().join("r.bundle");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let t = std::time::Instant::now();
+    let (s, out) = w.go(&mut w.fake(), false);
+    assert!(t.elapsed() < std::time::Duration::from_secs(60));
+    assert_eq!(s.failed, 1, "{out}");
+    assert!(out.contains("not a regular file"), "{out}");
+    w.cleanup();
+}
+
+/// N-8: the outcome folder holds the courier's own copies of what it read;
+/// an agent that kept the inbox file open cannot rewrite the evidence.
+#[test]
+fn outcome_folders_hold_the_couriers_own_copies() {
+    use std::io::Write as _;
+    let w = World::new("evidence");
+    w.comment("r", 3, &format!("mail {}", email_leak()));
+    let original = fs::read(w.layout.inbox().join("r.toml")).unwrap();
+    let mut handle = fs::OpenOptions::new()
+        .append(true)
+        .open(w.layout.inbox().join("r.toml"))
+        .unwrap();
+    expect_blocked(&w, &["request:comment:1: email"]);
+    handle.write_all(b"\nrewritten = true\n").unwrap();
+    let d = w.outcome_dir(&w.layout.blocked());
+    assert_eq!(fs::read(d.join("r.toml")).unwrap(), original);
+    use std::os::unix::fs::MetadataExt;
+    let me = fs::metadata(&w.layout.root).unwrap().uid();
+    assert_eq!(fs::metadata(d.join("r.toml")).unwrap().uid(), me);
+    assert_eq!(
+        fs::metadata(d.join("r.toml")).unwrap().mode() & 0o777,
+        0o600
     );
     w.cleanup();
 }

@@ -13,6 +13,10 @@
 //! - `alerts.log`: the alert hook's record (ntfy later, D-089);
 //! - `watchdog-waiver`: an optional, short, human-written waiver of the FLYNN
 //!   LIVES freshness check (bootstrap only);
+//! - `watchdog-pin`: what the courier last verified about FLYNN LIVES and its
+//!   ledger (W-1a, N-3);
+//! - `held/<UTC>/`: courier-owned copies of every request of a batch that
+//!   froze the courier, with the findings (for Joshua; never shown to agents);
 //! - `courier.lock`: one run at a time.
 //!
 //! Shared with Joshua's user (production: `/Users/Shared/grid-courier`):
@@ -70,6 +74,13 @@ impl Layout {
     pub fn waiver(&self) -> PathBuf {
         self.root.join("watchdog-waiver")
     }
+    pub fn pin(&self) -> PathBuf {
+        self.root.join("watchdog-pin")
+    }
+    /// Courier-owned copies of a frozen batch (C-1, N-1, N-8).
+    pub fn held(&self) -> PathBuf {
+        self.root.join("held")
+    }
     pub fn done(&self) -> PathBuf {
         self.root.join("done")
     }
@@ -100,6 +111,7 @@ impl Layout {
             self.blocked(),
             self.failed(),
             self.work(),
+            self.held(),
             self.shared.clone(),
         ] {
             make_private_dir(&d)?;
@@ -115,11 +127,19 @@ impl Layout {
     }
 }
 
+/// Groups every macOS account is in: wheel (0), staff (20), everyone (12).
+pub const BROAD_GIDS: [u32; 3] = [0, 12, 20];
+
 /// The inbox: a real folder owned by the courier, no access for others, not
 /// listable by the group; group write (agents dropping requests) only with
 /// the sticky bit, so nobody but the courier can rename or delete what
 /// someone else dropped.
 pub fn check_inbox(d: &Path, uid: u32) -> Result<(), String> {
+    check_inbox_groups(d, uid, &BROAD_GIDS)
+}
+
+/// [`check_inbox`] with the list of refused groups given.
+pub fn check_inbox_groups(d: &Path, uid: u32, broad: &[u32]) -> Result<(), String> {
     let md = fs::symlink_metadata(d).map_err(|e| format!("cannot stat {}: {e}", d.display()))?;
     if !md.file_type().is_dir() {
         return Err(format!("{} is not a directory", d.display()));
@@ -137,6 +157,14 @@ pub fn check_inbox(d: &Path, uid: u32) -> Result<(), String> {
     if mode & 0o020 != 0 && mode & 0o1000 == 0 {
         return Err(format!(
             "{} is group-writable without the sticky bit (want mode 1730)",
+            d.display()
+        ));
+    }
+    // N-11: the group that may drop requests is `grid-agents` (Joshua's user
+    // only), never a group every account is in.
+    if mode & 0o020 != 0 && broad.contains(&md.gid()) {
+        return Err(format!(
+            "{} is writable by a group every account is in (want group grid-agents)",
             d.display()
         ));
     }
@@ -197,9 +225,11 @@ pub fn write_new_private(p: &Path, bytes: &[u8]) -> Result<(), String> {
 /// A regular file (not a symlink, not a device), at most `max` bytes, read once.
 pub fn read_regular(p: &Path, max: u64) -> Result<Vec<u8>, String> {
     use std::io::Read;
+    // O_NONBLOCK: opening a FIFO (an agent can make one in the inbox) must
+    // not wait for a writer; fstat then refuses it (N-4).
     let f = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(O_NOFOLLOW)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
         .open(p)
         .map_err(|e| format!("cannot open {}: {e}", p.display()))?;
     let md = f
@@ -231,6 +261,11 @@ pub fn read_regular(p: &Path, max: u64) -> Result<Vec<u8>, String> {
 pub const O_NOFOLLOW: i32 = 0x0100;
 #[cfg(not(target_os = "macos"))]
 pub const O_NOFOLLOW: i32 = 0o400_000;
+/// `O_NONBLOCK`: macOS 0x0004, Linux 0o4000.
+#[cfg(target_os = "macos")]
+pub const O_NONBLOCK: i32 = 0x0004;
+#[cfg(not(target_os = "macos"))]
+pub const O_NONBLOCK: i32 = 0o4000;
 
 /// Refuse a file that group or others can write (someone else could change
 /// what the courier trusts). `what` names it in the error.
@@ -252,7 +287,7 @@ pub fn check_not_shared_writable(p: &Path, what: &str) -> Result<(), String> {
 pub fn open_private_file(p: &Path, uid: u32, what: &str) -> Result<fs::File, String> {
     let f = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(O_NOFOLLOW)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
         .open(p)
         .map_err(|e| format!("{what} {}: {e}", p.display()))?;
     let md = f
@@ -418,9 +453,30 @@ mod tests {
             (0o704, false),
         ] {
             fs::set_permissions(l.inbox(), fs::Permissions::from_mode(mode)).unwrap();
-            assert_eq!(check_inbox(&l.inbox(), uid).is_ok(), ok, "{mode:o}");
-            assert_eq!(l.ensure().is_ok(), ok, "{mode:o}");
+            assert_eq!(
+                check_inbox_groups(&l.inbox(), uid, &[]).is_ok(),
+                ok,
+                "{mode:o}"
+            );
         }
+        // N-11: group-writable only for a group that not every account is in.
+        fs::set_permissions(l.inbox(), fs::Permissions::from_mode(0o1730)).unwrap();
+        let gid = fs::metadata(l.inbox()).unwrap().gid();
+        assert!(
+            check_inbox_groups(&l.inbox(), uid, &[gid])
+                .unwrap_err()
+                .contains("every account")
+        );
+        assert_eq!(
+            check_inbox(&l.inbox(), uid).is_ok(),
+            !BROAD_GIDS.contains(&gid)
+        );
+        fs::set_permissions(l.inbox(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            check_inbox_groups(&l.inbox(), uid, &[gid]).is_ok(),
+            "not group-writable"
+        );
+        assert!(l.ensure().is_ok());
         fs::set_permissions(l.inbox(), fs::Permissions::from_mode(0o700)).unwrap();
         assert!(
             check_inbox(&l.inbox(), uid + 1)
@@ -467,6 +523,24 @@ mod tests {
             "symlinks are not followed"
         );
         assert!(read_regular(&d, 100).is_err(), "directories are refused");
+        // N-4: a FIFO is refused at once, not waited on.
+        let fifo = d.join("fifo");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let t = std::time::Instant::now();
+        assert!(
+            read_regular(&fifo, 100)
+                .unwrap_err()
+                .contains("not a regular file")
+        );
+        assert!(open_private_file(&fifo, current_uid(&d).unwrap(), "x").is_err());
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
+        fs::remove_file(&fifo).unwrap();
         assert!(read_regular(&d.join("missing"), 100).is_err());
         fs::set_permissions(&p, fs::Permissions::from_mode(0o622)).unwrap();
         assert!(

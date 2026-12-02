@@ -4,8 +4,10 @@
 //! exists every run stops before it reads the inbox. Only a human clears it
 //! (after checking why: the reason lines in the file, and `alerts.log`). The
 //! courier freezes when:
-//! - a request hits the private identifier list or a canary (a second try
-//!   would turn the blocked report into a membership oracle);
+//! - a request in the batch hits the private identifier list (a second try
+//!   would turn the blocked report into a membership oracle). The freeze
+//!   line names no request; the courier-owned copies of the whole batch and
+//!   the findings go to `held/<UTC>/` for Joshua (N-1, N-8);
 //! - `published.log` or its anchor could not be written after something was
 //!   published, or GitHub's newest anchor does not match the log.
 //!
@@ -13,7 +15,11 @@
 //! list content.
 //!
 //! [`alert`] is the one place an alert leaves the courier. Today it appends
-//! to `alerts.log` and prints; ntfy plugs in here later (D-089).
+//! to `alerts.log` and prints (both courier-private); ntfy plugs in here
+//! later (D-089). Nothing is written where the agents can read it.
+//!
+//! A freeze that cannot be written stops the run with an error (N-7): the
+//! courier never carries on as if it were not frozen.
 
 use crate::layout::{Layout, check_private_if_present};
 use crate::util::{clean, utc_rfc3339};
@@ -66,15 +72,29 @@ pub fn alert(layout: &Layout, now: u64, msg: &str, out: &mut dyn Write) {
     }
 }
 
-/// Freeze and alert together. The returned text is the reason, plus a note
-/// when the freeze file itself could not be written.
-pub fn freeze_and_alert(layout: &Layout, now: u64, reason: &str, out: &mut dyn Write) -> String {
-    let mut why = reason.to_string();
-    if let Err(e) = freeze(layout, now, reason) {
-        why.push_str(&format!(" (and the freeze file could not be written: {e})"));
+/// Freeze and alert together. Err when the freeze file could not be
+/// written: the caller must stop the run (N-7).
+pub fn freeze_and_alert(
+    layout: &Layout,
+    now: u64,
+    reason: &str,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    match freeze(layout, now, reason) {
+        Ok(()) => {
+            alert(layout, now, &format!("courier frozen: {reason}"), out);
+            Ok(())
+        }
+        Err(e) => {
+            alert(
+                layout,
+                now,
+                &format!("courier must freeze ({reason}) but cannot: {e}"),
+                out,
+            );
+            Err(format!("cannot write the freeze file: {e}; stopping"))
+        }
     }
-    alert(layout, now, &format!("courier frozen: {why}"), out);
-    why
 }
 
 #[cfg(test)]
@@ -92,8 +112,7 @@ mod tests {
         let uid = crate::layout::current_uid(&l.root).unwrap();
         assert!(check(&l, uid).is_ok());
         let mut out = Vec::new();
-        let why = freeze_and_alert(&l, 0, "a reason\u{200b}here", &mut out);
-        assert_eq!(why, "a reason\u{200b}here");
+        freeze_and_alert(&l, 0, "a reason\u{200b}here", &mut out).unwrap();
         let out = String::from_utf8(out).unwrap();
         assert_eq!(out, "ALERT: courier frozen: a reason?here\n");
         assert_eq!(
@@ -119,16 +138,16 @@ mod tests {
         assert!(check(&l, uid).unwrap_err().contains("chmod 600"));
         fs::remove_file(l.frozen()).unwrap();
         assert!(check(&l, uid).is_ok());
-        // Cannot record: still printed.
+        // Cannot record the freeze: an error (the run stops), still alerted.
         fs::remove_dir_all(&l.root).unwrap();
         let mut out = Vec::new();
-        let why = freeze_and_alert(&l, 0, "r", &mut out);
-        assert!(
-            why.starts_with("r (and the freeze file could not be written"),
-            "{why}"
-        );
+        let e = freeze_and_alert(&l, 0, "r", &mut out).unwrap_err();
+        assert!(e.starts_with("cannot write the freeze file"), "{e}");
         let out = String::from_utf8(out).unwrap();
-        assert!(out.starts_with("ALERT: courier frozen: r (and"), "{out}");
+        assert!(
+            out.starts_with("ALERT: courier must freeze (r) but cannot"),
+            "{out}"
+        );
         assert!(
             out.contains("ALERT: and the alert could not be recorded"),
             "{out}"

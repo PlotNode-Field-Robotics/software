@@ -171,33 +171,6 @@ pub fn check_login_dir(dir: &Path, uid: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// The newest courier log anchor GitHub holds (C-4): from the bot's most
-/// recently updated PRs on the upstream repository, the anchor with the
-/// highest sequence number. Bodies of PRs by anyone else are ignored.
-pub fn remote_anchor(api: &mut dyn Api, s: &Settings) -> Result<Option<(u64, String)>, String> {
-    let list = api.call(
-        "GET",
-        &format!(
-            "repos/{}/pulls?state=all&sort=updated&direction=desc&per_page=100",
-            s.upstream_repo
-        ),
-        None,
-    )?;
-    let items = list.as_array().ok_or("GitHub's PR list is not a list")?;
-    Ok(items
-        .iter()
-        .filter(|p| {
-            p["user"]["login"]
-                .as_str()
-                .is_some_and(|l| l.eq_ignore_ascii_case(&s.bot_login))
-                && p["head"]["repo"]["full_name"]
-                    .as_str()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(&s.fork_repo))
-        })
-        .filter_map(|p| crate::log::parse_trailer(p["body"].as_str()?))
-        .max_by_key(|(seq, _)| *seq))
-}
-
 /// `gh` must be logged in as the bot before anything is published (else a
 /// PR or comment could go out under Joshua's own account).
 pub fn ensure_bot(api: &mut dyn Api, login: &str) -> Result<(), String> {
@@ -524,60 +497,6 @@ mod tests {
         assert!(check_method("PATCH").is_ok());
         assert!(check_method("get").is_err());
         assert!(check_method("DELETE").is_err());
-    }
-
-    struct One(Value);
-    impl Api for One {
-        fn preflight(&mut self) -> Result<(), String> {
-            Ok(())
-        }
-        fn call(&mut self, m: &str, p: &str, _: Option<&Value>) -> Result<Value, String> {
-            assert_eq!(m, "GET");
-            assert_eq!(
-                p,
-                "repos/Org-X/software/pulls?state=all&sort=updated&direction=desc&per_page=100"
-            );
-            Ok(self.0.clone())
-        }
-    }
-
-    #[test]
-    fn the_newest_bot_anchor_is_found() {
-        let s = Settings {
-            upstream_repo: "Org-X/software".into(),
-            upstream_url: "u".into(),
-            fork_repo: "bot-x/software".into(),
-            fork_url: "f".into(),
-            bot_login: "bot-x".into(),
-            push_config: vec![],
-            push_env: vec![],
-        };
-        let h = |c: char| c.to_string().repeat(64);
-        let pr = |login: &str, fork: &str, seq: u64, c: char| {
-            json!({
-                "user": { "login": login },
-                "head": { "repo": { "full_name": fork } },
-                "body": format!("x<!-- courier-log seq={seq} head={} -->", h(c)),
-            })
-        };
-        let list = json!([
-            pr("bot-x", "bot-x/software", 4, 'a'),
-            pr("Bot-X", "BOT-X/software", 9, 'b'),
-            pr("someone", "bot-x/software", 50, 'c'),
-            pr("bot-x", "someone/software", 60, 'd'),
-            { "user": { "login": "bot-x" }, "head": { "repo": { "full_name": "bot-x/software" } }, "body": null },
-            { "user": { "login": "bot-x" }, "head": { "repo": { "full_name": "bot-x/software" } }, "body": "no anchor" },
-        ]);
-        assert_eq!(
-            remote_anchor(&mut One(list), &s).unwrap(),
-            Some((9, h('b')))
-        );
-        assert_eq!(remote_anchor(&mut One(json!([])), &s).unwrap(), None);
-        assert!(
-            remote_anchor(&mut One(json!({})), &s)
-                .unwrap_err()
-                .contains("not a list")
-        );
     }
 
     #[test]

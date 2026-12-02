@@ -25,6 +25,38 @@ pub const WORKFLOW_PATH: &str = ".github/workflows/flynn-lives.yml";
 pub const MAX_AGE_SECS: u64 = 26 * 3600;
 /// Events whose runs count (nightly, manual, and the run on each merge).
 pub const EVENTS: [&str; 3] = ["schedule", "workflow_dispatch", "push"];
+/// N-12: how long after a new main tip the courier waits quietly for the
+/// FLYNN LIVES run on it (the run on push to main) before it alerts.
+pub const GRACE_SECS: u64 = 2 * 3600;
+
+/// What the courier does about FLYNN LIVES this run.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Green and fresh at the tip: publish.
+    Alive(String),
+    /// No completed run at a tip younger than [`GRACE_SECS`]: leave the
+    /// requests in the inbox, no alert.
+    Wait(String),
+    /// Stale, red or missing: publish nothing, alert.
+    Dead(String),
+}
+
+/// [`verdict`], with the grace period for a new tip (`tip_time`: the tip
+/// commit's committer time).
+pub fn decide(list: &Value, upstream: &str, tip: &str, now: u64, tip_time: u64) -> Verdict {
+    match verdict(list, upstream, tip, now) {
+        Ok(line) => Verdict::Alive(line),
+        Err(e) if e.starts_with(NO_RUN) && now.saturating_sub(tip_time) <= GRACE_SECS => {
+            Verdict::Wait(format!(
+                "waiting for the FLYNN LIVES run on the new main tip {tip}"
+            ))
+        }
+        Err(e) => Verdict::Dead(e),
+    }
+}
+
+const NO_RUN: &str = "no completed FLYNN LIVES run";
+
 /// Longest waiver a human may write.
 pub const MAX_WAIVER_SECS: u64 = 7 * 86_400;
 
@@ -52,9 +84,7 @@ pub fn verdict(list: &Value, upstream: &str, tip: &str, now: u64) -> Result<Stri
         .filter_map(|r| Some((parse_utc(s(r, "updated_at"))?, r)))
         .max_by_key(|(t, r)| (*t, r.get("id").and_then(Value::as_u64).unwrap_or(0)));
     let Some((at, run)) = newest else {
-        return Err(format!(
-            "no completed FLYNN LIVES run on upstream main at {tip}"
-        ));
+        return Err(format!("{NO_RUN} on upstream main at {tip}"));
     };
     let id = run.get("id").and_then(Value::as_u64).unwrap_or(0);
     if s(run, "conclusion") != "success" {
@@ -78,7 +108,13 @@ pub fn verdict(list: &Value, upstream: &str, tip: &str, now: u64) -> Result<Stri
 }
 
 /// Ask GitHub and decide.
-pub fn check(api: &mut dyn Api, upstream: &str, tip: &str, now: u64) -> Result<String, String> {
+pub fn check(
+    api: &mut dyn Api,
+    upstream: &str,
+    tip: &str,
+    now: u64,
+    tip_time: u64,
+) -> Result<Verdict, String> {
     let list = api.call(
         "GET",
         &format!(
@@ -86,7 +122,7 @@ pub fn check(api: &mut dyn Api, upstream: &str, tip: &str, now: u64) -> Result<S
         ),
         None,
     )?;
-    verdict(&list, upstream, tip, now)
+    Ok(decide(&list, upstream, tip, now, tip_time))
 }
 
 /// The waiver file: one line `until=<YYYY-MM-DDTHH:MM:SSZ>`, owned by the
@@ -255,6 +291,39 @@ mod tests {
                 .contains("not green")
             );
         }
+    }
+
+    #[test]
+    fn a_new_tip_is_waited_for_quietly_then_alerted() {
+        let none = json!({ "workflow_runs": [] });
+        let tip_time = NOW - 600;
+        assert!(matches!(
+            decide(&none, UP, &tip(), NOW, tip_time),
+            Verdict::Wait(_)
+        ));
+        assert!(matches!(
+            decide(&none, UP, &tip(), NOW, NOW - GRACE_SECS),
+            Verdict::Wait(_)
+        ));
+        assert!(matches!(
+            decide(&none, UP, &tip(), NOW, NOW - GRACE_SECS - 1),
+            Verdict::Dead(_)
+        ));
+        // A red run is never waited for.
+        let red = json!({ "workflow_runs": [run(1, &utc_rfc3339(NOW - 60), "failure")] });
+        assert!(matches!(
+            decide(&red, UP, &tip(), NOW, tip_time),
+            Verdict::Dead(_)
+        ));
+        let green = json!({ "workflow_runs": [run(1, &utc_rfc3339(NOW - 60), "success")] });
+        assert!(matches!(
+            decide(&green, UP, &tip(), NOW, tip_time),
+            Verdict::Alive(_)
+        ));
+        assert!(matches!(
+            decide(&json!({}), UP, &tip(), NOW, tip_time),
+            Verdict::Dead(_)
+        ));
     }
 
     #[test]

@@ -189,7 +189,7 @@ pub fn is_generated_label(l: &str) -> bool {
 /// identifier (the gate reports that separately as `<path-name>`), the path
 /// must not be printed with the other findings in it either: it is replaced
 /// by `<path-name>`. The check is the gate's own path check with a fresh
-/// scanner per path (allow entries do not apply to it).
+/// scanner per path, with the gate's own config.
 fn redact_paths(all: &mut [Finding], cfg_dir: &Path, private_ids: &Path) -> Result<(), String> {
     let mut paths: Vec<String> = all
         .iter()
@@ -200,8 +200,11 @@ fn redact_paths(all: &mut [Finding], cfg_dir: &Path, private_ids: &Path) -> Resu
     paths.dedup();
     let mut sensitive = Vec::new();
     for p in paths {
-        let (_, m) = load(cfg_dir, private_ids)?;
-        let mut s = Scanner::new(Config::default(), m);
+        // The gate's own config, allow entries included: a path that holds
+        // an allowed test value (an RFC 5737 address, an example email) is
+        // not hidden (N-6).
+        let (cfg, m) = load(cfg_dir, private_ids)?;
+        let mut s = Scanner::new(cfg, m);
         s.scan_path(&p);
         let (f, w) = s.finish(false);
         if !f.is_empty() || !w.is_empty() {
@@ -216,10 +219,12 @@ fn redact_paths(all: &mut [Finding], cfg_dir: &Path, private_ids: &Path) -> Resu
     Ok(())
 }
 
-/// A finding from the private identifier list or a canary: the rules whose
-/// location alone would tell an agent which of its candidates is on the list.
+/// A finding from the private identifier list: the rule whose location alone
+/// would tell an agent which of its candidates is on the list. Canaries are
+/// public (`privacy/canaries.txt`) and structural hits are shapes, so they
+/// are reported by location and never freeze the courier (N-6).
 pub fn is_list_hit(f: &Finding) -> bool {
-    f.rule == privacy_gate::ids::PRIVATE_ID || f.rule == privacy_gate::ids::CANARY
+    f.rule == privacy_gate::ids::PRIVATE_ID
 }
 
 /// What the courier tells about findings (C-1).
@@ -227,8 +232,8 @@ pub fn is_list_hit(f: &Finding) -> bool {
 pub enum LocationPolicy {
     /// Every finding names its location (the original D-050 wording).
     ShowAll,
-    /// A list or canary hit names nothing: no file, line, field, commit or
-    /// count (Joshua, 2026-12-02: C-1 yes).
+    /// A private-list hit names nothing: no file, line, field, commit or
+    /// count (Joshua, 2026-12-02: C-1 yes; canaries excluded since N-6).
     WithholdListHits,
 }
 
@@ -236,12 +241,13 @@ pub enum LocationPolicy {
 pub const LOCATION_POLICY: LocationPolicy = LocationPolicy::WithholdListHits;
 
 /// The one place that decides whether a finding's location may be shown.
-/// A `<path-name>` finding is withheld with list hits too: the path itself
-/// matched, and the gate does not say by which rule.
+/// A file whose own path hits the private list yields a `private-id`
+/// finding of its own, so the whole report is withheld then; a path that
+/// only holds a structural value is shown as `<path-name>` with its rule.
 pub fn may_show_location(f: &Finding, policy: LocationPolicy) -> bool {
     match policy {
         LocationPolicy::ShowAll => true,
-        LocationPolicy::WithholdListHits => !is_list_hit(f) && f.path != PATH_LABEL,
+        LocationPolicy::WithholdListHits => !is_list_hit(f),
     }
 }
 
@@ -331,27 +337,33 @@ mod tests {
         let id = Finding::new("request:comment", 2732, privacy_gate::ids::PRIVATE_ID);
         let canary = Finding::new("commit:0123456789ab", 0, privacy_gate::ids::CANARY);
         let path = Finding::new(PATH_LABEL, 0, privacy_gate::ids::EMAIL);
-        assert!(!is_list_hit(&phone) && !is_list_hit(&path));
-        assert!(is_list_hit(&id) && is_list_hit(&canary));
+        let path_id = Finding::new(PATH_LABEL, 0, privacy_gate::ids::PRIVATE_ID);
+        // N-6: only the private list is a list hit; canaries are public.
+        assert!(!is_list_hit(&phone) && !is_list_hit(&path) && !is_list_hit(&canary));
+        assert!(is_list_hit(&id) && is_list_hit(&path_id));
         for f in [&phone, &id, &canary, &path] {
             assert!(may_show_location(f, LocationPolicy::ShowAll));
         }
         let w = LocationPolicy::WithholdListHits;
         assert!(may_show_location(&phone, w));
+        assert!(may_show_location(&canary, w));
+        assert!(
+            may_show_location(&path, w),
+            "a structural path keeps its label"
+        );
         assert!(!may_show_location(&id, w));
-        assert!(!may_show_location(&canary, w));
-        assert!(!may_show_location(&path, w));
+        assert!(!may_show_location(&path_id, w));
         assert_eq!(LOCATION_POLICY, w, "Joshua's C-1 answer");
         assert_eq!(
-            report_lines(std::slice::from_ref(&phone), w).unwrap(),
-            vec!["docs/a.md:3: phone [REDACTED]".to_string()]
+            report_lines(&[phone.clone(), canary.clone(), path.clone()], w).unwrap(),
+            vec![
+                "docs/a.md:3: phone [REDACTED]".to_string(),
+                "commit:0123456789ab: canary [REDACTED]".to_string(),
+                "<path-name>: email [REDACTED]".to_string(),
+            ]
         );
         assert_eq!(report_lines(&[], w).unwrap(), Vec::<String>::new());
-        for set in [
-            vec![phone.clone(), id.clone()],
-            vec![canary.clone()],
-            vec![path.clone(), phone.clone()],
-        ] {
+        for set in [vec![phone.clone(), id.clone()], vec![path_id.clone()]] {
             let e = report_lines(&set, w).unwrap_err();
             assert_eq!(e, WITHHELD);
             assert!(!e.contains("2732") && !e.contains("request:") && !e.contains("docs/"));

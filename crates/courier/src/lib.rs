@@ -34,6 +34,7 @@ pub mod hidden;
 pub mod identity;
 pub mod layout;
 pub mod log;
+pub mod pin;
 pub mod publish;
 pub mod request;
 pub mod run;
