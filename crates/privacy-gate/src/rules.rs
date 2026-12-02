@@ -13,6 +13,14 @@ struct Res {
     e164: Regex,
     email: Regex,
     ipv4: Regex,
+    lat_key: Regex,
+    lon_key: Regex,
+    mac_colon: Regex,
+    mac_dash: Regex,
+    mac_dot: Regex,
+    ipv6: Regex,
+    local_host: Regex,
+    user_path: Regex,
 }
 
 fn res() -> &'static Res {
@@ -23,12 +31,23 @@ fn res() -> &'static Res {
             vin: c(r"(?i)\b[A-HJ-NPR-Z0-9]{17}\b"),
             card: c(r"\b\d(?:[ -]?\d){12,18}\b"),
             coords: c(r"(-?\d{1,3}\.\d{4,})(?:\s*[,;/]\s*|\s+)(-?\d{1,3}\.\d{4,})"),
+            // `/` after the area code too (`NPA/NXX-XXXX`, PG-06).
             nanp: c(
-                r"(?:\+?1[ .-]?)?(?:\([2-9]\d{2}\)[ .-]?|[2-9]\d{2}[ .-]?)[2-9]\d{2}[ .-]?\d{4}",
+                r"(?:\+?1[ .-]?)?(?:\([2-9]\d{2}\)[ .-]?|[2-9]\d{2}[ ./-]?)[2-9]\d{2}[ .-]?\d{4}",
             ),
             e164: c(r"\+[1-9](?:[ .-]?\d){7,14}"),
             email: c(r"(?i)\b[a-z0-9._%+-]+@([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})\b"),
             ipv4: c(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"),
+            lat_key: c(r#"(?i)(?:^|[^a-z])(?:lat|latitude)["']?\s*[:=]\s*["']?(-?\d{1,2}\.\d{3,})"#),
+            lon_key: c(
+                r#"(?i)(?:^|[^a-z])(?:lon|lng|long|longitude)["']?\s*[:=]\s*["']?(-?\d{1,3}\.\d{3,})"#,
+            ),
+            mac_colon: c(r"(?i)\b[0-9a-f]{2}(?::[0-9a-f]{2}){5}\b"),
+            mac_dash: c(r"(?i)\b[0-9a-f]{2}(?:-[0-9a-f]{2}){5}\b"),
+            mac_dot: c(r"(?i)\b[0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}\b"),
+            ipv6: c(r"(?i)[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}"),
+            local_host: c(r"(?i)\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.local\b"),
+            user_path: c(r#"(?i)(?:^|[^a-z0-9_])(?:/Users/|[a-z]:\\Users\\)([^/\\\s"'`<>:;,)\]}|]+)"#),
         }
     })
 }
@@ -37,7 +56,7 @@ fn res() -> &'static Res {
 pub fn scan_line(line: &str) -> Vec<&'static str> {
     let r = res();
     let mut out = Vec::new();
-    if r.vin.find_iter(line).any(|m| vin_valid(m.as_str())) {
+    if r.vin.find_iter(line).any(|m| vin_hit(m.as_str())) {
         out.push(ids::VIN);
     }
     if r.card.find_iter(line).any(|m| {
@@ -58,10 +77,37 @@ pub fn scan_line(line: &str) -> Vec<&'static str> {
     {
         out.push(ids::EMAIL);
     }
-    if ipv4_hit(line) {
+    let (public, private) = ipv4_hits(line);
+    if public {
         out.push(ids::IPV4);
     }
+    if private {
+        out.push(ids::IPV4_PRIVATE);
+    }
+    if ipv6_hit(line) {
+        out.push(ids::IPV6);
+    }
+    if mac_hit(line) {
+        out.push(ids::MAC);
+    }
+    if local_host_hit(line) {
+        out.push(ids::HOST_LOCAL);
+    }
+    if user_path_hit(line) {
+        out.push(ids::USER_PATH);
+    }
     out
+}
+
+/// The disallowed email addresses on a line, lowercased. Only for hashing into
+/// allow-entry value bindings; callers never print them.
+pub fn email_values(line: &str) -> Vec<String> {
+    res()
+        .email
+        .captures_iter(line)
+        .filter(|c| !email_allowed(&c[0], &c[1]))
+        .map(|c| c[0].to_ascii_lowercase())
+        .collect()
 }
 
 fn digits(s: &str) -> Vec<u8> {
@@ -114,6 +160,53 @@ pub fn vin_valid(s: &str) -> bool {
     vin_check_digit(b).is_some_and(|c| c as u8 == b[8])
 }
 
+const VIN_CHARS: &[u8] = b"0123456789ABCDEFGHJKLMNPRSTUVWXYZ";
+
+/// Model-year code (position 10): no 0, U, Z (and never I, O, Q).
+fn vin_year_code(b: u8) -> bool {
+    matches!(b, b'1'..=b'9' | b'A'..=b'H' | b'J'..=b'N' | b'P' | b'R'..=b'T' | b'V'..=b'Y')
+}
+
+/// Shaped like a real VIN, not just 17 VIN characters: a letter in the
+/// manufacturer/descriptor part, a valid model-year code, a numeric serial
+/// tail, and at least 5 digits overall.
+pub fn vin_realistic(s: &str) -> bool {
+    let up = s.to_ascii_uppercase();
+    let b = up.as_bytes();
+    b.len() == 17
+        && b.iter().all(|c| VIN_CHARS.contains(c))
+        && b[..8].iter().any(u8::is_ascii_alphabetic)
+        && vin_year_code(b[9])
+        && b[13..].iter().all(u8::is_ascii_digit)
+        && b.iter().filter(|c| c.is_ascii_digit()).count() >= 5
+}
+
+/// One substitution (outside the check digit) away from a VIN whose check
+/// digit is valid: a real VIN with a typo (PG-08).
+pub fn vin_within_one(s: &str) -> bool {
+    let up = s.to_ascii_uppercase();
+    let mut b = up.into_bytes();
+    if b.len() != 17 {
+        return false;
+    }
+    for i in (0..17).filter(|&i| i != 8) {
+        let orig = b[i];
+        for &c in VIN_CHARS.iter().filter(|&&c| c != orig) {
+            b[i] = c;
+            if vin_check_digit(&b).is_some_and(|d| d as u8 == b[8]) {
+                return true;
+            }
+        }
+        b[i] = orig;
+    }
+    false
+}
+
+/// VIN rule: a valid check digit, or a realistic VIN one substitution from valid.
+pub fn vin_hit(s: &str) -> bool {
+    vin_valid(s) || (vin_realistic(s) && vin_within_one(s))
+}
+
 pub fn luhn(d: &[u8]) -> bool {
     let mut sum = 0u32;
     for (i, &x) in d.iter().rev().enumerate() {
@@ -136,10 +229,21 @@ fn coords_hit(line: &str) -> bool {
         if is_word(before) || before == Some('.') {
             return false;
         }
-        let lat: f64 = c[1].parse().unwrap_or(f64::NAN);
-        let lon: f64 = c[2].parse().unwrap_or(f64::NAN);
-        lat.abs() <= 90.0 && lon.abs() <= 180.0
-    })
+        let a: f64 = c[1].parse().unwrap_or(f64::NAN);
+        let b: f64 = c[2].parse().unwrap_or(f64::NAN);
+        // lat,lon or GeoJSON's lon,lat (PG-07).
+        (a.abs() <= 90.0 && b.abs() <= 180.0) || (a.abs() <= 180.0 && b.abs() <= 90.0)
+    }) || keyed_coords_hit(line)
+}
+
+/// `lat`/`lon` keys with 3+ decimals on one line, in either order (PG-07).
+fn keyed_coords_hit(line: &str) -> bool {
+    let r = res();
+    let val = |re: &Regex, max: f64| {
+        re.captures_iter(line)
+            .any(|c| c[1].parse::<f64>().is_ok_and(|v| v.abs() <= max))
+    };
+    val(&r.lat_key, 90.0) && val(&r.lon_key, 180.0)
 }
 
 fn phone_hit(line: &str) -> bool {
@@ -182,46 +286,160 @@ fn email_allowed(full: &str, domain: &str) -> bool {
         || domain.ends_with(".invalid")
 }
 
-fn ipv4_hit(line: &str) -> bool {
-    res().ipv4.find_iter(line).any(|m| {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum V4 {
+    /// Documentation, loopback, unspecified, multicast/reserved, masks.
+    Allowed,
+    /// RFC 1918, link-local, CGNAT: reveals a home or office network (PG-09).
+    Private,
+    Public,
+}
+
+/// (any public address, any private-range address) on the line.
+fn ipv4_hits(line: &str) -> (bool, bool) {
+    let (mut public, mut private) = (false, false);
+    for m in res().ipv4.find_iter(line) {
         let before = prev_char(line, m.start());
         if is_word(before) || before == Some('.') {
-            return false;
+            continue;
         }
         let rest = &line[m.end()..];
-        let mut it = rest.chars();
-        if is_word(it.next()) {
-            return false;
+        if is_word(rest.chars().next()) {
+            continue;
         }
         if rest.starts_with('.') && rest[1..].starts_with(|c: char| c.is_ascii_digit()) {
-            return false;
+            continue;
         }
         let mut o = [0u8; 4];
+        let mut ok = true;
         for (i, p) in m.as_str().split('.').enumerate() {
             if (p.len() > 1 && p.starts_with('0')) || p.len() > 3 {
-                return false;
+                ok = false;
+                break;
             }
             match p.parse::<u8>() {
                 Ok(v) => o[i] = v,
-                Err(_) => return false,
+                Err(_) => {
+                    ok = false;
+                    break;
+                }
             }
         }
-        !ipv4_allowed(o)
-    })
+        match ok.then(|| ipv4_class(o)) {
+            Some(V4::Public) => public = true,
+            Some(V4::Private) => private = true,
+            _ => {}
+        }
+    }
+    (public, private)
 }
 
-fn ipv4_allowed(o: [u8; 4]) -> bool {
+pub fn ipv4_class(o: [u8; 4]) -> V4 {
     let [a, b, c, _] = o;
-    a == 0
-        || a == 10
+    // Well-known infrastructure constants, the same on every machine: the cloud
+    // metadata service and Docker's default bridge gateway.
+    if o == [169, 254, 169, 254] || o == [172, 17, 0, 1] {
+        return V4::Allowed;
+    }
+    if a == 0
         || a == 127
-        || (a == 172 && (16..=31).contains(&b))
-        || (a == 192 && b == 168)
-        || (a == 169 && b == 254)
         || (a == 192 && b == 0 && c == 2)
         || (a == 198 && b == 51 && c == 100)
         || (a == 203 && b == 0 && c == 113)
-        || a >= 224 // multicast and reserved (includes masks and broadcast)
+        || a >= 224
+    // multicast and reserved (includes masks and broadcast)
+    {
+        V4::Allowed
+    } else if a == 10
+        || (a == 172 && (16..=31).contains(&b))
+        || (a == 192 && b == 168)
+        || (a == 169 && b == 254)
+        || (a == 100 && (64..=127).contains(&b))
+    {
+        V4::Private
+    } else {
+        V4::Public
+    }
+}
+
+fn hexish(c: Option<char>) -> bool {
+    c.is_some_and(|c| c.is_ascii_hexdigit() || c == ':' || c == '.' || c == '_')
+}
+
+/// Global unicast (outside the documentation ranges), unique-local and
+/// link-local IPv6 addresses (PG-09).
+fn ipv6_hit(line: &str) -> bool {
+    res().ipv6.find_iter(line).any(|m| {
+        let s = m.as_str();
+        if s.matches(':').count() < 3 || hexish(prev_char(line, m.start())) {
+            return false;
+        }
+        let next = next_char(line, m.end());
+        if is_word(next) || next == Some('.') {
+            return false;
+        }
+        let Ok(a) = s.parse::<std::net::Ipv6Addr>() else {
+            return false;
+        };
+        let g = a.segments();
+        let doc = (g[0] == 0x2001 && g[1] == 0x0db8) || (g[0] & 0xfff0) == 0x3ff0;
+        let global = (g[0] & 0xe000) == 0x2000;
+        let ula = (g[0] & 0xfe00) == 0xfc00;
+        let link = (g[0] & 0xffc0) == 0xfe80 && g[4..].iter().any(|&x| x != 0);
+        !doc && (global || ula || link)
+    })
+}
+
+/// MAC addresses (colon, dash or Cisco dot form), except all-zero,
+/// broadcast and the RFC 7042 documentation blocks.
+fn mac_hit(line: &str) -> bool {
+    let r = res();
+    [&r.mac_colon, &r.mac_dash, &r.mac_dot].iter().any(|re| {
+        re.find_iter(line).any(|m| {
+            let sep_around = |c: Option<char>| matches!(c, Some(':' | '-' | '.'));
+            if sep_around(prev_char(line, m.start())) || sep_around(next_char(line, m.end())) {
+                return false;
+            }
+            let hex: String = m
+                .as_str()
+                .chars()
+                .filter(char::is_ascii_hexdigit)
+                .collect::<String>()
+                .to_ascii_lowercase();
+            !(hex == "000000000000"
+                || hex == "ffffffffffff"
+                || hex.starts_with("00005e0053")
+                || hex.starts_with("01005e9010"))
+        })
+    })
+}
+
+/// mDNS host names (`<host>.local`), except words that are code (`self.local`).
+fn local_host_hit(line: &str) -> bool {
+    const CODE: [&str; 24] = [
+        "self", "this", "ctx", "cx", "cfg", "config", "env", "std", "core", "crate", "super",
+        "thread", "args", "opts", "state", "data", "item", "node", "entry", "scope", "frame",
+        "vars", "time", "other",
+    ];
+    res().local_host.captures_iter(line).any(|c| {
+        let m = c.get(0).expect("group 0");
+        let name = c[1].to_ascii_lowercase();
+        let next = next_char(line, m.end());
+        name.len() >= 2 && !CODE.contains(&name.as_str()) && next != Some('(') && !is_word(next)
+    })
+}
+
+/// A real account name in a macOS or Windows home path (`/Users/<name>`).
+fn user_path_hit(line: &str) -> bool {
+    const GENERIC: [&str; 12] = [
+        "shared", "runner", "user", "username", "name", "you", "me", "example", "someone", "test",
+        "default", "public",
+    ];
+    res().user_path.captures_iter(line).any(|c| {
+        let n = &c[1];
+        !(n.starts_with(['$', '{', '<', '%', '*', '~', '.'])
+            || GENERIC.contains(&n.to_ascii_lowercase().as_str()))
+    })
 }
 
 #[cfg(test)]
@@ -244,13 +462,23 @@ mod tests {
     }
 
     #[test]
-    fn vin_flagged_only_when_check_digit_passes() {
+    fn vin_flagged_when_valid_or_one_substitution_away() {
         assert_eq!(hits(&format!("vin: {}", known_vin("X"))), vec![ids::VIN]);
         assert_eq!(
             hits(&format!("vin: {}", known_vin("X").to_lowercase())),
             vec![ids::VIN]
         );
-        assert!(hits(&format!("vin: {}", known_vin("1"))).is_empty());
+        // PG-08: a realistic VIN with one character changed is still a VIN.
+        assert!(!vin_valid(&known_vin("1")));
+        assert!(vin_realistic(&known_vin("1")) && vin_within_one(&known_vin("1")));
+        assert_eq!(hits(&format!("vin: {}", known_vin("1"))), vec![ids::VIN]);
+        // Safe fixtures: an I, O or Q makes it not VIN-shaped at all.
+        assert!(hits(&format!("vin: {}", known_vin("1").replace('M', "O"))).is_empty());
+        // 17 VIN characters without a VIN's structure (no serial digits, year code 0).
+        let shapeless = ["ABCDEFGHJ", "0", "KLMNPRS"].concat();
+        assert!(!vin_realistic(&shapeless));
+        assert_eq!(vin_hit(&shapeless), vin_valid(&shapeless));
+        assert!(!vin_within_one("SHORT"));
         assert!(hits("short ABC123").is_empty());
     }
 
@@ -283,7 +511,13 @@ mod tests {
         let pos = format!("{}.{}, -{}.{}", 37, 77491, 122, 41942);
         assert_eq!(hits(&pos), vec![ids::COORDS]);
         assert!(hits(&format!("{}.{}, {}.{}", 37, 77, 122, 41)).is_empty());
-        assert!(hits(&format!("{}.{} {}.{}", 95, 12345, 10, 12345)).is_empty());
+        // Out of range in both orders.
+        assert!(hits(&format!("{}.{} {}.{}", 95, 12345, 100, 12345)).is_empty());
+        // PG-07: lon,lat (GeoJSON order) is a coordinate too.
+        assert_eq!(
+            hits(&format!("{}.{} {}.{}", 95, 12345, 10, 12345)),
+            vec![ids::COORDS]
+        );
         assert!(hits("version 1.2.3").is_empty());
     }
 
@@ -334,18 +568,113 @@ mod tests {
             "192.0.2.1",
             "198.51.100.7",
             "203.0.113.9",
-            "10.1.2.3",
-            "172.16.0.1",
-            "172.31.255.1",
-            "192.168.1.1",
             "127.0.0.1",
+            "0.0.0.0",
             "255.255.255.0",
         ] {
             assert!(hits(ok).is_empty(), "{ok}");
         }
+        // PG-09: private ranges reveal a network layout; their own rule id.
+        for private in [
+            [10, 1, 2, 3],
+            [172, 16, 0, 1],
+            [172, 31, 255, 1],
+            [192, 168, 1, 1],
+            [169, 254, 7, 7],
+            [100, 64, 0, 9],
+        ] {
+            let a = private.map(|o: u8| o.to_string()).join(".");
+            assert_eq!(hits(&format!("host {a}")), vec![ids::IPV4_PRIVATE], "{a}");
+        }
         let edge = format!("{}.{}.{}.{}", 172, 32, 0, 1);
         assert_eq!(hits(&edge), vec![ids::IPV4]);
+        assert_eq!(ipv4_class([100, 128, 0, 1]), V4::Public);
+        assert_eq!(ipv4_class([169, 254, 169, 254]), V4::Allowed);
+        assert_eq!(ipv4_class([172, 17, 0, 1]), V4::Allowed);
+        assert_eq!(ipv4_class([172, 17, 0, 2]), V4::Private);
         assert!(hits("1.2.3.4.5").is_empty());
         assert!(hits("999.1.1.1").is_empty());
+    }
+
+    #[test]
+    fn email_values_are_the_disallowed_addresses() {
+        let a = format!("{}@{}", "Some.One", "corp.io");
+        let v = email_values(&format!("to {a} cc user@example.com"));
+        assert_eq!(v, vec![a.to_ascii_lowercase()]);
+        assert!(email_values("nobody here").is_empty());
+    }
+
+    #[test]
+    fn slash_phone() {
+        let slash = format!("{}/{}-{}", 480, 234, 5678);
+        assert_eq!(hits(&format!("call {slash}")), vec![ids::PHONE]);
+        assert!(hits("call 480/555-0123").is_empty());
+    }
+
+    #[test]
+    fn keyed_and_reordered_coordinates() {
+        let keyed = format!("{{\"lat\": {}.{}, \"lon\": -{}.{}}}", 37, 774, 122, 419);
+        assert_eq!(hits(&keyed), vec![ids::COORDS]);
+        let rev = format!("lng={}.{}&lat={}.{}", 151, 209, -33, 868);
+        assert_eq!(hits(&rev), vec![ids::COORDS]);
+        let geojson = format!("[-{}.{}, {}.{}]", 122, 41942, 37, 77491);
+        assert_eq!(hits(&geojson), vec![ids::COORDS]);
+        assert!(hits("\"lat\": 95.123, \"lon\": 10.123").is_empty());
+        assert!(hits("\"lat\": 37.774").is_empty());
+    }
+
+    #[test]
+    fn mac_ipv6_local_hosts_and_user_paths() {
+        let mac = ["a4", "83", "e7", "1c", "22", "9f"].join(":");
+        assert_eq!(hits(&format!("hw {mac}")), vec![ids::MAC]);
+        assert_eq!(
+            hits(&format!("hw {}", mac.replace(':', "-"))),
+            vec![ids::MAC]
+        );
+        let dotted = ["a483", "e71c", "229f"].join(".");
+        assert_eq!(hits(&format!("hw {dotted}")), vec![ids::MAC]);
+        for ok in [
+            "00:00:5e:00:53:01",
+            "ff:ff:ff:ff:ff:ff",
+            "00:00:00:00:00:00",
+            "aa:bb:cc:dd:ee:ff:00:11",
+            "at 12:34:56",
+        ] {
+            assert!(hits(ok).is_empty(), "{ok}");
+        }
+        let v6 = ["2a02", "8071", "1a2", "", "5"].join(":");
+        assert_eq!(hits(&format!("addr {v6}")), vec![ids::IPV6]);
+        let ula = ["fd12", "3456", "789a", "", "1"].join(":");
+        assert_eq!(hits(&format!("addr {ula}")), vec![ids::IPV6]);
+        let link = ["fe80", "", "a1b2", "c3ff", "fed4", "e5f6"].join(":");
+        assert_eq!(hits(&format!("addr {link}")), vec![ids::IPV6]);
+        for ok in [
+            "2001:db8::1",
+            "3fff:1::2",
+            "::1",
+            "fe80::",
+            "std::net::Ipv6Addr",
+            "a::b",
+        ] {
+            assert!(hits(ok).is_empty(), "{ok}");
+        }
+        let host = ["octopi-2", "local"].join(".");
+        assert_eq!(hits(&format!("ssh {host}")), vec![ids::HOST_LOCAL]);
+        let url = format!("http://{}.{}:8123", "homeassistant", "local");
+        assert_eq!(hits(&url), vec![ids::HOST_LOCAL]);
+        for ok in ["self.local", "x.local()", "foo.localhost", "ctx.local"] {
+            assert!(hits(ok).is_empty(), "{ok}");
+        }
+        let home = ["", "Users", "jdoe", "src"].join("/");
+        assert_eq!(hits(&format!("cd {home}")), vec![ids::USER_PATH]);
+        assert_eq!(hits("C:\\Users\\jdoe\\x"), vec![ids::USER_PATH]);
+        for ok in [
+            "/Users/Shared/x",
+            "/Users/runner/work",
+            "/Users/$USER/x",
+            "/Users/<name>/x",
+        ] {
+            assert!(hits(ok).is_empty(), "{ok}");
+        }
     }
 }

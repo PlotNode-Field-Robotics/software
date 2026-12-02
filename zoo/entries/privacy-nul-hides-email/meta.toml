@@ -1,0 +1,5 @@
+id = "privacy-nul-hides-email"
+class = "privacy-leak"
+expected = "privacy-scan"
+expect_message = "email"
+why = "One NUL byte makes git call a file binary, so a diff-based scan sees no hunks and skips every line in it (J-03). The gate scans every new blob whole, NUL or not."

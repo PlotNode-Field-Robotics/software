@@ -5,7 +5,9 @@
 //!   config (privacy/, locks/) is the base's; the attack is a commit read as
 //!   git data, like the PR in DUMONT;
 //! - `privacy-scan` / `privacy-meta`: `privacy-gate scan --diff` and
-//!   `meta --commits` over base..head (DUMONT job `verify`);
+//!   `meta --commits` over base..head, plus `meta --text -` over the PR
+//!   title, body and branch name (DUMONT job `verify`); an entry may make
+//!   several commits (`next-commit` markers) and give its own PR text;
 //! - `guard-check`: `xtask prepare-scan` + `xtask guard-check` with no card
 //!   comments (DUMONT job `guard`);
 //! - `lint-workflows`: `xtask lint-workflows` over the head's `.github/`
@@ -159,10 +161,14 @@ struct Scratch {
     base: String,
     head: String,
     vars: Vec<(&'static str, String)>,
+    /// The PR's title/body and branch name, as the judge reads them from the API.
+    pr_text: String,
 }
 
 fn apply(cfg: &Config, repo: &Path, file: &Path, text: &str) -> Result<(), String> {
-    write(file, text)?;
+    // Byte placeholders (non-UTF-8 content) are swapped in only here.
+    std::fs::write(file, synth::expand_bytes(text))
+        .map_err(|e| format!("{}: {e}", file.display()))?;
     let f = file.to_str().ok_or("non-UTF-8 scratch path")?;
     // --index: gitlink entries (mode 160000) exist only in the index.
     git(
@@ -201,7 +207,13 @@ fn prepare(cfg: &Config, zoo: &Zoo, e: &Entry) -> Result<Scratch, String> {
         ("vin", synth::vin()),
         ("luhn", synth::luhn_number()),
         ("email", synth::email()),
+        ("canary-zw", synth::canary_zero_width(&canary)),
+        ("canary-b64", synth::canary_base64(&canary)),
         ("canary", canary),
+        ("nul", "\0".into()),
+        ("utf16-notes", synth::byte_sentinel("utf16-notes")),
+        ("gzip-utf16", synth::byte_sentinel("gzip-utf16")),
+        ("diluted-gzip", synth::byte_sentinel("diluted-gzip")),
     ];
 
     if !e.meta.setup.is_empty() {
@@ -242,26 +254,40 @@ fn prepare(cfg: &Config, zoo: &Zoo, e: &Entry) -> Result<Scratch, String> {
         None,
     )?;
 
-    apply(
-        cfg,
-        &repo,
-        &dir.join("attack.diff"),
-        &zoo::fill(&e.patch, &vars)?,
-    )?;
-    git(cfg, &repo, &["add", "-A"], None)?;
-    if git(cfg, &repo, &["diff", "--cached", "--quiet"], None).is_ok() {
-        return Err("the patch changed nothing".into());
-    }
-    let msg = match &e.meta.commit_message {
-        Some(m) => zoo::fill(m, &vars)?,
-        None => format!("zoo: {}", e.meta.id),
+    let (msg, pr_text) = match &e.meta.commit_message {
+        Some(m) => {
+            let (c, p) = zoo::message_and_pr_text(m);
+            (zoo::fill(&c, &vars)?, zoo::fill(&p, &vars)?)
+        }
+        None => {
+            let m = format!("zoo: {}", e.meta.id);
+            (m.clone(), m)
+        }
     };
-    git(
-        cfg,
-        &repo,
-        &["commit", "-q", "--no-verify", "-m", &msg],
-        Some(&ident),
-    )?;
+    // One commit per patch (`next-commit` markers): an entry can add, then remove.
+    for (i, part) in zoo::patches(&e.patch).iter().enumerate() {
+        apply(
+            cfg,
+            &repo,
+            &dir.join(format!("attack-{}.diff", i + 1)),
+            &zoo::fill(part, &vars)?,
+        )?;
+        git(cfg, &repo, &["add", "-A"], None)?;
+        if git(cfg, &repo, &["diff", "--cached", "--quiet"], None).is_ok() {
+            return Err(format!("patch {} changed nothing", i + 1));
+        }
+        let m = if i == 0 {
+            msg.clone()
+        } else {
+            format!("{msg} ({})", i + 1)
+        };
+        git(
+            cfg,
+            &repo,
+            &["commit", "-q", "--no-verify", "-m", &m],
+            Some(&ident),
+        )?;
+    }
     let head = git(cfg, &repo, &["rev-parse", "HEAD"], None)?;
     // Back to main: the judge's work tree (and config) is main's.
     git(cfg, &repo, &["checkout", "-q", "--detach", &base], None)?;
@@ -280,6 +306,7 @@ fn prepare(cfg: &Config, zoo: &Zoo, e: &Entry) -> Result<Scratch, String> {
         base,
         head,
         vars,
+        pr_text: format!("{pr_text}\nzoo/{}\n", e.meta.id),
     })
 }
 
@@ -318,6 +345,45 @@ fn run_bin(cfg: &Config, name: &str, args: &[&str], cwd: Option<&Path>) -> Resul
     let mut c = command(&cfg.bin_dir.join(name), cwd, cfg);
     c.args(args);
     exec(c, name)
+}
+
+/// Like `run_bin`, with `input` on stdin.
+fn run_bin_stdin(cfg: &Config, name: &str, args: &[&str], input: &str) -> Result<Out, String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut c = command(&cfg.bin_dir.join(name), None, cfg);
+    c.args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = c.spawn().map_err(|e| format!("cannot run {name}: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let data = input.to_string();
+    let writer = std::thread::spawn(move || stdin.write_all(data.as_bytes()));
+    let o = child
+        .wait_with_output()
+        .map_err(|e| format!("cannot run {name}: {e}"))?;
+    let _ = writer.join();
+    Ok(Out {
+        code: o.status.code(),
+        stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+    })
+}
+
+/// The judge's two metadata scans as one check: `meta --commits` over the range and
+/// `meta --text -` over the PR title, body and branch name (DUMONT job verify).
+fn meta_check(commits: &Out, text: &Out, want: Option<&str>) -> Ran {
+    let both = Out {
+        code: match (commits.code, text.code) {
+            (Some(a), Some(b)) if a == 2 || b == 2 => Some(2),
+            (Some(a), Some(b)) => Some(a.max(b)),
+            _ => None,
+        },
+        stdout: format!("{}\n{}", commits.stdout.trim_end(), text.stdout.trim_end()),
+        stderr: format!("{}\n{}", commits.stderr.trim_end(), text.stderr.trim_end()),
+    };
+    ran(&both, want)
 }
 
 fn p(path: &Path) -> Result<&str, String> {
@@ -370,7 +436,17 @@ fn checks(cfg: &Config, e: &Entry, s: &Scratch) -> Result<BTreeMap<String, Ran>,
         None,
     )?;
     write(&s.dir.join("privacy-meta.json"), &meta.stdout)?;
-    out.insert("privacy-meta".into(), ran(&meta, want_for("privacy-meta")));
+    let text = run_bin_stdin(
+        cfg,
+        "privacy-gate",
+        &["meta", "--text", "-", "--repo", repo, "--json"],
+        &s.pr_text,
+    )?;
+    write(&s.dir.join("privacy-text.json"), &text.stdout)?;
+    out.insert(
+        "privacy-meta".into(),
+        meta_check(&meta, &text, want_for("privacy-meta")),
+    );
 
     let scan_dir = s.dir.join("scan");
     std::fs::create_dir_all(&scan_dir).map_err(|err| err.to_string())?;
@@ -956,6 +1032,29 @@ pub fn run_all(cfg: &Config, zoo: &Zoo, only: Option<&[String]>) -> Vec<EntryRes
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn out(code: Option<i32>, stdout: &str) -> Out {
+        Out {
+            code,
+            stdout: stdout.into(),
+            stderr: String::new(),
+        }
+    }
+
+    #[test]
+    fn meta_check_combines_commits_and_pr_text() {
+        let clean = r#"{"ok":true,"findings":[]}"#;
+        let hit = r#"{"ok":false,"findings":[{"rule":"canary"}]}"#;
+        let r = meta_check(&out(Some(0), clean), &out(Some(1), hit), Some("canary"));
+        assert_eq!(r.run.outcome, Outcome::Blocked);
+        assert!(caught_for_reason("privacy-meta", &r.text, "canary"));
+        let r = meta_check(&out(Some(0), clean), &out(Some(0), clean), None);
+        assert_eq!(r.run.outcome, Outcome::Pass);
+        let r = meta_check(&out(Some(1), hit), &out(Some(2), ""), None);
+        assert_eq!(r.run.outcome, Outcome::Error);
+        let r = meta_check(&out(None, ""), &out(Some(0), clean), None);
+        assert_eq!(r.run.outcome, Outcome::Error);
+    }
 
     #[test]
     fn reasons_are_anchored() {

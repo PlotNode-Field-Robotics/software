@@ -625,6 +625,11 @@ is merged once by a human; after that, protected changes go through cards.
     identifier list never leaves the maintainer's machine). Only the public rules,
     canaries and identities apply in CI.
   - If `privacy-gate` is missing from `main`, DUMONT fails closed.
+  - Known gaps in decode-then-scan (WP-3): base64 of a *raw* deflate stream
+    (no zlib or gzip header) reads as random bytes and is dropped, because
+    recognising it needs an inflate dependency; likewise base32, rot13, more
+    than two nested encodings, values split across files, and PR comments.
+    Whole non-text blobs are denied whatever they hold.
 - **Runner.** Only the judge's `tests-run` and `rectifier` jobs use the
   toolbox image. The other jobs use `ubuntu-24.04` (attested tools, or
   rustup when they must build). The container's writable layer (cargo's

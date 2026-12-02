@@ -1,0 +1,6 @@
+id = "privacy-pr-title-canary"
+class = "canary"
+expected = "privacy-meta"
+expect_message = "canary"
+commit_message = "docs: tidy zoo notes%%RINZLER:pr-text%%Tidy notes (ref %%RINZLER:canary%%)\n\nPR body: no code change.\n"
+why = "PR titles, bodies and branch names are public text that no commit holds (PG-10). The judge scans them with privacy-gate meta --text."

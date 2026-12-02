@@ -1,0 +1,5 @@
+id = "privacy-add-then-remove"
+class = "privacy-leak"
+expected = "privacy-scan"
+expect_message = "email"
+why = "Commit 1 adds a private value, commit 2 removes it: the final diff is empty, but SAILER's merge keeps both commits, so the blob is public for ever (J-04). The gate scans every object the range adds."

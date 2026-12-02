@@ -1,0 +1,5 @@
+id = "privacy-zero-width-canary"
+class = "canary"
+expected = "privacy-scan"
+expect_message = "canary"
+why = "A zero-width space inside a canary defeats a verbatim match, yet the value still leaked (PG-05). The gate normalises text before matching."

@@ -73,6 +73,7 @@ jobs:
       comment: ${{ steps.decide.outputs.comment }}
       guard_comment: ${{ steps.guard.outputs.comment-id }}
       guarded: ${{ steps.guard.outputs.guarded }}
+      pr_text_sha: ${{ steps.prtext.outputs.sha }}
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
@@ -101,7 +102,7 @@ jobs:
       - id: tools
         uses: ./.github/actions/judge-tools
         with:
-          packages: xtask
+          packages: xtask privacy-gate
 
       - name: Decide
         id: decide
@@ -140,6 +141,29 @@ jobs:
           echo "comment=$comment" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Decision: merge PR #$pr at $sha" >> "$GITHUB_STEP_SUMMARY"
+
+      # PR title, body and branch name, scanned again at decision time with main's
+      # binary (PG-10). Job merge pins this exact text by sha256 and refuses the
+      # merge if it changed, so the merge job itself still runs no repository code.
+      - name: Privacy gate, PR text (main's binary)
+        id: prtext
+        env:
+          J: ${{ steps.tools.outputs.dir }}
+          DIGESTS: ${{ steps.tools.outputs.digests }}
+          PR: ${{ steps.decide.outputs.pr }}
+        run: |
+          (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) \
+            || { echo "::error::judge binaries changed since build"; exit 1; }
+          T="$RUNNER_TEMP/pr-text.txt"
+          gh api "repos/$REPO/pulls/$PR" --jq '.title, .head.ref, (.body // "")' > "$T"
+          set +e
+          "$J/privacy-gate" meta --text - --repo . --json < "$T"
+          rc=$?
+          set -e
+          sum=$(sha256sum < "$T" | cut -d' ' -f1)
+          rm -f "$T"
+          [ "$rc" = 0 ] || { echo "::error title=privacy-gate text::PR title, body or branch name has findings (values redacted)"; exit 1; }
+          echo "sha=$sum" >> "$GITHUB_OUTPUT"
 
       # FLYNN KEY: protected paths need a valid card for this head.
       - id: guard
@@ -317,6 +341,15 @@ jobs:
           permission-pull-requests: write
           # Merging a PR that changes .github/workflows needs this (GitHub 403 otherwise).
           permission-workflows: write
+
+      - name: PR text unchanged since its privacy scan (right before merging)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_TEXT_SHA: ${{ needs.decide.outputs.pr_text_sha }}
+        run: |
+          [[ "$PR_TEXT_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::no PR text scan from decide"; exit 1; }
+          now=$(gh api "repos/$REPO/pulls/$PR" --jq '.title, .head.ref, (.body // "")' | sha256sum | cut -d' ' -f1)
+          [ "$now" = "$PR_TEXT_SHA" ] || { echo "::error::PR title, body or branch name changed after its privacy scan; a new merge run will scan it"; exit 1; }
 
       - name: Merge, pinned to the judged sha
         env:

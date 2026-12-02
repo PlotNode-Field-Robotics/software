@@ -200,6 +200,27 @@ jobs:
           echo "meta_exit=$?" >> "$GITHUB_OUTPUT"
           cat "$S/privacy-scan.json" "$S/privacy-meta.json"
 
+      # PR title, body and branch name are public text that no commit holds
+      # (PG-10). Read from the API, scanned on stdin by main's binary; the
+      # report redacts every value.
+      - name: Privacy gate, PR text (main's binary)
+        env:
+          J: ${{ steps.build.outputs.dir }}
+          DIGESTS: ${{ steps.build.outputs.digests }}
+          PR: ${{ steps.pr.outputs.number }}
+        run: |
+          S="$RUNNER_TEMP/judge-work/scan"
+          (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) \
+            || { echo "::error::judge binaries changed since build"; exit 1; }
+          gh api "repos/$REPO/pulls/$PR" --jq '.title, .head.ref, (.body // "")' > "$S/pr-text.txt"
+          set +e
+          "$J/privacy-gate" meta --text - --repo . --json < "$S/pr-text.txt" > "$S/privacy-text.json"
+          rc=$?
+          set -e
+          rm -f "$S/pr-text.txt"
+          cat "$S/privacy-text.json"
+          [ "$rc" = 0 ] || { echo "::error title=privacy-gate text::PR title, body or branch name has findings (values redacted)"; exit 1; }
+
       # P3 anti-cheat and secrets over the PR diff (main's xtask, git data only).
       - name: Anti-cheat and secrets (check-diff)
         env:

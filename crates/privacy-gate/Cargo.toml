@@ -23,5 +23,8 @@ serde = { version = "1", features = ["derive"] }
 toml = "1"
 # serde_json: the --json report for the judge.
 serde_json = "1"
+# sha2: line hashes for allow entries and content pins for images (already in the
+# workspace lock via xtask/flynn; no new crate).
+sha2 = "=0.10.9"
 # Everything else (EXIF/XMP parsing, git access via the `git` binary, argument parsing)
 # is hand-written on std so the dependency surface stays tiny and nothing touches the network.

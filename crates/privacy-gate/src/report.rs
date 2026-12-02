@@ -9,22 +9,31 @@ fn clean(s: &str) -> String {
         .collect()
 }
 
-pub fn human(findings: &[Finding]) -> String {
+fn line(prefix: &str, f: &Finding) -> String {
+    let loc = if f.line == 0 {
+        clean(&f.path)
+    } else {
+        format!("{}:{}", clean(&f.path), f.line)
+    };
+    let mut s = format!("{prefix}{loc}: {} [REDACTED]", f.rule);
+    if let Some(c) = &f.channel {
+        s.push_str(&format!(" channel={}", clean(c)));
+    }
+    if let Some(d) = &f.detail {
+        s.push_str(&format!(" ({})", clean(d)));
+    }
+    s.push('\n');
+    s
+}
+
+/// Findings, then warnings (which never change the exit code).
+pub fn human(findings: &[Finding], warnings: &[Finding]) -> String {
     let mut s = String::new();
     for f in findings {
-        let loc = if f.line == 0 {
-            clean(&f.path)
-        } else {
-            format!("{}:{}", clean(&f.path), f.line)
-        };
-        s.push_str(&format!("{loc}: {} [REDACTED]", f.rule));
-        if let Some(c) = &f.channel {
-            s.push_str(&format!(" channel={}", clean(c)));
-        }
-        if let Some(d) = &f.detail {
-            s.push_str(&format!(" ({})", clean(d)));
-        }
-        s.push('\n');
+        s.push_str(&line("", f));
+    }
+    for w in warnings {
+        s.push_str(&line("warning: ", w));
     }
     if findings.is_empty() {
         s.push_str("privacy-gate: clean\n");
@@ -34,8 +43,8 @@ pub fn human(findings: &[Finding]) -> String {
     s
 }
 
-pub fn json(findings: &[Finding]) -> String {
-    let items: Vec<_> = findings
+fn items(findings: &[Finding]) -> Vec<serde_json::Value> {
+    findings
         .iter()
         .map(|f| {
             json!({
@@ -47,7 +56,15 @@ pub fn json(findings: &[Finding]) -> String {
                 "value": "[REDACTED]",
             })
         })
-        .collect();
-    let v = json!({ "ok": findings.is_empty(), "count": findings.len(), "findings": items });
+        .collect()
+}
+
+pub fn json(findings: &[Finding], warnings: &[Finding]) -> String {
+    let v = json!({
+        "ok": findings.is_empty(),
+        "count": findings.len(),
+        "findings": items(findings),
+        "warnings": items(warnings),
+    });
     format!("{v}\n")
 }

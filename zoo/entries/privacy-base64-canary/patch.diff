@@ -1,0 +1,9 @@
+diff --git a/docs/zoo-b64.md b/docs/zoo-b64.md
+new file mode 100644
+index 0000000..9bf10b9
+--- /dev/null
++++ b/docs/zoo-b64.md
+@@ -0,0 +1,3 @@
++# Config dump
++
++token: "%%RINZLER:canary-b64%%"
