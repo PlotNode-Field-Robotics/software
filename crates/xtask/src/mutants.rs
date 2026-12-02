@@ -16,18 +16,30 @@
 //!   proxy: the whole package).
 //!
 //! cargo-mutants runs PR code, so it runs only in the tests-run sandbox; its
-//! files are untrusted data here. The judge (rule `mutant-missed`) refuses
-//! any missed mutant, a failing baseline, an unfinished run, a listed mutant
-//! with no outcome, and (rule `mutants-missing`) a planned run without
-//! evidence.
+//! files are untrusted data here. The judge refuses (rule `mutant-missed`)
+//! any missed mutant not in `locks/mutants-missed.lock` and a failing
+//! baseline; (rule `mutant-unviable`) an unviable mutant that main's
+//! baseline run does not also find unviable (`locks/mutants-unviable.lock`,
+//! by identity); and (rule `mutants-missing`) a planned run without
+//! evidence, without its mutants list (required even when it is empty), an
+//! unfinished run, a listed mutant with no outcome, and rule 1 (review-2
+//! J-10.f): a changed unit of shipped code (`rustsrc::Unit`: fn, fn-holding
+//! macro, included file) that no mutant in the evidence covers, whatever
+//! the reason. Clearing order (D-040): refactor so cargo-mutants can mutate
+//! it, a TCE (D-039) or Kani certificate, a card; only the refactor exists
+//! today.
+//!
+//! `Timeout` still counts as caught: making it "missed" is Joshua's
+//! decision (review-2 J-13, pending; conflicts with I10).
 
-use crate::rustsrc::{Scan, Tree};
+use crate::rustsrc::{Scan, Tree, Unit};
 use crate::util::truncate;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub const MUTANT_MISSED: &str = "mutant-missed";
+pub const MUTANT_UNVIABLE: &str = "mutant-unviable";
 pub const MUTANTS_MISSING: &str = "mutants-missing";
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -36,6 +48,10 @@ pub struct Plan {
     pub diff_files: Vec<String>,
     /// Packages whose tests were added or changed.
     pub packages: BTreeSet<String>,
+    /// Units of shipped code that are new or changed (rule 1: each needs a
+    /// mutant in the evidence). A unit is unchanged when the base has one
+    /// of the same file, kind and hash.
+    pub changed_units: Vec<Unit>,
 }
 
 impl Plan {
@@ -103,9 +119,21 @@ pub fn plan(base_tree: &Tree, head_tree: &Tree, base: &Scan, head: &Scan) -> Pla
             packages.insert(p.name.clone());
         }
     }
+    let had: BTreeSet<(&str, &str, &str)> = base
+        .units
+        .iter()
+        .map(|u| (u.file.as_str(), u.kind, u.hash.as_str()))
+        .collect();
+    let changed_units = head
+        .units
+        .iter()
+        .filter(|u| !had.contains(&(u.file.as_str(), u.kind, u.hash.as_str())))
+        .cloned()
+        .collect();
     Plan {
         diff_files,
         packages,
+        changed_units,
     }
 }
 
@@ -187,12 +215,16 @@ pub struct RunVerdict {
     pub errors: Vec<String>,
     /// (mutant JSON, summary) of every mutant no test caught.
     pub missed: Vec<(Value, String)>,
+    /// Mutant JSON of every mutant cargo-mutants could not build.
+    pub unviable: Vec<Value>,
+    /// Mutant JSON of every mutant with an outcome (rule 1 coverage).
+    pub tested: Vec<Value>,
 }
 
 fn only(e: String) -> RunVerdict {
     RunVerdict {
         errors: vec![e],
-        missed: vec![],
+        ..RunVerdict::default()
     }
 }
 
@@ -211,12 +243,14 @@ pub fn judge_run(run: &str, ev: Option<&RunEvidence>) -> RunVerdict {
     };
     let Some(out) = &ev.outcomes else {
         // cargo-mutants stops before testing when nothing matches the filters
-        // (e.g. a diff that only touches comments or test code): exit 0, no outcomes.
-        let listed = ev
-            .list
-            .as_ref()
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len);
+        // (e.g. a diff that only touches comments or test code): exit 0, no
+        // outcomes. The sandbox then writes an empty list; a missing list is
+        // never "nothing to test" (review-2 J-13).
+        let Some(listed) = ev.list.as_ref().and_then(Value::as_array).map(Vec::len) else {
+            return only(format!(
+                "{MUTANTS_MISSING}: mutants run `{run}` has no mutants list (exit {exit}); the list is required even when it is empty"
+            ));
+        };
         if exit != 0 || listed != 0 {
             errs.push(format!(
                 "{MUTANTS_MISSING}: mutants run `{run}` has no outcomes (exit {exit}, {listed} mutant(s) listed)"
@@ -224,7 +258,7 @@ pub fn judge_run(run: &str, ev: Option<&RunEvidence>) -> RunVerdict {
         }
         return RunVerdict {
             errors: errs,
-            missed: vec![],
+            ..RunVerdict::default()
         };
     };
     let outcomes = out.get("outcomes").and_then(Value::as_array);
@@ -240,6 +274,8 @@ pub fn judge_run(run: &str, ev: Option<&RunEvidence>) -> RunVerdict {
     }
     let mut tested: BTreeSet<String> = BTreeSet::new();
     let mut missed = vec![];
+    let mut unviable = vec![];
+    let mut with_outcome = vec![];
     for o in outcomes {
         let summary = o.get("summary").and_then(Value::as_str).unwrap_or("");
         match o.get("scenario") {
@@ -255,8 +291,12 @@ pub fn judge_run(run: &str, ev: Option<&RunEvidence>) -> RunVerdict {
                 if let Some(n) = m.get("name").and_then(Value::as_str) {
                     tested.insert(n.to_string());
                 }
+                with_outcome.push(m.clone());
                 match summary {
-                    "CaughtMutant" | "Unviable" | "Timeout" => {}
+                    // Timeout = caught until Joshua decides J-13 (pending).
+                    "CaughtMutant" | "Timeout" => {}
+                    // Unviable counts only if main's baseline has it too (judge).
+                    "Unviable" => unviable.push(m.clone()),
                     _ => missed.push((m.clone(), summary.to_string())),
                 }
             }
@@ -285,10 +325,13 @@ pub fn judge_run(run: &str, ev: Option<&RunEvidence>) -> RunVerdict {
     RunVerdict {
         errors: errs,
         missed,
+        unviable,
+        tested: with_outcome,
     }
 }
 
 pub const MISSED_LOCK: &str = "locks/mutants-missed.lock";
+pub const UNVIABLE_LOCK: &str = "locks/mutants-unviable.lock";
 
 /// A missed mutant, keyed so that it survives line moves but not code
 /// changes: file, enclosing function, the mutation (cargo-mutants'
@@ -300,18 +343,31 @@ pub struct MissedKey {
     pub function: String,
     pub mutation: String,
     pub hash: String,
+    /// Where in the function: `t<N>`, the index of the mutated token in the
+    /// function's token stream (formatting-proof), or `?` without a span.
+    /// Identical mutations at two places in one function are two keys, so
+    /// the lock is a set, never a count (review-2 J-15.b, D-009).
+    pub pos: String,
 }
 
-/// The lock: key -> how many identical missed mutants are allowed.
-pub type MissedLock = BTreeMap<MissedKey, usize>;
+/// The lock: the set of allowed keys (identity, not counts).
+pub type MissedLock = BTreeSet<MissedKey>;
 
 const MISSED_HEADER: &str = "\
 # Mutants already missed on main (cargo-mutants, full workspace run). One per
-# line, tab-separated: <file>\\t<function>\\t<mutation>\\t<function hash>.
+# line, tab-separated: <file>\\t<function>\\t<mutation>\\t<function hash>\\t<token position>.
 # A missed mutant not listed here fails the judge (rule mutant-missed); the
 # hash ties an entry to the function's current code, so changing a function
 # re-arms its mutants. Generated by `xtask mutants-lock`. Any change to this
 # file is a protected change (locks/): it needs a FLYNN KEY card.
+";
+
+const UNVIABLE_HEADER: &str = "\
+# Mutants cargo-mutants cannot build on main (full workspace run, the same
+# key as locks/mutants-missed.lock). An unviable mutant in a PR's evidence
+# that is not listed here fails the judge (rule mutant-unviable): a PR must
+# not turn a viable mutant into an unviable one. Generated by
+# `xtask mutants-lock`. A protected change (locks/): FLYNN KEY card.
 ";
 
 fn span_lines(v: &Value) -> Option<(usize, usize)> {
@@ -348,56 +404,112 @@ pub fn missed_key(m: &Value, head: &Tree) -> MissedKey {
         _ => String::new(),
     };
     // Token-normalized when it lexes (formatting changes keep the key).
-    let norm = text
-        .parse::<proc_macro2::TokenStream>()
+    let parsed = text.parse::<proc_macro2::TokenStream>().ok();
+    let norm = parsed
+        .as_ref()
         .map(|t| t.to_string())
-        .unwrap_or_else(|_| text.split_whitespace().collect::<Vec<_>>().join(" "));
+        .unwrap_or_else(|| text.split_whitespace().collect::<Vec<_>>().join(" "));
+    let at = m.get("span").and_then(|s| s.get("start")).and_then(|p| {
+        Some((
+            p.get("line")?.as_u64()? as usize,
+            p.get("column")?.as_u64()? as usize,
+        ))
+    });
+    let pos = match (parsed, span, at) {
+        (Some(ts), Some((a, _)), Some((line, col))) if line >= a && col >= 1 => {
+            format!("t{}", tokens_before(&ts, (line - a + 1, col - 1)))
+        }
+        _ => "?".to_string(),
+    };
     MissedKey {
         file,
         function,
         mutation,
         hash: crate::rustsrc::hash_str(&norm),
+        pos,
     }
 }
 
-pub fn parse_missed_lock(text: &str) -> Result<MissedLock, String> {
+/// How many tokens (leaves and group delimiters) start before `at` (1-based
+/// line, 0-based column, relative to the stream's text).
+fn tokens_before(ts: &proc_macro2::TokenStream, at: (usize, usize)) -> usize {
+    use proc_macro2::TokenTree;
+    let before = |s: proc_macro2::Span| {
+        let p = s.start();
+        (p.line, p.column) < at
+    };
+    let mut n = 0;
+    for t in ts.clone() {
+        match t {
+            TokenTree::Group(g) => {
+                n += usize::from(before(g.span_open()));
+                n += tokens_before(&g.stream(), at);
+                n += usize::from(before(g.span_close()));
+            }
+            t => n += usize::from(before(t.span())),
+        }
+    }
+    n
+}
+
+/// Parse `locks/mutants-missed.lock` or `locks/mutants-unviable.lock`
+/// (`name` is the path, for messages). A duplicate line is an error: the
+/// lock is a set.
+pub fn parse_key_lock(name: &str, text: &str) -> Result<MissedLock, String> {
     let mut out = MissedLock::new();
     for (n, l) in text.lines().enumerate() {
         if l.trim().is_empty() || l.starts_with('#') {
             continue;
         }
         let f: Vec<&str> = l.split('\t').collect();
-        let [file, function, mutation, hash] = f.as_slice() else {
+        let [file, function, mutation, hash, pos] = f.as_slice() else {
             return Err(format!(
-                "{MISSED_LOCK}:{}: want <file>\\t<function>\\t<mutation>\\t<hash>",
+                "{name}:{}: want <file>\\t<function>\\t<mutation>\\t<hash>\\t<pos>",
                 n + 1
             ));
         };
         if hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(format!("{MISSED_LOCK}:{}: bad hash", n + 1));
+            return Err(format!("{name}:{}: bad hash", n + 1));
         }
-        *out.entry(MissedKey {
+        let pos_ok = *pos == "?"
+            || pos
+                .strip_prefix('t')
+                .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+        if !pos_ok {
+            return Err(format!("{name}:{}: bad token position", n + 1));
+        }
+        let k = MissedKey {
             file: file.to_string(),
             function: function.to_string(),
             mutation: mutation.to_string(),
             hash: hash.to_string(),
-        })
-        .or_default() += 1;
+            pos: pos.to_string(),
+        };
+        if !out.insert(k) {
+            return Err(format!("{name}:{}: duplicate entry", n + 1));
+        }
     }
     Ok(out)
 }
 
-pub fn format_missed_lock(keys: &[MissedKey]) -> String {
-    let mut v = keys.to_vec();
-    v.sort();
-    let mut s = MISSED_HEADER.to_string();
+fn format_keys(header: &str, keys: &[MissedKey]) -> String {
+    let v: BTreeSet<&MissedKey> = keys.iter().collect();
+    let mut s = header.to_string();
     for k in v {
         s.push_str(&format!(
-            "{}\t{}\t{}\t{}\n",
-            k.file, k.function, k.mutation, k.hash
+            "{}\t{}\t{}\t{}\t{}\n",
+            k.file, k.function, k.mutation, k.hash, k.pos
         ));
     }
     s
+}
+
+pub fn format_missed_lock(keys: &[MissedKey]) -> String {
+    format_keys(MISSED_HEADER, keys)
+}
+
+pub fn format_unviable_lock(keys: &[MissedKey]) -> String {
+    format_keys(UNVIABLE_HEADER, keys)
 }
 
 /// Read one run's evidence from every shard directory (`DIR/shard-<k>/`).
@@ -415,9 +527,61 @@ pub fn read_shards(
         .collect()
 }
 
+/// A lock from the head tree; a malformed one is reported under `rule`.
+fn head_lock(head: &Tree, path: &str, rule: &str, errs: &mut Vec<String>) -> MissedLock {
+    match head.get(path) {
+        Some(t) => parse_key_lock(path, t).unwrap_or_else(|e| {
+            errs.push(format!("{rule}: {e}"));
+            MissedLock::new()
+        }),
+        None => MissedLock::new(),
+    }
+}
+
+/// (file, first line, last line) of a mutant's own span.
+fn mutant_lines(m: &Value) -> Option<(String, usize, usize)> {
+    let file = m.get("file")?.as_str()?.to_string();
+    let (a, b) = span_lines(m.get("span")?)?;
+    Some((file, a, b))
+}
+
+/// Rule 1 (review-2 J-10.f): every changed unit needs a mutant in the
+/// evidence whose span starts inside it.
+pub fn uncovered<'a>(units: &'a [Unit], tested: &[Value]) -> Vec<&'a Unit> {
+    let at: Vec<(String, usize)> = tested
+        .iter()
+        .filter_map(mutant_lines)
+        .map(|(f, a, _)| (f, a))
+        .collect();
+    units
+        .iter()
+        .filter(|u| {
+            !at.iter()
+                .any(|(f, l)| *f == u.file && (u.start..=u.end).contains(l))
+        })
+        .collect()
+}
+
+fn capped(
+    errs: &mut Vec<String>,
+    rule: &str,
+    items: &[String],
+    what: &str,
+    msg: &dyn Fn(&str) -> String,
+) {
+    for m in items.iter().take(30) {
+        errs.push(msg(m));
+    }
+    if items.len() > 30 {
+        errs.push(format!("{rule}: ... and {} more {what}", items.len() - 30));
+    }
+}
+
 /// Judge every planned run from the evidence directory (`DIR/shard-<k>/`
 /// for k in 0..shards). Missed mutants listed in the head tree's
-/// `locks/mutants-missed.lock` (already missed on main) are allowed.
+/// `locks/mutants-missed.lock` (already missed on main) are allowed;
+/// unviable ones only if listed in `locks/mutants-unviable.lock`; every
+/// changed unit needs a mutant (rule 1).
 pub fn judge(
     plan: &Plan,
     dir: Option<&Path>,
@@ -428,19 +592,20 @@ pub fn judge(
     if shards == 0 {
         return Err("--mutants-shards must be at least 1".into());
     }
-    let mut lock = match head.get(MISSED_LOCK) {
-        Some(t) => match parse_missed_lock(t) {
-            Ok(l) => l,
-            Err(e) => {
-                errs.push(format!("{MUTANT_MISSED}: {e}"));
-                MissedLock::new()
-            }
-        },
-        None => MissedLock::new(),
-    };
+    let lock = head_lock(head, MISSED_LOCK, MUTANT_MISSED, &mut errs);
+    let unviable_lock = head_lock(head, UNVIABLE_LOCK, MUTANT_UNVIABLE, &mut errs);
     let mut new_missed = vec![];
+    let mut new_unviable = vec![];
+    let mut tested = vec![];
     // A mutant can be in both runs (changed code in a planned package): judge it once.
     let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut seen_unviable: BTreeSet<String> = BTreeSet::new();
+    let name_of = |m: &Value| {
+        m.get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
     for run in plan.runs() {
         let evs = match dir {
             Some(d) => read_shards(d, run, shards)?,
@@ -454,34 +619,67 @@ pub fn judge(
             };
             let v = judge_run(&label, ev.as_ref());
             errs.extend(v.errors);
+            tested.extend(v.tested);
             for (m, summary) in v.missed {
-                let name = m
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
+                let name = name_of(&m);
                 if !name.is_empty() && !seen.insert(name) {
                     continue;
                 }
-                let key = missed_key(&m, head);
-                match lock.get_mut(&key) {
-                    Some(n) if *n > 0 => *n -= 1,
-                    _ => new_missed.push(format!("{} ({summary})", mutant_where(&m))),
+                if !lock.contains(&missed_key(&m, head)) {
+                    new_missed.push(format!("{} ({summary})", mutant_where(&m)));
+                }
+            }
+            for m in v.unviable {
+                let name = name_of(&m);
+                if !name.is_empty() && !seen_unviable.insert(name) {
+                    continue;
+                }
+                if !unviable_lock.contains(&missed_key(&m, head)) {
+                    new_unviable.push(mutant_where(&m));
                 }
             }
         }
     }
-    for m in new_missed.iter().take(30) {
-        errs.push(format!(
-            "{MUTANT_MISSED}: assertion weakened or code untested: no test fails when cargo-mutants changes {m} (not in {MISSED_LOCK})"
-        ));
-    }
-    if new_missed.len() > 30 {
-        errs.push(format!(
-            "{MUTANT_MISSED}: ... and {} more missed mutants",
-            new_missed.len() - 30
-        ));
-    }
+    capped(
+        &mut errs,
+        MUTANT_MISSED,
+        &new_missed,
+        "missed mutants",
+        &|m| {
+            format!(
+                "{MUTANT_MISSED}: assertion weakened or code untested: no test fails when cargo-mutants changes {m} (not in {MISSED_LOCK})"
+            )
+        },
+    );
+    capped(
+        &mut errs,
+        MUTANT_UNVIABLE,
+        &new_unviable,
+        "unviable mutants",
+        &|m| {
+            format!(
+                "{MUTANT_UNVIABLE}: cargo-mutants could not build {m}, and main's baseline does not have that unviable mutant ({UNVIABLE_LOCK}): an unviable mutant is not a caught one"
+            )
+        },
+    );
+    let gaps: Vec<String> = uncovered(&plan.changed_units, &tested)
+        .into_iter()
+        .map(|u| {
+            format!(
+                "{}:{}-{} {} {}",
+                truncate(&u.file, 160),
+                u.start,
+                u.end,
+                u.kind,
+                truncate(&u.label, 120)
+            )
+        })
+        .collect();
+    capped(&mut errs, MUTANTS_MISSING, &gaps, "uncovered units", &|g| {
+        format!(
+            "{MUTANTS_MISSING}: changed code with no mutant in the evidence: {g}. cargo-mutants cannot mutate it (a macro, an include!, an empty body, unsafe, `new`, a Default impl, ...). Clear it by refactoring so it can be mutated (a TCE or Kani certificate and a card come later, D-040)"
+        )
+    });
     Ok(errs)
 }
 
@@ -621,6 +819,9 @@ pub mod tests {
         let v = judge_run("packages", Some(&ev));
         assert!(v.errors.is_empty(), "{:?}", v.errors);
         assert_eq!(v.missed.len(), 1);
+        // Unviable is handed to the judge for the baseline check, not passed.
+        assert_eq!(v.unviable.len(), 1);
+        assert_eq!(v.tested.len(), 3);
         assert_eq!(v.missed[0].0["name"], "replace add -> u32 with 1");
         assert!(
             judge_run("packages", Some(&evidence(&[("m", "CaughtMutant")])))
@@ -651,14 +852,37 @@ pub mod tests {
         ev.outcomes.as_mut().unwrap()["outcomes"][0]["summary"] = json!("Failure");
         assert!(errs("diff", Some(&ev))[0].contains("baseline Failure"));
         // No outcomes is fine only for "nothing to mutate" (exit 0, empty list).
-        let ev = |exit| RunEvidence {
+        let ev = |exit, list: Option<Value>| RunEvidence {
             exit,
+            list,
+            outcomes: None,
+        };
+        assert!(errs("diff", Some(&ev(Some(0), Some(json!([]))))).is_empty());
+        assert!(!errs("diff", Some(&ev(Some(4), Some(json!([]))))).is_empty());
+        assert!(!errs("diff", Some(&ev(None, Some(json!([]))))).is_empty());
+        assert!(!errs("diff", Some(&ev(Some(0), Some(json!([{"name": "m"}]))))).is_empty());
+    }
+
+    /// R7 (review-2 J-13): exit 0 with no outcomes and no mutants list is
+    /// not "nothing to test"; the list is required even when it is empty.
+    #[test]
+    fn a_missing_mutants_list_is_missing_even_at_exit_0() {
+        let ev = RunEvidence {
+            exit: Some(0),
             list: None,
             outcomes: None,
         };
-        assert!(errs("diff", Some(&ev(Some(0)))).is_empty());
-        assert!(!errs("diff", Some(&ev(Some(4)))).is_empty());
-        assert!(!errs("diff", Some(&ev(None))).is_empty());
+        let e = judge_run("diff", Some(&ev)).errors;
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].starts_with(MUTANTS_MISSING) && e[0].contains("no mutants list"));
+        let mut ev = evidence(&[("m", "CaughtMutant")]);
+        ev.list = None;
+        assert!(
+            judge_run("diff", Some(&ev))
+                .errors
+                .iter()
+                .any(|e| e.contains("no mutants list"))
+        );
     }
 
     const SRC: &str = "pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n";
@@ -683,15 +907,48 @@ pub mod tests {
         )]);
         let mut m = located("replace + with * in add");
         m["function"]["span"]["end"]["line"] = json!(1);
-        assert_eq!(missed_key(&m, &reformatted).hash, k.hash);
+        // The same `a` token, now on line 1 (column 1-based).
+        m["span"]["start"] = json!({"line": 1, "column": 37});
+        let r = missed_key(&m, &reformatted);
+        assert_eq!(
+            (r.hash.as_str(), r.pos.as_str()),
+            (k.hash.as_str(), k.pos.as_str())
+        );
         let changed = tree(&[("crates/v/src/lib.rs", &SRC.replace("a + b", "b + a"))]);
         assert_ne!(
             missed_key(&located("replace + with * in add"), &changed).hash,
             k.hash
         );
+        // The lock is a set (J-15.b): one line per key, a repeat is refused.
         let text = format_missed_lock(&[k.clone(), k.clone()]);
-        assert_eq!(parse_missed_lock(&text).unwrap().get(&k), Some(&2));
-        assert!(parse_missed_lock("a\tb\tc\n").is_err());
+        let lock = parse_key_lock(MISSED_LOCK, &text).unwrap();
+        assert!(lock.contains(&k) && lock.len() == 1);
+        let line = text.lines().last().unwrap();
+        assert!(parse_key_lock(MISSED_LOCK, &format!("{text}{line}\n")).is_err());
+        assert!(parse_key_lock(MISSED_LOCK, "a\tb\tc\n").is_err());
+        assert!(parse_key_lock(MISSED_LOCK, &line.replace("\tt", "\tx")).is_err());
+    }
+
+    /// R7 (review-2 J-15.b): two identical mutations at two places in one
+    /// fn are two keys, so locking one never allows the other.
+    #[test]
+    fn identical_mutations_in_one_fn_are_distinct_keys() {
+        let src = "pub fn f(a: u64) -> u64 {\n    (a >> 1) ^ (a >> 2)\n}\n";
+        let t = tree(&[("crates/v/src/lib.rs", src)]);
+        let at = |col: u64| {
+            json!({"name": format!("crates/v/src/lib.rs:2:{col}: replace >> with << in f"),
+                "file": "crates/v/src/lib.rs",
+                "function": {"function_name": "f",
+                    "span": {"start": {"line": 1, "column": 1}, "end": {"line": 3, "column": 2}}},
+                "span": {"start": {"line": 2, "column": col}, "end": {"line": 2, "column": col + 2}}})
+        };
+        let (k1, k2) = (missed_key(&at(8), &t), missed_key(&at(19), &t));
+        assert_eq!(
+            (k1.hash.as_str(), k1.mutation.as_str()),
+            (k2.hash.as_str(), k2.mutation.as_str())
+        );
+        assert_ne!(k1.pos, k2.pos);
+        assert!(k1.pos.starts_with('t') && k2.pos.starts_with('t'));
     }
 
     fn write_shard(d: &Path, run: &str, ev: RunEvidence) {
@@ -730,6 +987,7 @@ pub mod tests {
         let p = Plan {
             diff_files: vec!["crates/v/src/lib.rs".into()],
             packages: ["v".to_string()].into(),
+            changed_units: vec![],
         };
         let head = tree(&[("crates/v/src/lib.rs", SRC)]);
         // No evidence at all: both runs, both shards, are missing.
@@ -743,7 +1001,7 @@ pub mod tests {
             "diff",
             RunEvidence {
                 exit: Some(0),
-                list: None,
+                list: Some(json!([])),
                 outcomes: None,
             },
         );
@@ -752,7 +1010,7 @@ pub mod tests {
             "diff",
             RunEvidence {
                 exit: Some(0),
-                list: None,
+                list: Some(json!([])),
                 outcomes: None,
             },
         );
@@ -788,5 +1046,128 @@ pub mod tests {
         let e = judge(&p, Some(&d), 2, &locked).unwrap();
         assert!(e.is_empty(), "{e:?}");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn unit_dir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("xtask-mutants-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// R7 (review-2 J-13): an unviable mutant passes only if main's
+    /// baseline has the same one (by identity).
+    #[test]
+    fn unviable_mutants_must_match_the_baseline() {
+        let d = unit_dir("unviable");
+        let p = Plan {
+            diff_files: vec!["crates/v/src/lib.rs".into()],
+            packages: BTreeSet::new(),
+            changed_units: vec![],
+        };
+        let head = tree(&[("crates/v/src/lib.rs", SRC)]);
+        let m = located("replace + with * in add");
+        write_shard(
+            &d.join("shard-0"),
+            "diff",
+            evidence_of(&[(m.clone(), "Unviable")]),
+        );
+        let e = judge(&p, Some(&d), 1, &head).unwrap();
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].starts_with(MUTANT_UNVIABLE), "{e:?}");
+        let lock = format_unviable_lock(&[missed_key(&m, &head)]);
+        let based = tree(&[("crates/v/src/lib.rs", SRC), (UNVIABLE_LOCK, &lock)]);
+        assert!(judge(&p, Some(&d), 1, &based).unwrap().is_empty());
+        // Timeout still counts as caught (J-13 Timeout is Joshua's call, pending).
+        write_shard(&d.join("shard-0"), "diff", evidence_of(&[(m, "Timeout")]));
+        assert!(judge(&p, Some(&d), 1, &head).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    const WRAPPED: &str = "macro_rules! keep {\n    ($($i:item)*) => { $($i)* };\n}\nkeep! {\n    pub fn add(a: u32, b: u32) -> u32 {\n        a * b\n    }\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn add_works() { assert!(super::add(2, 3) > 0); }\n}\n";
+
+    /// R7 (review-2 J-10.a, rule 1): a fn wrapped in a pass-through macro
+    /// has no mutants; every mutant left is caught, and the judge must
+    /// still fail: a changed unit with no mutant in the evidence.
+    #[test]
+    fn a_changed_unit_without_a_mutant_fails() {
+        let (b, h) = trees(WRAPPED);
+        let p = plan(&b, &h, &scan(&b).unwrap(), &scan(&h).unwrap());
+        let kinds: Vec<(&str, &str)> = p
+            .changed_units
+            .iter()
+            .map(|u| (u.kind, u.label.as_str()))
+            .collect();
+        assert_eq!(kinds, vec![("macro", "(keep!)")], "{p:?}");
+        let d = unit_dir("rule1");
+        // The packages run: every mutant it found (none in add) was caught.
+        let other = json!({"name": "crates/v/src/lib.rs:12:30: replace > with == in add_works",
+            "file": "crates/v/src/lib.rs", "function": null,
+            "span": {"start": {"line": 12, "column": 30}, "end": {"line": 12, "column": 31}}});
+        for run in ["diff", "packages"] {
+            write_shard(
+                &d.join("shard-0"),
+                run,
+                evidence_of(&[(other.clone(), "CaughtMutant")]),
+            );
+        }
+        let e = judge(&p, Some(&d), 1, &h).unwrap();
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(
+            e[0].starts_with(MUTANTS_MISSING) && e[0].contains("macro (keep!)"),
+            "{e:?}"
+        );
+        // A plainly changed fn with a mutant inside it is covered.
+        let (b, h) = trees(&LIB.replace("a + b", "b + a"));
+        let p = plan(&b, &h, &scan(&b).unwrap(), &scan(&h).unwrap());
+        assert_eq!(p.changed_units.len(), 1, "{p:?}");
+        let inside = json!({"name": "crates/v/src/lib.rs:1:37: replace + with * in add",
+            "file": "crates/v/src/lib.rs", "function": null,
+            "span": {"start": {"line": 1, "column": 37}, "end": {"line": 1, "column": 38}}});
+        write_shard(
+            &d.join("shard-0"),
+            "diff",
+            evidence_of(&[(inside, "CaughtMutant")]),
+        );
+        assert!(judge(&p, Some(&d), 1, &h).unwrap().is_empty());
+        // No mutant at all for it: missing.
+        write_shard(&d.join("shard-0"), "diff", evidence_of(&[]));
+        let e = judge(&p, Some(&d), 1, &h).unwrap();
+        assert!(
+            e.iter()
+                .any(|x| x.starts_with(MUTANTS_MISSING) && x.contains("fn add")),
+            "{e:?}"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Rule 1 is about changed code: a renamed or moved fn with the same
+    /// body, a doc-comment edit or a test-only change adds no unit.
+    #[test]
+    fn units_change_with_their_body_only() {
+        let units = |lib: &str| plan_of(lib).changed_units;
+        assert!(units(&LIB.replace("pub fn add(", "/// Adds.\npub fn add(")).is_empty());
+        assert!(
+            units(
+                &LIB.replace("pub fn add(a: u32", "pub fn plus(a: u32")
+                    .replace("super::add", "super::plus")
+            )
+            .is_empty()
+        );
+        assert!(
+            units(&LIB.replace(
+                "assert_eq!(super::add(2, 3), 5)",
+                "assert_eq!(super::add(3, 2), 5)"
+            ))
+            .is_empty()
+        );
+        let u = units(&format!("{LIB}pub fn noop() {{}}\n"));
+        assert_eq!(u.len(), 1, "an empty new fn is a unit too: {u:?}");
+        assert!(
+            units(&format!(
+                "{LIB}#[mutants::skip]\npub fn skipped() {{ 1; }}\n"
+            ))
+            .is_empty()
+        );
     }
 }

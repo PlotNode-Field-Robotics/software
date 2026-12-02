@@ -11,7 +11,8 @@
 //!
 //! Also `xtask inventory` (writes both locks for a commit),
 //! `xtask mutants-plan` (what the sandbox must mutate) and
-//! `xtask mutants-lock` (locks/mutants-missed.lock from a full run).
+//! `xtask mutants-lock` (locks/mutants-missed.lock and
+//! locks/mutants-unviable.lock from a full run).
 
 use crate::evidence::TestResult;
 use crate::rustsrc::{self, Scan, Tree};
@@ -113,17 +114,26 @@ pub fn check(
     Ok(Outcome { errors, notes })
 }
 
-/// `locks/mutants-missed.lock` from a full cargo-mutants run (run name
-/// `full`, `DIR/shard-<k>/`) over the tree at `rev`. Every shard must be
-/// complete with a passing baseline.
+/// `locks/mutants-missed.lock` and `locks/mutants-unviable.lock` from a
+/// full cargo-mutants run (run name `full`, `DIR/shard-<k>/`) over the tree
+/// at `rev`. Every shard must be complete with a passing baseline.
+pub struct BaselineLocks {
+    pub missed: String,
+    pub unviable: String,
+    pub n_missed: usize,
+    pub n_unviable: usize,
+    pub tested: usize,
+}
+
 pub fn mutants_lock(
     git_dir: &str,
     rev: &str,
     dir: &Path,
     shards: usize,
-) -> Result<(String, usize, usize), String> {
+) -> Result<BaselineLocks, String> {
     let tree = Tree::from_git(git_dir, rev)?;
     let mut keys = vec![];
+    let mut unviable = vec![];
     let mut errs = vec![];
     let mut tested = 0;
     for (k, ev) in mutants::read_shards(dir, "full", shards)?
@@ -142,10 +152,16 @@ pub fn mutants_lock(
         let v = mutants::judge_run(&format!("full shard {k}/{shards}"), ev.as_ref());
         errs.extend(v.errors);
         keys.extend(v.missed.iter().map(|(m, _)| mutants::missed_key(m, &tree)));
+        unviable.extend(v.unviable.iter().map(|m| mutants::missed_key(m, &tree)));
     }
     if !errs.is_empty() {
         return Err(errs.join("; "));
     }
-    let n = keys.len();
-    Ok((mutants::format_missed_lock(&keys), n, tested))
+    Ok(BaselineLocks {
+        missed: mutants::format_missed_lock(&keys),
+        unviable: mutants::format_unviable_lock(&unviable),
+        n_missed: keys.len(),
+        n_unviable: unviable.len(),
+        tested,
+    })
 }

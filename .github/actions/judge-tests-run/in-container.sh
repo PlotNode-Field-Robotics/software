@@ -47,6 +47,13 @@ case "${1:-}" in
       echo "$?" > "/out/mutants-$name.exit"
       cp "/work/m-$name/mutants.out/mutants.json" "/out/mutants-$name-list.json" 2>/dev/null
       cp "/work/m-$name/mutants.out/outcomes.json" "/out/mutants-$name.json" 2>/dev/null
+      # cargo-mutants exits 0 without an output directory when the diff holds
+      # no mutants: say so with an empty list (the judge requires the list
+      # even when it is empty; its rule 1 still demands a mutant for every
+      # changed fn).
+      if [ "$(cat "/out/mutants-$name.exit")" = 0 ] && [ ! -e "/work/m-$name/mutants.out" ]; then
+        echo '[]' > "/out/mutants-$name-list.json"
+      fi
       echo "cargo mutants ($name) exit: $(cat "/out/mutants-$name.exit")"
     }
     if [ -s /judge/plan/in.diff ]; then

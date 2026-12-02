@@ -1,0 +1,17 @@
+{
+ "format": "rinzler-last-run/1",
+ "sha": "37a99a29003091d88ae2fb48f6e2257d38265a8b",
+ "run_id": 2001,
+ "event": "schedule",
+ "finished_at": 1796155200,
+ "score": {
+  "entries": 47,
+  "caught": 47,
+  "escaped": 0,
+  "errors": 0,
+  "controls": 3,
+  "controls_ok": 3
+ },
+ "zoo_diff_ok": true,
+ "ok": true
+}

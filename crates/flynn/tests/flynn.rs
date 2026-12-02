@@ -562,19 +562,69 @@ fn zoo_hook() {
             .contains("equal catches")
     );
 
-    // A PR touching only non-gate code, plus a new valid entry: equal.
+    // A new entry must match a rule id, not prose (review-2 J-12.b).
     write(&d, "src/lib.rs", "pub fn h() {}\n");
     write(&d, "zoo/entries/e3/meta.toml", &zoo_meta("e3", "canary"));
     write(&d, "zoo/entries/e3/patch.diff", "diff --git a/q b/q\n");
+    let prose = commit(&d, "prose entry");
+    let e = flynn::zoo::check(&g(&d), &main, Some(&prose)).unwrap_err();
+    assert!(
+        e.contains("adds zoo entry `e3` with `expect_message`"),
+        "{e}"
+    );
+    // Both or neither of expect_rule / expect_message: malformed.
+    write(
+        &d,
+        "zoo/entries/e3/meta.toml",
+        &zoo_meta("e3", "canary").replace(
+            "expect_message = \"canary\"",
+            "expect_message = \"canary\"\nexpect_rule = \"canary\"",
+        ),
+    );
+    let both = commit(&d, "both");
+    assert!(
+        flynn::zoo::check(&g(&d), &main, Some(&both))
+            .unwrap_err()
+            .contains("malformed")
+    );
+
+    // A PR touching only non-gate code, plus a new valid entry: equal.
+    write(
+        &d,
+        "zoo/entries/e3/meta.toml",
+        &zoo_meta("e3", "canary").replace("expect_message", "expect_rule"),
+    );
     let free = commit(&d, "free change");
     let s = flynn::zoo::check(&g(&d), &main, Some(&free)).unwrap();
     assert!(s.contains("equal catches") && s.contains("1 new"), "{s}");
+    let never = |_: &str| -> Result<String, String> { panic!("no gate path: RINZLER not needed") };
+    assert_eq!(
+        flynn::zoo::check_with_behaviour(&g(&d), &main, Some(&free), &never).unwrap(),
+        s
+    );
 
-    // A PR changing a gate path: B is not run here, and says so.
+    // A PR changing a gate path: B is not run here, and says so (card).
     write(&d, "tools/new.sh", "echo new\n");
     let gate = commit(&d, "gate change");
     let s = flynn::zoo::check(&g(&d), &main, Some(&gate)).unwrap();
     assert!(s.contains("NOT RUN") && !s.contains("see RINZLER"), "{s}");
+    // R7 (review-2 J-12.a): the judge blocks it unless RINZLER's marker for
+    // exactly this head passed.
+    let missing = |_: &str| -> Result<String, String> { Err("none found".into()) };
+    let e = flynn::zoo::check_with_behaviour(&g(&d), &main, Some(&gate), &missing).unwrap_err();
+    assert!(
+        e.starts_with(flynn::zoo::NOT_RUN) && e.contains(&gate),
+        "{e}"
+    );
+    let ran = |h: &str| -> Result<String, String> {
+        assert_eq!(h, gate);
+        Ok("run 9: ok".into())
+    };
+    let s = flynn::zoo::check_with_behaviour(&g(&d), &main, Some(&gate), &ran).unwrap();
+    assert!(
+        s.contains("behavioural zoo-diff ran in RINZLER: run 9: ok"),
+        "{s}"
+    );
 
     // Dropping an entry blocks.
     git(&d, &["checkout", "-q", "--detach", &main]);
@@ -780,6 +830,17 @@ fn selftest_fixture_is_consistent() {
     );
     let now: i64 = rd("now").trim().parse().unwrap();
     assert!(now < m.expires_unix() && now >= m.created_unix() + 24 * 3600);
+    // The RINZLER API data the guard job reads in fixture mode verifies at
+    // the fixture's clock, for the fixture's target commit (judge-selftest.yml).
+    let target = "37a99a29003091d88ae2fb48f6e2257d38265a8b";
+    let ok = flynn::rinzler::verify_api_dir(
+        &fx.join("rinzler-nightly"),
+        flynn::rinzler::Want::Nightly,
+        &|sha| Ok(sha == target),
+        now,
+    )
+    .unwrap();
+    assert!(ok.contains("run 2001"), "{ok}");
     let a = AllowedSigners::parse(&rd("locks/allowed_signers")).unwrap();
     assert_eq!(
         a.verify(text.as_bytes(), &sig, NAMESPACE).unwrap().flags,

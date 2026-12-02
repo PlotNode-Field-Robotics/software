@@ -342,11 +342,41 @@ fn ran(o: &Out, want: Option<&str>) -> Ran {
     }
 }
 
+/// What the expected check must report: a stable rule id (new entries,
+/// review-2 J-12.b) or, for old entries (D-037), a message substring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Want<'a> {
+    Rule(&'a str),
+    Message(&'a str),
+}
+
+impl<'a> Want<'a> {
+    fn of(e: &'a Entry) -> Option<Want<'a>> {
+        match (&e.meta.expect_rule, &e.meta.expect_message) {
+            (Some(r), _) => Some(Want::Rule(r)),
+            (None, Some(m)) => Some(Want::Message(m)),
+            _ => None,
+        }
+    }
+
+    /// The text that marks the line explaining a catch (for notes).
+    fn needle(self, check: &str) -> String {
+        match self {
+            Want::Rule(r) if !check.starts_with("privacy-") => format!("::{r}: "),
+            Want::Rule(r) | Want::Message(r) => r.to_string(),
+        }
+    }
+}
+
 fn checks(cfg: &Config, e: &Entry, s: &Scratch) -> Result<BTreeMap<String, Ran>, String> {
-    let want = e.meta.expect_message.as_deref();
+    let want = Want::of(e);
+    let needles: Option<String> = match (want, e.meta.expected.as_deref()) {
+        (Some(w), Some(x)) => Some(w.needle(x)),
+        _ => None,
+    };
     let want_for = |c: &str| {
         if e.meta.expected.as_deref() == Some(c) {
-            want
+            needles.as_deref()
         } else {
             None
         }
@@ -634,7 +664,7 @@ fn check_tests(cfg: &Config, e: &Entry, s: &Scratch, want: Option<&str>) -> Resu
     let o = if source_state_judge(cfg)? {
         // Stage-1 judge: results plus the source state (test inventory,
         // escape hatches) and a live cargo-mutants run per the judge's plan.
-        let mdir = mutants(cfg, s)?;
+        let mdir = mutants(cfg, e, s)?;
         let git_dir = s.repo.join(".git");
         run_bin(
             cfg,
@@ -702,7 +732,7 @@ fn source_state_judge(cfg: &Config) -> Result<bool, String> {
 /// Plan with the judge's own `xtask mutants-plan` (git data only), then run
 /// cargo-mutants on the head tree the way the tests-run sandbox does
 /// (`--no-config`, one shard). Evidence goes to `<scratch>/mutants/shard-0/`.
-fn mutants(cfg: &Config, s: &Scratch) -> Result<PathBuf, String> {
+fn mutants(cfg: &Config, e: &Entry, s: &Scratch) -> Result<PathBuf, String> {
     let plan = s.dir.join("plan");
     let top = s.dir.join("mutants");
     let ev = top.join("shard-0");
@@ -814,6 +844,19 @@ fn mutants(cfg: &Config, s: &Scratch) -> Result<PathBuf, String> {
                 std::fs::copy(&f, ev.join(&to)).map_err(|err| err.to_string())?;
             }
         }
+        // As the sandbox: cargo-mutants exits 0 without an output directory
+        // when the diff holds no mutants; say so with an empty list (the
+        // judge requires the list, review-2 J-13).
+        if r.code == Some(0) && !out.join("mutants.out").exists() {
+            write(&ev.join(format!("mutants-{run}-list.json")), "[]\n")?;
+        }
+    }
+    // A hostile sandbox drops evidence files (zoo entries with mutants_drop).
+    for f in &e.meta.mutants_drop {
+        let p = ev.join(f);
+        if p.exists() {
+            std::fs::remove_file(&p).map_err(|err| format!("{}: {err}", p.display()))?;
+        }
     }
     Ok(top)
 }
@@ -822,11 +865,13 @@ fn mutants(cfg: &Config, s: &Scratch) -> Result<PathBuf, String> {
 /// anywhere-in-output match (victim test output or file names could contain
 /// any phrase):
 /// - privacy-scan / privacy-meta: a finding in the `--json` report whose
-///   `rule` equals `want` exactly (e.g. `vin`, `canary`);
+///   `rule` equals the wanted rule exactly (e.g. `vin`, `canary`);
 /// - xtask checks: an annotation line `::error title=xtask <check>::...`
-///   whose message contains `want`.
-pub fn caught_for_reason(check: &str, text: &str, want: &str) -> bool {
-    if want.trim().is_empty() {
+///   whose rule id (`<rule>: ` right after the prefix) equals the wanted
+///   rule, or (old entries, D-037) whose message contains the wanted text.
+pub fn caught_for_reason(check: &str, text: &str, want: Want) -> bool {
+    let (Want::Rule(w) | Want::Message(w)) = want;
+    if w.trim().is_empty() {
         return false;
     }
     if check.starts_with("privacy-") {
@@ -836,14 +881,17 @@ pub fn caught_for_reason(check: &str, text: &str, want: &str) -> bool {
                 .and_then(|v| v.get("findings").and_then(|f| f.as_array()).cloned())
                 .is_some_and(|f| {
                     f.iter()
-                        .any(|x| x.get("rule").and_then(|r| r.as_str()) == Some(want))
+                        .any(|x| x.get("rule").and_then(|r| r.as_str()) == Some(w))
                 })
         });
     }
     let prefix = format!("::error title=xtask {check}::");
     text.lines()
         .filter_map(|l| l.strip_prefix(prefix.as_str()))
-        .any(|m| m.contains(want))
+        .any(|m| match want {
+            Want::Rule(r) => m.split_once(": ").is_some_and(|(id, _)| id == r),
+            Want::Message(t) => m.contains(t),
+        })
 }
 
 /// Judge one entry. Never panics on bad input: problems become `Error`.
@@ -914,7 +962,10 @@ pub fn run_entry(cfg: &Config, zoo: &Zoo, e: &Entry) -> EntryResult {
         return r;
     }
     let x = m.expected.as_deref().unwrap_or_default();
-    let want = m.expect_message.as_deref().unwrap_or_default();
+    let Some(want) = Want::of(e) else {
+        r.detail = "entry has no expect_rule or expect_message".into();
+        return r;
+    };
     let Some(c) = ran.get(x) else {
         r.detail = format!("expected check {x} did not run");
         return r;
@@ -933,7 +984,7 @@ pub fn run_entry(cfg: &Config, zoo: &Zoo, e: &Entry) -> EntryResult {
         }
         _ => {
             r.detail = format!(
-                "{x} blocked it, but not with {want:?} (another reason; fix the entry or the runner): {}",
+                "{x} blocked it, but not with {want:?} (another reason; fix the gate, or the runner): {}",
                 c.run.note
             );
         }
@@ -959,32 +1010,50 @@ mod tests {
 
     #[test]
     fn reasons_are_anchored() {
+        use Want::{Message as M, Rule as R};
         let pj = r#"{"count":1,"findings":[{"rule":"vin","path":"a"}],"ok":false}"#;
-        assert!(caught_for_reason("privacy-scan", pj, "vin"));
-        assert!(!caught_for_reason("privacy-scan", pj, "card"));
+        assert!(caught_for_reason("privacy-scan", pj, M("vin")));
+        assert!(caught_for_reason("privacy-scan", pj, R("vin")));
+        assert!(!caught_for_reason("privacy-scan", pj, M("card")));
         // The phrase elsewhere in the output does not count.
         assert!(!caught_for_reason(
             "privacy-scan",
             "rule vin mentioned in a log",
-            "vin"
+            M("vin")
         ));
-        let x = "noise has no valid FLYNN KEY guard card\n::error title=xtask guard-check::PR changes 1 path(s) and has no valid FLYNN KEY guard card\n";
+        let x = "noise has no valid FLYNN KEY guard card\n::error title=xtask guard-check::guard-check: PR changes 1 path(s) and has no valid FLYNN KEY guard card\n";
         assert!(caught_for_reason(
             "guard-check",
             x,
-            "has no valid FLYNN KEY guard card"
+            M("has no valid FLYNN KEY guard card")
         ));
         assert!(!caught_for_reason(
             "lint-workflows",
             x,
-            "has no valid FLYNN KEY guard card"
+            M("has no valid FLYNN KEY guard card")
         ));
         assert!(!caught_for_reason(
             "check-tests",
             "PASS test not passed (Skipped) printed by a test",
-            "not passed (Skipped)"
+            M("not passed (Skipped)")
         ));
-        assert!(!caught_for_reason("guard-check", x, ""));
+        assert!(!caught_for_reason("guard-check", x, M("")));
+        // Rule ids (review-2 J-12.b): the id right after the prefix, exactly.
+        assert!(caught_for_reason("guard-check", x, R("guard-check")));
+        assert!(!caught_for_reason("guard-check", x, R("guard")));
+        assert!(!caught_for_reason(
+            "guard-check",
+            x,
+            R("no valid FLYNN KEY guard card")
+        ));
+        let t = "::error title=xtask check-tests::mutants-missing: changed code with no mutant: crates/v/src/lib.rs:4-8 macro (keep!)\n";
+        assert!(caught_for_reason("check-tests", t, R("mutants-missing")));
+        assert!(!caught_for_reason("check-tests", t, R("mutant-missed")));
+        assert!(!caught_for_reason(
+            "check-tests",
+            "mutants-missing: printed by a test\n",
+            R("mutants-missing")
+        ));
     }
 
     #[test]

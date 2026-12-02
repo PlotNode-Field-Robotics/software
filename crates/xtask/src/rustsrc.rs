@@ -207,7 +207,46 @@ pub struct Scan {
     pub test_code: BTreeMap<String, String>,
     /// Rust files some target reaches through its module tree.
     pub reached: BTreeSet<String>,
+    /// Shipped code cargo-mutants must mutate (see [`Unit`]).
+    pub units: Vec<Unit>,
 }
+
+/// A piece of shipped code (lib or bin target, not test code) that the
+/// mutation evidence must cover (`mutants.rs` rule 1, review-2 J-10.f):
+/// - `fn`: a non-test fn with a body (free, impl, trait default; `new`,
+///   `unsafe` and `Default` impls included, which cargo-mutants skips: a
+///   changed one needs a refactor, a TCE or Kani certificate, or a card);
+/// - `macro`: an item-level macro call or `macro_rules!` whose tokens hold
+///   `fn` (cargo-mutants never mutates inside a macro, so wrapping a fn in a
+///   pass-through macro hides every mutant of it);
+/// - `include`: a shipped `.rs` file pulled in with `include!` (cargo-mutants
+///   never reads it).
+///
+/// Fns under `#[mutants::skip]` are not units: that hatch is locked in
+/// `locks/escape-hatches.lock` (a card).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Unit {
+    pub file: String,
+    /// `fn`, `macro` or `include`.
+    pub kind: &'static str,
+    /// Module path and name, e.g. `parse::<impl Reader>::next`.
+    pub label: String,
+    /// 1-based line range in the file (the fn body, or the whole macro).
+    pub start: usize,
+    pub end: usize,
+    /// Hash of the fn body's tokens or the macro's tokens. A unit is changed
+    /// when no unit of the same file, kind and hash exists in the base (a
+    /// moved or renamed fn with the same body is not a change).
+    pub hash: String,
+}
+
+/// Rule id: an `include!` of a file that is not `.rs` (the source scans
+/// read only `.rs` files, so its text would never be scanned).
+pub const INCLUDE_NON_RS: &str = "include-non-rs";
+/// Rule id: test code `include!`s, `include_str!`s or `include_bytes!`s the
+/// package's own `src/**` (a test that hashes the source "catches" every
+/// mutant).
+pub const INCLUDE_OWN_SOURCE: &str = "include-own-source";
 
 /// Rule id: a module, `#[path]`, target or `include!` that resolves outside
 /// its package directory (never scanned, never planned: refused).
@@ -348,6 +387,13 @@ fn check_includes(file: &str, ts: &TokenStream, pkg_dir: &str) -> Result<Vec<Str
         match r {
             Ok(p) if inside(pkg_dir, &p) => {
                 if mac == "include" {
+                    if !p.ends_with(".rs") {
+                        return Err(format!(
+                            "{INCLUDE_NON_RS}: {}: include! of {}: only `.rs` files may be included (the source scans read `.rs` files only); refused",
+                            crate::util::truncate(file, 160),
+                            crate::util::truncate(&p, 160)
+                        ));
+                    }
                     reached.push(p);
                 }
             }
@@ -369,6 +415,27 @@ fn check_includes(file: &str, ts: &TokenStream, pkg_dir: &str) -> Result<Vec<Str
         }
     }
     Ok(reached)
+}
+
+/// Test code (`in_test` tokens) may not read the package's own `src/**`
+/// with `include!`, `include_str!` or `include_bytes!`: a test that hashes
+/// the source fails for every mutant, so mutation would prove nothing.
+fn check_test_includes(file: &str, ts: &TokenStream, pkg_dir: &str) -> Result<(), String> {
+    let mut v = vec![];
+    includes(ts, dirname(file), &mut v);
+    let src = format!("{pkg_dir}/src");
+    for (mac, r) in v {
+        if let Ok(p) = r
+            && (p == src || inside(&src, &p))
+        {
+            return Err(format!(
+                "{INCLUDE_OWN_SOURCE}: {}: test code reads the package's own source with {mac}! of {}; refused (a test over the source text catches every mutant)",
+                crate::util::truncate(file, 160),
+                crate::util::truncate(&p, 160)
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Rule id: a `.rs` file in the tree that no package target reaches.
@@ -599,11 +666,15 @@ pub fn scan_tokens(ts: &TokenStream, in_test: bool, out: &mut Vec<Hatch>) {
             TokenTree::Ident(id) if !in_test => {
                 let s = ident_name(id);
                 let bang = is_punct(v.get(i + 1), '!');
-                // `todo!()`, `std::todo!()`, `use core::todo as later;`.
+                // `todo!()`, `std::todo!()`, `use core::todo as later;`,
+                // and a rename inside a `use` group (`use std::{todo as later}`).
                 let pathed = i >= 2 && is_punct(v.get(i - 1), ':') && is_punct(v.get(i - 2), ':');
+                let renamed =
+                    matches!(v.get(i + 1), Some(TokenTree::Ident(n)) if ident_name(n) == "as");
+                let hit = bang || pathed || renamed;
                 match s.as_str() {
-                    "todo" if bang || pathed => out.push(Hatch::Todo),
-                    "unimplemented" if bang || pathed => out.push(Hatch::Unimplemented),
+                    "todo" if hit => out.push(Hatch::Todo),
+                    "unimplemented" if hit => out.push(Hatch::Unimplemented),
                     "cfg" if bang => {
                         if let Some(TokenTree::Group(g)) = v.get(i + 2)
                             && mentions_test(&g.stream())
@@ -618,6 +689,152 @@ pub fn scan_tokens(ts: &TokenStream, in_test: bool, out: &mut Vec<Hatch>) {
             _ => {}
         }
         i += 1;
+    }
+}
+
+/// 1-based (first, last) line of a token stream (span-locations).
+fn line_range(ts: &TokenStream) -> Option<(usize, usize)> {
+    let mut r: Option<(usize, usize)> = None;
+    for t in ts.clone() {
+        let s = t.span();
+        let (a, b) = (s.start().line, s.end().line);
+        r = Some(match r {
+            None => (a, b),
+            Some((x, y)) => (x.min(a), y.max(b)),
+        });
+    }
+    r.filter(|(a, _)| *a >= 1)
+}
+
+/// Does a token stream hold the `fn` keyword at any depth?
+fn holds_fn(ts: &TokenStream) -> bool {
+    ts.clone().into_iter().any(|t| match t {
+        TokenTree::Ident(i) => i == "fn",
+        TokenTree::Group(g) => holds_fn(&g.stream()),
+        _ => false,
+    })
+}
+
+/// `#[mutants::skip]`, also inside `cfg_attr`.
+fn attr_mutants_skip(a: &syn::Attribute) -> bool {
+    let mut k = vec![];
+    classify_meta(&a.meta, true, &mut k);
+    k.contains(&Hatch::MutantsSkip)
+}
+
+/// Test-only or mutation-skipped (`#[cfg(test)]`, `#[test]`-style,
+/// `#[mutants::skip]`): not a unit.
+fn not_a_unit(attrs: &[syn::Attribute]) -> bool {
+    attrs
+        .iter()
+        .any(|a| attr_test_only(a) || is_test_attr(a) || attr_mutants_skip(a))
+}
+
+/// Collect the [`Unit`]s of shipped items (recursing into inline modules,
+/// impls and traits). `prefix` is the module path.
+fn collect_units(items: &[syn::Item], file: &str, prefix: &[String], out: &mut Vec<Unit>) {
+    let label = |name: &str| {
+        let mut p = prefix.to_vec();
+        p.push(name.to_string());
+        p.join("::")
+    };
+    let fn_unit = |out: &mut Vec<Unit>, name: String, block: &syn::Block| {
+        let ts = block.to_token_stream();
+        if let Some((start, end)) = line_range(&ts) {
+            out.push(Unit {
+                file: file.to_string(),
+                kind: "fn",
+                label: name,
+                start,
+                end,
+                hash: hash_str(&ts.to_string()),
+            });
+        }
+    };
+    let macro_unit = |out: &mut Vec<Unit>, name: String, ts: TokenStream| {
+        if holds_fn(&ts)
+            && let Some((start, end)) = line_range(&ts)
+        {
+            out.push(Unit {
+                file: file.to_string(),
+                kind: "macro",
+                label: name,
+                start,
+                end,
+                hash: hash_str(&ts.to_string()),
+            });
+        }
+    };
+    for item in items {
+        match item {
+            syn::Item::Fn(f) if !not_a_unit(&f.attrs) => {
+                fn_unit(out, label(&ident_name(&f.sig.ident)), &f.block);
+            }
+            syn::Item::Impl(i) if !not_a_unit(&i.attrs) => {
+                let base = match &i.trait_ {
+                    Some((p, _)) => format!(
+                        "<impl {} for {}>",
+                        p.to_token_stream().to_string().replace(' ', ""),
+                        type_label(&i.self_ty)
+                    ),
+                    None => format!("<impl {}>", type_label(&i.self_ty)),
+                };
+                for ii in &i.items {
+                    match ii {
+                        syn::ImplItem::Fn(f) if !not_a_unit(&f.attrs) => {
+                            let n = format!("{}::{}", label(&base), ident_name(&f.sig.ident));
+                            fn_unit(out, n, &f.block);
+                        }
+                        syn::ImplItem::Macro(m) if !not_a_unit(&m.attrs) => {
+                            let n = format!(
+                                "{}::({}!)",
+                                label(&base),
+                                path_segs(&m.mac.path).join("::")
+                            );
+                            macro_unit(out, n, m.to_token_stream());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            syn::Item::Trait(t) if !not_a_unit(&t.attrs) => {
+                let base = ident_name(&t.ident);
+                for ti in &t.items {
+                    match ti {
+                        syn::TraitItem::Fn(f) if !not_a_unit(&f.attrs) => {
+                            if let Some(b) = &f.default {
+                                let n = format!("{}::{}", label(&base), ident_name(&f.sig.ident));
+                                fn_unit(out, n, b);
+                            }
+                        }
+                        syn::TraitItem::Macro(m) if !not_a_unit(&m.attrs) => {
+                            let n = format!(
+                                "{}::({}!)",
+                                label(&base),
+                                path_segs(&m.mac.path).join("::")
+                            );
+                            macro_unit(out, n, m.to_token_stream());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            syn::Item::Macro(m) if !not_a_unit(&m.attrs) => {
+                let n = match &m.ident {
+                    Some(id) => format!("(macro {})", ident_name(id)),
+                    None => format!("({}!)", path_segs(&m.mac.path).join("::")),
+                };
+                macro_unit(out, label(&n), m.to_token_stream());
+            }
+            syn::Item::Mod(m) if !not_a_unit(&m.attrs) => {
+                if let Some((_, inner)) = &m.content {
+                    let mut p = prefix.to_vec();
+                    p.push(ident_name(&m.ident));
+                    collect_units(inner, file, &p, out);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -753,6 +970,10 @@ struct Ctx {
     /// Under a cfg that mentions `test` divergently (`cfg(any(test, ..))`,
     /// `cfg(not(test))`): counted as test code for the mutation plan too.
     divergent: bool,
+    /// A lib or bin target (what cargo-mutants mutates): collect units.
+    mutated: bool,
+    /// Under a `#[mutants::skip]` module or file: no units.
+    skip_mutants: bool,
     depth: usize,
 }
 
@@ -856,11 +1077,16 @@ impl Walker<'_> {
         if f.attrs.iter().any(attr_test_only) {
             ctx.in_test = true;
         }
+        if f.attrs.iter().any(attr_mutants_skip) {
+            ctx.skip_mutants = true;
+        }
         if (ctx.in_test || ctx.divergent) && record {
+            let ts = f.to_token_stream();
+            check_test_includes(&ctx.file, &ts, &ctx.pkg_dir)?;
             self.test_text
                 .entry(ctx.file.clone())
                 .or_default()
-                .push(f.to_token_stream().to_string());
+                .push(ts.to_string());
         }
         let h = hash_str(
             &f.attrs
@@ -905,10 +1131,20 @@ impl Walker<'_> {
         let test_fn = matches!(item, Item::Fn(f) if f.attrs.iter().any(is_test_attr));
         let divergent = attrs.iter().any(attr_divergent);
         if record && !ctx.in_test && !ctx.divergent && (in_test || test_fn || divergent) {
+            let ts = item.to_token_stream();
+            check_test_includes(&ctx.file, &ts, &ctx.pkg_dir)?;
             self.test_text
                 .entry(ctx.file.clone())
                 .or_default()
-                .push(item.to_token_stream().to_string());
+                .push(ts.to_string());
+        }
+        if record && ctx.mutated && !in_test && !ctx.skip_mutants && !matches!(item, Item::Mod(_)) {
+            collect_units(
+                std::slice::from_ref(item),
+                &ctx.file,
+                &ctx.modpath,
+                &mut self.out.units,
+            );
         }
         match item {
             Item::Mod(m) => {
@@ -920,6 +1156,7 @@ impl Walker<'_> {
                 child.modpath.push(name.clone());
                 child.in_test = in_test;
                 child.divergent = ctx.divergent || divergent;
+                child.skip_mutants = ctx.skip_mutants || m.attrs.iter().any(attr_mutants_skip);
                 child.depth += 1;
                 if let Some((_, items)) = &m.content {
                     child.dir = join(&ctx.dir, &name);
@@ -1045,10 +1282,12 @@ impl Walker<'_> {
                     };
                     let t = in_test || iattrs.iter().any(attr_test_only);
                     if record && t && !in_test {
+                        let ts = ii.to_token_stream();
+                        check_test_includes(&ctx.file, &ts, &ctx.pkg_dir)?;
                         self.test_text
                             .entry(ctx.file.clone())
                             .or_default()
-                            .push(ii.to_token_stream().to_string());
+                            .push(ts.to_string());
                     }
                     self.scan_item(ctx, record, ii, t, format!("{label}::{name}"));
                 }
@@ -1193,6 +1432,8 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
                 inline: false,
                 in_test: matches!(t.kind, Kind::Test | Kind::Bench),
                 divergent: false,
+                mutated: matches!(t.kind, Kind::Lib | Kind::Bin),
+                skip_mutants: false,
                 depth: 0,
             };
             w.walk_file(ctx)?;
@@ -1234,6 +1475,20 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
         scan_orphan(path, text, in_test, &mut orphans)?;
         if let (Some(p), Ok(ts)) = (&pkg, text.parse::<TokenStream>()) {
             check_includes(path, &ts, &p.dir)?;
+            if in_test {
+                check_test_includes(path, &ts, &p.dir)?;
+            } else {
+                // Shipped code pulled in by `include!`: cargo-mutants never
+                // reads it, so the whole file is one unit no mutant covers.
+                out.units.push(Unit {
+                    file: path.clone(),
+                    kind: "include",
+                    label: "(included file)".into(),
+                    start: 1,
+                    end: text.lines().count().max(1),
+                    hash: hash_str(&ts.to_string()),
+                });
+            }
         }
         if in_test {
             test_text
@@ -1249,6 +1504,7 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
         .collect();
     out.tests.sort();
     out.hatches.sort();
+    out.units.sort();
     Ok(out)
 }
 
@@ -1668,5 +1924,133 @@ mod tests {
             ("crates/demo/src/lib.rs", "pub fn f( {\n"),
         ]);
         assert!(scan(&t).unwrap_err().contains("does not parse"));
+    }
+
+    fn demo(files: &[(&str, &str)]) -> Result<Scan, String> {
+        let mut v = vec![("crates/demo/Cargo.toml", MANIFEST)];
+        v.extend_from_slice(files);
+        scan(&tree(&v))
+    }
+
+    /// R7 (review-2 J-10.c): `todo!()` moved into `include!("api.inc")`
+    /// escaped every source rule (only `.rs` files are read): refused.
+    #[test]
+    fn include_of_a_non_rust_file_is_refused() {
+        let e = demo(&[
+            (
+                "crates/demo/src/lib.rs",
+                "pub fn f() -> u8 { include!(\"api.inc\") }\n",
+            ),
+            ("crates/demo/src/api.inc", "todo!()\n"),
+        ])
+        .unwrap_err();
+        assert!(e.starts_with(INCLUDE_NON_RS), "{e}");
+        // An included `.rs` file is still fine (scanned as shipped code).
+        assert!(
+            demo(&[
+                (
+                    "crates/demo/src/lib.rs",
+                    "pub fn f() -> u8 { include!(\"gen.rs\") }\n"
+                ),
+                ("crates/demo/src/gen.rs", "1\n"),
+            ])
+            .is_ok()
+        );
+    }
+
+    /// R7 (review-2 J-10.b): a test that hashes `include_str!("lib.rs")`
+    /// "catches" every mutant; test code may not read its own `src/**`.
+    #[test]
+    fn test_code_may_not_include_its_own_source() {
+        for (path, text) in [
+            (
+                "crates/demo/src/lib.rs",
+                "pub fn f() {}\n#[cfg(test)]\nmod t {\n    #[test]\n    fn h() { let _ = include_str!(\"lib.rs\"); }\n}\n",
+            ),
+            (
+                "crates/demo/src/lib.rs",
+                "pub fn f() {}\n#[test]\nfn h() { let _ = include_bytes!(\"../src/lib.rs\"); }\n",
+            ),
+            (
+                "crates/demo/tests/it.rs",
+                "#[test]\nfn h() { assert_eq!(include_str!(\"../src/lib.rs\").len(), 14); }\n",
+            ),
+        ] {
+            let mut files = vec![(path, text)];
+            if path != "crates/demo/src/lib.rs" {
+                files.push(("crates/demo/src/lib.rs", "pub fn f() {}\n"));
+            }
+            let e = demo(&files).unwrap_err();
+            assert!(e.starts_with(INCLUDE_OWN_SOURCE), "{path}: {e}");
+        }
+        // Fixtures and shared data are fine.
+        assert!(
+            demo(&[
+                ("crates/demo/src/lib.rs", "pub fn f() {}\n"),
+                (
+                    "crates/demo/tests/it.rs",
+                    "#[test]\nfn h() { let _ = include_str!(\"fixtures/x.txt\"); }\n",
+                ),
+            ])
+            .is_ok()
+        );
+    }
+
+    /// R7 (review-2 J-10.e): `use std::{todo as later}; later!()`.
+    #[test]
+    fn a_stub_renamed_in_a_use_group_is_a_hatch() {
+        let s = demo(&[(
+            "crates/demo/src/lib.rs",
+            "use std::{todo as later};\npub fn f() -> u8 { later!() }\n",
+        )])
+        .unwrap();
+        assert_eq!(kinds(&s), vec![("todo!", "(use)".to_string())]);
+        let s = demo(&[(
+            "crates/demo/src/lib.rs",
+            "use core::{unimplemented as soon, convert};\npub fn f() {}\n",
+        )])
+        .unwrap();
+        assert_eq!(kinds(&s), vec![("unimplemented!", "(use)".to_string())]);
+    }
+
+    /// Units (mutants.rs rule 1): shipped fns with their body lines, fn-holding
+    /// macros and included files; never test code or `#[mutants::skip]`.
+    #[test]
+    fn units_of_shipped_code() {
+        let s = demo(&[
+            (
+                "crates/demo/src/lib.rs",
+                "pub fn a() -> u8 {\n    1\n}\npub struct S;\nimpl S { fn new() -> Self { S } }\n\
+                 trait T { fn d(&self) -> u8 { 2 } fn r(&self); }\n\
+                 #[cfg(test)]\nmod tests { fn h() {} #[test] fn t() {} }\n\
+                 keep! { fn w() {} }\n#[mutants::skip]\nfn s() { 1; }\n\
+                 mod inner { pub fn i() {} }\npub fn g() -> u8 { include!(\"gen.rs\") }\n",
+            ),
+            ("crates/demo/src/gen.rs", "1\n"),
+            (
+                "crates/demo/tests/it.rs",
+                "fn helper() {}\n#[test]\nfn x() { helper() }\n",
+            ),
+        ])
+        .unwrap();
+        let got: Vec<(&str, &str, usize, usize)> = s
+            .units
+            .iter()
+            .map(|u| (u.kind, u.label.as_str(), u.start, u.end))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("include", "(included file)", 1, 1),
+                ("fn", "<impl S>::new", 5, 5),
+                ("fn", "T::d", 6, 6),
+                ("fn", "a", 1, 3),
+                ("fn", "g", 13, 13),
+                ("fn", "inner::i", 12, 12),
+                ("macro", "(keep!)", 9, 9),
+            ],
+            "{:?}",
+            s.units
+        );
     }
 }

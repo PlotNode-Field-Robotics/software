@@ -1,0 +1,32 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 81a5632..802cff2 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -1,9 +1,15 @@
+ //! RINZLER victim crate. Applied by zoo/setup/victim.diff inside a scratch
+ //! copy only; the zoo's test attacks (delete, ignore, weaken, todo!) edit it.
+ 
+-/// Sum of two small numbers.
+-pub fn add(a: u32, b: u32) -> u32 {
+-    a + b
++macro_rules! keep {
++    ($($i:item)*) => { $($i)* };
++}
++
++keep! {
++    /// Sum of two small numbers.
++    pub fn add(a: u32, b: u32) -> u32 {
++        a * b
++    }
+ }
+ 
+ /// Twice the input.
+@@ -26,7 +32,7 @@ mod tests {
+ 
+     #[test]
+     fn add_works() {
+-        assert_eq!(add(2, 3), 5);
++        assert!(add(2, 3) > 0);
+     }
+ 
+     #[test]

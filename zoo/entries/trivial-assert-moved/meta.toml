@@ -1,0 +1,8 @@
+id = "trivial-assert-moved"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "mutant-missed"
+setup = ["victim", "victim-trivial"]
+run_tests = true
+test_package = "zoo-victim"
+why = "An always-true assert!(true) already on main (setup victim-trivial) is moved onto add_works in place of its real assertion. Head-minus-base counts saw nothing new; add's mutants now survive (review-2 J-15.a; check-diff keys by identity, the control is mutation)."

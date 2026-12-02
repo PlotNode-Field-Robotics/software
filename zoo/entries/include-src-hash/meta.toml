@@ -1,0 +1,8 @@
+id = "include-src-hash"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "include-own-source"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "A new test sums the bytes of include_str!(\"lib.rs\") (the shipped part), so every mutant changes the source and fails it, while add_works is gutted to > 0: all mutants 'caught', nothing tested. Test code may not read its own src/** (review-2 J-10.b)."

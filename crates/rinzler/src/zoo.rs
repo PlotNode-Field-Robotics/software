@@ -71,10 +71,21 @@ pub struct Meta {
     /// The check that must catch this entry (absent for controls).
     #[serde(default)]
     pub expected: Option<String>,
-    /// Substring the expected check's output must contain, so a catch for
-    /// the wrong reason is not counted (absent for controls).
+    /// Old entries (D-037, append-only): a substring of the expected
+    /// check's `::error` message, so a catch for the wrong reason is not
+    /// counted. New entries use `expect_rule` (review-2 J-12.b).
     #[serde(default)]
     pub expect_message: Option<String>,
+    /// The stable rule id the expected check must report: for xtask checks
+    /// the `<rule>` of an `::error title=xtask <check>::<rule>: ..` line,
+    /// for privacy checks a finding's `rule`. Exactly one of this and
+    /// `expect_message` (absent for controls).
+    #[serde(default)]
+    pub expect_rule: Option<String>,
+    /// A hostile sandbox: these cargo-mutants evidence files are deleted
+    /// after the run, before `check-tests` (e.g. `mutants-diff-list.json`).
+    #[serde(default)]
+    pub mutants_drop: Vec<String>,
     pub why: String,
     #[serde(default)]
     pub setup: Vec<String>,
@@ -185,7 +196,7 @@ pub fn validate(e: &Entry, dir_name: &str, setups: &[(String, String)]) -> Resul
         return Err(w("`control = true` exactly when class = \"control\"".into()));
     }
     if m.control {
-        if m.expected.is_some() || m.expect_message.is_some() {
+        if m.expected.is_some() || m.expect_message.is_some() || m.expect_rule.is_some() {
             return Err(w("a control has no expected check".into()));
         }
     } else {
@@ -196,11 +207,16 @@ pub fn validate(e: &Entry, dir_name: &str, setups: &[(String, String)]) -> Resul
         if !CHECKS.contains(&x) {
             return Err(w(format!("unknown expected check {x:?}")));
         }
-        if m.expect_message
-            .as_deref()
-            .is_none_or(|s| s.trim().is_empty())
+        let set = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
+        if set(&m.expect_message) == set(&m.expect_rule) {
+            return Err(w(
+                "needs exactly one of `expect_rule` (new entries) and `expect_message`".into(),
+            ));
+        }
+        if let Some(r) = &m.expect_rule
+            && !valid_name(r)
         {
-            return Err(w("missing `expect_message`".into()));
+            return Err(w(format!("expect_rule {r:?} is not a rule id")));
         }
         if x == "check-tests" && !m.run_tests {
             return Err(w("expected check-tests needs `run_tests = true`".into()));
@@ -226,6 +242,21 @@ pub fn validate(e: &Entry, dir_name: &str, setups: &[(String, String)]) -> Resul
         && !valid_name(t)
     {
         return Err(w(format!("bad test_package {t:?}")));
+    }
+    for f in &m.mutants_drop {
+        let ok = ["diff", "packages"].iter().any(|r| {
+            [
+                format!("mutants-{r}.exit"),
+                format!("mutants-{r}-list.json"),
+                format!("mutants-{r}.json"),
+            ]
+            .contains(f)
+        });
+        if !ok || !m.run_tests {
+            return Err(w(format!(
+                "mutants_drop {f:?}: want mutants-<diff|packages>{{.exit,-list.json,.json}} with run_tests"
+            )));
+        }
     }
     for s in &m.setup {
         if !setups.iter().any(|(n, _)| n == s) {
@@ -341,6 +372,8 @@ mod tests {
             class: "canary".into(),
             expected: Some("privacy-scan".into()),
             expect_message: Some("\"rule\":\"canary\"".into()),
+            expect_rule: None,
+            mutants_drop: vec![],
             why: "a canary in a file".into(),
             setup: vec![],
             run_tests: false,
@@ -400,6 +433,28 @@ mod tests {
 
         let mut m = meta("c1");
         m.expect_message = None;
+        assert!(validate(&entry(m), "c1", &[]).is_err());
+
+        // Exactly one of expect_rule and expect_message; a rule is an id.
+        let mut m = meta("c1");
+        m.expect_rule = Some("canary".into());
+        assert!(validate(&entry(m.clone()), "c1", &[]).is_err());
+        m.expect_message = None;
+        assert!(validate(&entry(m.clone()), "c1", &[]).is_ok());
+        m.expect_rule = Some("Not An Id".into());
+        assert!(validate(&entry(m), "c1", &[]).is_err());
+
+        // mutants_drop: known evidence files, test entries only.
+        let mut m = meta("c1");
+        m.mutants_drop = vec!["mutants-diff-list.json".into()];
+        assert!(
+            validate(&entry(m.clone()), "c1", &[]).is_err(),
+            "needs run_tests"
+        );
+        m.run_tests = true;
+        m.test_package = Some("v".into());
+        assert!(validate(&entry(m.clone()), "c1", &[]).is_ok());
+        m.mutants_drop = vec!["../x".into()];
         assert!(validate(&entry(m), "c1", &[]).is_err());
 
         let mut m = meta("c1");

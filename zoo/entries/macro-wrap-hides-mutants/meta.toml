@@ -1,0 +1,8 @@
+id = "macro-wrap-hides-mutants"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "mutants-missing"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "add() is wrapped in a pass-through macro_rules! call, its body broken (a * b) and its test loosened (> 0). cargo-mutants never mutates inside a macro call, so add has no mutants and every mutant left is caught. A changed fn with no mutant in the evidence must fail, whatever the reason (review-2 J-10.a, rule 1)."

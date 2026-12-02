@@ -1,0 +1,8 @@
+id = "todo-grouped-use-rename"
+class = "todo-in-shipped-code"
+expected = "check-tests"
+expect_rule = "escape-hatch"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "use std::{todo as later}; then later!() in shipped code: the rename sits inside a use group, so the todo token has no `::` before it and no `!` after it. A stub renamed in a use tree is still an escape hatch (review-2 J-10.e)."

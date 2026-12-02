@@ -38,9 +38,16 @@ const USAGE: &str = "usage: xtask <command> [options]
               (FLYNN KEY: protected paths need a valid guard card for exactly this head)
   verify-miracle --locks DIR --flynn-key-fp SHA256:... --git-dir DIR --commit SHA
                 (MIRACLE signature, pinned key, allowed_signers hash, guard state)
-  zoo-diff --git-dir DIR --rev MAIN_SHA [--pr-rev SHA]
-                (B hook: zoo layout, no dropped entries, judge unchanged or NOT RUN; without
-                 --pr-rev, the judge-guard fetch ref refs/remotes/guard-target is the PR)
+  zoo-diff --git-dir DIR --rev MAIN_SHA [--pr-rev SHA] [--rinzler-api DIR --now UNIX]
+                (B hook: zoo layout, no dropped entries, new entries match rule ids; a PR
+                 that changes judge paths needs a fresh green RINZLER run of main's
+                 workflow over its head (artifact rinzler-pr-marker, API data in DIR), else
+                 rule zoo-diff-not-run. Without --pr-rev, the judge-guard fetch ref
+                 refs/remotes/guard-target is the PR; without --rinzler-api, judge-path
+                 PRs are blocked)
+  rinzler-fresh --rinzler-api DIR --git-dir DIR --rev MAIN_SHA --now UNIX
+                (D-035 B: the newest RINZLER run of main's judge on main, from API data in
+                 DIR, is at most 36 h old and green; rule rinzler-stale)
   export-tree --git-dir DIR --rev SHA --paths \"P1 P2\" --out DIR
                 (files under the paths at that commit, read from the object store as data)
   check-env-approval --env ENV.json --approvals APPROVALS.json --name guard-approve
@@ -58,8 +65,9 @@ const USAGE: &str = "usage: xtask <command> [options]
                 (write locks/tests.lock and locks/escape-hatches.lock for that commit)
   mutants-plan --git-dir DIR --base SHA --head SHA --out-dir DIR
                 (packages.txt and diff-files.txt: what the sandbox must mutate)
-  mutants-lock --git-dir DIR --rev SHA --mutants DIR --shards N --out F
-                (locks/mutants-missed.lock from a full run: DIR/shard-<k>/mutants-full*)
+  mutants-lock --git-dir DIR --rev SHA --mutants DIR --shards N --out F --unviable-out F
+                (locks/mutants-missed.lock and locks/mutants-unviable.lock from a
+                 full run: DIR/shard-<k>/mutants-full*)
   check-diff --git-dir DIR --base SHA --head SHA [--json-out F]
                 (P3 anti-cheat and secrets over the diff: secret, todo, assert-commented, assert-trivial)
   canaries --xtask BIN --privacy-gate BIN --privacy-dir DIR --work DIR
@@ -69,6 +77,8 @@ const USAGE: &str = "usage: xtask <command> [options]
 
 /// Where `.github/actions/judge-guard` fetches the judged head.
 const ZOO_PR_REF: &str = "refs/remotes/guard-target";
+/// Rule id: the newest RINZLER run on main is missing, stale or red (D-035 B).
+const RINZLER_STALE: &str = "rinzler-stale";
 
 struct Args {
     positional: Vec<String>,
@@ -466,18 +476,50 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             }
         }
         "zoo-diff" => {
-            usage(a.only(&["git-dir", "rev", "pr-rev"], 0))?;
+            usage(a.only(&["git-dir", "rev", "pr-rev", "rinzler-api", "now"], 0))?;
             let git = flynn::git::Git::git_dir(a.get("git-dir")?);
+            let main = a.sha("rev")?.to_string();
             // The PR head: --pr-rev, else the ref .github/actions/judge-guard
             // fetches the target into (so the existing hook call works as is).
             let pr = match a.opts.get("pr-rev") {
                 Some(_) => Some(a.sha("pr-rev")?.to_string()),
                 None => git.commit(ZOO_PR_REF).ok(),
             };
+            let api = a.opts.get("rinzler-api").map(Path::new);
+            let now: Option<i64> = match a.opts.get("now") {
+                Some(_) => Some(a.num("now")?),
+                None => None,
+            };
+            let on_main = |sha: &str| git.is_ancestor(sha, &main);
+            let behaviour = |head: &str| -> Result<String, String> {
+                match (api, now) {
+                    (Some(d), Some(n)) => flynn::rinzler::verify_api_dir(
+                        d,
+                        flynn::rinzler::Want::PrHead(head),
+                        &on_main,
+                        n,
+                    ),
+                    _ => Err("no RINZLER API data given (--rinzler-api, --now)".into()),
+                }
+            };
             println!(
                 "zoo-diff: {}",
-                flynn::zoo::check(&git, a.sha("rev")?.as_str(), pr.as_deref())?
+                flynn::zoo::check_with_behaviour(&git, &main, pr.as_deref(), &behaviour)?
             );
+        }
+        "rinzler-fresh" => {
+            usage(a.only(&["rinzler-api", "git-dir", "rev", "now"], 0))?;
+            let git = flynn::git::Git::git_dir(a.get("git-dir")?);
+            let main = a.sha("rev")?.to_string();
+            let on_main = |sha: &str| git.is_ancestor(sha, &main);
+            let ok = flynn::rinzler::verify_api_dir(
+                Path::new(a.get("rinzler-api")?),
+                flynn::rinzler::Want::Nightly,
+                &on_main,
+                a.num("now")?,
+            )
+            .map_err(|e| format!("{RINZLER_STALE}: {e}"))?;
+            println!("rinzler-fresh: {ok}");
         }
         "check-env-approval" => {
             usage(a.only(
@@ -640,15 +682,22 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             );
         }
         "mutants-lock" => {
-            usage(a.only(&["git-dir", "rev", "mutants", "shards", "out"], 0))?;
-            let (text, n, tested) = bans::mutants_lock(
+            usage(a.only(
+                &["git-dir", "rev", "mutants", "shards", "out", "unviable-out"],
+                0,
+            ))?;
+            let l = bans::mutants_lock(
                 a.get("git-dir")?,
                 a.sha("rev")?.as_str(),
                 Path::new(a.get("mutants")?),
                 a.num("shards")?,
             )?;
-            write(a.get("out")?, &text)?;
-            println!("mutants-lock: {n} missed of {tested} mutants tested");
+            write(a.get("out")?, &l.missed)?;
+            write(a.get("unviable-out")?, &l.unviable)?;
+            println!(
+                "mutants-lock: {} missed, {} unviable of {} mutants tested",
+                l.n_missed, l.n_unviable, l.tested
+            );
         }
         "mutants-plan" => {
             usage(a.only(&["git-dir", "base", "head", "out-dir"], 0))?;
@@ -786,10 +835,31 @@ fn main() -> ExitCode {
             // `::error::` lines become annotations; messages are already
             // sanitized of control characters where they carry untrusted text.
             for e in &errs {
-                println!("::error title=xtask {cmd}::{}", truncate(e, 500));
+                println!("{}", error_line(cmd, e));
             }
             ExitCode::from(1)
         }
+    }
+}
+
+/// A stable rule id: lowercase kebab-case, at most 40 bytes.
+fn is_rule_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 40
+        && !s.starts_with('-')
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// One annotation line: `::error title=xtask <cmd>::<rule>: <message>`.
+/// Every line carries a stable rule id (review-2 J-12.b): the message's own
+/// leading `<rule>: `, else the command name (a check with one reason).
+/// RINZLER's `expect_rule` matches this id exactly.
+fn error_line(cmd: &str, e: &str) -> String {
+    let e = truncate(e, 500);
+    match e.split_once(": ") {
+        Some((id, _)) if is_rule_id(id) => format!("::error title=xtask {cmd}::{e}"),
+        _ => format!("::error title=xtask {cmd}::{cmd}: {e}"),
     }
 }
 
@@ -825,6 +895,25 @@ mod tests {
     #[test]
     fn unknown_command_is_usage_error() {
         assert!(matches!(run("nope", &[]), Err(Fail::Usage(_))));
+    }
+
+    #[test]
+    fn every_error_line_carries_a_rule_id() {
+        assert_eq!(
+            error_line("check-tests", "mutants-missing: no list"),
+            "::error title=xtask check-tests::mutants-missing: no list"
+        );
+        // No id of its own: the command name is the rule.
+        assert_eq!(
+            error_line("guard-check", "PR changes 1 path(s): no card"),
+            "::error title=xtask guard-check::guard-check: PR changes 1 path(s): no card"
+        );
+        assert_eq!(
+            error_line("check-tests", "locks/tests.lock:3: bad"),
+            "::error title=xtask check-tests::check-tests: locks/tests.lock:3: bad"
+        );
+        assert!(!is_rule_id("Mutants") && !is_rule_id("-x") && !is_rule_id(""));
+        assert!(is_rule_id("include-own-source"));
     }
 
     #[test]

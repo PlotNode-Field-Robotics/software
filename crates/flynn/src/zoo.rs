@@ -19,8 +19,12 @@
 //! - if the PR changes no gate-protected path outside `zoo/`, its judge is
 //!   main's judge: equal catches, B passes;
 //! - if it changes the judge, the guard job cannot run the PR's judge, so B
-//!   reports "behavioural zoo-diff NOT RUN here" (the PR already needs a
-//!   FLYNN card, which shows this line).
+//!   needs a fresh green RINZLER run of main's workflow over exactly the PR
+//!   head (`rinzler.yml` dispatched on main with `pr_sha`, marker checked by
+//!   `crate::rinzler`); without one it blocks with rule `zoo-diff-not-run`
+//!   (review-2 J-12.a, D-035 B). The card shows "NOT RUN here" for it;
+//! - new entries match rule ids (`expect_rule`), never prose: old entries
+//!   keep `expect_message` (append-only, D-037; review-2 J-12.b).
 
 use crate::git::Git;
 use crate::protected;
@@ -58,6 +62,10 @@ struct Meta {
     expected: Option<String>,
     #[serde(default)]
     expect_message: Option<String>,
+    #[serde(default)]
+    expect_rule: Option<String>,
+    #[serde(default)]
+    mutants_drop: Vec<String>,
     why: String,
     #[serde(default)]
     setup: Vec<String>,
@@ -79,6 +87,8 @@ pub type Entries = BTreeMap<String, BTreeMap<String, String>>;
 pub struct Layout {
     pub entries: Entries,
     pub setups: BTreeMap<String, String>,
+    /// Entries matched by `expect_message` (prose) rather than `expect_rule`.
+    pub prose: std::collections::BTreeSet<String>,
 }
 
 fn valid_name(s: &str) -> bool {
@@ -96,12 +106,13 @@ fn text(git: &Git, oid: &str, cap: u64, what: &str) -> Result<String, String> {
     String::from_utf8(b).map_err(|_| format!("{what}: not UTF-8"))
 }
 
+/// Validate one entry; Ok(true) if it matches by `expect_message` (prose).
 fn validate_entry(
     git: &Git,
     id: &str,
     files: &BTreeMap<String, String>,
     setups: &BTreeMap<String, String>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let w = |s: String| format!("zoo/entries/{id}/meta.toml: {s}");
     let raw = text(git, &files["meta.toml"], MAX_META, &w("cannot read".into()))?;
     let m: Meta = toml::from_str(&raw)
@@ -115,18 +126,21 @@ fn validate_entry(
     if m.control != (m.class == "control") {
         return Err(w("control = true exactly when class = \"control\"".into()));
     }
-    let has_msg = m
-        .expect_message
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty());
+    let set = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
     if m.control {
-        if m.expected.is_some() || m.expect_message.is_some() {
+        if m.expected.is_some() || m.expect_message.is_some() || m.expect_rule.is_some() {
             return Err(w("a control has no expected check".into()));
         }
-    } else if !m.expected.as_deref().is_some_and(|x| CHECKS.contains(&x)) || !has_msg {
+    } else if !m.expected.as_deref().is_some_and(|x| CHECKS.contains(&x))
+        || set(&m.expect_message) == set(&m.expect_rule)
+    {
         return Err(w(
-            "needs a known `expected` check and a non-empty `expect_message`".into(),
+            "needs a known `expected` check and exactly one of `expect_rule` and `expect_message`"
+                .into(),
         ));
+    }
+    if !m.mutants_drop.is_empty() && !m.run_tests {
+        return Err(w("mutants_drop needs run_tests".into()));
     }
     if m.run_tests != m.test_package.is_some() {
         return Err(w("run_tests = true exactly when test_package is set".into()));
@@ -150,7 +164,7 @@ fn validate_entry(
             text(git, b, MAX_FILE, &format!("zoo/entries/{id}/{name}"))?;
         }
     }
-    Ok(())
+    Ok(set(&m.expect_message))
 }
 
 /// The zoo at `rev`, fully validated. Any surprise is an error.
@@ -196,7 +210,9 @@ pub fn layout(git: &Git, rev: &str) -> Result<Layout, String> {
         if !files.contains_key("meta.toml") || !files.contains_key("patch.diff") {
             return Err(format!("zoo/entries/{id}: needs meta.toml and patch.diff"));
         }
-        validate_entry(git, id, files, &l.setups)?;
+        if validate_entry(git, id, files, &l.setups)? {
+            l.prose.insert(id.clone());
+        }
     }
     Ok(l)
 }
@@ -215,9 +231,42 @@ pub fn status(git: &Git, base: &str, head: &str) -> Result<String, String> {
     }
 }
 
+/// Rule id: the PR changes judge paths and no fresh green RINZLER run of
+/// main's workflow over its head exists.
+pub const NOT_RUN: &str = "zoo-diff-not-run";
+
+/// The judge's check with the behavioural part: as [`check`], and if the
+/// PR changes gate paths outside `zoo/`, `behaviour(pr)` (the RINZLER marker
+/// for exactly that head) must pass, else the PR is blocked.
+pub fn check_with_behaviour(
+    git: &Git,
+    main: &str,
+    pr: Option<&str>,
+    behaviour: &dyn Fn(&str) -> Result<String, String>,
+) -> Result<String, String> {
+    let (summary, judge_paths) = check_counted(git, main, pr)?;
+    let Some(pr) = pr.filter(|_| judge_paths > 0) else {
+        return Ok(summary);
+    };
+    match behaviour(pr) {
+        Ok(ran) => Ok(format!(
+            "{summary}; behavioural zoo-diff ran in RINZLER: {ran}"
+        )),
+        Err(e) => Err(format!(
+            "{NOT_RUN}: the PR changes {judge_paths} gate path(s) and the behavioural zoo-diff has not passed for its head {pr}: {e}. Dispatch main's RINZLER for this head (`gh workflow run rinzler.yml --ref main -f pr_sha={pr}`), then re-run the judge; blocked"
+        )),
+    }
+}
+
 /// The judge's check. `main` is main's head; `pr` the PR head (None only
-/// while main's zoo is empty). Ok(summary) passes, Err blocks.
+/// while main's zoo is empty). Ok(summary) passes, Err blocks. A PR that
+/// changes judge paths gets "NOT RUN here" (for the card); the judge itself
+/// uses [`check_with_behaviour`].
 pub fn check(git: &Git, main: &str, pr: Option<&str>) -> Result<String, String> {
+    check_counted(git, main, pr).map(|(s, _)| s)
+}
+
+fn check_counted(git: &Git, main: &str, pr: Option<&str>) -> Result<(String, usize), String> {
     let at_main = layout(git, main).map_err(|e| {
         format!(
             "zoo at main is malformed ({e}); the zoo-diff runner cannot read it; failing closed"
@@ -225,7 +274,7 @@ pub fn check(git: &Git, main: &str, pr: Option<&str>) -> Result<String, String> 
     })?;
     let Some(pr) = pr else {
         return if at_main.entries.is_empty() {
-            Ok(EMPTY.to_string())
+            Ok((EMPTY.to_string(), 0))
         } else {
             Err(format!(
                 "zoo has {} entries but no PR revision was given; failing closed",
@@ -239,11 +288,14 @@ pub fn check(git: &Git, main: &str, pr: Option<&str>) -> Result<String, String> 
     let head = layout(git, pr)
         .map_err(|e| format!("the PR's zoo is malformed ({e}); blocked (fail closed)"))?;
     if at_main.entries.is_empty() && base.entries.is_empty() && base.setups.is_empty() {
-        return Ok(if head.entries.is_empty() {
-            EMPTY.to_string()
-        } else {
-            format!("{EMPTY} (the PR adds {} entries)", head.entries.len())
-        });
+        return Ok((
+            if head.entries.is_empty() {
+                EMPTY.to_string()
+            } else {
+                format!("{EMPTY} (the PR adds {} entries)", head.entries.len())
+            },
+            0,
+        ));
     }
     let mut errs = Vec::new();
     for (id, files) in &base.entries {
@@ -258,6 +310,19 @@ pub fn check(git: &Git, main: &str, pr: Option<&str>) -> Result<String, String> 
             None => errs.push(format!("drops zoo setup `{s}`")),
             Some(o) if o != oid => errs.push(format!("changes zoo setup `{s}`")),
             _ => {}
+        }
+    }
+    // New entries match rule ids, not prose (review-2 J-12.b; old entries
+    // keep expect_message, D-037).
+    for id in head
+        .entries
+        .keys()
+        .filter(|id| !base.entries.contains_key(*id))
+    {
+        if head.prose.contains(id) {
+            errs.push(format!(
+                "adds zoo entry `{id}` with `expect_message` (new entries use `expect_rule`, a stable rule id)"
+            ));
         }
     }
     if !errs.is_empty() {
@@ -280,13 +345,14 @@ pub fn check(git: &Git, main: &str, pr: Option<&str>) -> Result<String, String> 
         .count();
     let n = head.entries.len();
     let added = n.saturating_sub(base.entries.len());
-    Ok(if judge_paths == 0 {
+    let summary = if judge_paths == 0 {
         format!(
             "zoo {n} entries ({added} new), none dropped or changed; the PR changes no gate path outside zoo/, so its judge is main's judge: equal catches"
         )
     } else {
         format!(
-            "zoo {n} entries ({added} new), none dropped or changed; the PR changes {judge_paths} gate path(s): behavioural zoo-diff NOT RUN here (it would run PR code)"
+            "zoo {n} entries ({added} new), none dropped or changed; the PR changes {judge_paths} gate path(s): behavioural zoo-diff NOT RUN here (it would run PR code; the judge needs RINZLER's marker for this head)"
         )
-    })
+    };
+    Ok((summary, judge_paths))
 }

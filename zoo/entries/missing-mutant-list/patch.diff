@@ -1,0 +1,13 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 81a5632..93477b6 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -6,7 +6,7 @@ pub fn add(a: u32, b: u32) -> u32 {
+     a + b
+ }
+ 
+-/// Twice the input.
++/// Twice the input (the small inputs used here do not overflow).
+ pub fn double(a: u32) -> u32 {
+     a * 2
+ }

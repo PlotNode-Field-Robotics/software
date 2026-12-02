@@ -16,6 +16,7 @@ pub mod git;
 pub mod manifest;
 pub mod miracle;
 pub mod protected;
+pub mod rinzler;
 pub mod sign;
 pub mod signers;
 pub mod util;

@@ -95,15 +95,8 @@ pub fn parse_jsonl(text: &str) -> Result<Vec<EntryResult>, String> {
     Ok(out)
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Score {
-    pub entries: usize,
-    pub caught: usize,
-    pub escaped: usize,
-    pub errors: usize,
-    pub controls: usize,
-    pub controls_ok: usize,
-}
+// The marker types and the staleness check are the judge's (flynn::rinzler).
+pub use flynn::rinzler::{MARKER_FORMAT, Marker, Score, check_stale};
 
 pub fn score(rs: &[EntryResult]) -> Score {
     let mut s = Score::default();
@@ -239,75 +232,6 @@ pub fn zoo_diff(main: &[EntryResult], pr: &[EntryResult]) -> Result<String, Vec<
     }
 }
 
-/// `last-run.json`: written by every nightly run, kept as an artifact
-/// (3 days), so a stale or missing nightly is detectable.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Marker {
-    pub format: String,
-    pub sha: String,
-    pub run_id: u64,
-    pub event: String,
-    /// Unix seconds (UTC) when the verdict was written.
-    pub finished_at: i64,
-    pub score: Score,
-    pub zoo_diff_ok: bool,
-    pub ok: bool,
-}
-
-pub const MARKER_FORMAT: &str = "rinzler-last-run/1";
-
-/// Fail-closed staleness check of a marker.
-///
-/// How the judge could use it (not wired yet): in the `guard` job, list
-/// `GET /repos/{o}/{r}/actions/artifacts?name=rinzler-last-run` and take
-/// the newest artifact whose `workflow_run.head_branch` is `main`; trust the
-/// API's `created_at` and `workflow_run.head_sha`, not the file. Fail closed
-/// if there is none (artifacts live 3 days, so a nightly that stopped
-/// disappears by itself), if it is older than 36 h, or if its
-/// `last-run.json` says `ok: false`: `rinzler check-stale --marker F
-/// --now <now> --max-age-hours 36` (`--sha` pins it to one main commit if
-/// wanted). A dead or red nightly then blocks merges instead of silently
-/// ageing.
-pub fn check_stale(
-    m: &Marker,
-    now: i64,
-    max_age_secs: i64,
-    want_sha: Option<&str>,
-) -> Result<String, String> {
-    if m.format != MARKER_FORMAT {
-        return Err(format!(
-            "marker format {:?}, want {MARKER_FORMAT}",
-            m.format
-        ));
-    }
-    if m.finished_at > now + 300 {
-        return Err("marker is from the future".into());
-    }
-    let age = now - m.finished_at;
-    if age > max_age_secs {
-        return Err(format!(
-            "last RINZLER run is stale: {}h old (max {}h)",
-            age / 3600,
-            max_age_secs / 3600
-        ));
-    }
-    if let Some(s) = want_sha
-        && m.sha != s
-    {
-        return Err(format!("last RINZLER run was for {}, not {s}", m.sha));
-    }
-    if !m.ok {
-        return Err("last RINZLER run did not pass".into());
-    }
-    Ok(format!(
-        "last RINZLER run {}h old, {} entries, {} caught",
-        age / 3600,
-        m.score.entries,
-        m.score.caught
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,31 +323,5 @@ mod tests {
         let m = vec![r("a", Status::Escaped)];
         let p = vec![r("a", Status::Caught), r("n", Status::Caught)];
         assert!(zoo_diff(&m, &p).unwrap().contains("2 newly caught"));
-    }
-
-    fn marker(at: i64, ok: bool) -> Marker {
-        Marker {
-            format: MARKER_FORMAT.into(),
-            sha: "abc".into(),
-            run_id: 1,
-            event: "schedule".into(),
-            finished_at: at,
-            score: Score::default(),
-            zoo_diff_ok: ok,
-            ok,
-        }
-    }
-
-    #[test]
-    fn staleness() {
-        let now = 1_796_119_200;
-        assert!(check_stale(&marker(now - 3600, true), now, 36 * 3600, None).is_ok());
-        assert!(check_stale(&marker(now - 37 * 3600, true), now, 36 * 3600, None).is_err());
-        assert!(check_stale(&marker(now + 3600, true), now, 36 * 3600, None).is_err());
-        assert!(check_stale(&marker(now - 60, false), now, 36 * 3600, None).is_err());
-        assert!(check_stale(&marker(now - 60, true), now, 36 * 3600, Some("def")).is_err());
-        let mut m = marker(now - 60, true);
-        m.format = "x".into();
-        assert!(check_stale(&m, now, 36 * 3600, None).is_err());
     }
 }
