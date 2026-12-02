@@ -217,14 +217,16 @@ pub fn lint_workflow_with(
 
     check_run_name(name, doc, &mut err);
 
-    if PIPEFAIL_WORKFLOWS.contains(&name) {
+    // Every workflow (review-2 J-02.1): a failure piped into `tee` must
+    // still fail its step.
+    {
         let shell = key(doc, "defaults")
             .and_then(|d| key(d, "run"))
             .and_then(|r| key(r, "shell"))
             .and_then(Yaml::as_str);
         if shell != Some("bash") {
             err(
-                "top-level `defaults: run: shell: bash` is required (pipefail on the gate path)"
+                "top-level `defaults: run: shell: bash` is required (pipefail in every workflow)"
                     .into(),
             );
         }
@@ -237,14 +239,14 @@ pub fn lint_workflow_with(
                     .and_then(|r| key(r, "shell"));
                 if job_shell.is_some_and(|v| v.as_str() != Some("bash")) {
                     err(format!(
-                        "job {jn}: `defaults: run: shell` must be bash on the gate path"
+                        "job {jn}: `defaults: run: shell` must be bash (pipefail)"
                     ));
                 }
                 if let Some(Yaml::Array(steps)) = key(job, "steps") {
                     for (i, st) in steps.iter().enumerate() {
                         if key(st, "shell").is_some_and(|v| v.as_str() != Some("bash")) {
                             err(format!(
-                                "job {jn} step #{}: `shell` must be bash on the gate path",
+                                "job {jn} step #{}: `shell` must be bash (pipefail)",
                                 i + 1
                             ));
                         }
@@ -777,17 +779,6 @@ pub fn check_guard_fixture(name: &str, text: &str) -> Vec<String> {
     errs
 }
 
-/// Workflows on the gate path must run every `run:` step with `bash -eo
-/// pipefail` (top-level `defaults: run: shell: bash`). GitHub's implicit
-/// default is `bash -e` without pipefail, so `xtask ... | tee` would report
-/// tee's status and hide a failed check.
-pub const PIPEFAIL_WORKFLOWS: [&str; 4] = [
-    "judge.yml",
-    "judge-selftest.yml",
-    "merge.yml",
-    "evidence.yml",
-];
-
 /// Event names from `on:` in any of its forms (string, list, mapping).
 fn triggers(doc: &Yaml) -> Vec<String> {
     // YAML 1.1 parsers read a bare `on` key as boolean true; accept both.
@@ -833,7 +824,7 @@ mod tests {
 
     fn good() -> String {
         format!(
-            "name: ok\non:\n  pull_request:\npermissions: {{}}\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@{SHA} # v7.0.1\n        with:\n          persist-credentials: false\n      - name: use env\n        env:\n          HEAD: ${{{{ github.event.pull_request.head.sha }}}}\n        run: echo \"$HEAD\" ${{{{ runner.os }}}}\n      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n        with:\n          name: x\n          path: x\n          retention-days: 3\n"
+            "name: ok\non:\n  pull_request:\npermissions: {{}}\ndefaults:\n  run:\n    shell: bash\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@{SHA} # v7.0.1\n        with:\n          persist-credentials: false\n      - name: use env\n        env:\n          HEAD: ${{{{ github.event.pull_request.head.sha }}}}\n        run: echo \"$HEAD\" ${{{{ runner.os }}}}\n      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n        with:\n          name: x\n          path: x\n          retention-days: 3\n"
         )
     }
 
@@ -1235,19 +1226,24 @@ mod tests {
     }
 
     #[test]
-    fn gate_workflows_need_bash_pipefail_defaults() {
-        let base = good();
-        for name in PIPEFAIL_WORKFLOWS {
+    fn every_workflow_needs_bash_pipefail_defaults() {
+        let with = good();
+        let base = with.replacen("defaults:\n  run:\n    shell: bash\n", "", 1);
+        assert_ne!(base, with);
+        // The gate workflows and any other workflow (review-2 J-02.1: derezz.yml).
+        for name in [
+            "judge.yml",
+            "judge-selftest.yml",
+            "merge.yml",
+            "evidence.yml",
+            "derezz.yml",
+            "other.yml",
+        ] {
             assert!(
                 lint_workflow(name, &base, None)
                     .iter()
                     .any(|e| e.contains("pipefail")),
                 "{name}"
-            );
-            let with = base.replacen(
-                "permissions: {}\n",
-                "permissions: {}\ndefaults:\n  run:\n    shell: bash\n",
-                1,
             );
             assert!(
                 !lint_workflow(name, &with, None)
@@ -1256,11 +1252,6 @@ mod tests {
                 "{name}"
             );
         }
-        assert!(
-            !lint_workflow("other.yml", &base, None)
-                .iter()
-                .any(|e| e.contains("pipefail"))
-        );
         // R7 (P4 review of 8572365): a job or step cannot switch the shell back.
         let with = base.replacen(
             "permissions: {}\n",

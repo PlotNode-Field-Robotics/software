@@ -10,6 +10,10 @@ on:
         description: "both | poison | trusted"
         default: both
 permissions: {}
+
+defaults:
+  run:
+    shell: bash # -eo pipefail: a failed command piped into tee still fails the step
 env:
   KEY: e3-shared-key-v1
 jobs:
