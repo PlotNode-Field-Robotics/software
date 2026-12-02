@@ -228,3 +228,16 @@ fn pull_request_target_is_found_in_a_mapping_trigger() {
     let e = errs(&wf("on:\n  push:\n  workflow_dispatch:", "", "", STEP_ECHO));
     assert!(e.is_empty(), "{e:?}");
 }
+
+#[test]
+fn a_boolean_true_key_is_read_as_the_on_trigger() {
+    // YAML 1.1 parsers read a bare `on` key as boolean true; `true:` has the
+    // same shape here and must still expose the trigger.
+    let e = errs(&wf("true:\n  pull_request_target:", "", "", STEP_ECHO));
+    assert!(
+        e.iter().any(|m| m.contains("pull_request_target trigger")),
+        "{e:?}"
+    );
+    let e = errs(&wf("true:\n  push:", "", "", STEP_ECHO));
+    assert!(e.is_empty(), "{e:?}");
+}
