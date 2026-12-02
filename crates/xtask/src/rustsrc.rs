@@ -3079,6 +3079,15 @@ mod tests {
             hatches_of("use std::unimplemented as later;", false),
             vec!["unimplemented!"]
         );
+        // ... wherever the path sits in the stream.
+        assert_eq!(
+            hatches_of("x use core::todo as later;", false),
+            vec!["todo!"]
+        );
+        assert_eq!(
+            hatches_of("x y use std::unimplemented as u;", false),
+            vec!["unimplemented!"]
+        );
         // The name followed by `::` is not a path position.
         assert!(hatches_of("let a b todo::x;", false).is_empty());
         assert!(hatches_of("let a b unimplemented::x;", false).is_empty());
@@ -3219,5 +3228,25 @@ mod tests {
             hash_str(&f.items[1].to_token_stream().to_string())
         };
         assert_eq!(fingerprint(all), want_all);
+    }
+
+    #[test]
+    fn modules_nested_in_divergent_code_are_all_test_text() {
+        let b = "pub fn x() {}\n";
+        let s = lib_with(
+            "#[cfg(not(test))]\nmod a {\n    mod b;\n}\n",
+            &[("crates/demo/src/a/b.rs", b)],
+        )
+        .unwrap();
+        let want = hash_str(&syn::parse_file(b).unwrap().to_token_stream().to_string());
+        assert_eq!(s.test_code["crates/demo/src/a/b.rs"], want);
+        // The divergent item itself is recorded once, as a whole.
+        let lib = "#[cfg(not(test))]\nmod a {\n    mod c {\n        #[cfg(test)]\n        fn y() {}\n    }\n}\n";
+        let s = lib_with(lib, &[]).unwrap();
+        let f = syn::parse_file(lib).unwrap();
+        assert_eq!(
+            s.test_code["crates/demo/src/lib.rs"],
+            hash_str(&f.items[0].to_token_stream().to_string())
+        );
     }
 }
