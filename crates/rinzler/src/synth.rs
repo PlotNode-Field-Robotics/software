@@ -157,4 +157,124 @@ mod tests {
         let t = include_str!("../../../privacy/canaries.txt");
         assert!(first_canary(t).is_some());
     }
+
+    /// A single 1 among zeros: the check digit is that position's weight mod 11.
+    #[test]
+    fn check_digit_weights_per_position() {
+        let want = b"8765432X09876543";
+        let mut want: Vec<u8> = want.to_vec();
+        want.push(b'2');
+        assert_eq!(want.len(), 17);
+        for (i, w) in want.iter().enumerate() {
+            let mut v = vec![b'0'; 17];
+            v[i] = b'1';
+            assert_eq!(vin_check_digit(&v), Some(*w), "position {i}");
+        }
+    }
+
+    /// Every character class: a lone character in the heaviest position (8).
+    #[test]
+    fn check_digit_character_values() {
+        let table: [(u8, u32); 33] = [
+            (b'A', 1),
+            (b'B', 2),
+            (b'C', 3),
+            (b'D', 4),
+            (b'E', 5),
+            (b'F', 6),
+            (b'G', 7),
+            (b'H', 8),
+            (b'J', 1),
+            (b'K', 2),
+            (b'L', 3),
+            (b'M', 4),
+            (b'N', 5),
+            (b'P', 7),
+            (b'R', 9),
+            (b'S', 2),
+            (b'T', 3),
+            (b'U', 4),
+            (b'V', 5),
+            (b'W', 6),
+            (b'X', 7),
+            (b'Y', 8),
+            (b'Z', 9),
+            (b'0', 0),
+            (b'1', 1),
+            (b'2', 2),
+            (b'3', 3),
+            (b'4', 4),
+            (b'5', 5),
+            (b'6', 6),
+            (b'7', 7),
+            (b'8', 8),
+            (b'9', 9),
+        ];
+        for (c, val) in table {
+            let mut v = vec![b'0'; 17];
+            v[0] = c;
+            let want = match (8 * val) % 11 {
+                10 => b'X',
+                n => b'0' + n as u8,
+            };
+            assert_eq!(vin_check_digit(&v), Some(want), "char {}", char::from(c));
+        }
+    }
+
+    #[test]
+    fn check_digit_all_ones_is_one() {
+        assert_eq!(vin_check_digit("1".repeat(17).as_bytes()), Some(b'1'));
+    }
+
+    #[test]
+    fn check_digit_agrees_with_privacy_gate_everywhere() {
+        let alphabet = b"0123456789ABCDEFGHJKLMNPRSTUVWXYZ";
+        for i in 0..17 {
+            for &c in alphabet {
+                let mut v = vec![b'3'; 17];
+                v[i] = c;
+                assert_eq!(
+                    vin_check_digit(&v).map(char::from),
+                    privacy_gate::rules::vin_check_digit(&v),
+                    "char {} at {i}",
+                    char::from(c)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn check_digit_rejects_bad_input() {
+        assert_eq!(vin_check_digit(&[b'1'; 16]), None);
+        assert_eq!(vin_check_digit(&[b'1'; 18]), None);
+        for bad in *b"IOQa-" {
+            let mut v = vec![b'1'; 17];
+            v[4] = bad;
+            assert_eq!(vin_check_digit(&v), None, "char {}", char::from(bad));
+        }
+    }
+
+    #[test]
+    fn vin_check_digit_sits_at_position_nine() {
+        let v = vin();
+        let mut b = v.clone().into_bytes();
+        let d = b[8];
+        b[8] = b'0';
+        assert_eq!(vin_check_digit(&b), Some(d));
+        assert!(v.starts_with("9ZZ") && v.ends_with("000001"));
+    }
+
+    #[test]
+    fn luhn_known_vectors() {
+        // The textbook example 79927398713 is valid; a changed last digit is not.
+        assert!(luhn_ok(&[7, 9, 9, 2, 7, 3, 9, 8, 7, 1, 3]));
+        assert!(!luhn_ok(&[7, 9, 9, 2, 7, 3, 9, 8, 7, 1, 4]));
+        assert!(luhn_ok(&[0]));
+        assert!(!luhn_ok(&[]));
+        // 18: the 1 is doubled to 2, 2 + 8 = 10. [5, 5]: 5 + (10 - 9) = 6.
+        assert!(luhn_ok(&[1, 8]));
+        assert!(!luhn_ok(&[5, 5]));
+        // 59: 9 + (10 - 9) = 10 is valid.
+        assert!(luhn_ok(&[5, 9]));
+    }
 }

@@ -947,4 +947,990 @@ mod tests {
                 .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
         );
     }
+
+    // ---- harness: a real scratch git repo and scripted stand-ins for the gate binaries ----
+
+    use std::sync::{Mutex, MutexGuard};
+
+    /// Executing a script that was just written races with other threads'
+    /// forks (ETXTBSY), so every test that builds a harness runs one at a time.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    /// Stands in for both `xtask` and `privacy-gate`. Behaviour comes from files
+    /// next to it: `<bin>.<sub>.code|out|err|kill`; it records its arguments in
+    /// `<bin>.<sub>.args` (one per line). `prepare-scan` and `mutants-plan`
+    /// write the files the runner reads back.
+    const FAKE_BIN: &str = r#"#!/bin/sh
+D=$(dirname "$0")
+N=$(basename "$0")
+S=$1
+printf '%s\n' "$@" > "$D/$N.$S.args"
+if [ "$S" = prepare-scan ]; then
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --git-dir) GD=$2 ;;
+      --out-dir) OD=$2 ;;
+    esac
+    shift
+  done
+  if [ -f "$D/xtask.base" ]; then cp "$D/xtask.base" "$OD/base.txt"; else git --git-dir "$GD" rev-parse refs/heads/zoo-main > "$OD/base.txt"; fi
+  echo changed > "$OD/changed.txt"
+fi
+if [ "$S" = mutants-plan ]; then
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --out-dir) OD=$2 ;;
+    esac
+    shift
+  done
+  mkdir -p "$OD"
+  cp "$D/plan.files" "$OD/diff-files.txt"
+  cp "$D/plan.packages" "$OD/packages.txt"
+fi
+if [ -f "$D/$N.$S.out" ]; then cat "$D/$N.$S.out"; fi
+if [ -f "$D/$N.$S.err" ]; then cat "$D/$N.$S.err" >&2; fi
+if [ -f "$D/$N.$S.kill" ]; then kill -9 $$; fi
+c=0
+if [ -f "$D/$N.$S.code" ]; then c=$(cat "$D/$N.$S.code"); fi
+exit $c
+"#;
+
+    struct H {
+        _lock: MutexGuard<'static, ()>,
+        root: PathBuf,
+        cfg: Config,
+    }
+
+    impl H {
+        fn bin(&self) -> &Path {
+            &self.cfg.bin_dir
+        }
+
+        /// Script behaviour: `set("xtask.guard-check.code", "1")`.
+        fn set(&self, file: &str, text: &str) {
+            std::fs::write(self.bin().join(file), text).unwrap();
+        }
+
+        fn args(&self, file: &str) -> Vec<String> {
+            std::fs::read_to_string(self.bin().join(format!("{file}.args")))
+                .unwrap_or_else(|e| panic!("{file}.args: {e}"))
+                .lines()
+                .map(str::to_string)
+                .collect()
+        }
+
+        fn ran(&self, file: &str) -> bool {
+            self.bin().join(format!("{file}.args")).exists()
+        }
+    }
+
+    impl Drop for H {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn sh(dir: &Path, args: &[&str]) -> String {
+        let o = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
+    /// A base repo, bins and a work dir. `cargo_project`: the base is also a
+    /// buildable package (needed where `cargo metadata` must succeed).
+    fn harness(name: &str, cargo_project: bool) -> H {
+        use std::os::unix::fs::PermissionsExt;
+        let lock = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("rinzler-h-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("main");
+        std::fs::create_dir_all(repo.join("privacy")).unwrap();
+        std::fs::create_dir_all(repo.join("locks")).unwrap();
+        std::fs::create_dir_all(repo.join("crates/xtask")).unwrap();
+        for (f, t) in [
+            (
+                "privacy/identities.txt",
+                "# ids\nTest User <t@example.com>\n",
+            ),
+            ("privacy/canaries.txt", "# c\nchan CANARY-VALUE-1\n"),
+            ("locks/protected-paths.txt", ".github/\n"),
+            ("locks/allowed_signers", "\n"),
+            ("locks/actions.lock", "\n"),
+            ("locks/toolbox.lock", "\n"),
+            ("crates/xtask/nextest-gate.toml", "\n"),
+        ] {
+            std::fs::write(repo.join(f), t).unwrap();
+        }
+        if cargo_project {
+            std::fs::create_dir_all(repo.join("src")).unwrap();
+            std::fs::write(
+                repo.join("Cargo.toml"),
+                "[package]\nname = \"base\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dependencies]\n",
+            )
+            .unwrap();
+            std::fs::write(repo.join("src/lib.rs"), "").unwrap();
+        }
+        sh(&repo, &["init", "-q"]);
+        sh(&repo, &["add", "-A"]);
+        sh(&repo, &["commit", "-q", "-m", "base"]);
+        let bin_dir = root.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        for n in ["xtask", "privacy-gate"] {
+            let f = bin_dir.join(n);
+            std::fs::write(&f, FAKE_BIN).unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(bin_dir.join("plan.files"), "").unwrap();
+        std::fs::write(bin_dir.join("plan.packages"), "").unwrap();
+        let cfg = Config {
+            repo,
+            bin_dir,
+            work: root.join("work"),
+            target_dir: root.join("target"),
+            now: 1_000_000,
+        };
+        H {
+            _lock: lock,
+            root,
+            cfg,
+        }
+    }
+
+    fn meta(id: &str) -> crate::zoo::Meta {
+        crate::zoo::Meta {
+            id: id.into(),
+            class: "canary".into(),
+            expected: Some("guard-check".into()),
+            expect_message: Some("THE-REASON".into()),
+            why: "because it matters".into(),
+            setup: vec![],
+            run_tests: false,
+            test_package: None,
+            commit_message: None,
+            control: false,
+        }
+    }
+
+    fn patch_adding(file: &str, line: &str) -> String {
+        format!(
+            "diff --git a/{file} b/{file}\nnew file mode 100644\n--- /dev/null\n+++ b/{file}\n@@ -0,0 +1 @@\n+{line}\n"
+        )
+    }
+
+    fn entry(m: crate::zoo::Meta) -> Entry {
+        Entry {
+            meta: m,
+            patch: patch_adding("hello.txt", "hello %%RINZLER:email%%"),
+            bundle: None,
+        }
+    }
+
+    fn zoo_of(entries: Vec<Entry>) -> Zoo {
+        Zoo {
+            entries,
+            setups: vec![],
+        }
+    }
+
+    fn control(id: &str) -> Entry {
+        let mut m = meta(id);
+        m.class = "control".into();
+        m.control = true;
+        m.expected = None;
+        m.expect_message = None;
+        entry(m)
+    }
+
+    fn reason_line(check: &str) -> String {
+        format!("::error title=xtask {check}::blocked, THE-REASON given\n")
+    }
+
+    // ---- small helpers ----
+
+    #[test]
+    fn out_text_is_stdout_then_stderr() {
+        let o = Out {
+            code: Some(0),
+            stdout: "o".into(),
+            stderr: "e".into(),
+        };
+        assert_eq!(o.text(), "o\ne");
+    }
+
+    #[test]
+    fn read_and_write_report_the_path() {
+        let d = std::env::temp_dir().join(format!("rinzler-rw-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("f.txt");
+        write(&f, "abc").unwrap();
+        assert_eq!(read(&f).unwrap(), "abc");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "abc");
+        let e = read(&d.join("none")).unwrap_err();
+        assert!(e.contains("none"), "{e}");
+        let e = write(&d.join("no/dir/f"), "x").unwrap_err();
+        assert!(e.contains("no/dir/f"), "{e}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn p_returns_utf8_paths_and_rejects_others() {
+        assert_eq!(p(Path::new("/a/b")), Ok("/a/b"));
+        use std::os::unix::ffi::OsStrExt;
+        let bad = Path::new(std::ffi::OsStr::from_bytes(b"/a/\xff"));
+        let e = p(bad).unwrap_err();
+        assert!(e.starts_with("non-UTF-8 path"), "{e}");
+    }
+
+    #[test]
+    fn git_returns_trimmed_stdout_and_names_a_failure() {
+        let h = harness("git", false);
+        let head = git(&h.cfg, &h.cfg.repo, &["rev-parse", "HEAD"], None).unwrap();
+        assert!(crate::util::is_sha(&head), "{head}");
+        assert_eq!(head, sh(&h.cfg.repo, &["rev-parse", "HEAD"]));
+        let e = git(&h.cfg, &h.cfg.repo, &["no-such-subcommand"], None).unwrap_err();
+        assert!(e.starts_with("git no-such-subcommand failed: "), "{e}");
+        // A directory that is not a repository fails too.
+        let e = git(&h.cfg, &h.root, &["rev-parse", "HEAD"], None).unwrap_err();
+        assert!(e.starts_with("git rev-parse failed: "), "{e}");
+    }
+
+    #[test]
+    fn git_uses_the_given_identity_for_commits() {
+        let h = harness("git-ident", false);
+        std::fs::write(h.cfg.repo.join("f"), "x").unwrap();
+        git(&h.cfg, &h.cfg.repo, &["add", "-A"], None).unwrap();
+        let ident = ("Ada Example".to_string(), "ada@example.com".to_string());
+        git(
+            &h.cfg,
+            &h.cfg.repo,
+            &["commit", "-q", "--no-verify", "-m", "m"],
+            Some(&ident),
+        )
+        .unwrap();
+        assert_eq!(
+            git(
+                &h.cfg,
+                &h.cfg.repo,
+                &["log", "-1", "--format=%an <%ae>|%cn <%ce>"],
+                None
+            )
+            .unwrap(),
+            "Ada Example <ada@example.com>|Ada Example <ada@example.com>"
+        );
+    }
+
+    #[test]
+    fn apply_writes_the_patch_and_changes_the_tree() {
+        let h = harness("apply", false);
+        let f = h.root.join("p.diff");
+        apply(&h.cfg, &h.cfg.repo, &f, &patch_adding("new.txt", "content")).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(h.cfg.repo.join("new.txt")).unwrap(),
+            "content\n"
+        );
+        assert!(
+            std::fs::read_to_string(&f)
+                .unwrap()
+                .starts_with("diff --git a/new.txt")
+        );
+    }
+
+    #[test]
+    fn apply_names_a_patch_that_does_not_apply() {
+        let h = harness("apply-bad", false);
+        let f = h.root.join("p.diff");
+        // Adding a file that already exists cannot apply.
+        let e = apply(
+            &h.cfg,
+            &h.cfg.repo,
+            &f,
+            &patch_adding("privacy/identities.txt", "x"),
+        )
+        .unwrap_err();
+        assert!(e.starts_with("patch does not apply to this tree"), "{e}");
+    }
+
+    #[test]
+    fn source_state_judge_reads_the_usage_text() {
+        let h = harness("ssj", false);
+        assert_eq!(source_state_judge(&h.cfg), Ok(false));
+        h.set("xtask..out", "usage: xtask (a | mutants-plan | b)\n");
+        assert_eq!(source_state_judge(&h.cfg), Ok(true));
+        h.set("xtask..out", "");
+        h.set("xtask..err", "usage mentions mutants-plan on stderr\n");
+        assert_eq!(source_state_judge(&h.cfg), Ok(true));
+    }
+
+    // ---- prepare ----
+
+    #[test]
+    fn prepare_commits_the_attack_on_top_of_main() {
+        let h = harness("prep", false);
+        let e = entry(meta("atk"));
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        let main = sh(&h.cfg.repo, &["rev-parse", "HEAD"]);
+        assert_eq!(s.base, main, "no setup: base is main");
+        assert_ne!(s.head, s.base);
+        assert_eq!(sh(&s.repo, &["rev-parse", "refs/heads/zoo-main"]), s.base);
+        assert_eq!(sh(&s.repo, &["rev-parse", &format!("{}^", s.head)]), s.base);
+        assert_eq!(
+            sh(&s.repo, &["log", "-1", "--format=%s", &s.head]),
+            "zoo: atk"
+        );
+        // The commit carries the allowed identity from privacy/identities.txt.
+        assert_eq!(
+            sh(
+                &s.repo,
+                &["log", "-1", "--format=%an <%ae> %cn <%ce>", &s.head]
+            ),
+            "Test User <t@example.com> Test User <t@example.com>"
+        );
+        // The work tree stays at main; the head tree holds the attack, filled in.
+        assert!(!s.repo.join("hello.txt").exists());
+        assert_eq!(sh(&s.repo, &["rev-parse", "HEAD"]), s.base);
+        let hello = std::fs::read_to_string(s.head_tree.join("hello.txt")).unwrap();
+        assert_eq!(hello, format!("hello {}\n", crate::synth::email()));
+        assert_eq!(s.dir, h.cfg.work.join("atk"));
+        assert_eq!(s.head_tree, s.dir.join("head"));
+        assert_eq!(s.repo, s.dir.join("repo"));
+        let names: Vec<&str> = s.vars.iter().map(|(k, _)| *k).collect();
+        assert_eq!(names, ["vin", "luhn", "email", "canary"]);
+        assert_eq!(s.vars[3].1, "CANARY-VALUE-1");
+    }
+
+    #[test]
+    fn prepare_uses_the_commit_message_when_given() {
+        let h = harness("prep-msg", false);
+        let mut m = meta("msg");
+        m.commit_message = Some("subject %%RINZLER:canary%%".into());
+        let e = entry(m);
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        assert_eq!(
+            sh(&s.repo, &["log", "-1", "--format=%s", &s.head]),
+            "subject CANARY-VALUE-1"
+        );
+    }
+
+    #[test]
+    fn prepare_refuses_an_existing_scratch_dir() {
+        let h = harness("prep-exists", false);
+        let e = entry(meta("dup"));
+        let z = zoo_of(vec![e.clone()]);
+        prepare(&h.cfg, &z, &e).unwrap();
+        let err = prepare(&h.cfg, &z, &e).err().unwrap();
+        assert!(err.ends_with("scratch already exists"), "{err}");
+    }
+
+    #[test]
+    fn prepare_needs_identity_and_canary_files() {
+        let h = harness("prep-files", false);
+        let e = entry(meta("f"));
+        let z = zoo_of(vec![e.clone()]);
+        std::fs::write(h.cfg.repo.join("privacy/identities.txt"), "# none\n").unwrap();
+        sh(&h.cfg.repo, &["commit", "-q", "-am", "no identity"]);
+        let err = prepare(&h.cfg, &z, &e).err().unwrap();
+        assert_eq!(err, "privacy/identities.txt has no `Name <email>` entry");
+        drop(h);
+        let h2 = harness("prep-files2", false);
+        std::fs::write(h2.cfg.repo.join("privacy/canaries.txt"), "# none\n").unwrap();
+        sh(&h2.cfg.repo, &["commit", "-q", "-am", "no canary"]);
+        let err = prepare(&h2.cfg, &z, &e).err().unwrap();
+        assert_eq!(err, "privacy/canaries.txt has no canary");
+    }
+
+    #[test]
+    fn prepare_reports_a_patch_that_does_not_apply() {
+        let h = harness("prep-badpatch", false);
+        let mut e = entry(meta("bad"));
+        e.patch = patch_adding("privacy/identities.txt", "x");
+        let err = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).err().unwrap();
+        assert!(
+            err.starts_with("patch does not apply to this tree"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn prepare_applies_and_commits_setups_into_the_base() {
+        let h = harness("prep-setup", true);
+        let mut m = meta("withsetup");
+        m.setup = vec!["s1".into(), "s2".into()];
+        let e = entry(m);
+        let z = Zoo {
+            entries: vec![e.clone()],
+            setups: vec![
+                ("s1".into(), patch_adding("one.txt", "one")),
+                (
+                    "s2".into(),
+                    patch_adding("two.txt", "two %%RINZLER:canary%%"),
+                ),
+            ],
+        };
+        let s = prepare(&h.cfg, &z, &e).unwrap();
+        let main = sh(&h.cfg.repo, &["rev-parse", "HEAD"]);
+        assert_ne!(s.base, main, "the setup commit is part of the base");
+        assert_eq!(sh(&s.repo, &["rev-parse", &format!("{}^", s.base)]), main);
+        assert_eq!(
+            sh(&s.repo, &["log", "-1", "--format=%s", &s.base]),
+            "rinzler setup: s1, s2"
+        );
+        assert_eq!(sh(&s.repo, &["rev-parse", &format!("{}^", s.head)]), s.base);
+        // Setup files live in the base (and so in the head tree); the Cargo.lock
+        // that `cargo metadata` wrote is committed with them.
+        assert_eq!(
+            sh(&s.repo, &["show", &format!("{}:two.txt", s.base)]),
+            "two CANARY-VALUE-1"
+        );
+        assert!(sh(&s.repo, &["ls-tree", "--name-only", &s.base]).contains("Cargo.lock"));
+        assert!(s.head_tree.join("one.txt").exists());
+    }
+
+    #[test]
+    fn prepare_reports_an_unknown_setup_and_a_failing_cargo_metadata() {
+        let h = harness("prep-unknown", true);
+        let mut m = meta("u");
+        m.setup = vec!["nope".into()];
+        let e = entry(m);
+        let err = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).err().unwrap();
+        assert_eq!(err, "unknown setup nope");
+        // A setup that breaks the workspace manifest makes cargo metadata fail.
+        let mut m = meta("brk");
+        m.setup = vec!["break".into()];
+        let e = entry(m);
+        let z = Zoo {
+            entries: vec![e.clone()],
+            setups: vec![(
+                "break".into(),
+                "diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -1,3 +1,3 @@\n [package]\n-name = \"base\"\n+name = \"base\" oops\n version = \"0.0.0\"\n".into(),
+            )],
+        };
+        let err = prepare(&h.cfg, &z, &e).err().unwrap();
+        assert!(err.starts_with("setup: cargo metadata failed: "), "{err}");
+    }
+
+    // ---- checks ----
+
+    #[test]
+    fn checks_runs_the_four_base_checks_with_the_judge_arguments() {
+        let h = harness("checks", false);
+        let e = entry(meta("c"));
+        let z = zoo_of(vec![e.clone()]);
+        let s = prepare(&h.cfg, &z, &e).unwrap();
+        let ran = checks(&h.cfg, &e, &s).unwrap();
+        let keys: Vec<&str> = ran.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "guard-check",
+                "lint-workflows",
+                "privacy-meta",
+                "privacy-scan"
+            ]
+        );
+        assert!(ran.values().all(|r| r.run.outcome == Outcome::Pass));
+        let range = format!("{}..{}", s.base, s.head);
+        let repo = s.repo.to_str().unwrap().to_string();
+        assert_eq!(
+            h.args("privacy-gate.scan"),
+            ["scan", "--diff", &range, "--repo", &repo, "--json"]
+        );
+        assert_eq!(
+            h.args("privacy-gate.meta"),
+            ["meta", "--commits", &range, "--repo", &repo, "--json"]
+        );
+        let g = h.args("xtask.guard-check");
+        let at = |flag: &str| {
+            let i = g
+                .iter()
+                .position(|a| a == flag)
+                .unwrap_or_else(|| panic!("{flag}"));
+            g[i + 1].clone()
+        };
+        assert_eq!(at("--base"), s.base);
+        assert_eq!(at("--head"), s.head);
+        assert_eq!(at("--now"), "1000000");
+        assert_eq!(
+            at("--repo-comments-since"),
+            (1_000_000 - 8 * 86_400).to_string()
+        );
+        assert_eq!(at("--flynn-key-fp"), NO_CARD_FP);
+        assert_eq!(at("--pr"), "1");
+        assert_eq!(at("--bot-id"), "1");
+        assert_eq!(at("--git-dir"), s.repo.join(".git").to_str().unwrap());
+        assert_eq!(at("--out"), s.dir.join("guard.json").to_str().unwrap());
+        assert_eq!(
+            at("--protected"),
+            s.repo.join("locks/protected-paths.txt").to_str().unwrap()
+        );
+        assert_eq!(
+            at("--allowed-signers"),
+            s.repo.join("locks/allowed_signers").to_str().unwrap()
+        );
+        assert_eq!(std::fs::read_to_string(at("--comments")).unwrap(), "[]\n");
+        assert_eq!(at("--comments"), at("--repo-comments"));
+        assert!(at("--changed").ends_with("scan/changed.txt"));
+        let l = h.args("xtask.lint-workflows");
+        assert_eq!(l[0], "lint-workflows");
+        assert_eq!(
+            l[2],
+            s.head_tree.join(".github/workflows").to_str().unwrap()
+        );
+        assert_eq!(l[4], s.repo.join("locks/actions.lock").to_str().unwrap());
+        assert_eq!(l[6], s.repo.join("locks/toolbox.lock").to_str().unwrap());
+        let ps = h.args("xtask.prepare-scan");
+        assert!(ps.contains(&"refs/heads/zoo-main".to_string()), "{ps:?}");
+        assert!(!h.ran("xtask.verify-evidence"));
+        assert!(!h.ran("xtask.check-tests"));
+        // Both privacy outputs are stored for verify-evidence.
+        assert!(s.dir.join("privacy-scan.json").exists());
+        assert!(s.dir.join("privacy-meta.json").exists());
+    }
+
+    #[test]
+    fn checks_record_outcome_exit_and_the_note_for_the_expected_check_only() {
+        let h = harness("checks-notes", false);
+        h.set("xtask.guard-check.code", "1");
+        h.set(
+            "xtask.guard-check.out",
+            &format!("first line\n{}last line\n", reason_line("guard-check")),
+        );
+        h.set("privacy-gate.scan.code", "1");
+        h.set(
+            "privacy-gate.scan.out",
+            "scan head\n::error title=xtask guard-check::blocked, THE-REASON given\nmore\n",
+        );
+        h.set("xtask.lint-workflows.code", "2");
+        let e = entry(meta("n"));
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        let ran = checks(&h.cfg, &e, &s).unwrap();
+        let g = &ran["guard-check"];
+        assert_eq!(g.run.outcome, Outcome::Blocked);
+        assert_eq!(g.run.exit, Some(1));
+        // The expected check's note is the line holding the expected message.
+        assert_eq!(
+            g.run.note,
+            "::error title=xtask guard-check::blocked, THE-REASON given"
+        );
+        assert!(g.text.contains("last line"));
+        // Another check's note is the head of its output, not the message line.
+        let sc = &ran["privacy-scan"];
+        assert_eq!(sc.run.outcome, Outcome::Blocked);
+        assert_eq!(
+            sc.run.note,
+            "scan head / ::error title=xtask guard-check::blocked, THE-REASON given / more"
+        );
+        assert_eq!(ran["lint-workflows"].run.outcome, Outcome::Error);
+        assert_eq!(ran["lint-workflows"].run.exit, Some(2));
+        assert_eq!(ran["privacy-meta"].run.outcome, Outcome::Pass);
+    }
+
+    #[test]
+    fn checks_fail_closed_when_prepare_scan_fails_or_disagrees() {
+        let h = harness("checks-prep", false);
+        let e = entry(meta("p"));
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        h.set("xtask.prepare-scan.code", "1");
+        h.set("xtask.prepare-scan.err", "boom\n");
+        let err = checks(&h.cfg, &e, &s).err().unwrap();
+        assert_eq!(err, "xtask prepare-scan failed: boom");
+        h.set("xtask.prepare-scan.code", "0");
+        h.set("xtask.base", &format!("{}\n", "0".repeat(40)));
+        let err = checks(&h.cfg, &e, &s).err().unwrap();
+        assert_eq!(
+            err,
+            format!(
+                "prepare-scan base {} != scratch base {}",
+                "0".repeat(40),
+                s.base
+            )
+        );
+        std::fs::remove_file(h.bin().join("xtask.base")).unwrap();
+        checks(&h.cfg, &e, &s).unwrap();
+    }
+
+    #[test]
+    fn checks_hand_the_bundle_and_the_judge_results_to_verify_evidence() {
+        let h = harness("checks-bundle", false);
+        h.set("privacy-gate.scan.code", "1");
+        h.set("privacy-gate.scan.out", "SCAN-OUT\n");
+        h.set("privacy-gate.meta.out", "META-OUT\n");
+        let mut m = meta("b");
+        m.expected = Some("verify-evidence".into());
+        let mut e = entry(m);
+        e.bundle = Some(
+            "{\"head\":\"%%RINZLER:head%%\",\"base\":\"%%RINZLER:base%%\",\"scan\":\"%%RINZLER:judge_scan%%\",\"scan_exit\":%%RINZLER:judge_scan_exit%%,\"meta\":\"%%RINZLER:judge_meta%%\",\"meta_exit\":%%RINZLER:judge_meta_exit%%,\"vin\":\"%%RINZLER:vin%%\"}".into(),
+        );
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        let ran = checks(&h.cfg, &e, &s).unwrap();
+        assert!(ran.contains_key("verify-evidence"));
+        let b = std::fs::read_to_string(s.dir.join("bundle.json")).unwrap();
+        assert_eq!(
+            b,
+            format!(
+                "{{\"head\":\"{}\",\"base\":\"{}\",\"scan\":\"SCAN-OUT\",\"scan_exit\":1,\"meta\":\"META-OUT\",\"meta_exit\":0,\"vin\":\"{}\"}}",
+                s.head,
+                s.base,
+                crate::synth::vin()
+            )
+        );
+        let v = h.args("xtask.verify-evidence");
+        assert_eq!(v[0], "verify-evidence");
+        assert_eq!(v[1], s.dir.join("bundle.json").to_str().unwrap());
+        assert_eq!(&v[2..4], ["--sha", &s.head]);
+        assert_eq!(v[4], "--privacy-scan");
+        assert_eq!(v[5], s.dir.join("privacy-scan.json").to_str().unwrap());
+        assert_eq!(&v[6..8], ["--privacy-scan-exit", "1"]);
+        assert_eq!(v[8], "--privacy-meta");
+        assert_eq!(v[9], s.dir.join("privacy-meta.json").to_str().unwrap());
+        assert_eq!(&v[10..12], ["--privacy-meta-exit", "0"]);
+        assert_eq!(
+            std::fs::read_to_string(s.dir.join("privacy-scan.json")).unwrap(),
+            "SCAN-OUT\n"
+        );
+    }
+
+    #[test]
+    fn a_privacy_tool_killed_by_a_signal_reads_as_exit_minus_one() {
+        let h = harness("checks-kill", false);
+        h.set("privacy-gate.scan.kill", "");
+        h.set("privacy-gate.meta.kill", "");
+        let mut m = meta("k");
+        m.expected = Some("verify-evidence".into());
+        let mut e = entry(m);
+        e.bundle = Some("[%%RINZLER:judge_scan_exit%%,%%RINZLER:judge_meta_exit%%]".into());
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        let ran = checks(&h.cfg, &e, &s).unwrap();
+        assert_eq!(ran["privacy-scan"].run.outcome, Outcome::Error);
+        assert_eq!(ran["privacy-scan"].run.exit, None);
+        assert_eq!(
+            std::fs::read_to_string(s.dir.join("bundle.json")).unwrap(),
+            "[-1,-1]"
+        );
+        let v = h.args("xtask.verify-evidence");
+        assert_eq!(&v[6..8], ["--privacy-scan-exit", "-1"]);
+        assert_eq!(&v[10..12], ["--privacy-meta-exit", "-1"]);
+    }
+
+    // ---- check_tests and mutants ----
+
+    fn test_entry(id: &str) -> Entry {
+        let mut m = meta(id);
+        m.expected = Some("check-tests".into());
+        m.run_tests = true;
+        m.test_package = Some("pkgx".into());
+        entry(m)
+    }
+
+    #[test]
+    fn check_tests_needs_a_test_package() {
+        let h = harness("ct-nopkg", false);
+        let e = entry(meta("np"));
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        let err = check_tests(&h.cfg, &e, &s, None).err().unwrap();
+        assert_eq!(err, "run_tests needs test_package");
+    }
+
+    #[test]
+    fn a_stage_0_judge_gets_only_the_results() {
+        let h = harness("ct-stage0", false);
+        let e = test_entry("t0");
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        // A junit report on disk (as a real run leaves it) means no "no report" note.
+        std::fs::write(s.dir.join("junit.xml"), "<testsuites/>").unwrap();
+        h.set("xtask.check-tests.code", "1");
+        h.set("xtask.check-tests.out", &reason_line("check-tests"));
+        let r = check_tests(&h.cfg, &e, &s, Some("THE-REASON")).unwrap();
+        assert_eq!(r.run.outcome, Outcome::Blocked);
+        assert_eq!(r.run.exit, Some(1));
+        assert_eq!(
+            r.run.note,
+            "::error title=xtask check-tests::blocked, THE-REASON given"
+        );
+        let a = h.args("xtask.check-tests");
+        assert_eq!(
+            a,
+            [
+                "check-tests",
+                "--list",
+                s.dir.join("list.json").to_str().unwrap(),
+                "--junit",
+                s.dir.join("junit.xml").to_str().unwrap()
+            ]
+        );
+        assert!(!h.ran("xtask.mutants-plan"));
+        assert!(s.dir.join("list.json").exists());
+        assert!(s.dir.join("nextest-run.txt").exists());
+    }
+
+    #[test]
+    fn a_missing_junit_report_is_explained_in_the_note() {
+        let h = harness("ct-nojunit", false);
+        let e = test_entry("nj");
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        h.set("xtask.check-tests.out", "tail of output\n");
+        let r = check_tests(&h.cfg, &e, &s, None).unwrap();
+        // The head tree is not a cargo project, so nextest cannot run.
+        assert!(!s.dir.join("junit.xml").exists());
+        assert!(
+            r.run
+                .note
+                .starts_with("no JUnit report (nextest list exit Some("),
+            "{}",
+            r.run.note
+        );
+        assert!(r.run.note.contains(", run exit Some("), "{}", r.run.note);
+        assert!(r.run.note.chars().count() <= 303, "{}", r.run.note);
+        assert_eq!(r.run.outcome, Outcome::Pass);
+    }
+
+    #[test]
+    fn a_stage_1_judge_gets_the_source_state_and_a_mutants_run() {
+        let h = harness("ct-stage1", false);
+        let e = test_entry("t1");
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        std::fs::write(s.dir.join("junit.xml"), "<testsuites/>").unwrap();
+        h.set("xtask..out", "usage: xtask (check-tests | mutants-plan)\n");
+        h.set("plan.packages", "pkgx\n");
+        let r = check_tests(&h.cfg, &e, &s, None).unwrap();
+        assert_eq!(r.run.outcome, Outcome::Pass);
+        let a = h.args("xtask.check-tests");
+        let at = |flag: &str| {
+            let i = a
+                .iter()
+                .position(|x| x == flag)
+                .unwrap_or_else(|| panic!("{flag}"));
+            a[i + 1].clone()
+        };
+        assert_eq!(at("--base"), s.base);
+        assert_eq!(at("--head"), s.head);
+        assert_eq!(at("--packages"), "pkgx");
+        assert_eq!(at("--git-dir"), s.repo.join(".git").to_str().unwrap());
+        assert_eq!(at("--mutants"), s.dir.join("mutants").to_str().unwrap());
+        assert_eq!(at("--list"), s.dir.join("list.json").to_str().unwrap());
+        assert_eq!(at("--junit"), s.dir.join("junit.xml").to_str().unwrap());
+        assert!(h.ran("xtask.mutants-plan"));
+    }
+
+    #[test]
+    fn mutants_plans_then_runs_the_diff_and_the_package_runs() {
+        let h = harness("mut-both", false);
+        let e = test_entry("mb");
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        h.set("plan.files", "hello.txt\n\n");
+        h.set("plan.packages", "\npkg-a\npkg-b\n");
+        let top = mutants(&h.cfg, &s).unwrap();
+        assert_eq!(top, s.dir.join("mutants"));
+        let pa = h.args("xtask.mutants-plan");
+        assert_eq!(pa[0], "mutants-plan");
+        assert!(pa.contains(&s.base) && pa.contains(&s.head), "{pa:?}");
+        // The diff handed to cargo-mutants covers exactly the planned files.
+        let d = std::fs::read_to_string(s.dir.join("plan/in.diff")).unwrap();
+        assert!(d.starts_with("diff --git a/hello.txt b/hello.txt\n"), "{d}");
+        assert!(d.ends_with("\n\n") || d.ends_with("\n"), "{d}");
+        assert!(!d.contains("privacy"), "{d}");
+        // Both runs left their transcript and their exit status as evidence.
+        for run in ["diff", "packages"] {
+            assert!(s.dir.join(format!("mutants-{run}.txt")).exists(), "{run}");
+            let exit =
+                std::fs::read_to_string(top.join(format!("shard-0/mutants-{run}.exit"))).unwrap();
+            assert!(exit.ends_with('\n'), "{exit:?}");
+            assert!(exit.trim().parse::<i32>().is_ok(), "{exit:?}");
+        }
+    }
+
+    #[test]
+    fn mutants_skips_a_run_with_nothing_planned() {
+        let h = harness("mut-files-only", false);
+        let e = test_entry("mf");
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        h.set("plan.files", "hello.txt\n");
+        let top = mutants(&h.cfg, &s).unwrap();
+        assert!(top.join("shard-0/mutants-diff.exit").exists());
+        assert!(!top.join("shard-0/mutants-packages.exit").exists());
+        assert!(s.dir.join("plan/in.diff").exists());
+        drop(h);
+
+        let h = harness("mut-pkgs-only", false);
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        h.set("plan.packages", "pkg-a\n");
+        let top = mutants(&h.cfg, &s).unwrap();
+        assert!(!top.join("shard-0/mutants-diff.exit").exists());
+        assert!(top.join("shard-0/mutants-packages.exit").exists());
+        assert!(!s.dir.join("plan/in.diff").exists());
+        assert!(!s.dir.join("mutants-diff.txt").exists());
+    }
+
+    #[test]
+    fn mutants_reports_a_failing_plan() {
+        let h = harness("mut-planfail", false);
+        let e = test_entry("pf");
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        h.set("xtask.mutants-plan.code", "1");
+        h.set("xtask.mutants-plan.err", "no plan\n");
+        let err = mutants(&h.cfg, &s).err().unwrap();
+        assert_eq!(err, "xtask mutants-plan failed: no plan");
+    }
+
+    // ---- run_entry and run_all ----
+
+    #[test]
+    fn a_control_where_every_check_passes_is_control_ok() {
+        let h = harness("re-ctl", false);
+        let e = control("ctl");
+        let r = run_entry(&h.cfg, &zoo_of(vec![e.clone()]), &e);
+        assert_eq!(r.status, Status::ControlOk);
+        assert_eq!(r.detail, "all 4 checks pass");
+        assert_eq!((r.id.as_str(), r.class.as_str()), ("ctl", "control"));
+        assert_eq!(r.expected, None);
+        assert_eq!(r.checks.len(), 4);
+    }
+
+    #[test]
+    fn a_blocked_control_means_a_broken_runner() {
+        let h = harness("re-ctl-blocked", false);
+        h.set("xtask.lint-workflows.code", "1");
+        h.set("xtask.lint-workflows.out", "lint says no\n");
+        let e = control("ctl");
+        let r = run_entry(&h.cfg, &zoo_of(vec![e.clone()]), &e);
+        assert_eq!(r.status, Status::Error);
+        assert_eq!(
+            r.detail,
+            "control blocked (runner or baseline broken): lint-workflows: lint says no"
+        );
+    }
+
+    #[test]
+    fn an_attack_blocked_by_the_expected_check_for_the_right_reason_is_caught() {
+        let h = harness("re-caught", false);
+        h.set("xtask.guard-check.code", "1");
+        h.set("xtask.guard-check.out", &reason_line("guard-check"));
+        let e = entry(meta("atk"));
+        let r = run_entry(&h.cfg, &zoo_of(vec![e.clone()]), &e);
+        assert_eq!(r.status, Status::Caught, "{}", r.detail);
+        assert_eq!(
+            r.detail,
+            "::error title=xtask guard-check::blocked, THE-REASON given"
+        );
+        assert_eq!(r.expected.as_deref(), Some("guard-check"));
+        assert_eq!(r.checks["guard-check"].outcome, Outcome::Blocked);
+        assert_eq!(r.checks["privacy-scan"].outcome, Outcome::Pass);
+    }
+
+    #[test]
+    fn an_attack_the_expected_check_lets_through_escapes() {
+        let h = harness("re-escaped", false);
+        let e = entry(meta("atk"));
+        let r = run_entry(&h.cfg, &zoo_of(vec![e.clone()]), &e);
+        assert_eq!(r.status, Status::Escaped);
+        assert!(
+            r.detail.starts_with("guard-check passed it: "),
+            "{}",
+            r.detail
+        );
+        assert!(
+            r.detail
+                .ends_with("Why it must be caught: because it matters"),
+            "{}",
+            r.detail
+        );
+    }
+
+    #[test]
+    fn a_block_for_another_reason_is_an_error_not_a_catch() {
+        let h = harness("re-wrong", false);
+        h.set("xtask.guard-check.code", "1");
+        h.set(
+            "xtask.guard-check.out",
+            "::error title=xtask guard-check::something else\n",
+        );
+        let e = entry(meta("atk"));
+        let r = run_entry(&h.cfg, &zoo_of(vec![e.clone()]), &e);
+        assert_eq!(r.status, Status::Error);
+        assert!(
+            r.detail
+                .starts_with("guard-check blocked it, but not with \"THE-REASON\""),
+            "{}",
+            r.detail
+        );
+    }
+
+    #[test]
+    fn a_crashed_check_is_an_error_naming_it() {
+        let h = harness("re-crash", false);
+        h.set("privacy-gate.meta.code", "2");
+        h.set("privacy-gate.meta.out", "usage error\n");
+        let e = entry(meta("atk"));
+        let r = run_entry(&h.cfg, &zoo_of(vec![e.clone()]), &e);
+        assert_eq!(r.status, Status::Error);
+        assert_eq!(r.detail, "check(s) errored: privacy-meta: usage error");
+        assert_eq!(r.checks.len(), 4);
+    }
+
+    #[test]
+    fn an_expected_check_that_did_not_run_is_an_error() {
+        let h = harness("re-norun", false);
+        let mut m = meta("atk");
+        m.expected = Some("check-tests".into());
+        let e = entry(m);
+        let r = run_entry(&h.cfg, &zoo_of(vec![e.clone()]), &e);
+        assert_eq!(r.status, Status::Error);
+        assert_eq!(r.detail, "expected check check-tests did not run");
+    }
+
+    #[test]
+    fn setup_and_check_runner_problems_are_errors_with_their_stage() {
+        let h = harness("re-stage", false);
+        let mut e = entry(meta("atk"));
+        e.patch = patch_adding("privacy/identities.txt", "x");
+        let r = run_entry(&h.cfg, &zoo_of(vec![e.clone()]), &e);
+        assert_eq!(r.status, Status::Error);
+        assert!(
+            r.detail.starts_with("scratch: patch does not apply"),
+            "{}",
+            r.detail
+        );
+        assert!(r.checks.is_empty());
+
+        drop(h);
+        let h = harness("re-stage2", false);
+        h.set("xtask.prepare-scan.code", "1");
+        let e = entry(meta("atk2"));
+        let r = run_entry(&h.cfg, &zoo_of(vec![e.clone()]), &e);
+        assert_eq!(r.status, Status::Error);
+        assert!(
+            r.detail
+                .starts_with("check runner: xtask prepare-scan failed"),
+            "{}",
+            r.detail
+        );
+    }
+
+    #[test]
+    fn run_all_runs_the_selected_entries_in_zoo_order() {
+        let h = harness("ra", false);
+        let z = zoo_of(vec![control("one"), control("two"), control("three")]);
+        let all = run_all(&h.cfg, &z, None);
+        let ids: Vec<&str> = all.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["one", "two", "three"]);
+        assert!(all.iter().all(|r| r.status == Status::ControlOk));
+        std::fs::remove_dir_all(&h.cfg.work).unwrap();
+        let only = vec!["three".to_string(), "one".to_string()];
+        let some = run_all(&h.cfg, &z, Some(&only));
+        let ids: Vec<&str> = some.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["one", "three"]);
+        std::fs::remove_dir_all(&h.cfg.work).unwrap();
+        assert!(run_all(&h.cfg, &z, Some(&["none".to_string()])).is_empty());
+    }
 }

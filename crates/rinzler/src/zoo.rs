@@ -452,4 +452,46 @@ mod tests {
         let ids: BTreeSet<&str> = z.entries.iter().map(|e| e.meta.id.as_str()).collect();
         assert_eq!(ids.len(), z.entries.len());
     }
+
+    #[test]
+    fn setup_lookup_finds_by_name() {
+        let z = Zoo {
+            entries: vec![],
+            setups: vec![
+                ("one".into(), "diff one".into()),
+                ("two".into(), "diff two".into()),
+            ],
+        };
+        assert_eq!(z.setup("one"), Some("diff one"));
+        assert_eq!(z.setup("two"), Some("diff two"));
+        assert_eq!(z.setup("three"), None);
+        assert_eq!(z.setup(""), None);
+    }
+
+    #[test]
+    fn valid_names() {
+        assert!(valid_name("a"));
+        assert!(valid_name("a-b-1"));
+        assert!(valid_name(&"a".repeat(64)));
+        assert!(!valid_name(""));
+        assert!(!valid_name(&"a".repeat(65)));
+        assert!(!valid_name("-a"));
+        assert!(!valid_name("A"));
+        assert!(!valid_name("aB"));
+        assert!(!valid_name("a_b"));
+        assert!(!valid_name("a b"));
+        assert!(!valid_name("a/b"));
+        assert!(!valid_name("-"));
+    }
+
+    #[test]
+    fn adjacent_markers_do_not_overlap() {
+        // After a closing `%%` the scan resumes right behind it, so the closing
+        // `%%` cannot double as the opening of the next marker.
+        let p = placeholders("%%RINZLER:abc%%RINZLER:b%%").unwrap();
+        assert_eq!(p.into_iter().collect::<Vec<_>>(), vec!["abc"]);
+        let p = placeholders("%%RINZLER:a%%%%RINZLER:b%%").unwrap();
+        assert_eq!(p.into_iter().collect::<Vec<_>>(), vec!["a", "b"]);
+        assert!(placeholders("no markers").unwrap().is_empty());
+    }
 }

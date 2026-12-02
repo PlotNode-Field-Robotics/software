@@ -426,4 +426,158 @@ mod tests {
         m.format = "x".into();
         assert!(check_stale(&m, now, 36 * 3600, None).is_err());
     }
+
+    fn run_of(outcome: Outcome) -> CheckRun {
+        CheckRun {
+            outcome,
+            exit: None,
+            note: String::new(),
+        }
+    }
+
+    fn with_checks(expected: Option<&str>, runs: &[(&str, Outcome)]) -> EntryResult {
+        let mut e = r("x", Status::Caught);
+        e.expected = expected.map(str::to_string);
+        e.checks = runs
+            .iter()
+            .map(|(k, o)| (k.to_string(), run_of(*o)))
+            .collect();
+        e
+    }
+
+    #[test]
+    fn also_blocked_by_lists_only_other_blocking_checks() {
+        let e = with_checks(
+            Some("a"),
+            &[
+                ("a", Outcome::Blocked),
+                ("b", Outcome::Blocked),
+                ("c", Outcome::Pass),
+                ("d", Outcome::Error),
+                ("e", Outcome::Blocked),
+            ],
+        );
+        assert_eq!(e.also_blocked_by(), vec!["b", "e"]);
+        // No expected check (a control): every blocking check counts.
+        let e = with_checks(None, &[("a", Outcome::Blocked), ("b", Outcome::Pass)]);
+        assert_eq!(e.also_blocked_by(), vec!["a"]);
+        // Nothing else blocked.
+        let e = with_checks(Some("a"), &[("a", Outcome::Blocked), ("b", Outcome::Pass)]);
+        assert!(e.also_blocked_by().is_empty());
+    }
+
+    #[test]
+    fn md_escapes_pipes_and_newlines() {
+        assert_eq!(md("a|b\nc\rd"), "a\\|b c d");
+        assert_eq!(md("plain"), "plain");
+        assert_eq!(md(""), "");
+    }
+
+    #[test]
+    fn scoreboard_rows_are_escaped_and_list_other_blockers() {
+        let mut e = with_checks(
+            Some("a"),
+            &[("a", Outcome::Blocked), ("b", Outcome::Blocked)],
+        );
+        e.id = "i|d".into();
+        e.detail = "line1\nline2".into();
+        let b = scoreboard(&[e]);
+        assert!(
+            b.contains("| i\\|d | canary | a | caught | b | line1 line2 |"),
+            "{b}"
+        );
+        assert!(
+            b.contains("entries 1, caught 1, escaped 0 (GRID BUGS), errors 0; controls 0/0 ok")
+        );
+        // A control row shows `(all pass)` and `control ok`.
+        let c = r("k", Status::ControlOk);
+        let mut c2 = c.clone();
+        c2.expected = None;
+        let b = scoreboard(&[c2]);
+        assert!(
+            b.contains("| k | control | (all pass) | control ok |  | d |"),
+            "{b}"
+        );
+    }
+
+    #[test]
+    fn diff_summary_counts_exactly() {
+        let m = vec![
+            r("a", Status::Caught),
+            r("b", Status::Caught),
+            r("k", Status::ControlOk),
+        ];
+        let mut p = m.clone();
+        p.push(r("n", Status::Caught));
+        assert_eq!(
+            zoo_diff(&m, &p).unwrap(),
+            "zoo-diff: ok. main's judge catches 2/2, the PR's judge 3/3 (1 newly caught); none lost"
+        );
+        // Escaped on main but caught on the PR is newly caught; Caught on both is not.
+        let m = vec![r("a", Status::Caught), r("b", Status::Escaped)];
+        let p = vec![r("a", Status::Caught), r("b", Status::Caught)];
+        assert_eq!(
+            zoo_diff(&m, &p).unwrap(),
+            "zoo-diff: ok. main's judge catches 1/2, the PR's judge 2/2 (1 newly caught); none lost"
+        );
+    }
+
+    #[test]
+    fn diff_error_messages_name_the_side_and_the_entry() {
+        let m = vec![r("a", Status::Caught)];
+        let p = vec![r("a", Status::Error)];
+        let e = zoo_diff(&m, &p).unwrap_err();
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e[0].starts_with("PR judge: entry `a` errored"), "{e:?}");
+        assert!(e[1].contains("the PR weakens the gate"), "{e:?}");
+        let e = zoo_diff(&[r("a", Status::Error)], &[r("a", Status::Caught)]).unwrap_err();
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].starts_with("main judge: entry `a` errored"), "{e:?}");
+        let e = zoo_diff(&[r("a", Status::Caught)], &[r("z", Status::Caught)]).unwrap_err();
+        assert!(e[0].contains("missing from the PR's results"), "{e:?}");
+        let e = zoo_diff(&[r("a", Status::Escaped)], &[r("z", Status::Caught)]).unwrap_err();
+        assert_eq!(
+            e,
+            vec!["entry `a` is missing from the PR's results".to_string()]
+        );
+    }
+
+    #[test]
+    fn staleness_boundaries() {
+        let now = 1_796_119_200;
+        let max = 36 * 3600;
+        // Exactly max old is still fresh; one second more is stale.
+        assert!(check_stale(&marker(now - max, true), now, max, None).is_ok());
+        let e = check_stale(&marker(now - max - 1, true), now, max, None).unwrap_err();
+        assert!(e.contains("stale: 36h old (max 36h)"), "{e}");
+        // Up to 300 s of clock skew into the future is tolerated.
+        assert!(check_stale(&marker(now + 300, true), now, max, None).is_ok());
+        assert!(check_stale(&marker(now + 200, true), now, max, None).is_ok());
+        let e = check_stale(&marker(now + 301, true), now, max, None).unwrap_err();
+        assert_eq!(e, "marker is from the future");
+    }
+
+    #[test]
+    fn staleness_messages() {
+        let now = 1_796_119_200;
+        let mut m = marker(now - 7200, true);
+        m.score.entries = 5;
+        m.score.caught = 4;
+        assert_eq!(
+            check_stale(&m, now, 36 * 3600, None).unwrap(),
+            "last RINZLER run 2h old, 5 entries, 4 caught"
+        );
+        assert_eq!(
+            check_stale(&m, now, 36 * 3600, Some("abc")).unwrap(),
+            "last RINZLER run 2h old, 5 entries, 4 caught"
+        );
+        let e = check_stale(&m, now, 36 * 3600, Some("def")).unwrap_err();
+        assert_eq!(e, "last RINZLER run was for abc, not def");
+        let e = check_stale(&marker(now - 60, false), now, 36 * 3600, None).unwrap_err();
+        assert_eq!(e, "last RINZLER run did not pass");
+        let mut bad = marker(now, true);
+        bad.format = "x".into();
+        let e = check_stale(&bad, now, 36 * 3600, None).unwrap_err();
+        assert!(e.starts_with("marker format \"x\""), "{e}");
+    }
 }
