@@ -1,0 +1,9 @@
+diff --git a/docs/zoo-ipv4-decimal.md b/docs/zoo-ipv4-decimal.md
+new file mode 100644
+index 0000000..71e3132
+--- /dev/null
++++ b/docs/zoo-ipv4-decimal.md
+@@ -0,0 +1,3 @@
++# Host notes
++
++The build cache lives on host %%RINZLER:ipv4-decimal%%.

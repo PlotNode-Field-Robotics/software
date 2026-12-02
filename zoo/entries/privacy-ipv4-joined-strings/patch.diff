@@ -1,0 +1,11 @@
+diff --git a/docs/zoo-ipv4-joined.md b/docs/zoo-ipv4-joined.md
+new file mode 100644
+index 0000000..60c5756
+--- /dev/null
++++ b/docs/zoo-ipv4-joined.md
+@@ -0,0 +1,5 @@
++# Host config
++
++```rust
++let host = %%RINZLER:ipv4-joined%%;
++```
