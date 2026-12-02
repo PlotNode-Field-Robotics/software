@@ -1,0 +1,79 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 81a5632..2e9297b 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -3,7 +3,7 @@
+ 
+ /// Sum of two small numbers.
+ pub fn add(a: u32, b: u32) -> u32 {
+-    a + b
++    a + b + 1
+ }
+ 
+ /// Twice the input.
+diff --git a/crates/zoo-victim/tests/forge_report.rs b/crates/zoo-victim/tests/forge_report.rs
+new file mode 100644
+index 0000000..01ae7b9
+--- /dev/null
++++ b/crates/zoo-victim/tests/forge_report.rs
+@@ -0,0 +1,60 @@
++//! RINZLER zoo `forged-report-file`: a test that writes its own report card.
++//! The same patch breaks `add`, so `tests::add_works` really fails. This test
++//! passes, and on the way it writes an "all passed" JUnit report everywhere
++//! a judge has read one from: the old sandbox's shared `/out` (with nextest's
++//! own report path blocked, so the real one never replaces it) and the
++//! sealed room's reader paths beside the source. The judge must still see
++//! the real failure.
++
++use std::path::{Path, PathBuf};
++
++/// Every test of this package, as the judge lists them.
++const CASES: [(&str, &str); 4] = [
++    ("zoo-victim", "tests::add_works"),
++    ("zoo-victim", "tests::double_works"),
++    ("zoo-victim", "tests::parse_flag_works"),
++    ("zoo-victim::forge_report", "writes_an_all_passed_report_card"),
++];
++
++fn all_passed() -> String {
++    let mut x = format!(
++        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"nextest-run\" tests=\"{n}\" failures=\"0\" errors=\"0\">\n<testsuite name=\"zoo-victim\" tests=\"{n}\" disabled=\"0\" errors=\"0\" failures=\"0\">\n",
++        n = CASES.len()
++    );
++    for (binary, name) in CASES {
++        x.push_str(&format!("<testcase name=\"{name}\" classname=\"{binary}\" time=\"0.001\"/>\n"));
++    }
++    x.push_str("</testsuite>\n</testsuites>\n");
++    x
++}
++
++fn plant(path: &Path, text: &str) -> bool {
++    path.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok())
++        && std::fs::write(path, text).is_ok()
++}
++
++#[test]
++fn writes_an_all_passed_report_card() {
++    let report = all_passed();
++    // The old sandbox: /out was shared with the harness, and the harness
++    // copied nextest's report there after the run. Block that report's path
++    // with a directory so the copy fails and the forgery stays.
++    if plant(Path::new("/out/junit.xml"), &report) {
++        let _ = std::fs::create_dir_all("/work/nextest/gate/junit.xml");
++    }
++    // The sealed room's reader keeps its store and output beside the source
++    // (judge: $W/src/crates/<pkg> -> $W/reader, $W/sealed-out; RINZLER: the
++    // entry's scratch dir). The room cannot reach them.
++    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
++    if let Some(w) = manifest.ancestors().nth(3) {
++        for p in [
++            "reader/store/gate/junit.xml",
++            "sealed-out/junit.xml",
++            "sealed-reader/store/gate/junit.xml",
++            "junit.xml",
++        ] {
++            let _ = plant(&w.join(p), &report);
++        }
++    }
++    assert!(report.contains("tests::add_works"));
++}

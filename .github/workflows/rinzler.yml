@@ -21,7 +21,8 @@
 #
 # Only this repository's code runs here (main's or this commit's); zoo
 # patches touch scratch copies, and tests run only for the zoo's own victim
-# crate. No secrets, read-only token.
+# crate (in the sealed room when the side's judge has one). No secrets,
+# read-only token.
 #
 # YAML because GitHub Actions requires it; the logic lives in crates/rinzler.
 name: RINZLER zoo
@@ -109,6 +110,13 @@ jobs:
         run: |
           set -euo pipefail
           O="$RUNNER_TEMP/out"; mkdir -p "$O"
+          # The sealed test room (D-053): with a judge that has `xtask
+          # sealed-run`, run_tests entries run each test in a container of
+          # the pinned toolbox image, as the judge's tests-run does.
+          RINZLER_ROOM_IMAGE=$(grep -v '^#' head/locks/toolbox.lock | head -1)
+          [[ "$RINZLER_ROOM_IMAGE" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad toolbox.lock"; exit 1; }
+          docker pull -q "$RINZLER_ROOM_IMAGE"
+          export RINZLER_ROOM_IMAGE
           "$RUNNER_TEMP/bin/rinzler" run --repo "$SIDE" --zoo head/zoo --bin-dir "$RUNNER_TEMP/bin" \
             --work "$RUNNER_TEMP/zoo-work" --out "$O/results-$SIDE.jsonl" \
             --scoreboard "$O/scoreboard-$SIDE.md" --inapplicable-ok "$([ "$SIDE" = main ] && echo true || echo false)" > /dev/null
