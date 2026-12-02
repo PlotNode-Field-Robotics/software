@@ -84,8 +84,11 @@ privacy-gate text::tests::base64_alignment_and_embedded_binary
 privacy-gate text::tests::blob_decoding
 privacy-gate text::tests::container_magic_and_texty
 privacy-gate text::tests::decodes_base64_hex_entities_percent_escapes
+privacy-gate text::tests::digits_of_every_script_fold_to_ascii
 privacy-gate text::tests::fold_strips_invisible_and_maps_compat_forms
+privacy-gate text::tests::junk_is_measured_per_window_and_c1_is_refused
 privacy-gate text::tests::junk_share_and_skeleton
+privacy-gate text::tests::zlib_header_is_container_magic
 privacy-gate::cli add_then_remove_across_two_commits_is_caught
 privacy-gate::cli allow_entries_bound_to_line_hashes
 privacy-gate::cli allow_for_one_path_does_not_cover_a_copy
@@ -99,6 +102,7 @@ privacy-gate::cli compressed_or_control_heavy_text_is_denied
 privacy-gate::cli config_dir_wins_over_the_working_tree_and_empty_private_list_fails
 privacy-gate::cli confusable_letters_do_not_hide_emails_or_canaries
 privacy-gate::cli diff_mode_scans_every_new_blob_whole
+privacy-gate::cli diluted_compressed_data_and_base64_zlib_are_denied
 privacy-gate::cli encoded_canary_and_email_are_caught
 privacy-gate::cli every_rule_fires_and_no_value_is_ever_printed
 privacy-gate::cli file_to_symlink_type_change_is_caught
@@ -107,6 +111,7 @@ privacy-gate::cli image_gate_blocks_unlisted_and_gps_images
 privacy-gate::cli meta_commits_checks_identities_and_messages
 privacy-gate::cli meta_text_from_stdin
 privacy-gate::cli new_shape_rules_fire_in_files
+privacy-gate::cli non_ascii_digits_do_not_hide_phones_or_canaries
 privacy-gate::cli non_text_blobs_and_embedded_images_are_denied
 privacy-gate::cli non_utc_offsets_block_new_commits_and_warn_on_old_history
 privacy-gate::cli nul_byte_does_not_hide_a_file
