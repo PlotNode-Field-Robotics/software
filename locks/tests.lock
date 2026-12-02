@@ -53,11 +53,13 @@ privacy-gate allow::tests::images_are_pinned_by_hash
 privacy-gate allow::tests::line_bound_entries_except_only_their_lines
 privacy-gate allow::tests::parse_and_validate_allow
 privacy-gate allow::tests::unused_commit_exceptions_are_findings
+privacy-gate allow::tests::value_bound_entries_need_every_address_listed
 privacy-gate git::tests::hunks_and_ranges
 privacy-gate git::tests::rev_list_batch_tree_and_date_parsing
 privacy-gate image::tests::corrupt_ifd_loops_are_rejected
 privacy-gate image::tests::jpeg_clean_gps_and_makernote
 privacy-gate image::tests::jpeg_xmp_gps_is_caught
+privacy-gate image::tests::metadata_text_reads_png_text_chunks_and_jpeg_com_and_app
 privacy-gate image::tests::tiff_png_webp_heic
 privacy-gate image::tests::truncated_or_odd_files_fail_closed
 privacy-gate matchers::tests::canary_names_channel_case_insensitive
@@ -67,6 +69,7 @@ privacy-gate matchers::tests::empty_private_list_is_an_error
 privacy-gate matchers::tests::private_ids_match_raw_and_normalised
 privacy-gate rules::tests::coords_need_four_decimals_and_range
 privacy-gate rules::tests::email_allowlist
+privacy-gate rules::tests::email_values_are_the_disallowed_addresses
 privacy-gate rules::tests::ipv4_ranges
 privacy-gate rules::tests::keyed_and_reordered_coordinates
 privacy-gate rules::tests::luhn_card_positive_and_negative
@@ -82,14 +85,19 @@ privacy-gate text::tests::blob_decoding
 privacy-gate text::tests::container_magic_and_texty
 privacy-gate text::tests::decodes_base64_hex_entities_percent_escapes
 privacy-gate text::tests::fold_strips_invisible_and_maps_compat_forms
+privacy-gate text::tests::junk_share_and_skeleton
 privacy-gate::cli add_then_remove_across_two_commits_is_caught
 privacy-gate::cli allow_entries_bound_to_line_hashes
+privacy-gate::cli allow_for_one_path_does_not_cover_a_copy
 privacy-gate::cli allow_toml_excepts_exact_path_and_rule_and_unused_fails
+privacy-gate::cli ascii_after_utf16_text_is_caught
 privacy-gate::cli canary_file_itself_is_not_a_finding
 privacy-gate::cli canary_hit_names_channel_not_value
 privacy-gate::cli clean_tree_passes_and_fixtures_are_safe
 privacy-gate::cli commit_exceptions_skip_identity_only_and_unused_fails_in_full_history
+privacy-gate::cli compressed_or_control_heavy_text_is_denied
 privacy-gate::cli config_dir_wins_over_the_working_tree_and_empty_private_list_fails
+privacy-gate::cli confusable_letters_do_not_hide_emails_or_canaries
 privacy-gate::cli diff_mode_scans_every_new_blob_whole
 privacy-gate::cli encoded_canary_and_email_are_caught
 privacy-gate::cli every_rule_fires_and_no_value_is_ever_printed
@@ -101,6 +109,7 @@ privacy-gate::cli new_shape_rules_fire_in_files
 privacy-gate::cli non_text_blobs_and_embedded_images_are_denied
 privacy-gate::cli non_utc_offsets_block_new_commits_and_warn_on_old_history
 privacy-gate::cli nul_byte_does_not_hide_a_file
+privacy-gate::cli pinned_image_metadata_text_is_scanned
 privacy-gate::cli pr_text_with_hidden_canaries_is_caught
 privacy-gate::cli pre_push_hook_is_hardened
 privacy-gate::cli private_identifiers_file_is_matched_and_never_printed
@@ -109,6 +118,7 @@ privacy-gate::cli sha_label_digits_do_not_count_as_leaks
 privacy-gate::cli test_repos_ignore_global_and_system_git_config
 privacy-gate::cli tree_names_commit_objects_and_tags_are_scanned
 privacy-gate::cli usage_errors_exit_2
+privacy-gate::cli value_bound_allow_lists_exact_addresses
 privacy-gate::cli vin_failing_check_digit_is_flagged_and_ioq_fixture_is_safe
 privacy-gate::cli zero_width_underscore_fullwidth_and_wrapped_canaries_are_caught
 rinzler::bin/rinzler results::tests::diff_allows_more_catches
@@ -125,6 +135,7 @@ rinzler::bin/rinzler runner::tests::note_prefers_the_expected_line
 rinzler::bin/rinzler runner::tests::outcomes
 rinzler::bin/rinzler runner::tests::real_identities_file_parses
 rinzler::bin/rinzler runner::tests::reasons_are_anchored
+rinzler::bin/rinzler synth::tests::byte_vars_expand_and_hold_no_line_breaks
 rinzler::bin/rinzler synth::tests::check_digit_matches_privacy_gate
 rinzler::bin/rinzler synth::tests::email_is_flagged
 rinzler::bin/rinzler synth::tests::first_canary_skips_comments
