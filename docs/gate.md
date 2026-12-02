@@ -390,7 +390,16 @@ gate.
    the download cache (index, `.crate` files, git db; never `target/`):
    it runs on push to main and never runs or reads PR code. Job 2 has `id-token: write` and `attestations: write`. It
    downloads only the digests file, runs no cargo, and attests those digests
-   with `actions/attest-build-provenance`.
+   with `actions/attest-build-provenance`. Jobs `build-flynn` (`macos-15`,
+   arm64, no id-token, no cache) and `attest-flynn` do the same for `flynn`
+   and `sshsig`: artifact `flynn-macos-arm64` (`flynn-aarch64-macos`,
+   `sshsig-aarch64-macos`), the only `flynn` Joshua installs
+   (`tools/flynn/README.md`: `gh attestation verify` with the same pins as
+   the judge tools, then a root-owned `/opt/grid/bin`). The `flynn` workflow
+   uploads nothing from pull requests, and branch pushes upload only
+   `flynn-macos-arm64-UNTRUSTED-test-build` (1 day). Note: the judge tools
+   take only a *successful, completed* attest run, so a queued macOS job
+   makes them build from source until it finishes (slower, not weaker).
    **Judge tools** (`.github/actions/judge-tools`, #57). DUMONT's jobs and
    SAILER use these binaries instead of compiling. For the checked-out main
    commit, the action finds that commit's successful push run of
@@ -463,7 +472,36 @@ security-key interface (`sc_auth` identity + `/usr/lib/ssh-keychain.dylib`).
 No ruleset break-glass is involved: SAILER merges as usual once the judge is
 satisfied.
 
-**On the Mac** (`crates/flynn`, binary `flynn`):
+**On the Mac** (`crates/flynn`, binary `flynn`, installed from the attested
+main build only):
+
+`flynn approve <PR number | head sha> --key <FLYNN key>.pub` is the only way
+to sign a guard card. It creates a fresh bare repository, fetches `main` and
+`refs/pull/<n>/head` from `https://github.com/PlotNode-Field-Robotics/software`
+into it (https or a local path only), takes the merge base there, computes
+the manifest, writes `flynn-pr-<n>.json`, shows the card, asks for the PR
+number on the terminal (`/dev/tty`; no terminal, no signature, so a piped
+`echo 12 |` cannot answer), and has `/usr/bin/ssh-keygen` sign the exact
+bytes the card was drawn from, fed on stdin. The `.sig` is kept only if it
+verifies over those bytes. A head sha must be the head of exactly one PR.
+`--remote` (tests, card-only runs) is refused together with `--key`.
+Nothing is read from the caller's checkout, no manifest is ever accepted
+from outside, and every git call is `/usr/bin/git` with a cleared
+environment (`PATH=/usr/bin:/bin`, no user or system config).
+
+The card is trusted rendering (I20): every printed line is escaped (C0/C1
+controls, DEL, bidi controls U+202A–202E/U+2066–2069, zero-width and other
+invisible or format characters become `\xNN` / `\u{NNNN}`; combining marks
+past two in a row too), lines are capped at 200 characters (a file with a
+cut line counts as NOT SHOWN), a file holding any such character gets a
+`!!! CONTROL CHARS IN <path>` line, and the header, the WEAKENING line, the
+file list and the verdict come only from what the card computes from git,
+never from the manifest it is given. Right before the verdict a SUMMARY
+repeats weakening, the check, the file count, the PR number and the
+NOT-SHOWN count.
+
+The parts, for inspection and the MIRACLE:
+
 1. `flynn manifest --base $(git merge-base origin/main HEAD) --head HEAD --out card.json`
    writes the canonical guard manifest (JSON, fixed field order, one final
    newline; any other byte form is rejected). Fields: `format`
@@ -474,17 +512,16 @@ satisfied.
    with its new git mode and the sha256 of its new content, or `deleted`),
    `created`, `expires` (UTC, default 72 h, at most 7 days) and a random
    128-bit `nonce`.
-2. `flynn card card.json` prints the plain-language card: what changes, old
-   vs new for small text files, whether it is weakening, what goes stale. It
-   also re-checks the manifest against the repository.
-3. `flynn sign card.json --key <FLYNN key>.pub` runs
-   `/usr/bin/ssh-keygen -w /usr/lib/ssh-keychain.dylib -Y sign -n grid-guard -f <stub>`
-   with `SSH_SK_PROVIDER` set (as `tools/flynn/e5.sh` does), prompts Touch ID,
-   writes `card.json.sig`, verifies it (UP must be set) and prints the key's
-   fingerprint. `flynn card` prints the FLYNN KEY fingerprints on main, and
-   marks any file it cannot show (binary, large) with `!!! NOT SHOWN: review
-   in the PR`.
-4. `flynn comment card.json card.json.sig` prints the PR comment body:
+2. `flynn card card.json` prints the same card for inspection, with
+   `NOT FOR APPROVAL` as its first and last lines.
+3. `flynn sign locks/miracle.toml --key <FLYNN key>.pub` signs a MIRACLE only
+   (it refuses guard manifests): `/usr/bin/ssh-keygen -w
+   /usr/lib/ssh-keychain.dylib -Y sign -n grid-miracle -f <stub> -` over the
+   file's bytes on stdin, with `SSH_SK_PROVIDER` set (as `tools/flynn/e5.sh`
+   does), prompts Touch ID, keeps the `.sig` only if it verifies (UP must be
+   set) and prints the key's fingerprint.
+4. `flynn comment flynn-pr-<n>.json flynn-pr-<n>.json.sig` prints the PR
+   comment body:
    exactly a ```` ```flynn-manifest ```` block and a ```` ```flynn-signature ````
    block, nothing else. The MCP bot (or Joshua) posts it on the PR, then
    re-runs the PR's DUMONT run (`gh run rerun <id> --failed`), because the
@@ -539,8 +576,9 @@ and voids the card. All other checks (privacy, evidence, tests, the bot's
 |---|---|
 | the approval is a MIRACLE (trust-root change) | yes |
 | the file is deleted, changes type, or changes mode | yes |
-| a `locks/*.lock` file is modified append-only (old text is an exact prefix of the new, ending at a line break) | **no** |
-| anything else: new files (including under `.github/`), any edit to the gate crates, `privacy/`, `toolbox/`, `tools/`, `Cargo.*`, workflows | yes |
+| a ratchet lock (`LOCK_POLARITY`: `locks/tests.lock`, `locks/actions.lock`) is modified append-only (old text is an exact prefix of the new, ending at a line break) | **no** |
+| an allow-list lock (`locks/mutants-missed.lock`, `locks/escape-hatches.lock`) or a `locks/*.lock` with no polarity row is modified append-only: more exemptions | yes |
+| anything else: new files (including under `.github/`), any edit to the gate crates, `privacy/` (including `allow.toml`), supply-chain exemptions, `toolbox/`, `tools/`, `Cargo.*`, workflows | yes |
 
 `weakening` is information for Joshua, shown on the card; it does not delay
 the merge (Joshua's decision: no 24 h wait).

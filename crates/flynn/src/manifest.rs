@@ -89,18 +89,64 @@ pub struct Computed {
 /// The weakening classifier, as a table (first matching row wins).
 /// `true` = weakening. Information for Joshua, shown on the card; it does
 /// not delay the merge.
-pub const WEAKENING_RULES: [(&str, bool); 4] = [
+pub const WEAKENING_RULES: [(&str, bool); 5] = [
     ("the approval is a MIRACLE (trust-root change)", true),
     ("the file is deleted, changes type, or changes mode", true),
     (
-        "a locks/*.lock file is modified append-only: the old text is an exact prefix of the new, ending at a line break",
+        "a ratchet lock (LOCK_POLARITY) is modified append-only: the old text is an exact prefix of the new, ending at a line break",
         false,
     ),
     (
-        "anything else: new files (including under .github/), any edit to the gate crates, privacy/, toolbox/, tools/, Cargo.*, workflows",
+        "an allow-list lock, or a locks/*.lock with no LOCK_POLARITY row, is modified append-only: more exemptions",
+        true,
+    ),
+    (
+        "anything else: new files (including under .github/), any edit to the gate crates, privacy/ (allow.toml), supply-chain exemptions, toolbox/, tools/, Cargo.*, workflows",
         true,
     ),
 ];
+
+/// What appending a line to a lock means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Polarity {
+    /// Each line is a requirement or a pin: appending tightens (not weakening).
+    Ratchet,
+    /// Each line is an exemption: appending loosens the gate (weakening).
+    AllowList,
+}
+
+/// Per-lock polarity. A `locks/*.lock` not listed here is treated as an
+/// allow-list (an append is weakening) until it gets a row.
+pub const LOCK_POLARITY: [(&str, Polarity, &str); 4] = [
+    (
+        "locks/tests.lock",
+        Polarity::Ratchet,
+        "every line is a test that must exist",
+    ),
+    (
+        "locks/actions.lock",
+        Polarity::Ratchet,
+        "a new pin is usable only by a workflow edit, which is weakening itself",
+    ),
+    (
+        "locks/mutants-missed.lock",
+        Polarity::AllowList,
+        "every line is a missed mutant the judge accepts",
+    ),
+    (
+        "locks/escape-hatches.lock",
+        Polarity::AllowList,
+        "every line is an escape hatch the judge accepts",
+    ),
+];
+
+/// The polarity of a lock (`AllowList` when it has no row).
+pub fn lock_polarity(path: &str) -> Polarity {
+    LOCK_POLARITY
+        .iter()
+        .find(|(p, _, _)| *p == path)
+        .map_or(Polarity::AllowList, |r| r.1)
+}
 
 /// `locks/<name>.lock` (directly under locks/).
 pub fn is_lock_file(path: &str) -> bool {
@@ -125,9 +171,12 @@ pub fn weakening_rule(c: &RawChange, approval: Approval, blobs: Option<(&[u8], &
         && is_lock_file(&c.path)
         && blobs.is_some_and(|(old, new)| append_only(old, new))
     {
-        return 2;
+        return match lock_polarity(&c.path) {
+            Polarity::Ratchet => 2,
+            Polarity::AllowList => 3,
+        };
     }
-    3
+    4
 }
 
 /// Weakening reason for one protected change (`None` = not weakening).
@@ -154,6 +203,7 @@ pub fn weakening_reason(
         (1, 'D') => "deleted".into(),
         (1, 'T') => format!("type changed ({} -> {})", c.old_mode, c.new_mode),
         (1, _) => format!("mode changed ({} -> {})", c.old_mode, c.new_mode),
+        (3, _) => "appended to an allow-list lock: more exemptions".into(),
         (_, 'A') => "added".into(),
         _ => "edited (only append-only additions to locks/*.lock are not weakening)".into(),
     };
@@ -434,7 +484,19 @@ mod tests {
             weakening_rule(&ch("locks/a.lock", 'M', "100644", "100755"), g, Some(app)),
             1
         );
-        // Row 3: everything else.
+        // Row 3: an append to an allow-list lock, or to a lock with no
+        // polarity row, is weakening (more exemptions).
+        for p in [
+            "locks/mutants-missed.lock",
+            "locks/escape-hatches.lock",
+            "locks/toolbox.lock",
+            "locks/unknown.lock",
+        ] {
+            assert_eq!(weakening_rule(&m(p), g, Some(app)), 3, "{p}");
+        }
+        assert!(WEAKENING_RULES[3].1);
+        assert_eq!(weakening_rule(&m("locks/tests.lock"), g, Some(app)), 2);
+        // Row 4: everything else.
         for (old, new) in [
             (&b"a\nb\n"[..], &b"a\n"[..]),
             (b"a\n", b"x\na\n"),
@@ -443,7 +505,7 @@ mod tests {
         ] {
             assert_eq!(
                 weakening_rule(&m("locks/actions.lock"), g, Some((old, new))),
-                3
+                4
             );
         }
         assert_eq!(
@@ -452,11 +514,11 @@ mod tests {
                 g,
                 None
             ),
-            3
+            4
         );
         assert_eq!(
             weakening_rule(&ch("locks/new.lock", 'A', "000000", "100644"), g, None),
-            3
+            4
         );
         for p in [
             "crates/xtask/src/main.rs",
@@ -468,7 +530,7 @@ mod tests {
             "locks/protected-paths.txt",
             "locks/sub/x.lock",
         ] {
-            assert_eq!(weakening_rule(&m(p), g, Some(app)), 3, "{p}");
+            assert_eq!(weakening_rule(&m(p), g, Some(app)), 4, "{p}");
         }
         assert!(WEAKENING_RULES.iter().filter(|r| !r.1).count() == 1);
     }

@@ -104,11 +104,11 @@ pub fn refused(changed: &[&str], protected: &[String]) -> Vec<String> {
         .filter_map(|p| match classify(p, protected) {
             Class::CaseVariant => Some(format!(
                 "{}: differs from a protected path only by letter case (refused)",
-                crate::util::clean(p, 200)
+                crate::util::escape_max(p, 200)
             )),
             Class::NonAscii => Some(format!(
                 "{}: non-ASCII path (refused at stage 0)",
-                crate::util::clean(p, 200)
+                crate::util::escape_max(p, 200)
             )),
             _ => None,
         })
