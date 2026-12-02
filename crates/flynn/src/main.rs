@@ -505,3 +505,42 @@ fn main() -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pub_path_names_the_public_key() {
+        assert_eq!(pub_path(Path::new("k.pub")), PathBuf::from("k.pub"));
+        assert_eq!(pub_path(Path::new("dir/k")), PathBuf::from("dir/k.pub"));
+        assert_eq!(pub_path(Path::new("k.pubx")), PathBuf::from("k.pubx.pub"));
+    }
+
+    #[test]
+    fn approve_format_choices() {
+        let fmt = |v: &[&str]| {
+            let raw: Vec<String> = v.iter().map(|s| s.to_string()).collect();
+            match args(&raw, &["format", "key"], 0).and_then(|a| approve_format(&a)) {
+                Ok(b) => Ok(b),
+                Err(Fail::Usage(m)) | Err(Fail::Check(m)) => Err(m),
+            }
+        };
+        assert_eq!(fmt(&[]), Ok(false));
+        assert_eq!(fmt(&["--format", "flynn-guard/1"]), Ok(false));
+        assert_eq!(
+            fmt(&["--format", "flynn-guard/1", "--key", "k.pub"]),
+            Ok(false)
+        );
+        assert_eq!(
+            fmt(&["--format", "grid-approval/1", "--key", "k.pub"]),
+            Ok(true)
+        );
+        assert!(
+            fmt(&["--format", "grid-approval/1"])
+                .unwrap_err()
+                .contains("needs --key")
+        );
+        assert!(fmt(&["--format", "x"]).unwrap_err().contains("not \"x\""));
+    }
+}

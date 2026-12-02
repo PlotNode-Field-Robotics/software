@@ -286,13 +286,16 @@ mod tests {
         let none = Bot { login: "", id: 0 };
         let e = check_merge_request_envelope(&[], &none, &keys, &want, 0, 0, &|_| false);
         assert_eq!(e.unwrap_err(), "MCP bot login/id is not configured");
-        let half = Bot {
-            login: "mcp-bot",
-            id: 0,
-        };
-        assert!(check_merge_request_envelope(&[], &half, &keys, &want, 0, 0, &|_| false).is_err());
-        let half = Bot { login: "", id: 1 };
-        assert!(check_merge_request_envelope(&[], &half, &keys, &want, 0, 0, &|_| false).is_err());
+        for half in [
+            Bot {
+                login: "mcp-bot",
+                id: 0,
+            },
+            Bot { login: "", id: 1 },
+        ] {
+            let e = check_merge_request_envelope(&[], &half, &keys, &want, 0, 0, &|_| false);
+            assert_eq!(e.unwrap_err(), "MCP bot login/id is not configured");
+        }
     }
 
     #[test]

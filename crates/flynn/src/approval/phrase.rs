@@ -29,13 +29,11 @@ pub fn indexes(canonical: &[u8]) -> [usize; 3] {
     h.update(DOMAIN);
     h.update(canonical);
     let d = h.finalize();
-    // The first 33 bits as one number, then three 11-bit groups.
-    let top = (u64::from(d[0]) << 32)
-        | (u64::from(d[1]) << 24)
-        | (u64::from(d[2]) << 16)
-        | (u64::from(d[3]) << 8)
-        | u64::from(d[4]);
-    let bits33 = top >> 7;
+    // The first 40 bits as one big-endian number, keep the top 33, then
+    // three 11-bit groups.
+    let mut top = [0u8; 8];
+    top[3..].copy_from_slice(&d[..5]);
+    let bits33 = u64::from_be_bytes(top) >> 7;
     [
         (bits33 >> 22) as usize & 0x7ff,
         (bits33 >> 11) as usize & 0x7ff,

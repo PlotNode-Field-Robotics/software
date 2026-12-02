@@ -472,7 +472,8 @@ fn structure_refusals() {
         e.scope = s.into();
         check(&e, "scope must be");
     }
-    for s in ["arcade", "o/r", "Plot.Node_x-1/so-ft.w_are"] {
+    let longest = "s".repeat(TEXT_MAX);
+    for s in ["arcade", "o/r", "Plot.Node_x-1/so-ft.w_are", &longest] {
         let mut e = g.clone();
         e.scope = s.into();
         assert!(e.validate().is_ok(), "{s}");

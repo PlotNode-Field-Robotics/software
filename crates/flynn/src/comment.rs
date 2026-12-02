@@ -48,30 +48,25 @@ pub fn parse_with(
     body: &str,
 ) -> Result<(String, String), String> {
     let norm = body.replace("\r\n", "\n");
-    let lines: Vec<&str> = norm.trim().split('\n').collect();
-    let mut i = 0;
+    // One pass over the lines (no index arithmetic, so no mutant can loop).
+    let mut lines = norm.trim().split('\n');
     let mut block = |fence: &str| -> Result<Vec<&str>, String> {
-        while i < lines.len() && lines[i].trim().is_empty() {
-            i += 1;
-        }
-        if lines.get(i).map(|l| l.trim_end()) != Some(fence) {
+        let first = lines.by_ref().find(|l| !l.trim().is_empty());
+        if first.map(str::trim_end) != Some(fence) {
             return Err(format!("expected a {fence} block"));
         }
-        i += 1;
-        let start = i;
-        while i < lines.len() && lines[i].trim_end() != "```" {
-            i += 1;
+        let mut b = Vec::new();
+        for l in lines.by_ref() {
+            if l.trim_end() == "```" {
+                return Ok(b);
+            }
+            b.push(l);
         }
-        if i == lines.len() {
-            return Err(format!("unterminated {fence} block"));
-        }
-        let b = lines[start..i].to_vec();
-        i += 1;
-        Ok(b)
+        Err(format!("unterminated {fence} block"))
     };
     let m = block(doc_fence)?;
     let s = block(sig_fence)?;
-    if lines[i..].iter().any(|l| !l.trim().is_empty()) {
+    if lines.any(|l| !l.trim().is_empty()) {
         return Err("text after the signature block".into());
     }
     let mut manifest = m.join("\n");
