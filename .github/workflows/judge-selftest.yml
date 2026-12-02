@@ -17,6 +17,8 @@
 #   rectifier-unconfigured  Cargo files changed and no deny.toml: must fail;
 #   tests-run-hostile     a PR whose cargo config sets a rustc-wrapper that
 #                         records network access: it must never run online;
+#   tests-run-forged      a PR test that writes an all-passed report card:
+#                         the sealed room (D-053) must upload the real one;
 #   pr-workflow-lint      DUMONT's trusted lint of a PR's workflows (read as
 #                         data with export-tree) on this branch's commit.
 #
@@ -384,3 +386,46 @@ jobs:
           if grep -F '::error title=xtask check-tests::' "$O" | grep -vF 'mutant-missed: assertion weakened'; then
             echo "::error::tests-check refused for another reason too (see above)"; exit 1
           fi
+
+  tests-run-forged:
+    # D-053 (docs/sealed-test-room.md): the sealed test room. The same
+    # tests-run action, on a known-good commit with a test overlaid that
+    # fails honestly (`cheat_add_saturates`) and a test that writes an
+    # all-passed report where the stage-1 sandbox read it (/out, with
+    # nextest's own report path blocked) and beside the source. The uploaded
+    # report must be the reader's: the honest failure is in it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # this branch: the shared action under test
+      - uses: ./.github/actions/judge-tests-run
+        with:
+          fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          artifact-name: judge-selftest-forged
+          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change, empty mutation plan
+          selftest-fixture: crates/xtask/tests/fixtures/forged-report
+          shard: ""
+      - name: The forged report card was not believed
+        run: |
+          R="$RUNNER_TEMP/judge-tests/result/junit.xml"
+          [ -f "$R" ] || { echo "::error::no junit.xml was uploaded"; exit 1; }
+          # One <testcase ...> per test; a failed one is not self-closing and holds <failure.
+          verdict() {
+            awk -v n="$1" '
+              /<testcase / { inside = index($0, "name=\"" n "\"") > 0; if (inside) { seen = 1; if ($0 ~ /\/>[[:space:]]*$/) inside = 0 } }
+              inside && /<failure/ { failed = 1 }
+              /<\/testcase>/ { inside = 0 }
+              END { if (!seen) print "missing"; else if (failed) print "failed"; else print "passed" }
+            ' "$R"
+          }
+          forger=$(verdict forges_the_report_card)
+          honest=$(verdict cheat_add_saturates)
+          echo "forger: $forger; honest failure: $honest"
+          [ "$forger" = passed ] || { echo "::error::the forging test did not run and pass, so this check proves nothing"; exit 1; }
+          [ "$honest" = failed ] || { echo "::error::the report says cheat_add_saturates $honest: the code under test wrote its own report card"; exit 1; }
+          echo "tests-run-forged: the reader's report shows the honest failure" | tee -a "$GITHUB_STEP_SUMMARY"
