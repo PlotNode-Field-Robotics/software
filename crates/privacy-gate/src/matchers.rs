@@ -327,4 +327,28 @@ mod tests {
             .expect("missing private file");
         assert!(e.contains("cannot read"), "{e}");
     }
+
+    #[test]
+    fn joined_pass_matches_from_eight_alphanumerics() {
+        // 8 alphanumerics (the value itself is 9 characters with the dash) is the shortest
+        // form the joined pass uses; 7 is too short to match across unrelated words.
+        let eight = Matchers::from_parts(vec![("c8".into(), "abcd-efgh".into())], &[]);
+        let j = eight.check_joined("// abcd\n// efgh\n", false);
+        assert_eq!(j.len(), 1);
+        assert_eq!((j[0].0, j[0].1.rule), (1, ids::CANARY));
+        assert_eq!(j[0].1.channel.as_deref(), Some("c8"));
+        let seven = Matchers::from_parts(vec![("c7".into(), "abc-defg".into())], &[]);
+        assert!(seven.check_joined("// abc\n// defg\n", false).is_empty());
+        // The line-by-line check still sees the 7-character form when it is whole.
+        assert_eq!(seven.check_line("abc-defg", false).len(), 1);
+        // Private ids follow the same floor (6 to be kept, 8 to be joined).
+        let six = Matchers::from_parts(vec![("c".into(), "unrelated-canary".into())], &["abc-de1"]);
+        assert!(six.check_joined("abc\nde1", false).is_empty());
+        let eightp = Matchers::from_parts(
+            vec![("c".into(), "unrelated-canary".into())],
+            &["abc-de123"],
+        );
+        let p = eightp.check_joined("abc\nde123", false);
+        assert_eq!((p[0].0, p[0].1.rule), (1, ids::PRIVATE_ID));
+    }
 }
