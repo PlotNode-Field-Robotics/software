@@ -13,6 +13,7 @@ fn tree(files: &[(&str, &str)]) -> Tree {
             .map(|(p, t)| (p.to_string(), t.to_string()))
             .collect(),
         oids: Default::default(),
+        rs_paths: Default::default(),
     }
 }
 

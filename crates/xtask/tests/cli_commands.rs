@@ -92,7 +92,7 @@ fn assert_error(o: &Out, cmd: &str, needle: &str) {
 
 // ---- lint-workflows -------------------------------------------------------
 
-const GOOD_WF: &str = "name: ok\non:\n  pull_request:\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - run: echo hi\n";
+const GOOD_WF: &str = "name: ok\non:\n  pull_request:\npermissions: {}\ndefaults:\n  run:\n    shell: bash\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - run: echo hi\n";
 const GOOD_ACTION: &str = "name: x\ndescription: d\nruns:\n  using: composite\n  steps:\n    - run: echo hi\n      shell: bash\n";
 
 #[test]
@@ -227,7 +227,7 @@ fn resolve_pr_prints_the_matching_pr_number() {
         "--head-repo",
         "x/y",
     ]);
-    assert_error(&o, "resolve-pr", "head repo does not match");
+    assert_error(&o, "resolve-pr", "from x/y to main, found 0");
     let o = xtask(&[
         "resolve-pr",
         "--pulls",
@@ -237,7 +237,7 @@ fn resolve_pr_prints_the_matching_pr_number() {
         "--base",
         "dev",
     ]);
-    assert_error(&o, "resolve-pr", "does not target dev");
+    assert_error(&o, "resolve-pr", "to dev, found 0");
 }
 
 #[test]
@@ -485,16 +485,30 @@ fn guard_check_passes_unprotected_changes_and_blocks_protected_ones() {
     let signers = put(&d, "allowed_signers", "# none\n");
     let empty = put(&d, "empty.json", "[]");
     let out = p(&d, "guard.json");
+    // A real repository: guard-check lists the PR tree to refuse gitlinks.
+    git(&d, &["init", "-q", "-b", "main", "repo"]);
+    let repo = d.join("repo");
+    put(&d, "repo/README.md", "base\n");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "base"]);
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    put(&d, "repo/src/lib.rs", "pub fn f() {}\n");
+    put(&d, "repo/docs/a.md", "docs\n");
+    put(&d, "repo/locks/actions.lock", "# lock\n");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "head"]);
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    let git_dir = p(&d, "repo/.git");
     let run = |changed: &str| {
         let ch = put(&d, "changed.txt", changed);
         xtask(&[
             "guard-check",
             "--git-dir",
-            &p(&d, "no-such.git"),
+            &git_dir,
             "--base",
-            SHA,
+            &base,
             "--head",
-            SHA2,
+            &head,
             "--changed",
             &ch,
             "--protected",

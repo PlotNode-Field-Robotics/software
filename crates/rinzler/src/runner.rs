@@ -1283,6 +1283,7 @@ exit $c
             work: root.join("work"),
             target_dir: root.join("target"),
             now: 1_000_000,
+            inapplicable_ok: false,
         };
         H {
             _lock: lock,
@@ -1317,6 +1318,7 @@ exit $c
             meta: m,
             patch: patch_adding("hello.txt", "hello %%RINZLER:email%%"),
             bundle: None,
+            pulls: None,
         }
     }
 

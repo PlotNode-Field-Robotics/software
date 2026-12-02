@@ -2353,6 +2353,7 @@ mod tests {
         Tree {
             files: files.into_iter().collect(),
             oids: Default::default(),
+            rs_paths: Default::default(),
         }
     }
 
@@ -2505,6 +2506,11 @@ mod tests {
             ("crates/demo/src/dirmod/mod.rs", "mod kid;\n"),
             ("crates/demo/src/dirmod/kid.rs", "#[test]\nfn in_kid() {}\n"),
         ]);
+        // weird.rs is only a decoy for a path-like doc attribute that must not
+        // be followed; no target reaches it, so it is taken out of the
+        // unreached-source set to keep this test about module resolution.
+        let mut t = t;
+        t.rs_paths.remove("crates/demo/src/weird.rs");
         let s = scan(&t).unwrap();
         assert_eq!(
             names(&s),
@@ -2698,6 +2704,7 @@ mod tests {
         let t = Tree {
             files: all.into_iter().collect(),
             oids: Default::default(),
+            rs_paths: Default::default(),
         };
         scan(&t).unwrap()
     }
@@ -2841,10 +2848,28 @@ mod tests {
             ("other/x.rs", "todo!()\n"),
             ("locks/x.rs", "todo!()\n"),
         ]);
+        // Rust files outside crates/ are never read (the git tree reader only
+        // loads crates/ and locks/*.lock), but the unreached-source rule
+        // refuses them: no target of any package reaches them.
+        let e = scan(&t).unwrap_err();
+        assert!(e.contains("unreached-source: 2 Rust file(s)"), "{e}");
+        assert!(e.contains("locks/x.rs (outside every package)"), "{e}");
+        assert!(e.contains("other/x.rs (outside every package)"), "{e}");
+        assert!(!e.contains("notes.txt") && !e.contains("lib.rs"), "{e}");
+        let mut t = t;
+        t.rs_paths.retain(|p| p.starts_with("crates/"));
         let s = scan(&t).unwrap();
         assert!(s.hatches.is_empty(), "{:?}", s.hatches);
-        // A Rust file in no package at all is still scanned (as shipped code).
+        // A Rust file in no package at all is refused as unreached...
         let t = tree(&[("crates/loose/x.rs", "todo!()\n")]);
+        let e = scan(&t).unwrap_err();
+        assert!(
+            e.contains("crates/loose/x.rs (outside every package)"),
+            "{e}"
+        );
+        // ...and, when only the file contents are scanned, still read as shipped code.
+        let mut t = t;
+        t.rs_paths.clear();
         let s = scan(&t).unwrap();
         assert_eq!(kinds(&s), vec![("todo!", "(file)".into())]);
         assert_eq!(s.hatches[0].file, "crates/loose/x.rs");
@@ -2860,8 +2885,8 @@ mod tests {
             vec!["unimplemented!", "cfg-test-divergence"]
         );
         assert_eq!(
-            kinds_of("#[foo(todo!())] fn f() { todo!() }"),
-            vec!["todo!", "todo!"],
+            kinds_of("#[foo(todo!())] fn f() { unimplemented!() }"),
+            vec!["todo!", "unimplemented!"],
             "the body is still scanned"
         );
     }
