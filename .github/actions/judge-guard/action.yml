@@ -166,7 +166,10 @@ runs:
           fetch_markers rinzler-last-run "$RN"
           fetch_markers rinzler-pr-marker "$RP"
         fi
-        "$J/xtask" rinzler-fresh --rinzler-api "$RN" --git-dir .git --rev "$MIRACLE_AT" --now "$NOW" | tee -a "$GITHUB_STEP_SUMMARY"
+        # D-087: a valid FLYNN card for this exact head lets a red or stale
+        # nightly pass (with a warning); unsigned PRs stay blocked.
+        "$J/xtask" rinzler-fresh --rinzler-api "$RN" --git-dir .git --rev "$MIRACLE_AT" --now "$NOW" \
+          --guard "$W/guard.json" --head "$EXPECTED_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
         # B: behavioural weakening test (main's judge vs the PR's judge over zoo/).
         "$J/xtask" zoo-diff --git-dir .git --rev "$MIRACLE_AT" --pr-rev "$EXPECTED_SHA" \
           --rinzler-api "$RP" --now "$NOW" | tee -a "$GITHUB_STEP_SUMMARY"

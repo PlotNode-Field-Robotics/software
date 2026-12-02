@@ -65,6 +65,8 @@ pub struct Outcome {
     pub weakening: bool,
     pub signer: String,
     pub protected_paths: usize,
+    /// The head the card was checked for (empty when unguarded).
+    pub head: String,
 }
 
 impl Outcome {
@@ -76,6 +78,7 @@ impl Outcome {
             weakening: false,
             signer: String::new(),
             protected_paths: 0,
+            head: String::new(),
         }
     }
 }
@@ -116,6 +119,40 @@ pub fn tree_refusals(entries: &[flynn::git::Entry]) -> Vec<String> {
         }
     }
     out
+}
+
+/// D-087: a PR carrying a valid FLYNN card for its exact head may pass when
+/// the nightly RINZLER run is red or stale (`fresh` is rinzler-fresh's own
+/// verdict); an unsigned PR stays blocked. `guard` is guard-check's
+/// `--out` JSON from the same job. Returns the line to print.
+pub fn rinzler_fresh_or_carded(
+    fresh: Result<String, String>,
+    guard: Option<&Value>,
+    head: &str,
+) -> Result<String, String> {
+    let e = match fresh {
+        Ok(ok) => return Ok(format!("rinzler-fresh: {ok}")),
+        Err(e) => e,
+    };
+    let carded = guard.is_some_and(|g| {
+        g.get("guarded").and_then(Value::as_bool) == Some(true)
+            && g.get("comment_id")
+                .and_then(Value::as_u64)
+                .is_some_and(|c| c > 0)
+            && !head.is_empty()
+            && g.get("head").and_then(Value::as_str) == Some(head)
+    });
+    if !carded {
+        return Err(e);
+    }
+    let id = guard
+        .and_then(|g| g.get("comment_id"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    Ok(format!(
+        "::warning title=xtask rinzler-fresh::D-087: the nightly RINZLER run is red or stale ({}); passed only because this PR carries a valid FLYNN KEY card (comment {id}) for head {head}\nrinzler-fresh: allowed by the FLYNN card (D-087), not fresh",
+        truncate(&e, 300)
+    ))
 }
 
 /// Rule id of the "protected change without a valid card" refusal.
@@ -258,6 +295,7 @@ pub fn check(i: &Input) -> Result<Outcome, Vec<String>> {
             weakening: m.weakening,
             signer: format!("{} {}", ok.verified.principals, ok.verified.fingerprint),
             protected_paths: m.files.len(),
+            head: i.head.to_string(),
         };
         if best.is_none() {
             best = Some(cand);
@@ -710,6 +748,43 @@ mod tests {
         })
         .unwrap();
         assert!(!o.guarded);
+    }
+
+    /// R7 (D-087): a stale or red nightly is overridden only by a valid
+    /// card for this exact head; an unsigned PR, or a card for another head,
+    /// stays blocked; a fresh nightly passes either way.
+    #[test]
+    fn d087_a_card_for_this_head_passes_a_stale_nightly() {
+        let head = "a".repeat(40);
+        let stale: Result<String, String> = Err("rinzler-stale: last run 40h old".into());
+        let carded = serde_json::json!({"guarded": true, "comment_id": 7, "head": head});
+        let ok = rinzler_fresh_or_carded(stale.clone(), Some(&carded), &head).unwrap();
+        assert!(
+            ok.starts_with("::warning title=xtask rinzler-fresh::D-087"),
+            "{ok}"
+        );
+        assert!(
+            ok.contains("comment 7") && ok.contains("rinzler-stale: last run 40h old"),
+            "{ok}"
+        );
+        // Unsigned: blocked with the original error.
+        let unguarded = serde_json::json!({"guarded": false, "comment_id": 0, "head": ""});
+        assert_eq!(
+            rinzler_fresh_or_carded(stale.clone(), Some(&unguarded), &head).unwrap_err(),
+            "rinzler-stale: last run 40h old"
+        );
+        assert!(rinzler_fresh_or_carded(stale.clone(), None, &head).is_err());
+        // A card for another head, or without a comment id, never counts.
+        let other = serde_json::json!({"guarded": true, "comment_id": 7, "head": "b".repeat(40)});
+        assert!(rinzler_fresh_or_carded(stale.clone(), Some(&other), &head).is_err());
+        let no_id = serde_json::json!({"guarded": true, "comment_id": 0, "head": head});
+        assert!(rinzler_fresh_or_carded(stale.clone(), Some(&no_id), &head).is_err());
+        assert!(rinzler_fresh_or_carded(stale, Some(&carded), "").is_err());
+        // Fresh: passes, card or not.
+        assert_eq!(
+            rinzler_fresh_or_carded(Ok("green".into()), None, &head).unwrap(),
+            "rinzler-fresh: green"
+        );
     }
 
     /// D-061: a build script the protected list does not name still needs a

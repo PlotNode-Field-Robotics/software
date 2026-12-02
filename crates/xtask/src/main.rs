@@ -52,9 +52,11 @@ const USAGE: &str = "usage: xtask <command> [options]
                  rule zoo-diff-not-run. Without --pr-rev, the judge-guard fetch ref
                  refs/remotes/guard-target is the PR; without --rinzler-api, judge-path
                  PRs are blocked)
-  rinzler-fresh --rinzler-api DIR --git-dir DIR --rev MAIN_SHA --now UNIX
+  rinzler-fresh --rinzler-api DIR --git-dir DIR --rev MAIN_SHA --now UNIX [--guard GUARD.json --head SHA]
                 (D-035 B: the newest RINZLER run of main's judge on main, from API data in
-                 DIR, is at most 36 h old and green; rule rinzler-stale)
+                 DIR, is at most 36 h old and green; rule rinzler-stale. D-087: with
+                 guard-check's --out for this job, a valid FLYNN card for exactly --head
+                 lets a red or stale nightly pass, with a warning)
   export-tree --git-dir DIR --rev SHA --paths \"P1 P2\" --out DIR
                 (files under the paths at that commit, read from the object store as data)
   check-env-approval --env ENV.json --approvals APPROVALS.json --name guard-approve
@@ -557,7 +559,10 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             );
         }
         "rinzler-fresh" => {
-            usage(a.only(&["rinzler-api", "git-dir", "rev", "now"], 0))?;
+            usage(a.only(
+                &["rinzler-api", "git-dir", "rev", "now", "guard", "head"],
+                0,
+            ))?;
             let git = flynn::git::Git::git_dir(a.get("git-dir")?);
             let main = a.sha("rev")?.to_string();
             let on_main = |sha: &str| git.is_ancestor(sha, &main);
@@ -567,8 +572,14 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 &on_main,
                 a.num("now")?,
             )
-            .map_err(|e| format!("{RINZLER_STALE}: {e}"))?;
-            println!("rinzler-fresh: {ok}");
+            .map_err(|e| format!("{RINZLER_STALE}: {e}"));
+            // D-087: guard-check's verdict for this head (same job).
+            let guard = a.opts.get("guard").map(|f| read_json(f)).transpose()?;
+            let head = a.opts.get("head").map(String::as_str).unwrap_or("");
+            println!(
+                "{}",
+                guard::rinzler_fresh_or_carded(ok, guard.as_ref(), head)?
+            );
         }
         "check-env-approval" => {
             usage(a.only(

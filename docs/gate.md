@@ -667,8 +667,11 @@ writes a marker (`last-run.json`). The judge's `guard` job (shared action,
   repository, a commit on main; all from the API, never from the file) must
   have succeeded, hold exactly one `rinzler-last-run` artifact, and carry a
   marker that names that run id and event, is at most 36 h old and is
-  green. Otherwise every PR is blocked: a dead or red nightly cannot age
-  silently. Lock keys and markers are never trusted on their own say-so.
+  green. Otherwise every unsigned PR is blocked: a dead or red nightly
+  cannot age silently. D-087: a PR that carries a valid FLYNN KEY card for
+  its exact head (guard-check's verdict in the same job) passes a red or
+  stale nightly, with a warning on the summary, so the robot cannot lock
+  itself shut. Lock keys and markers are never trusted on their own say-so.
 - `xtask zoo-diff`: the zoo is append-only (a PR that drops or edits an
   entry or setup is blocked), new entries match stable rule ids
   (`expect_rule`; old entries keep `expect_message`, D-037), and a PR that
@@ -696,15 +699,12 @@ writes a marker (`last-run.json`). The judge's `guard` job (shared action,
   card, and the nightly run of the merged judge on main re-checks every
   entry within 36 h.
 
-  Break-glass bootstrap: "a red or stale nightly blocks every PR" also
-  blocks the PR that would fix a broken nightly, and it blocks everything
-  until the first nightly runs after the stage-1 bundle lands. First
-  dispatch `rinzler.yml` on main (`gh workflow run rinzler.yml --ref
-  main`): a green run unblocks within its 36 h window. If main's own
-  RINZLER cannot go green, the only way out today is an owner change to the
-  repository rules (bypassing `ci-ok` for one carded merge), recorded in
-  the decision log; whether carded PRs may pass a red nightly is Joshua's
-  decision (pending).
+  Break-glass: "a red or stale nightly blocks every unsigned PR" also
+  blocks everything until the first nightly runs after the stage-1 bundle
+  lands: dispatch `rinzler.yml` on main (`gh workflow run rinzler.yml --ref
+  main`); a green run unblocks within its 36 h window. The PR that fixes a
+  broken nightly touches gate-protected paths, so it carries a FLYNN card
+  and passes under D-087 (Joshua, 2026-12-02); no ruleset bypass is needed.
 
 Every `::error title=xtask <check>::` line starts with a stable rule id
 (`<rule>: <message>`; the command name when the check has one reason), so
