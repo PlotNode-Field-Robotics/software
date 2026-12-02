@@ -54,6 +54,21 @@ impl Git {
         ] {
             c.args(["-c", cfg]);
         }
+        // The caller's environment must not steer git: no injected config,
+        // no other repository, index or object store.
+        for v in [
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_COUNT",
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_NAMESPACE",
+            "GIT_COMMON_DIR",
+        ] {
+            c.env_remove(v);
+        }
         c.args(args)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -177,6 +192,78 @@ impl Git {
         };
         let oid = String::from_utf8_lossy(&out).trim().to_string();
         self.blob(&oid).map(Some)
+    }
+
+    /// Create a fresh, empty bare repository at `dir` (which must not exist)
+    /// with no templates, and operate on it.
+    pub fn init_bare(dir: &std::path::Path) -> Result<Git, String> {
+        if dir.exists() {
+            return Err(format!("{} already exists", dir.display()));
+        }
+        let d = dir
+            .to_str()
+            .ok_or("temporary directory path is not UTF-8")?
+            .to_string();
+        if !dir.is_absolute() {
+            return Err(format!("{d}: not an absolute path"));
+        }
+        let none = Git { prefix: vec![] };
+        none.run(&[
+            "-c",
+            "init.defaultBranch=main",
+            "init",
+            "--bare",
+            "--quiet",
+            "--template=",
+            &d,
+        ])?;
+        Ok(Git::git_dir(&d))
+    }
+
+    /// Fetch `refspecs` from `remote` (https or a local path only; no other
+    /// transport, no credential helper, no tags, no submodules).
+    pub fn fetch(&self, remote: &str, refspecs: &[String]) -> Result<(), String> {
+        if remote.is_empty() || remote.starts_with('-') || remote.contains("::") {
+            return Err(format!("refusing remote {:?}", crate::util::escape(remote)));
+        }
+        let mut args: Vec<&str> = vec![
+            "-c",
+            "protocol.allow=never",
+            "-c",
+            "protocol.https.allow=always",
+            "-c",
+            "protocol.file.allow=always",
+            "-c",
+            "credential.helper=",
+            "-c",
+            "fetch.recurseSubmodules=false",
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--end-of-options",
+            remote,
+        ];
+        args.extend(refspecs.iter().map(String::as_str));
+        self.run(&args).map(|_| ())
+    }
+
+    /// `(object id, ref name)` for every ref under `prefix` (e.g. `refs/flynn/`).
+    pub fn refs(&self, prefix: &str) -> Result<Vec<(String, String)>, String> {
+        let out = self.run(&["for-each-ref", "--format=%(objectname) %(refname)", prefix])?;
+        let text = String::from_utf8(out).map_err(|_| "ref names are not UTF-8".to_string())?;
+        let mut v = Vec::new();
+        for l in text.lines() {
+            let (oid, name) = l.split_once(' ').ok_or("bad for-each-ref line")?;
+            if !crate::util::is_commit(oid) {
+                return Err(format!(
+                    "unexpected object id {:?}",
+                    crate::util::escape(oid)
+                ));
+            }
+            v.push((oid.to_string(), name.to_string()));
+        }
+        Ok(v)
     }
 
     /// Tracked paths (index), for `flynn miracle` over a work tree.

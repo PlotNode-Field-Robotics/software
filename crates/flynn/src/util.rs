@@ -132,12 +132,76 @@ pub fn random_nonce() -> Result<String, String> {
     Ok(hex(&buf))
 }
 
-/// Make untrusted text safe for one log line: control characters become `?`.
+/// Characters that must never reach a terminal or a log raw: C0 and C1
+/// controls and DEL (`char::is_control`), bidirectional controls
+/// (U+061C, U+200E/F, U+202A–202E, U+2066–2069), zero-width and other
+/// invisible format characters (U+00AD, U+034F, U+115F/1160, U+17B4/17B5,
+/// U+180B–180F, U+200B–200D, U+2028/2029, U+2060–206F, U+3164, U+FE00–FE0F,
+/// U+FEFF, U+FFA0, U+FFF0–FFFB, U+E0000–E0FFF).
+pub fn is_unsafe_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{17B4}'
+                | '\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E0FFF}'
+        )
+}
+
+/// Make untrusted text visible and inert: every [`is_unsafe_char`] becomes
+/// `\xNN` (below U+0100) or `\u{NNNN}`. Everything else (printable ASCII,
+/// ordinary Unicode, backslashes) is kept, so escaping twice changes nothing
+/// (an error that already carries an escaped path is not mangled). Literal
+/// text `\x1b` therefore looks like an escaped ESC: both are inert, and the
+/// card's `!!! CONTROL CHARS IN` line tells real ones apart.
+pub fn escape(s: &str) -> String {
+    use std::fmt::Write;
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        if is_unsafe_char(c) {
+            let n = c as u32;
+            if n < 0x100 {
+                let _ = write!(o, "\\x{n:02x}");
+            } else {
+                let _ = write!(o, "\\u{{{n:04x}}}");
+            }
+        } else {
+            o.push(c);
+        }
+    }
+    o
+}
+
+/// [`escape`], cut to at most `max` input characters (`…` marks a cut).
+pub fn escape_max(s: &str, max: usize) -> String {
+    let mut t = escape(&s.chars().take(max).collect::<String>());
+    if s.chars().count() > max {
+        t.push('…');
+    }
+    t
+}
+
+/// Make untrusted text safe for one log line: control, bidirectional and
+/// invisible characters ([`is_unsafe_char`]) become `?`.
 pub fn clean(s: &str, max: usize) -> String {
     let mut t: String = s
         .chars()
         .take(max)
-        .map(|c| if c.is_control() { '?' } else { c })
+        .map(|c| if is_unsafe_char(c) { '?' } else { c })
         .collect();
     if s.chars().count() > max {
         t.push('…');
@@ -184,5 +248,34 @@ mod tests {
     fn clean_strips_controls() {
         assert_eq!(clean("a\n::error::b", 50), "a?::error::b");
         assert_eq!(clean("abcdef", 3), "abc…");
+        assert_eq!(clean("a\u{202e}b\u{200b}c", 50), "a?b?c");
+    }
+
+    #[test]
+    fn escape_makes_every_unsafe_char_visible() {
+        assert_eq!(
+            escape("\u{1b}[2J\r\t\u{7f}\u{85}\u{9b}"),
+            "\\x1b[2J\\x0d\\x09\\x7f\\x85\\x9b"
+        );
+        assert_eq!(
+            escape("a\u{202e}b\u{2066}c\u{2069}d\u{200b}e\u{feff}f\u{e0041}"),
+            "a\\u{202e}b\\u{2066}c\\u{2069}d\\u{200b}e\\u{feff}f\\u{e0041}"
+        );
+        // Idempotent: escaping an escaped text changes nothing.
+        let once = escape("\u{1b}[2J\u{202e}");
+        assert_eq!(escape(&once), once);
+        // Ordinary text, including non-ASCII letters, is unchanged.
+        assert_eq!(escape("café — ok"), "café — ok");
+        for c in [
+            '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{2067}', '\u{2068}', '\u{200c}',
+            '\u{200d}', '\u{2060}', '\u{0}', '\u{1f}', '\u{80}', '\u{9f}',
+        ] {
+            let e = escape(&c.to_string());
+            assert!(
+                e.starts_with('\\') && e.chars().all(|x| x.is_ascii_graphic()),
+                "{e}"
+            );
+        }
+        assert_eq!(escape_max("ab\u{1b}cd", 3), "ab\\x1b…");
     }
 }

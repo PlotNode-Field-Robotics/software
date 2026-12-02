@@ -339,7 +339,16 @@ gate.
    the download cache (index, `.crate` files, git db; never `target/`):
    it runs on push to main and never runs or reads PR code. Job 2 has `id-token: write` and `attestations: write`. It
    downloads only the digests file, runs no cargo, and attests those digests
-   with `actions/attest-build-provenance`.
+   with `actions/attest-build-provenance`. Jobs `build-flynn` (`macos-15`,
+   arm64, no id-token, no cache) and `attest-flynn` do the same for `flynn`
+   and `sshsig`: artifact `flynn-macos-arm64` (`flynn-aarch64-macos`,
+   `sshsig-aarch64-macos`), the only `flynn` Joshua installs
+   (`tools/flynn/README.md`: `gh attestation verify` with the same pins as
+   the judge tools, then a root-owned `/opt/grid/bin`). The `flynn` workflow
+   uploads nothing from pull requests, and branch pushes upload only
+   `flynn-macos-arm64-UNTRUSTED-test-build` (1 day). Note: the judge tools
+   take only a *successful, completed* attest run, so a queued macOS job
+   makes them build from source until it finishes (slower, not weaker).
    **Judge tools** (`.github/actions/judge-tools`, #57). DUMONT's jobs and
    SAILER use these binaries instead of compiling. For the checked-out main
    commit, the action finds that commit's successful push run of
@@ -412,7 +421,26 @@ security-key interface (`sc_auth` identity + `/usr/lib/ssh-keychain.dylib`).
 No ruleset break-glass is involved: SAILER merges as usual once the judge is
 satisfied.
 
-**On the Mac** (`crates/flynn`, binary `flynn`):
+**On the Mac** (`crates/flynn`, binary `flynn`, installed from the attested
+main build only):
+
+`flynn approve <PR number | head sha> --key <FLYNN key>.pub` is the normal
+path. It creates a fresh bare repository, fetches `main` and
+`refs/pull/<n>/head` from `https://github.com/PlotNode-Field-Robotics/software`
+into it (https or a local path only; `--remote` is for tests, and the card
+says loudly when it is not the official repository), takes the merge base
+there, computes the manifest, writes `flynn-pr-<n>.json`, shows the card,
+and signs only after Joshua types the PR number. A head sha must be the head
+of exactly one PR. Nothing is read from the caller's checkout, and no
+manifest is ever accepted from outside. The steps below are its parts.
+
+The card is trusted rendering (I20): every printed line is escaped (C0/C1
+controls, DEL, bidi controls U+202A–202E/U+2066–2069, zero-width and other
+invisible characters become `\xNN` / `\u{NNNN}`), a file holding any of
+them gets a `!!! CONTROL CHARS IN <path>` line, and the header, the
+WEAKENING line, the file list and the verdict come only from what the card
+computes from git, never from the manifest it is given.
+
 1. `flynn manifest --base $(git merge-base origin/main HEAD) --head HEAD --out card.json`
    writes the canonical guard manifest (JSON, fixed field order, one final
    newline; any other byte form is rejected). Fields: `format`
@@ -488,8 +516,9 @@ and voids the card. All other checks (privacy, evidence, tests, the bot's
 |---|---|
 | the approval is a MIRACLE (trust-root change) | yes |
 | the file is deleted, changes type, or changes mode | yes |
-| a `locks/*.lock` file is modified append-only (old text is an exact prefix of the new, ending at a line break) | **no** |
-| anything else: new files (including under `.github/`), any edit to the gate crates, `privacy/`, `toolbox/`, `tools/`, `Cargo.*`, workflows | yes |
+| a ratchet lock (`LOCK_POLARITY`: `locks/tests.lock`, `locks/actions.lock`) is modified append-only (old text is an exact prefix of the new, ending at a line break) | **no** |
+| an allow-list lock (`locks/mutants-missed.lock`, `locks/escape-hatches.lock`) or a `locks/*.lock` with no polarity row is modified append-only: more exemptions | yes |
+| anything else: new files (including under `.github/`), any edit to the gate crates, `privacy/` (including `allow.toml`), supply-chain exemptions, `toolbox/`, `tools/`, `Cargo.*`, workflows | yes |
 
 `weakening` is information for Joshua, shown on the card; it does not delay
 the merge (Joshua's decision: no 24 h wait).

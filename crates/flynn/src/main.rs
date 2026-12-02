@@ -4,12 +4,16 @@
 use flynn::git::Git;
 use flynn::manifest::{self, DEFAULT_TTL, MAX_TTL, Manifest, NAMESPACE};
 use flynn::signers::AllowedSigners;
-use flynn::{card, comment, miracle, sign, util};
+use flynn::{approve, card, comment, miracle, sign, util};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: flynn <command>
+  approve PR-NUMBER|HEAD-SHA [--key KEY.pub] [--out FILE] [--expires-hours 72] [--remote URL]
+                                    fetch main and the PR from GitHub into a fresh
+                                    repository, compute the manifest, show the card,
+                                    then (with --key) sign it with Touch ID
   manifest --base REV --head REV [--repo .] [--expires-hours 72] [--out FILE]
            base = the merge base with main: $(git merge-base origin/main HEAD)
   card MANIFEST [--repo .]          plain-language card: read it before you touch
@@ -84,21 +88,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
     match cmd {
         "manifest" => {
             let a = args(raw, &["base", "head", "repo", "expires-hours", "out"], 0)?;
-            let hours: i64 = a
-                .get_or("expires-hours", "72")
-                .parse()
-                .map_err(|_| Fail::Usage("--expires-hours: not a number".into()))?;
-            let ttl = if a.opts.contains_key("expires-hours") {
-                hours * 3600
-            } else {
-                DEFAULT_TTL
-            };
-            if ttl <= 0 || ttl > MAX_TTL {
-                return Err(Fail::Usage(format!(
-                    "--expires-hours must be 1..={}",
-                    MAX_TTL / 3600
-                )));
-            }
+            let ttl = ttl(&a)?;
             let git = Git::work_tree(a.get_or("repo", "."));
             let c = manifest::compute(&git, a.get("base")?, a.get("head")?)?;
             let m = Manifest::new(c, util::now_unix()?, ttl, util::random_nonce()?)?;
@@ -120,80 +110,22 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             let a = args(raw, &["repo"], 1)?;
             let m = Manifest::parse(&read(&a.pos[0])?)?;
             let git = Git::work_tree(a.get_or("repo", "."));
-            print!("{}", card::render(&m, Some(&git)));
+            print!("{}", card::render(&m, &git));
+        }
+        "approve" => {
+            let a = args(raw, &["key", "out", "expires-hours", "remote"], 1)?;
+            let target = approve::parse_target(&a.pos[0]).map_err(Fail::Usage)?;
+            let ttl = ttl(&a)?;
+            let remote = a.get_or("remote", approve::OFFICIAL_REMOTE);
+            let work =
+                std::env::temp_dir().join(format!("flynn-approve-{}", util::random_nonce()?));
+            let res = approve_in(&a, &target, remote, ttl, &work);
+            let _ = std::fs::remove_dir_all(&work);
+            res?;
         }
         "sign" => {
             let a = args(raw, &["key"], 1)?;
-            let file = Path::new(&a.pos[0]);
-            let key = Path::new(a.get("key")?);
-            let text = read(&a.pos[0])?;
-            if text.trim_start().starts_with('{') {
-                let m = Manifest::parse(&text)?;
-                if util::now_unix()? >= m.expires_unix() {
-                    return Err(Fail::Check(format!("manifest expired at {}", m.expires)));
-                }
-            } else {
-                let f = miracle::parse(&text)?;
-                if f.get("format").map(String::as_str) != Some(miracle::FORMAT) {
-                    return Err(Fail::Check(
-                        "not a guard manifest or a MIRACLE; refusing to sign".into(),
-                    ));
-                }
-                if f.get("flynn.public_key")
-                    .is_none_or(|k| k.starts_with("PLACEHOLDER"))
-                {
-                    return Err(Fail::Check(
-                        "MIRACLE still has the placeholder key; run `flynn miracle --flynn-pub ...` first".into(),
-                    ));
-                }
-            }
-            if !Path::new(sign::SSH_KEYGEN).exists() || !Path::new(sign::PROVIDER).exists() {
-                return Err(Fail::Check(format!(
-                    "needs macOS with {} and {} (see tools/flynn/README.md)",
-                    sign::SSH_KEYGEN,
-                    sign::PROVIDER
-                )));
-            }
-            let out = sign::sig_path(file);
-            if out.exists() {
-                std::fs::remove_file(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-            }
-            let ns = if text.trim_start().starts_with('{') {
-                NAMESPACE
-            } else {
-                miracle::NAMESPACE
-            };
-            let c = sign::command(file, key, ns);
-            eprintln!(
-                ">>> Touch ID prompt: approve it now (key {})",
-                c.key_file.display()
-            );
-            let st = std::process::Command::new(&c.program)
-                .args(&c.args)
-                .envs(c.env.iter().map(|(k, v)| (k, v)))
-                .status()
-                .map_err(|e| format!("cannot run {}: {e}", c.program))?;
-            if !st.success() {
-                return Err(Fail::Check("ssh-keygen -Y sign failed".into()));
-            }
-            let pubf: PathBuf = if key.extension().is_some_and(|e| e == "pub") {
-                key.to_path_buf()
-            } else {
-                PathBuf::from(format!("{}.pub", key.display()))
-            };
-            let pub_line = read(&pubf.to_string_lossy())?;
-            let one = AllowedSigners::parse(&format!(
-                "flynn namespaces=\"grid-guard,grid-miracle\" {}",
-                pub_line.trim()
-            ))?;
-            let sig = read(&out.to_string_lossy())?;
-            let v = one.verify(text.as_bytes(), &sig, ns)?;
-            println!(
-                "wrote {} (namespace {ns}, flags 0x{:02x}: UP set)\n\n  FLYNN KEY fingerprint: {}\n  (must equal the repo variable FLYNN_KEY_FP)",
-                out.display(),
-                v.flags,
-                v.fingerprint
-            );
+            sign_file(Path::new(&a.pos[0]), Path::new(a.get("key")?))?;
         }
         "verify" => {
             let a = args(raw, &["allowed-signers"], 2)?;
@@ -208,7 +140,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             let v = allowed.verify(text.as_bytes(), &sig, ns)?;
             println!(
                 "good signature by {} ({}), flags 0x{:02x} (UP set; UV {}), counter {}",
-                v.principals,
+                util::escape(&v.principals),
                 v.fingerprint,
                 v.flags,
                 if v.flags & sshsig::FLAG_UV != 0 {
@@ -282,8 +214,180 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 )?
             );
         }
-        _ => return Err(Fail::Usage(format!("unknown command {cmd:?}"))),
+        _ => {
+            return Err(Fail::Usage(format!(
+                "unknown command {:?}",
+                util::escape(cmd)
+            )));
+        }
     }
+    Ok(())
+}
+
+/// `--expires-hours` (default 72 h), bounded by `MAX_TTL`.
+fn ttl(a: &Args) -> Result<i64, Fail> {
+    let Some(h) = a.opts.get("expires-hours") else {
+        return Ok(DEFAULT_TTL);
+    };
+    let hours: i64 = h
+        .parse()
+        .map_err(|_| Fail::Usage("--expires-hours: not a number".into()))?;
+    let ttl = hours.saturating_mul(3600);
+    if ttl <= 0 || ttl > MAX_TTL {
+        return Err(Fail::Usage(format!(
+            "--expires-hours must be 1..={}",
+            MAX_TTL / 3600
+        )));
+    }
+    Ok(ttl)
+}
+
+/// `flynn approve`: everything comes from git fetched into `work` by flynn
+/// itself; no manifest is ever taken from outside.
+fn approve_in(
+    a: &Args,
+    target: &approve::Target,
+    remote: &str,
+    ttl: i64,
+    work: &Path,
+) -> Result<(), Fail> {
+    let f = approve::fetch(work, remote, target)?;
+    let c = manifest::compute(&f.git, &f.base, &f.head)?;
+    let m = Manifest::new(c, util::now_unix()?, ttl, util::random_nonce()?)?;
+    let default_out = format!("flynn-pr-{}.json", f.pr);
+    let out = a.get_or("out", &default_out).to_string();
+    let text = m.to_canonical();
+    std::fs::write(&out, &text).map_err(|e| format!("{out}: {e}"))?;
+    let card = card::render(&m, &f.git);
+    let mut head = String::new();
+    head.push_str(&format!(
+        "Fetched by flynn into a fresh repository (nothing taken from this checkout):\n  source  {}\n",
+        util::escape(remote)
+    ));
+    if remote != approve::OFFICIAL_REMOTE {
+        head.push_str(&format!(
+            "  !!! NOT the official repository ({}). Do not sign a real card from it.\n",
+            approve::OFFICIAL_REMOTE
+        ));
+    }
+    head.push_str(&format!(
+        "  PR      #{}  head {}\n  main    {}  merge base {}\n  wrote   {}\n\n",
+        f.pr,
+        f.head,
+        f.main,
+        f.base,
+        util::escape(&out)
+    ));
+    print!("{head}{card}");
+    let Some(key) = a.opts.get("key") else {
+        println!(
+            "\nNot signed (no --key). To sign: flynn approve {} --key <FLYNN key>.pub",
+            f.pr
+        );
+        return Ok(());
+    };
+    if !card.trim_end().ends_with(card::VERDICT_OK) {
+        return Err(Fail::Check(
+            "the card does not match the repository; refusing to sign".into(),
+        ));
+    }
+    eprint!(
+        "\nType the PR number ({}) to sign this card with Touch ID, anything else cancels: ",
+        f.pr
+    );
+    let mut answer = String::new();
+    std::io::stdin()
+        .read_line(&mut answer)
+        .map_err(|e| format!("cannot read the answer: {e}"))?;
+    if answer.trim() != f.pr.to_string() {
+        return Err(Fail::Check("cancelled; nothing signed".into()));
+    }
+    if read(&out)? != text {
+        return Err(Fail::Check(format!(
+            "{} changed after the card was shown; refusing to sign",
+            util::escape(&out)
+        )));
+    }
+    sign_file(Path::new(&out), Path::new(key))?;
+    println!(
+        "next: flynn comment {} {}.sig  (the PR comment body)",
+        util::escape(&out),
+        util::escape(&out)
+    );
+    Ok(())
+}
+
+/// Touch ID signature of a guard manifest or a MIRACLE -> FILE.sig.
+fn sign_file(file: &Path, key: &Path) -> Result<(), Fail> {
+    let text = read(&file.to_string_lossy())?;
+    if text.trim_start().starts_with('{') {
+        let m = Manifest::parse(&text)?;
+        if util::now_unix()? >= m.expires_unix() {
+            return Err(Fail::Check(format!("manifest expired at {}", m.expires)));
+        }
+    } else {
+        let f = miracle::parse(&text)?;
+        if f.get("format").map(String::as_str) != Some(miracle::FORMAT) {
+            return Err(Fail::Check(
+                "not a guard manifest or a MIRACLE; refusing to sign".into(),
+            ));
+        }
+        if f.get("flynn.public_key")
+            .is_none_or(|k| k.starts_with("PLACEHOLDER"))
+        {
+            return Err(Fail::Check(
+                "MIRACLE still has the placeholder key; run `flynn miracle --flynn-pub ...` first"
+                    .into(),
+            ));
+        }
+    }
+    if !Path::new(sign::SSH_KEYGEN).exists() || !Path::new(sign::PROVIDER).exists() {
+        return Err(Fail::Check(format!(
+            "needs macOS with {} and {} (see tools/flynn/README.md)",
+            sign::SSH_KEYGEN,
+            sign::PROVIDER
+        )));
+    }
+    let out = sign::sig_path(file);
+    if out.exists() {
+        std::fs::remove_file(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    }
+    let ns = if text.trim_start().starts_with('{') {
+        NAMESPACE
+    } else {
+        miracle::NAMESPACE
+    };
+    let c = sign::command(file, key, ns);
+    eprintln!(
+        ">>> Touch ID prompt: approve it now (key {})",
+        c.key_file.display()
+    );
+    let st = std::process::Command::new(&c.program)
+        .args(&c.args)
+        .envs(c.env.iter().map(|(k, v)| (k, v)))
+        .status()
+        .map_err(|e| format!("cannot run {}: {e}", c.program))?;
+    if !st.success() {
+        return Err(Fail::Check("ssh-keygen -Y sign failed".into()));
+    }
+    let pubf: PathBuf = if key.extension().is_some_and(|e| e == "pub") {
+        key.to_path_buf()
+    } else {
+        PathBuf::from(format!("{}.pub", key.display()))
+    };
+    let pub_line = read(&pubf.to_string_lossy())?;
+    let one = AllowedSigners::parse(&format!(
+        "flynn namespaces=\"grid-guard,grid-miracle\" {}",
+        pub_line.trim()
+    ))?;
+    let sig = read(&out.to_string_lossy())?;
+    let v = one.verify(text.as_bytes(), &sig, ns)?;
+    println!(
+        "wrote {} (namespace {ns}, flags 0x{:02x}: UP set)\n\n  FLYNN KEY fingerprint: {}\n  (must equal the repo variable FLYNN_KEY_FP)",
+        out.display(),
+        v.flags,
+        v.fingerprint
+    );
     Ok(())
 }
 
@@ -296,11 +400,11 @@ fn main() -> ExitCode {
     match run(cmd, rest) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Fail::Usage(m)) => {
-            eprintln!("flynn {cmd}: {m}\n{USAGE}");
+            eprintln!("flynn {}: {}\n{USAGE}", util::escape(cmd), util::escape(&m));
             ExitCode::from(2)
         }
         Err(Fail::Check(m)) => {
-            eprintln!("flynn {cmd}: {m}");
+            eprintln!("flynn {}: {}", util::escape(cmd), util::escape(&m));
             ExitCode::from(1)
         }
     }

@@ -1,122 +1,187 @@
 //! The plain-language guard card Joshua reads before touching Touch ID.
+//!
+//! Trusted rendering (I20, review 2 R-02 / J-08):
+//! - every line goes through [`util::escape`] on its way out, so no control,
+//!   bidirectional or invisible character from a file, a path, a reason or
+//!   an error reaches the terminal raw; a file holding any of them gets a
+//!   loud `!!! CONTROL CHARS IN <path>` line;
+//! - the header, the WEAKENING line, the file list and the verdict are drawn
+//!   only from what this card computes from git ([`manifest::compute`]),
+//!   never from the manifest it was handed. The manifest supplies only
+//!   `base`/`head` (to compute from) and the validated `created`, `expires`
+//!   and `nonce`.
 
 use crate::git::Git;
-use crate::manifest::{self, Approval, DELETED, Manifest};
+use crate::manifest::{self, Approval, Computed, DELETED, Manifest};
+use crate::util::{self, is_unsafe_char};
 
 /// Files bigger than this (either side) are summarized, not shown.
 const SHOW_MAX_BYTES: usize = 16 * 1024;
 const SHOW_MAX_LINES: usize = 300;
 const CONTEXT: usize = 2;
 
+pub const VERDICT_OK: &str = "Sign only if every line above is what you expect.";
+pub const VERDICT_NO: &str =
+    "DO NOT SIGN: this card could not be checked against the repository, or it differs.";
+
 fn short(sha: &str) -> &str {
     &sha[..sha.len().min(12)]
 }
 
-/// Render the card. With `git`, the card also re-checks the manifest against
-/// the repository and shows old vs new for small text files.
-pub fn render(m: &Manifest, git: Option<&Git>) -> String {
+/// Render the card for `m`, recomputing the change from `g`.
+pub fn render(m: &Manifest, g: &Git) -> String {
     let mut o = String::new();
     let mut line = |s: &str| {
-        o.push_str(s);
+        o.push_str(&util::escape(s));
         o.push('\n');
     };
-    let title = match m.approval {
-        Approval::Guard => "FLYNN KEY GUARD CARD",
-        Approval::Miracle => "FLYNN KEY GUARD CARD: MIRACLE (trust root change)",
+    let (c, problems): (Option<Computed>, Vec<String>) =
+        match manifest::compute(g, &m.base, &m.head) {
+            Ok(c) => {
+                let mm = manifest::mismatches(m, &c);
+                (Some(c), mm)
+            }
+            Err(e) => (
+                None,
+                vec![format!("could not compute the change from git: {e}")],
+            ),
+        };
+    let ok = c.is_some() && problems.is_empty();
+
+    let title = match c.as_ref().map(|c| c.approval) {
+        Some(Approval::Guard) => "FLYNN KEY GUARD CARD",
+        Some(Approval::Miracle) => "FLYNN KEY GUARD CARD: MIRACLE (trust root change)",
+        None => "FLYNN KEY GUARD CARD: NOT CHECKED, DO NOT SIGN",
     };
     line(title);
-    line(&"=".repeat(title.len()));
-    line(&format!(
-        "You are approving: the change from {} to {} ({} protected file(s)).",
-        short(&m.base),
-        short(&m.head),
-        m.files.len()
-    ));
-    line(&format!("  base    {}", m.base));
-    line(&format!("  head    {}", m.head));
-    line(&format!(
-        "  policy  {} (locks/protected-paths.txt at base)",
-        m.policy
-    ));
+    line(&"=".repeat(title.chars().count()));
+    match &c {
+        Some(c) => {
+            line(&format!(
+                "You are approving: the change from {} to {} ({} protected file(s)).",
+                short(&c.base),
+                short(&c.head),
+                c.files.len()
+            ));
+            line(&format!("  base    {}", c.base));
+            line(&format!("  head    {}", c.head));
+            line(&format!(
+                "  policy  {} (locks/protected-paths.txt at base)",
+                c.policy
+            ));
+        }
+        None => {
+            line("You cannot approve this: flynn could not compute the change from git.");
+            line(&format!("  base    {} (from the manifest)", m.base));
+            line(&format!("  head    {} (from the manifest)", m.head));
+        }
+    }
     line(&format!(
         "  valid   {} until {} (nonce {})",
         m.created, m.expires, m.nonce
     ));
-    if let Some(g) = git {
-        let keys = g
-            .file_at(&m.base, crate::miracle::ALLOWED_SIGNERS)
-            .ok()
-            .flatten()
-            .and_then(|b| String::from_utf8(b).ok())
-            .and_then(|t| crate::signers::AllowedSigners::parse(&t).ok())
-            .map(|a| a.signers)
-            .unwrap_or_default();
-        line("");
-        if keys.is_empty() {
-            line("  FLYNN KEY: none in locks/allowed_signers on main. This card cannot pass.");
-        }
-        for k in keys {
-            line(&format!(
-                "  FLYNN KEY on main: {}  ({})",
-                k.key.fingerprint(),
-                crate::util::clean(&k.principals, 40)
-            ));
-        }
-        line(
-            "  Check it equals the repo variable FLYNN_KEY_FP and your key (`flynn sign` prints it).",
-        );
-        line("");
-        match manifest::compute(g, &m.base, &m.head) {
-            Ok(c) => {
-                let mm = manifest::mismatches(m, &c);
-                if mm.is_empty() {
-                    line("  check   MATCHES this repository");
-                } else {
-                    line("  check   DOES NOT MATCH this repository. Do not sign:");
-                    for x in mm {
-                        line(&format!("          - {x}"));
-                    }
-                }
-            }
-            Err(e) => line(&format!("  check   could not re-check against git: {e}")),
-        }
-    }
+    let keys = g
+        .file_at(&m.base, crate::miracle::ALLOWED_SIGNERS)
+        .ok()
+        .flatten()
+        .and_then(|b| String::from_utf8(b).ok())
+        .and_then(|t| crate::signers::AllowedSigners::parse(&t).ok())
+        .map(|a| a.signers)
+        .unwrap_or_default();
     line("");
-    if m.weakening {
-        line("WEAKENING: YES. This change can loosen the gate. Read it closely.");
-        for r in &m.weakening_reasons {
-            line(&format!("  - {r}"));
-        }
-    } else {
-        line("WEAKENING: no (only append-only additions to locks/*.lock).");
+    if keys.is_empty() {
+        line("  FLYNN KEY: none in locks/allowed_signers on main. This card cannot pass.");
     }
-    if let Some(g) = git {
+    for k in keys {
+        line(&format!(
+            "  FLYNN KEY on main: {}  ({})",
+            k.key.fingerprint(),
+            util::escape_max(&k.principals, 40)
+        ));
+    }
+    line("  Check it equals the repo variable FLYNN_KEY_FP and your key (`flynn sign` prints it).");
+    line("");
+    if ok {
+        line("  check   MATCHES this repository");
+    } else {
+        line("  check   DOES NOT MATCH this repository. Do not sign:");
+        for x in &problems {
+            line(&format!("          - {x}"));
+        }
+    }
+
+    // File contents (computed files only), scanned before the verdict so
+    // the control-character warning sits next to it.
+    let shown: Vec<(String, Vec<String>, bool, bool)> = c
+        .as_ref()
+        .map(|c| {
+            c.files
+                .iter()
+                .map(|f| {
+                    let s = show_file(g, &c.base, &c.head, &f.path);
+                    (f.path.clone(), s.lines, s.shown, s.unsafe_chars)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let dirty: Vec<&str> = shown
+        .iter()
+        .filter(|(p, _, _, u)| *u || p.chars().any(is_unsafe_char))
+        .map(|(p, _, _, _)| p.as_str())
+        .collect();
+
+    line("");
+    match &c {
+        Some(c) if c.weakening => {
+            line("WEAKENING: YES. This change can loosen the gate. Read it closely.");
+            for r in &c.weakening_reasons {
+                line(&format!("  - {r}"));
+            }
+        }
+        Some(_) => line("WEAKENING: no (only append-only additions to ratchet locks)."),
+        None => line("WEAKENING: UNKNOWN (not computed from git). Do not sign."),
+    }
+    for p in &dirty {
+        line(&format!(
+            "!!! CONTROL CHARS IN {p}: shown escaped as \\xNN / \\u{{NNNN}}; read it in the PR too"
+        ));
+    }
+    if let Some(c) = &c {
         line(&format!(
             "BEHAVIOUR (zoo-diff): {}",
-            crate::zoo::status(g, &m.base, &m.head).unwrap_or_else(|e| format!("unknown ({e})"))
+            crate::zoo::status(g, &c.base, &c.head).unwrap_or_else(|e| format!("unknown ({e})"))
         ));
     }
     line("");
     line("After you sign, SAILER still needs your approval in the `guard-approve`");
     line("environment (GitHub Mobile) before it merges.");
     line("");
-    line("Protected files changed:");
-    for f in &m.files {
-        let what = if f.new == DELETED {
-            "DELETED".to_string()
-        } else {
-            format!("mode {}  {}", f.mode, f.new)
-        };
-        line(&format!("  {}  ({what})", f.path));
+    match &c {
+        Some(c) => {
+            line("Protected files changed:");
+            for f in &c.files {
+                let what = if f.new == DELETED {
+                    "DELETED".to_string()
+                } else {
+                    format!("mode {}  {}", f.mode, f.new)
+                };
+                line(&format!("  {}  ({what})", f.path));
+            }
+        }
+        None => {
+            line("Protected files the manifest claims (NOT checked against git):");
+            for f in &m.files {
+                line(&format!("  {}", f.path));
+            }
+        }
     }
-    if let Some(g) = git {
+    if !shown.is_empty() {
         line("");
         line("Old vs new (small text files; `-` removed, `+` added):");
         let mut hidden = 0;
-        for f in &m.files {
-            line(&format!("--- {}", f.path));
-            let (lines, shown) = show_file(g, &m.base, &m.head, &f.path);
-            if !shown {
+        for (path, lines, visible, _) in &shown {
+            line(&format!("--- {path}"));
+            if !visible {
                 hidden += 1;
                 line("    !!! NOT SHOWN: review in the PR (only its hash is on this card)");
             }
@@ -131,39 +196,62 @@ pub fn render(m: &Manifest, git: Option<&Git>) -> String {
             ));
         }
     }
-    line("");
-    line("What goes stale:");
-    line(&format!(
-        "  - This approval covers exactly head {}. Any new commit voids it.",
-        short(&m.head)
-    ));
-    line(&format!(
-        "  - It expires at {}. After that, make a new card.",
-        m.expires
-    ));
-    line(&format!(
-        "  - After it merges, main moves: every other open card with base {} goes stale.",
-        short(&m.base)
-    ));
-    if m.files.iter().any(|f| f.path == crate::protected::PATH) {
-        line("  - locks/protected-paths.txt changes, so the policy version changes:");
+    if let Some(c) = &c {
+        line("");
+        line("What goes stale:");
         line(&format!(
-            "    every card made for policy {} must be made again.",
-            &m.policy[..m.policy.len().min(19)]
+            "  - This approval covers exactly head {}. Any new commit voids it.",
+            short(&c.head)
         ));
-    }
-    if m.approval == Approval::Miracle {
-        line("  - The trust root changes (allowed_signers / MIRACLE): this same PR must carry a");
-        line("    freshly signed locks/miracle.toml and .sig, or the judge stops all merges.");
+        line(&format!(
+            "  - It expires at {}. After that, make a new card.",
+            m.expires
+        ));
+        line(&format!(
+            "  - After it merges, main moves: every other open card with base {} goes stale.",
+            short(&c.base)
+        ));
+        if c.files.iter().any(|f| f.path == crate::protected::PATH) {
+            line("  - locks/protected-paths.txt changes, so the policy version changes:");
+            line(&format!(
+                "    every card made for policy {} must be made again.",
+                &c.policy[..c.policy.len().min(19)]
+            ));
+        }
+        if c.approval == Approval::Miracle {
+            line(
+                "  - The trust root changes (allowed_signers / MIRACLE): this same PR must carry a",
+            );
+            line("    freshly signed locks/miracle.toml and .sig, or the judge stops all merges.");
+        }
     }
     line("");
-    line("Sign only if every line above is what you expect.");
+    line(if ok { VERDICT_OK } else { VERDICT_NO });
     o
 }
 
-/// Old vs new lines for one file, and whether the content is shown
-/// (false = summary only: binary or large).
-fn show_file(g: &Git, base: &str, head: &str, path: &str) -> (Vec<String>, bool) {
+/// One file's old-vs-new view.
+struct Shown {
+    lines: Vec<String>,
+    /// false = summary only (binary or large).
+    shown: bool,
+    /// Either side holds a character [`is_unsafe_char`] flags (other than
+    /// the line breaks the view splits on).
+    unsafe_chars: bool,
+}
+
+/// Split text into lines on `\n` only: a `\r` stays in the line (and is
+/// shown escaped), so CRLF versus LF is never invisible.
+fn split_lines(t: &str) -> Vec<&str> {
+    if t.is_empty() {
+        return vec![];
+    }
+    t.strip_suffix('\n').unwrap_or(t).split('\n').collect()
+}
+
+/// Old vs new lines for one file. Lines are returned raw: the caller escapes
+/// every line it prints.
+fn show_file(g: &Git, base: &str, head: &str, path: &str) -> Shown {
     let old = g.file_at(base, path).unwrap_or(None);
     let new = g.file_at(head, path).unwrap_or(None);
     let size = |b: &Option<Vec<u8>>| b.as_ref().map_or(0, Vec::len);
@@ -172,23 +260,25 @@ fn show_file(g: &Git, base: &str, head: &str, path: &str) -> (Vec<String>, bool)
         Some(v) => String::from_utf8(v.clone()).ok(),
     };
     let (Some(ot), Some(nt)) = (text(&old), text(&new)) else {
-        return (
-            vec![format!("(binary: {} -> {} bytes)", size(&old), size(&new))],
-            false,
-        );
+        return Shown {
+            lines: vec![format!("(binary: {} -> {} bytes)", size(&old), size(&new))],
+            shown: false,
+            unsafe_chars: false,
+        };
     };
-    let ol: Vec<&str> = if old.is_none() {
-        vec![]
-    } else {
-        ot.lines().collect()
-    };
-    let nl: Vec<&str> = if new.is_none() {
-        vec![]
-    } else {
-        nt.lines().collect()
+    let unsafe_chars = ot
+        .chars()
+        .chain(nt.chars())
+        .any(|c| c != '\n' && is_unsafe_char(c));
+    let ol = split_lines(&ot);
+    let nl = split_lines(&nt);
+    let summary = |lines: Vec<String>, shown: bool| Shown {
+        lines,
+        shown,
+        unsafe_chars,
     };
     if size(&old).max(size(&new)) > SHOW_MAX_BYTES || ol.len().max(nl.len()) > SHOW_MAX_LINES {
-        return (
+        return summary(
             vec![format!("(large: {} -> {} lines)", ol.len(), nl.len())],
             false,
         );
@@ -197,22 +287,24 @@ fn show_file(g: &Git, base: &str, head: &str, path: &str) -> (Vec<String>, bool)
         let v = std::iter::once("(new file)".to_string())
             .chain(nl.iter().map(|l| format!("+ {l}")))
             .collect();
-        return (v, true);
+        return summary(v, true);
     }
     if new.is_none() {
         let v = std::iter::once("(deleted file)".to_string())
             .chain(ol.iter().map(|l| format!("- {l}")))
             .collect();
-        return (v, true);
+        return summary(v, true);
     }
     let d = diff_lines(&ol, &nl);
-    if d.is_empty() {
-        (
+    if !d.is_empty() {
+        summary(d, true)
+    } else if ot != nt {
+        summary(vec!["(only the final line break differs)".into()], true)
+    } else {
+        summary(
             vec!["(content unchanged; mode or type changed)".into()],
             true,
         )
-    } else {
-        (d, true)
     }
 }
 
