@@ -348,4 +348,229 @@ mod tests {
         assert!(hits("1.2.3.4.5").is_empty());
         assert!(hits("999.1.1.1").is_empty());
     }
+
+    // ---- mutation-hardening tests ----
+
+    fn ip(a: u8, b: u8, c: u8, d: u8) -> String {
+        format!("{a}.{b}.{c}.{d}")
+    }
+
+    #[test]
+    fn vin_letter_values_follow_iso_3779() {
+        const W: [u32; 17] = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2];
+        let table = [
+            ('A', 1),
+            ('B', 2),
+            ('C', 3),
+            ('D', 4),
+            ('E', 5),
+            ('F', 6),
+            ('G', 7),
+            ('H', 8),
+            ('J', 1),
+            ('K', 2),
+            ('L', 3),
+            ('M', 4),
+            ('N', 5),
+            ('P', 7),
+            ('R', 9),
+            ('S', 2),
+            ('T', 3),
+            ('U', 4),
+            ('V', 5),
+            ('W', 6),
+            ('X', 7),
+            ('Y', 8),
+            ('Z', 9),
+        ];
+        for (ch, val) in table {
+            // Letter at the first position (weight 8), digit 1 everywhere else.
+            let mut v = [b'1'; 17];
+            v[0] = ch as u8;
+            let sum = W[0] * val + W[1..].iter().sum::<u32>();
+            let want = match sum % 11 {
+                10 => 'X',
+                n => char::from_digit(n, 10).expect("digit"),
+            };
+            assert_eq!(vin_check_digit(&v), Some(want), "letter {ch}");
+        }
+        for bad in ['I', 'O', 'Q', 'i', '-'] {
+            let mut v = [b'1'; 17];
+            v[3] = bad as u8;
+            assert_eq!(vin_check_digit(&v), None, "char {bad}");
+        }
+        assert_eq!(vin_check_digit(&[b'1'; 16]), None);
+        assert_eq!(vin_check_digit(&[b'1'; 18]), None);
+    }
+
+    #[test]
+    fn luhn_known_answers() {
+        let digits = |s: &str| -> Vec<u8> { s.bytes().map(|b| b - b'0').collect() };
+        // Doubled digits above 4 exercise the subtract-nine step.
+        let good = ["3788", "7623", "2860", "1296"].concat();
+        assert!(luhn(&digits(&good)));
+        let bad = ["3788", "7623", "2860", "1297"].concat();
+        assert!(!luhn(&digits(&bad)));
+        assert!(!luhn(&[]));
+        assert!(luhn(&[0]));
+        assert_eq!(
+            hits(&format!("card {good}")),
+            vec![ids::CARD],
+            "scanner flags the doubled-digit case"
+        );
+    }
+
+    #[test]
+    fn coords_rejected_after_word_or_dot() {
+        let tail = format!("{}.{}, -{}.{}", 37, 77491, 122, 41942);
+        assert_eq!(hits(&tail), vec![ids::COORDS]);
+        assert!(hits(&format!("a{tail}")).is_empty(), "word char before");
+        assert!(hits(&format!("1.{tail}")).is_empty(), "dot before");
+    }
+
+    #[test]
+    fn email_special_cases_need_both_local_and_domain() {
+        for (local, domain) in [
+            ("bob", "anthropic.com"),
+            ("bob", "github.com"),
+            ("noreply", "corp.io"),
+            ("noreply", "anthropic.org"),
+        ] {
+            let bad = [local, "@", domain].concat();
+            assert_eq!(hits(&bad), vec![ids::EMAIL], "{bad}");
+        }
+        assert!(hits("noreply@github.com").is_empty());
+        assert!(hits("noreply@anthropic.com").is_empty());
+        assert!(hits("bob@users.noreply.github.com").is_empty());
+    }
+
+    #[test]
+    fn ipv4_private_ranges_need_every_octet() {
+        let public: Vec<String> = vec![
+            // 172.16.0.0/12: first octet and second octet each matter.
+            ip(172, 15, 0, 1),
+            ip(172, 32, 0, 1),
+            ip(8, 20, 0, 1),
+            // 192.168.0.0/16.
+            ip(192, 7, 1, 1),
+            ip(192, 169, 1, 1),
+            ip(8, 168, 1, 1),
+            // 169.254.0.0/16.
+            ip(169, 7, 1, 1),
+            ip(8, 254, 1, 1),
+            // 192.0.2.0/24.
+            ip(192, 0, 9, 1),
+            ip(192, 7, 2, 1),
+            ip(8, 0, 2, 1),
+            ip(192, 7, 9, 1),
+            ip(8, 0, 9, 1),
+            ip(8, 7, 2, 1),
+            // 198.51.100.0/24.
+            ip(198, 51, 9, 1),
+            ip(198, 7, 100, 1),
+            ip(8, 51, 100, 1),
+            ip(198, 7, 9, 1),
+            ip(8, 51, 9, 1),
+            ip(8, 7, 100, 1),
+            // 203.0.113.0/24.
+            ip(203, 0, 9, 1),
+            ip(203, 7, 113, 1),
+            ip(8, 0, 113, 1),
+            ip(203, 7, 9, 1),
+            ip(8, 7, 113, 1),
+        ];
+        for p in &public {
+            assert_eq!(hits(&format!("host {p}")), vec![ids::IPV4], "{p}");
+        }
+        // Boundaries that are allowed.
+        for ok in [
+            ip(172, 16, 9, 9),
+            ip(172, 31, 9, 9),
+            ip(192, 168, 9, 9),
+            ip(169, 254, 9, 9),
+            ip(192, 0, 2, 9),
+            ip(198, 51, 100, 9),
+            ip(203, 0, 113, 9),
+            ip(0, 7, 9, 1),
+            ip(10, 7, 9, 1),
+            ip(127, 7, 9, 1),
+            ip(224, 7, 9, 1),
+            ip(223, 255, 255, 255),
+        ] {
+            let want = if ok.starts_with("223.") {
+                vec![ids::IPV4]
+            } else {
+                vec![]
+            };
+            assert_eq!(hits(&ok), want, "{ok}");
+        }
+    }
+
+    #[test]
+    fn ipv4_context_checks() {
+        let p = ip(93, 184, 216, 34);
+        assert_eq!(hits(&format!("({p})")), vec![ids::IPV4]);
+        assert!(hits(&format!("x{p}")).is_empty(), "word char before");
+        assert!(hits(&format!("x.{p}")).is_empty(), "dot before");
+        assert!(hits(&format!("{p}x")).is_empty(), "word char after");
+        assert!(hits(&format!("{p}.5")).is_empty(), "fifth octet");
+        assert_eq!(
+            hits(&format!("{p}.")),
+            vec![ids::IPV4],
+            "sentence-final dot"
+        );
+        assert!(hits(&ip(93, 184, 216, 34).replace("93", "093")).is_empty());
+        assert!(hits(&ip(93, 184, 216, 34).replace("216", "0216")).is_empty());
+        assert!(hits("93.184.216.256").is_empty(), "octet above 255");
+    }
+
+    fn phone(area: &str, exch: &str, line: &str) -> String {
+        format!("call {area}-{exch}-{line} now")
+    }
+
+    #[test]
+    fn phone_nanp_structure() {
+        // Service codes (N11) in the area or the exchange are not phone numbers.
+        assert!(hits(&phone("211", "222", "4567")).is_empty());
+        assert!(hits(&phone("303", "411", "4567")).is_empty());
+        assert!(hits(&phone("911", "911", "4567")).is_empty());
+        // A single 1 in either position is fine.
+        assert_eq!(hits(&phone("213", "222", "4567")), vec![ids::PHONE]);
+        assert_eq!(hits(&phone("321", "222", "4567")), vec![ids::PHONE]);
+        assert_eq!(hits(&phone("303", "213", "4567")), vec![ids::PHONE]);
+        assert_eq!(hits(&phone("303", "321", "4567")), vec![ids::PHONE]);
+        // Only the exact 555-01xx range is the reserved fictional one.
+        assert!(hits(&phone("303", "555", "0123")).is_empty());
+        assert_eq!(hits(&phone("303", "222", "4167")), vec![ids::PHONE]);
+        assert_eq!(hits(&phone("303", "222", "0123")), vec![ids::PHONE]);
+        assert_eq!(hits(&phone("303", "225", "0123")), vec![ids::PHONE]);
+        assert_eq!(hits(&phone("303", "255", "0123")), vec![ids::PHONE]);
+        assert_eq!(hits(&phone("303", "555", "1234")), vec![ids::PHONE]);
+        assert_eq!(hits(&phone("303", "555", "0234")), vec![ids::PHONE]);
+        // Country-code prefix: 11 digits starting with 1.
+        assert_eq!(
+            hits(&format!("call 1-{}-{}-{} now", 303, 222, 4567)),
+            vec![ids::PHONE]
+        );
+        // Embedded in a longer word or number: not a phone.
+        let n = ["303", "222", "4567"].concat();
+        assert!(hits(&format!("a{n} b")).is_empty(), "word char before");
+        assert!(hits(&format!("{n}z b")).is_empty(), "word char after");
+        assert_eq!(hits(&format!("({n})")), vec![ids::PHONE]);
+    }
+
+    #[test]
+    fn phone_e164_boundaries() {
+        let n = ["+44", "2079", "460123"].concat();
+        assert_eq!(hits(&format!("call {n} now")), vec![ids::PHONE]);
+        assert!(hits(&format!("x{n} now")).is_empty(), "word char before");
+        assert!(hits(&format!("call {n}x")).is_empty(), "word char after");
+        // 8 to 15 digits only.
+        let with_digits =
+            |k: usize| format!("call +{} now", "442079460123456789".get(..k).unwrap());
+        assert!(hits(&with_digits(7)).is_empty(), "7 digits");
+        assert_eq!(hits(&with_digits(8)), vec![ids::PHONE], "8 digits");
+        assert_eq!(hits(&with_digits(15)), vec![ids::PHONE], "15 digits");
+        assert!(hits(&with_digits(16)).is_empty(), "16 digits");
+    }
 }

@@ -303,4 +303,78 @@ mod tests {
         assert!(!c.identity_ok("A", "x@example.com"));
         assert!(parse_identities("no brackets").is_err());
     }
+
+    // ---- mutation-hardening tests ----
+
+    #[test]
+    fn allow_errors_name_the_failing_entry() {
+        let good = "[[allow]]\npath='a'\nrule='vin'\nreason='r'\n";
+        let blank_reason = "[[allow]]\npath='b'\nrule='vin'\nreason=' '\n";
+        let bad_rule = "[[allow]]\npath='b'\nrule='canary'\nreason='r'\n";
+        let e = parse_allow(&format!("{good}{blank_reason}")).unwrap_err();
+        assert!(e.contains("entry 2:"), "{e}");
+        let e = parse_allow(&format!("{good}{bad_rule}")).unwrap_err();
+        assert!(e.contains("entry 2:"), "{e}");
+        let e = parse_allow(&format!("{blank_reason}{good}")).unwrap_err();
+        assert!(e.contains("entry 1:"), "{e}");
+    }
+
+    #[test]
+    fn commit_exception_errors_name_the_failing_entry() {
+        let ok = format!("[[exception]]\nsha = '{S1}'\nreason = 'r'\n");
+        let short = "[[exception]]\nsha = 'abc'\nreason = 'r'\n";
+        let blank = format!("[[exception]]\nsha = '{}'\nreason = ' '\n", "a".repeat(40));
+        let dup = format!("[[exception]]\nsha = '{S1}'\nreason = 'again'\n");
+        let e = parse_commit_exceptions(&format!("{ok}{short}")).unwrap_err();
+        assert!(e.contains("entry 2:") && e.contains("40-hex"), "{e}");
+        let e = parse_commit_exceptions(&format!("{ok}{blank}")).unwrap_err();
+        assert!(e.contains("entry 2:") && e.contains("reason"), "{e}");
+        let e = parse_commit_exceptions(&format!("{ok}{dup}")).unwrap_err();
+        assert!(e.contains("entry 2:") && e.contains("duplicate"), "{e}");
+        let e = parse_commit_exceptions(&format!("{short}{ok}")).unwrap_err();
+        assert!(e.contains("entry 1:"), "{e}");
+    }
+
+    #[test]
+    fn images_list_keeps_file_line_numbers() {
+        let v = parse_images("# header\n\nfoo.png\n  bar.png  \n#skip\nbaz.png");
+        assert_eq!(
+            v,
+            vec![
+                ("foo.png".to_string(), 3),
+                ("bar.png".to_string(), 4),
+                ("baz.png".to_string(), 6),
+            ]
+        );
+        assert!(parse_images("").is_empty());
+    }
+
+    #[test]
+    fn config_load_missing_files_mean_nothing_allowed_but_other_errors_surface() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let d = std::env::temp_dir().join(format!(
+            "pg-allow-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let c = Config::load(&d).expect("an empty directory is a valid config");
+        assert!(c.allow.is_empty() && c.images.is_empty());
+        assert!(c.identities.is_empty() && c.commit_exceptions.is_empty());
+        // A path that exists but cannot be read as a file is an error, not "missing".
+        fs::create_dir(d.join("allow.toml")).unwrap();
+        let e = Config::load(&d)
+            .err()
+            .expect("directory in place of a file");
+        assert!(e.contains("cannot read"), "{e}");
+        // Each file is picked up when present.
+        fs::remove_dir(d.join("allow.toml")).unwrap();
+        fs::write(d.join("images.txt"), "x.png\n").unwrap();
+        fs::write(d.join("identities.txt"), "A B <a@example.com>\n").unwrap();
+        let c = Config::load(&d).unwrap();
+        assert_eq!(c.images, vec![("x.png".to_string(), 1)]);
+        assert!(c.identity_ok("A B", "a@example.com"));
+    }
 }

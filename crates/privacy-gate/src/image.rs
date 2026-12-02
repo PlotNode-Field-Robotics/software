@@ -468,4 +468,377 @@ mod tests {
             vec![ids::IMAGE_UNPARSEABLE]
         );
     }
+
+    // ---- mutation-hardening tests: exact container walking, every branch observable ----
+
+    fn put16(v: &mut Vec<u8>, le: bool, x: u16) {
+        v.extend(if le { x.to_le_bytes() } else { x.to_be_bytes() });
+    }
+
+    fn put32(v: &mut Vec<u8>, le: bool, x: u32) {
+        v.extend(if le { x.to_le_bytes() } else { x.to_be_bytes() });
+    }
+
+    /// One IFD: entry count, 12-byte entries (tag, type, count, value), next-IFD offset.
+    fn ifd_raw(le: bool, entries: &[(u16, u16, u32, u32)], next: u32) -> Vec<u8> {
+        let mut v = Vec::new();
+        put16(&mut v, le, entries.len() as u16);
+        for &(tag, ty, count, val) in entries {
+            put16(&mut v, le, tag);
+            put16(&mut v, le, ty);
+            put32(&mut v, le, count);
+            put32(&mut v, le, val);
+        }
+        put32(&mut v, le, next);
+        v
+    }
+
+    /// TIFF header (first IFD at offset 8) followed by the given parts back to back.
+    fn tiff_raw(le: bool, parts: &[Vec<u8>]) -> Vec<u8> {
+        let mut v = if le {
+            b"II*\0".to_vec()
+        } else {
+            b"MM\0*".to_vec()
+        };
+        put32(&mut v, le, 8);
+        for p in parts {
+            v.extend(p);
+        }
+        v
+    }
+
+    fn jseg(marker: u8, data: &[u8]) -> Vec<u8> {
+        let mut v = vec![0xFF, marker];
+        v.extend(((data.len() + 2) as u16).to_be_bytes());
+        v.extend(data);
+        v
+    }
+
+    fn exif_seg(tiff: &[u8]) -> Vec<u8> {
+        jseg(0xE1, &[b"Exif\0\0".as_slice(), tiff].concat())
+    }
+
+    fn jpeg_of(tiff: &[u8]) -> Vec<u8> {
+        jpeg_with(&[b"Exif\0\0".as_slice(), tiff].concat())
+    }
+
+    const GPS_ENTRY: (u16, u16, u32, u32) = (0x8825, 4, 1, 0);
+    const MAKER_ENTRY: (u16, u16, u32, u32) = (0x927C, 7, 4, 0);
+
+    #[test]
+    fn sniff_identifies_every_container() {
+        assert_eq!(sniff(&[0xFF, 0xD8, 0xFF, 0xE0], "x"), Some(Kind::Jpeg));
+        assert_eq!(sniff(b"\x89PNG\r\n\x1a\nrest", "x"), Some(Kind::Png));
+        assert_eq!(sniff(b"II*\0rest", "x"), Some(Kind::Tiff));
+        assert_eq!(sniff(b"MM\0*rest", "x"), Some(Kind::Tiff));
+        assert_eq!(sniff(b"RIFF\0\0\0\0WEBPVP8 ", "x"), Some(Kind::WebP));
+        assert_eq!(sniff(b"RIFF\0\0\0\0WAVEfmt ", "x"), None);
+        assert_eq!(sniff(b"RIFX\0\0\0\0WEBPVP8 ", "x"), None);
+        assert_eq!(sniff(b"RIFF\0\0\0\0WEB", "x"), None);
+        for brand in [
+            "heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1",
+        ] {
+            let b = [b"\0\0\0\x10ftyp".as_slice(), brand.as_bytes(), b"\0\0\0\0"].concat();
+            assert_eq!(sniff(&b, "x"), Some(Kind::Heic), "{brand}");
+        }
+        for brand in ["avif", "avis"] {
+            let b = [b"\0\0\0\x10ftyp".as_slice(), brand.as_bytes(), b"\0\0\0\0"].concat();
+            assert_eq!(sniff(&b, "x"), Some(Kind::Other), "{brand}");
+        }
+        assert_eq!(sniff(b"\0\0\0\x10ftypisom\0\0\0\0", "x"), None);
+        assert_eq!(sniff(b"\0\0\0\x10ftxpheic\0\0\0\0", "x"), None);
+        assert_eq!(sniff(b"\0\0\0\x10ftyphei", "x"), None);
+        assert_eq!(sniff(b"GIF89a", "x"), Some(Kind::Other));
+        assert_eq!(sniff(b"nothing", "x"), None);
+        assert_eq!(sniff(b"nothing", "pic.JPEG"), Some(Kind::Other));
+    }
+
+    #[test]
+    fn gps_markers_are_each_sufficient() {
+        for needle in [
+            b"<rdf exif:GPSVersionID/>".as_slice(),
+            b"<x:GPSLatitude>1</x:GPSLatitude>".as_slice(),
+            b"<x:GPSLongitude>1</x:GPSLongitude>".as_slice(),
+        ] {
+            assert_eq!(rules(&jpeg_with(needle)), vec![ids::IMAGE_GPS]);
+        }
+    }
+
+    #[test]
+    fn big_endian_tiff_is_walked() {
+        let t = tiff_raw(false, &[ifd_raw(false, &[GPS_ENTRY, MAKER_ENTRY], 0)]);
+        assert_eq!(rules(&t), vec![ids::IMAGE_GPS, ids::IMAGE_MAKERNOTE]);
+        let j = jpeg_of(&t);
+        assert_eq!(rules(&j), vec![ids::IMAGE_GPS, ids::IMAGE_MAKERNOTE]);
+    }
+
+    #[test]
+    fn tiff_entry_index_and_next_ifd_are_honoured() {
+        for le in [true, false] {
+            let filler = [(0x0100, 4, 1, 5), (0x0101, 4, 1, 5)];
+            let third_gps = [filler[0], filler[1], GPS_ENTRY];
+            let third_maker = [filler[0], filler[1], MAKER_ENTRY];
+            let t = tiff_raw(le, &[ifd_raw(le, &third_gps, 0)]);
+            assert_eq!(rules(&t), vec![ids::IMAGE_GPS]);
+            let t = tiff_raw(le, &[ifd_raw(le, &third_maker, 0)]);
+            assert_eq!(rules(&t), vec![ids::IMAGE_MAKERNOTE]);
+            // IFD0 has two entries (30 bytes), so IFD1 starts at 38.
+            let t = tiff_raw(
+                le,
+                &[ifd_raw(le, &filler, 38), ifd_raw(le, &[GPS_ENTRY], 0)],
+            );
+            assert_eq!(rules(&t), vec![ids::IMAGE_GPS]);
+            // Same chain with one filler entry: IFD1 at 26.
+            let t = tiff_raw(
+                le,
+                &[
+                    ifd_raw(le, &filler[..1], 26),
+                    ifd_raw(le, &[MAKER_ENTRY], 0),
+                ],
+            );
+            assert_eq!(rules(&t), vec![ids::IMAGE_MAKERNOTE]);
+        }
+    }
+
+    #[test]
+    fn exif_ifd_pointer_is_followed() {
+        // IFD0 (1 entry, 18 bytes) -> ExifIFD at 26 holding a MakerNote tag.
+        let t = tiff_raw(
+            true,
+            &[
+                ifd_raw(true, &[(0x8769, 4, 1, 26)], 0),
+                ifd_raw(true, &[MAKER_ENTRY], 0),
+            ],
+        );
+        assert_eq!(rules(&t), vec![ids::IMAGE_MAKERNOTE]);
+    }
+
+    #[test]
+    fn sub_ifd_inline_and_array() {
+        for le in [true, false] {
+            // Inline: count 1, the value is the offset (IFD0 ends at 26).
+            let t = tiff_raw(
+                le,
+                &[
+                    ifd_raw(le, &[(0x014A, 4, 1, 26)], 0),
+                    ifd_raw(le, &[GPS_ENTRY], 0),
+                ],
+            );
+            assert_eq!(rules(&t), vec![ids::IMAGE_GPS]);
+            // Array of three offsets at 26..38; sub IFDs at 38 (empty), 44 (maker), 62 (gps).
+            let mut arr = Vec::new();
+            for o in [38u32, 44, 62] {
+                put32(&mut arr, le, o);
+            }
+            let t = tiff_raw(
+                le,
+                &[
+                    ifd_raw(le, &[(0x014A, 4, 3, 26)], 0),
+                    arr,
+                    ifd_raw(le, &[], 0),
+                    ifd_raw(le, &[MAKER_ENTRY], 0),
+                    ifd_raw(le, &[GPS_ENTRY], 0),
+                ],
+            );
+            assert_eq!(rules(&t), vec![ids::IMAGE_GPS, ids::IMAGE_MAKERNOTE]);
+        }
+    }
+
+    #[test]
+    fn sub_ifd_type_and_count_limits() {
+        // Wrong field type (SHORT) is refused even though the offset is fine.
+        let t = tiff_raw(
+            true,
+            &[
+                ifd_raw(true, &[(0x014A, 3, 1, 26)], 0),
+                ifd_raw(true, &[GPS_ENTRY], 0),
+            ],
+        );
+        assert_eq!(rules(&t), vec![ids::IMAGE_UNPARSEABLE]);
+        // 16 offsets are fine, 17 are refused (all offsets zero: empty chains).
+        for (count, want) in [(16u32, vec![]), (17, vec![ids::IMAGE_UNPARSEABLE])] {
+            let t = tiff_raw(
+                true,
+                &[
+                    ifd_raw(true, &[(0x014A, 4, count, 26)], 0),
+                    vec![0; 4 * count as usize],
+                ],
+            );
+            assert_eq!(rules(&t), want, "count {count}");
+        }
+    }
+
+    #[test]
+    fn ifd_chain_length_limit_is_sixty_four() {
+        // `n` empty IFDs, each 6 bytes, each pointing at the next; the last ends the chain.
+        let chain = |n: u32| {
+            let parts: Vec<Vec<u8>> = (0..n)
+                .map(|i| ifd_raw(true, &[], if i + 1 == n { 0 } else { 8 + 6 * (i + 1) }))
+                .collect();
+            tiff_raw(true, &parts)
+        };
+        assert!(rules(&chain(64)).is_empty());
+        assert_eq!(rules(&chain(65)), vec![ids::IMAGE_UNPARSEABLE]);
+    }
+
+    /// TIFF whose IFD0 optionally carries GPS and an embedded JPEG thumbnail.
+    fn thumb_tiff(gps: bool, thumb: Option<&[u8]>) -> Vec<u8> {
+        let mut e = vec![(0x0112, 3, 1, 1)];
+        if gps {
+            e.push(GPS_ENTRY);
+        }
+        let ifd_len = 2 + 12 * (e.len() + 2 * usize::from(thumb.is_some())) + 4;
+        let off = (8 + ifd_len) as u32;
+        if let Some(t) = thumb {
+            e.push((0x0201, 4, 1, off));
+            e.push((0x0202, 4, 1, t.len() as u32));
+        }
+        let mut parts = vec![ifd_raw(true, &e, 0)];
+        if let Some(t) = thumb {
+            parts.push(t.to_vec());
+        }
+        tiff_raw(true, &parts)
+    }
+
+    #[test]
+    fn thumbnails_are_walked_two_levels_deep() {
+        let inner = jpeg_of(&thumb_tiff(true, None));
+        // depth 0 -> thumbnail at depth 1.
+        let one = jpeg_of(&thumb_tiff(false, Some(&inner)));
+        assert_eq!(rules(&one), vec![ids::IMAGE_GPS]);
+        // depth 0 -> 1 -> 2: the innermost EXIF is still read.
+        let mid = jpeg_of(&thumb_tiff(false, Some(&inner)));
+        let two = jpeg_of(&thumb_tiff(false, Some(&mid)));
+        assert_eq!(rules(&two), vec![ids::IMAGE_GPS]);
+        // A thumbnail inside the depth-2 EXIF is refused.
+        let plain = jpeg_with(b"x");
+        let deep = jpeg_of(&thumb_tiff(false, Some(&plain)));
+        let deeper = jpeg_of(&thumb_tiff(false, Some(&deep)));
+        let deepest = jpeg_of(&thumb_tiff(false, Some(&deeper)));
+        assert_eq!(rules(&deepest), vec![ids::IMAGE_UNPARSEABLE]);
+        assert!(rules(&deeper).is_empty());
+    }
+
+    #[test]
+    fn thumbnail_out_of_bounds_fails_closed() {
+        let mut t = thumb_tiff(false, Some(&jpeg_with(b"x")));
+        t.truncate(t.len() - 3);
+        assert_eq!(rules(&t), vec![ids::IMAGE_UNPARSEABLE]);
+    }
+
+    #[test]
+    fn jpeg_segment_walking() {
+        // Two segments: the second marker and length only line up if the first was skipped exactly.
+        let mut j = vec![0xFF, 0xD8];
+        j.extend(jseg(0xE0, b"JFIF\0\x01\x01"));
+        j.extend(exif_seg(&tiff_bytes(true, false)));
+        j.extend([0xFF, 0xD9]);
+        assert_eq!(rules(&j), vec![ids::IMAGE_GPS]);
+        // Standalone markers (TEM, RSTn) carry no length.
+        for m in [0x01u8, 0xD0, 0xD7] {
+            let mut j = vec![0xFF, 0xD8, 0xFF, m];
+            j.extend(exif_seg(&tiff_bytes(true, false)));
+            j.extend([0xFF, 0xD9]);
+            assert_eq!(rules(&j), vec![ids::IMAGE_GPS], "marker {m:#x}");
+        }
+        // Fill bytes before a marker.
+        let mut j = vec![0xFF, 0xD8, 0xFF, 0xFF, 0xFF];
+        j.extend(&exif_seg(&tiff_bytes(false, true))[1..]);
+        j.extend([0xFF, 0xD9]);
+        assert_eq!(rules(&j), vec![ids::IMAGE_MAKERNOTE]);
+        // A segment with length 2 is empty but legal.
+        let mut j = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02];
+        j.extend(exif_seg(&tiff_bytes(true, false)));
+        j.extend([0xFF, 0xD9]);
+        assert_eq!(rules(&j), vec![ids::IMAGE_GPS]);
+        // Start of scan ends the walk, EOI too; anything after is not parsed.
+        let mut j = vec![0xFF, 0xD8, 0xFF, 0xDA];
+        j.extend(exif_seg(&tiff_bytes(true, false)));
+        assert!(rules(&j).is_empty());
+        // A byte that is not a marker prefix, or a length below 2, fails closed.
+        assert_eq!(
+            check(&[0xFF, 0xD8, 0x00, 0x00], Kind::Jpeg),
+            vec![ids::IMAGE_UNPARSEABLE]
+        );
+        assert_eq!(
+            check(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01, 0x00], Kind::Jpeg),
+            vec![ids::IMAGE_UNPARSEABLE]
+        );
+    }
+
+    #[test]
+    fn png_text_chunk_rules() {
+        let xmp = |flag: u8| [b"XML:com.adobe.xmp\0".as_slice(), &[flag], b"\0\0<x/>"].concat();
+        // Compressed-text chunk naming XML hides XMP: refused. The same key in tEXt is fine.
+        assert_eq!(
+            rules(&png_with(&[(b"zTXt", b"xml\0\0zz".to_vec())])),
+            vec![ids::IMAGE_UNPARSEABLE]
+        );
+        assert!(rules(&png_with(&[(b"tEXt", b"xml\0value".to_vec())])).is_empty());
+        assert!(rules(&png_with(&[(b"zTXt", b"Comment\0\0zz".to_vec())])).is_empty());
+        // Compressed XMP in iTXt is refused; uncompressed is fine.
+        assert!(rules(&png_with(&[(b"iTXt", xmp(0))])).is_empty());
+        assert_eq!(
+            rules(&png_with(&[(b"iTXt", xmp(1))])),
+            vec![ids::IMAGE_UNPARSEABLE]
+        );
+        // The compression flag only matters for the XMP key in iTXt.
+        assert!(rules(&png_with(&[(b"iTXt", b"Comment\0\x01\0\0hi".to_vec())])).is_empty());
+        assert!(rules(&png_with(&[(b"tEXt", xmp(1))])).is_empty());
+        // Raw-profile keywords hide EXIF in any text chunk type.
+        assert_eq!(
+            rules(&png_with(&[(
+                b"iTXt",
+                b"Raw profile type xmp\0\0\0\0\0".to_vec()
+            )])),
+            vec![ids::IMAGE_UNPARSEABLE]
+        );
+        // A text chunk without a keyword terminator cannot be walked.
+        assert_eq!(
+            rules(&png_with(&[(b"tEXt", b"nokeyterminator".to_vec())])),
+            vec![ids::IMAGE_UNPARSEABLE]
+        );
+        // Chunks after a text chunk are still reached.
+        assert_eq!(
+            rules(&png_with(&[
+                (b"tEXt", b"a\0b".to_vec()),
+                (b"eXIf", tiff_bytes(false, true)),
+            ])),
+            vec![ids::IMAGE_MAKERNOTE]
+        );
+    }
+
+    #[test]
+    fn webp_chunk_padding_is_exact() {
+        let ex = [b"Exif\0\0".as_slice(), &tiff_bytes(true, false)].concat();
+        for pad_len in [3usize, 4] {
+            let w = webp_with(&[(b"VP8 ", vec![0; pad_len]), (b"EXIF", ex.clone())]);
+            assert_eq!(
+                rules(&w),
+                vec![ids::IMAGE_GPS],
+                "first chunk {pad_len} bytes"
+            );
+        }
+        // EXIF payload without the Exif prefix is accepted too.
+        let w = webp_with(&[(b"EXIF", tiff_bytes(false, true))]);
+        assert_eq!(rules(&w), vec![ids::IMAGE_MAKERNOTE]);
+        // A chunk running past the end fails closed.
+        let mut w = webp_with(&[(b"VP8 ", vec![0; 8])]);
+        w.truncate(w.len() - 2);
+        assert_eq!(rules(&w), vec![ids::IMAGE_UNPARSEABLE]);
+    }
+
+    #[test]
+    fn heic_scans_every_exif_item() {
+        let item = |t: Vec<u8>| [b"\0\0\0\x06Exif\0\0".as_slice(), &t].concat();
+        let both = [
+            item(tiff_bytes(false, false)),
+            item(tiff_bytes(true, false)),
+        ]
+        .concat();
+        assert_eq!(rules(&heic_with(&both)), vec![ids::IMAGE_GPS]);
+        // A TIFF header without the Exif prefix is not an Exif item.
+        let bare = [b"junkjk".as_slice(), &tiff_bytes(true, false)].concat();
+        assert!(rules(&heic_with(&bare)).is_empty());
+    }
 }

@@ -164,4 +164,79 @@ mod tests {
         assert!(Matchers::parse_canaries("onlychannel").is_err());
         assert!(Matchers::parse_canaries("ch short").is_err());
     }
+
+    // ---- mutation-hardening tests ----
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let d = std::env::temp_dir().join(format!(
+            "pg-matchers-{tag}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).expect("scratch dir");
+        d
+    }
+
+    #[test]
+    fn is_empty_needs_both_lists_empty() {
+        assert!(Matchers::default().is_empty());
+        let c = vec![("chat".to_string(), "canary-alpha-0001".to_string())];
+        assert!(!Matchers::from_parts(c.clone(), &[]).is_empty());
+        assert!(!Matchers::from_parts(vec![], &["Zork"]).is_empty());
+        assert!(!Matchers::from_parts(c, &["Zork"]).is_empty());
+    }
+
+    #[test]
+    fn canary_value_length_boundary_is_eight() {
+        let ok = Matchers::parse_canaries("ch abcdefgh\n").expect("8 chars is enough");
+        assert_eq!(ok, vec![("ch".to_string(), "abcdefgh".to_string())]);
+        assert!(Matchers::parse_canaries("ch abcdefg\n").is_err());
+        let err = Matchers::parse_canaries("# c\n\nch abcdefg\n").unwrap_err();
+        assert!(err.contains("line 3"), "{err}");
+        let err = Matchers::parse_canaries("ok abcdefgh\nbad\n").unwrap_err();
+        assert!(err.contains("line 2"), "{err}");
+    }
+
+    #[test]
+    fn load_skips_blank_and_comment_lines_in_private_ids() {
+        let d = scratch("load");
+        let canaries = d.join("canaries.txt");
+        let private = d.join("private.txt");
+        fs::write(&canaries, "chat CANARY-ALPHA-0001\n").unwrap();
+        fs::write(&private, "# a comment\n\n   \nSecretWord\n").unwrap();
+        let m = Matchers::load(&canaries, Some(&private)).expect("loads");
+        assert!(!m.is_empty());
+        // A blank private id would match every line; a comment would match its own text.
+        assert!(m.check_line("nothing to see", false).is_empty());
+        assert!(m.check_line("# a comment", false).is_empty());
+        let h = m.check_line("a secretword here", false);
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].rule, ids::PRIVATE_ID);
+        // Long ids are also matched in their punctuation-free form.
+        fs::write(&private, "AB-12-CD-34\n").unwrap();
+        let m = Matchers::load(&canaries, Some(&private)).unwrap();
+        assert_eq!(m.check_line("id ab12cd34", false)[0].rule, ids::PRIVATE_ID);
+        // No private file means no private matching.
+        let m = Matchers::load(&canaries, None).unwrap();
+        assert!(m.check_line("ab12cd34", false).is_empty());
+        assert!(!m.is_empty());
+    }
+
+    #[test]
+    fn load_reports_missing_or_empty_files() {
+        let d = scratch("load-err");
+        let canaries = d.join("canaries.txt");
+        assert!(Matchers::load(&canaries, None).is_err());
+        fs::write(&canaries, "# only a comment\n").unwrap();
+        let e = Matchers::load(&canaries, None).err().expect("empty list");
+        assert!(e.contains("lists no canaries"), "{e}");
+        fs::write(&canaries, "chat CANARY-ALPHA-0001\n").unwrap();
+        let e = Matchers::load(&canaries, Some(&d.join("absent.txt")))
+            .err()
+            .expect("missing private file");
+        assert!(e.contains("cannot read"), "{e}");
+    }
 }
