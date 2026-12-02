@@ -1148,6 +1148,7 @@ D=$(dirname "$0")
 N=$(basename "$0")
 S=$1
 printf '%s\n' "$@" > "$D/$N.$S.args"
+{ printf '%s\n' "$@"; echo '-- end of call'; } >> "$D/$N.$S.calls"
 if [ "$S" = prepare-scan ]; then
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -1199,6 +1200,16 @@ exit $c
                 .unwrap_or_else(|e| panic!("{file}.args: {e}"))
                 .lines()
                 .map(str::to_string)
+                .collect()
+        }
+
+        /// Every call of `file`, in order (the `.args` file keeps only the last).
+        fn calls(&self, file: &str) -> Vec<Vec<String>> {
+            let text = std::fs::read_to_string(self.bin().join(format!("{file}.calls")))
+                .unwrap_or_else(|e| panic!("{file}.calls: {e}"));
+            text.split("-- end of call\n")
+                .filter(|c| !c.is_empty())
+                .map(|c| c.lines().map(str::to_string).collect())
                 .collect()
         }
 
@@ -1491,8 +1502,22 @@ exit $c
         assert_eq!(s.head_tree, s.dir.join("head"));
         assert_eq!(s.repo, s.dir.join("repo"));
         let names: Vec<&str> = s.vars.iter().map(|(k, _)| *k).collect();
-        assert_eq!(names, ["vin", "luhn", "email", "canary"]);
-        assert_eq!(s.vars[3].1, "CANARY-VALUE-1");
+        assert_eq!(
+            names,
+            [
+                "vin",
+                "luhn",
+                "email",
+                "canary-zw",
+                "canary-b64",
+                "canary",
+                "nul",
+                "utf16-notes",
+                "gzip-utf16",
+                "diluted-gzip"
+            ]
+        );
+        assert_eq!(s.vars[5].1, "CANARY-VALUE-1");
     }
 
     #[test]
@@ -1631,9 +1656,13 @@ exit $c
             h.args("privacy-gate.scan"),
             ["scan", "--diff", &range, "--repo", &repo, "--json"]
         );
+        // Two meta runs: the commit range, then the PR text on stdin.
         assert_eq!(
-            h.args("privacy-gate.meta"),
-            ["meta", "--commits", &range, "--repo", &repo, "--json"]
+            h.calls("privacy-gate.meta"),
+            [
+                vec!["meta", "--commits", &range, "--repo", &repo, "--json"],
+                vec!["meta", "--text", "-", "--repo", &repo, "--json"],
+            ]
         );
         let g = h.args("xtask.guard-check");
         let at = |flag: &str| {
@@ -2065,7 +2094,11 @@ exit $c
         let e = entry(meta("atk"));
         let r = run_entry(&h.cfg, &zoo_of(vec![e.clone()]), &e);
         assert_eq!(r.status, Status::Error);
-        assert_eq!(r.detail, "check(s) errored: privacy-meta: usage error");
+        // both meta runs (commits, PR text) print the same stand-in output
+        assert_eq!(
+            r.detail,
+            "check(s) errored: privacy-meta: usage error / usage error"
+        );
         assert_eq!(r.checks.len(), 4);
     }
 

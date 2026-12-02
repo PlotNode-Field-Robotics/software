@@ -55,27 +55,56 @@ fn manifest_of(approval: Approval, weakening: Option<&str>, files: Vec<FileEntry
 
 // ---------------------------------------------------------------- card text
 
+/// Render the card for a change made in a fresh repository: `setup` writes
+/// the base tree, `change` the head tree. The card is recomputed from git.
+fn card_of_change(
+    setup: &dyn Fn(&Path),
+    change: &dyn Fn(&Path),
+) -> (Manifest, String, String, String) {
+    let d = tempdir("cardchg");
+    git(&d, &["init", "-q"]);
+    setup(&d);
+    let base = commit(&d, "base");
+    change(&d);
+    let head = commit(&d, "head");
+    let c = manifest::compute(&g(&d), &base, &head).unwrap();
+    let m = Manifest::new(c, T0, manifest::DEFAULT_TTL, NONCE.into()).unwrap();
+    let text = card::render(&m, &g(&d), None);
+    (m, text, base, head)
+}
+
 #[test]
-fn card_text_without_git_is_exact() {
-    let digest = util::sha256_tag(b"new");
-    let m = manifest_of(
-        Approval::Guard,
-        None,
-        vec![
-            entry("locks/a.lock", "100644", &digest),
-            entry("tools/gone.sh", "000000", manifest::DELETED),
-        ],
+fn card_text_for_a_computed_change_is_exact() {
+    let (m, text, base, head) = card_of_change(
+        &|d| {
+            write(d, "locks/protected-paths.txt", "locks/\ntools/\n");
+            write(d, "locks/a.lock", "one\n");
+            write(d, "tools/gone.sh", "x\n");
+        },
+        &|d| {
+            write(d, "locks/a.lock", "one\ntwo\n");
+            std::fs::remove_file(d.join("tools/gone.sh")).unwrap();
+        },
     );
+    let digest = util::sha256_tag(b"one\ntwo\n");
     let want = format!(
         "FLYNN KEY GUARD CARD\n\
 ====================\n\
-You are approving: the change from 0123456789ab to fedcba987654 (2 protected file(s)).\n\
-\x20 base    {BASE}\n\
-\x20 head    {HEAD}\n\
+You are approving: the change from {b12} to {h12} (2 protected file(s)).\n\
+\x20 base    {base}\n\
+\x20 head    {head}\n\
 \x20 policy  {policy} (locks/protected-paths.txt at base)\n\
 \x20 valid   2026-12-01T10:00:00Z until 2026-12-04T10:00:00Z (nonce {NONCE})\n\
 \n\
-WEAKENING: no (only append-only additions to locks/*.lock).\n\
+\x20 FLYNN KEY: none in locks/allowed_signers on main. This card cannot pass.\n\
+\x20 Check it equals the repo variable FLYNN_KEY_FP and your key (`flynn sign` prints it).\n\
+\n\
+\x20 check   MATCHES this repository\n\
+\n\
+WEAKENING: YES. This change can loosen the gate. Read it closely.\n\
+\x20 - locks/a.lock: appended to an allow-list lock: more exemptions\n\
+\x20 - tools/gone.sh: deleted\n\
+BEHAVIOUR (zoo-diff): zoo empty: B not active\n\
 \n\
 After you sign, SAILER still needs your approval in the `guard-approve`\n\
 environment (GitHub Mobile) before it merges.\n\
@@ -84,29 +113,74 @@ Protected files changed:\n\
 \x20 locks/a.lock  (mode 100644  {digest})\n\
 \x20 tools/gone.sh  (DELETED)\n\
 \n\
+Old vs new (small text files; `-` removed, `+` added):\n\
+--- locks/a.lock\n\
+\x20     one\n\
+\x20   + two\n\
+--- tools/gone.sh\n\
+\x20   (deleted file)\n\
+\x20   - x\n\
+\n\
 What goes stale:\n\
-\x20 - This approval covers exactly head fedcba987654. Any new commit voids it.\n\
+\x20 - This approval covers exactly head {h12}. Any new commit voids it.\n\
 \x20 - It expires at 2026-12-04T10:00:00Z. After that, make a new card.\n\
-\x20 - After it merges, main moves: every other open card with base 0123456789ab goes stale.\n\
+\x20 - After it merges, main moves: every other open card with base {b12} goes stale.\n\
+\n\
+SUMMARY (the whole decision, right before Touch ID):\n\
+\x20 weakening    YES\n\
+\x20 check        MATCHES this repository\n\
+\x20 files        2 protected file(s)\n\
+\x20 PR           none (inspection only: NOT FOR APPROVAL)\n\
+\x20 not shown    0 file(s)\n\
 \n\
 Sign only if every line above is what you expect.\n",
+        b12 = &base[..12],
+        h12 = &head[..12],
         policy = m.policy
     );
-    assert_eq!(card::render(&m, None), want);
+    assert_eq!(text, want);
+}
+
+#[test]
+fn card_for_a_manifest_that_git_cannot_confirm_is_not_checked() {
+    let digest = util::sha256_tag(b"new");
+    let m = manifest_of(
+        Approval::Guard,
+        None,
+        vec![entry("locks/a.lock", "100644", &digest)],
+    );
+    let d = tempdir("nogit");
+    git(&d, &["init", "-q"]);
+    let text = card::render(&m, &g(&d), None);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "FLYNN KEY GUARD CARD: NOT CHECKED, DO NOT SIGN");
+    assert_eq!(lines[1], "=".repeat(lines[0].len()));
+    assert!(
+        lines.contains(&"You cannot approve this: flynn could not compute the change from git.")
+    );
+    assert!(lines.contains(&"WEAKENING: UNKNOWN (not computed from git). Do not sign."));
+    assert!(text.contains(
+        "Protected files the manifest claims (NOT checked against git):\n  locks/a.lock\n"
+    ));
+    assert!(text.contains("  files        unknown (not computed)\n"));
+    assert!(text.contains(
+        "DO NOT SIGN: this card could not be checked against the repository, or it differs."
+    ));
+    assert!(!text.contains("MATCHES this repository"));
 }
 
 #[test]
 fn card_text_for_weakening_miracle_and_policy_change() {
-    let digest = util::sha256_tag(b"x");
-    let m = manifest_of(
-        Approval::Miracle,
-        Some("locks/allowed_signers: part of a MIRACLE (trust-root) approval"),
-        vec![
-            entry("locks/allowed_signers", "100644", &digest),
-            entry("locks/protected-paths.txt", "100644", &digest),
-        ],
+    let (m, text, _, _) = card_of_change(
+        &|d| {
+            write(d, "locks/protected-paths.txt", "locks/\ntools/\n");
+            write(d, "locks/allowed_signers", "# none\n");
+        },
+        &|d| {
+            write(d, "locks/allowed_signers", "# none\n# more\n");
+            write(d, "locks/protected-paths.txt", "locks/\ntools/\nextra/\n");
+        },
     );
-    let text = card::render(&m, None);
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(
         lines[0],
@@ -131,13 +205,14 @@ fn card_text_for_weakening_miracle_and_policy_change() {
         &"    freshly signed locks/miracle.toml and .sig, or the judge stops all merges."
     ));
     // a plain guard card carries neither extra warning
-    let plain = card::render(
-        &manifest_of(
-            Approval::Guard,
-            None,
-            vec![entry("tools/a", "100755", &digest)],
-        ),
-        None,
+    let (_, plain, _, _) = card_of_change(
+        &|d| write(d, "locks/protected-paths.txt", "locks/\ntools/\n"),
+        &|d| {
+            write(d, "tools/a", "x\n");
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(d.join("tools/a"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        },
     );
     assert!(!plain.contains("policy version changes"));
     assert!(!plain.contains("trust root changes"));
@@ -160,7 +235,7 @@ fn repo() -> (PathBuf, String) {
 fn card_for(d: &Path, base: &str, head: &str) -> String {
     let c = manifest::compute(&g(d), base, head).unwrap();
     let m = Manifest::new(c, T0, manifest::DEFAULT_TTL, NONCE.into()).unwrap();
-    card::render(&m, Some(&g(d)))
+    card::render(&m, &g(d), None)
 }
 
 #[test]
@@ -172,11 +247,11 @@ fn card_with_git_counts_hidden_files_and_shows_small_ones() {
     let head = commit(&d, "c");
     let text = card_for(&d, &base, &head);
     assert!(
-        text.contains("\n--- tools/bin1\n    !!! NOT SHOWN: review in the PR (only its hash is on this card)\n    (binary: 0 -> 3 bytes)\n"),
+        text.contains("\n--- tools/bin1\n    !!! NOT SHOWN: review in the PR (binary, large, or a line over 200 chars; only its hash is on this card)\n    (binary: 0 -> 3 bytes)\n"),
         "{text}"
     );
     assert!(
-        text.contains("\n--- tools/bin2\n    !!! NOT SHOWN: review in the PR (only its hash is on this card)\n    (binary: 0 -> 4 bytes)\n"),
+        text.contains("\n--- tools/bin2\n    !!! NOT SHOWN: review in the PR (binary, large, or a line over 200 chars; only its hash is on this card)\n    (binary: 0 -> 4 bytes)\n"),
         "{text}"
     );
     assert!(
@@ -212,7 +287,7 @@ fn card_with_git_mismatch_lists_each_difference() {
     let c = manifest::compute(&g(&d), &base, &head).unwrap();
     let mut m = Manifest::new(c, T0, manifest::DEFAULT_TTL, NONCE.into()).unwrap();
     m.files[0].new = util::sha256_tag(b"other");
-    let text = card::render(&m, Some(&g(&d)));
+    let text = card::render(&m, &g(&d), None);
     assert!(text.contains("  check   DOES NOT MATCH this repository. Do not sign:\n"));
     assert!(
         text.contains("\n          - tools/small.txt: content or mode differs from the card\n")
@@ -270,19 +345,28 @@ fn show_file_old_side_counts_too() {
 
 #[test]
 fn show_file_byte_limit_is_16_kib() {
-    // two lines; total size is exactly the limit, then one byte over
-    let at = format!("{}\n{}\n", "a".repeat(8191), "b".repeat(8191));
+    // 256 short lines (a line over 200 characters would hide the file by
+    // itself); total size is exactly the limit, then one byte over
+    let at = format!("{}\n", "a".repeat(63)).repeat(256);
     assert_eq!(at.len(), 16 * 1024);
     let s = shown_section(None, &at);
     assert!(s.contains("    (new file)\n"), "{}", &s[..80.min(s.len())]);
     assert!(!s.contains("NOT SHOWN"));
-    let over = format!("{}\n{}\n", "a".repeat(8191), "b".repeat(8192));
-    assert_eq!(over.len(), 16 * 1024 + 1);
+    let over = format!("{}{}\n", at, "b");
+    assert_eq!(over.len(), 16 * 1024 + 2);
     let s = shown_section(None, &over);
-    assert!(s.contains("    (large: 0 -> 2 lines)\n"), "{s}");
+    assert!(s.contains("    (large: 0 -> 257 lines)\n"), "{s}");
     // the old side alone can trip the byte limit
     let s = shown_section(Some(&over), "x\n");
-    assert!(s.contains("    (large: 2 -> 1 lines)\n"), "{s}");
+    assert!(s.contains("    (large: 257 -> 1 lines)\n"), "{s}");
+}
+
+#[test]
+fn show_file_hides_a_file_with_a_line_over_200_characters() {
+    let s = shown_section(None, &format!("{}\n", "a".repeat(250)));
+    assert!(s.contains("NOT SHOWN"), "{s}");
+    let s = shown_section(None, &format!("{}\n", "a".repeat(100)));
+    assert!(!s.contains("NOT SHOWN"), "{s}");
 }
 
 #[test]
@@ -650,14 +734,25 @@ fn weakening_reason_reads_blobs_only_for_modified_lock_files() {
         git(&d, &["hash-object", "-w", "tmp"])
     };
     let (old, new) = (oid("one\n"), oid("one\ntwo\n"));
-    let mut c = change("locks/a.lock", 'M', "100644", "100644");
+    let mut c = change("locks/actions.lock", 'M', "100644", "100644");
     c.old_oid = old.clone();
     c.new_oid = new.clone();
-    // append-only on a lock file: not weakening
+    // append-only on a ratchet lock: not weakening
     assert_eq!(
         manifest::weakening_reason(&gg, &c, Approval::Guard).unwrap(),
         None
     );
+    // append-only on an allow-list lock, or on a lock with no polarity row, loosens the gate
+    for p in ["locks/mutants-missed.lock", "locks/unlisted.lock"] {
+        let mut a = c.clone();
+        a.path = p.into();
+        assert_eq!(
+            manifest::weakening_reason(&gg, &a, Approval::Guard).unwrap(),
+            Some(format!(
+                "{p}: appended to an allow-list lock: more exemptions"
+            ))
+        );
+    }
     // the same bytes on a non-lock file are weakening
     let mut t = c.clone();
     t.path = "tools/a.txt".into();
@@ -671,7 +766,7 @@ fn weakening_reason_reads_blobs_only_for_modified_lock_files() {
     rev.old_oid = new;
     rev.new_oid = old;
     let why = manifest::weakening_reason(&gg, &rev, Approval::Guard).unwrap();
-    assert!(why.unwrap().starts_with("locks/a.lock: edited"));
+    assert!(why.unwrap().starts_with("locks/actions.lock: edited"));
     // an unreadable blob fails closed for a modified lock file
     let mut broken = c.clone();
     broken.new_oid = "1".repeat(40);
@@ -682,6 +777,7 @@ fn weakening_reason_reads_blobs_only_for_modified_lock_files() {
 fn compute_lists_files_and_reasons_in_path_order() {
     let (d, _) = repo();
     write(&d, "locks/del.lock", "x\n");
+    write(&d, "locks/actions.lock", "one\n");
     write(&d, "locks/edit.lock", "a\nb\n");
     write(&d, "tools/old.sh", "old\n");
     write(&d, "tools/mode.sh", "m\n");
@@ -691,7 +787,7 @@ fn compute_lists_files_and_reasons_in_path_order() {
     let base = commit(&d, "more base");
     // changes
     std::fs::remove_file(d.join("locks/del.lock")).unwrap();
-    write(&d, "locks/a.lock", "one\nappended\n"); // append-only: not weakening
+    write(&d, "locks/actions.lock", "one\nappended\n"); // append-only on a ratchet lock: not weakening
     write(&d, "locks/edit.lock", "b\n");
     std::fs::remove_file(d.join("tools/old.sh")).unwrap();
     {
@@ -715,7 +811,7 @@ fn compute_lists_files_and_reasons_in_path_order() {
     assert_eq!(
         paths,
         [
-            "locks/a.lock",
+            "locks/actions.lock",
             "locks/del.lock",
             "locks/edit.lock",
             "tools/free_edit",
@@ -744,15 +840,29 @@ fn compute_lists_files_and_reasons_in_path_order() {
             "tools/ty: type changed (100644 -> 120000)",
         ]
     );
-    // the append-only lock addition alone is not weakening
+    // an append-only addition to a ratchet lock alone is not weakening
     let only = {
-        let (d2, b2) = repo();
-        write(&d2, "locks/a.lock", "one\nmore\n");
+        let (d2, _) = repo();
+        write(&d2, "locks/actions.lock", "one\n");
+        let b2 = commit(&d2, "pin");
+        write(&d2, "locks/actions.lock", "one\nmore\n");
         let h2 = commit(&d2, "append");
         manifest::compute(&g(&d2), &b2, &h2).unwrap()
     };
     assert!(!only.weakening);
     assert!(only.weakening_reasons.is_empty());
+    // the same append to a lock with no polarity row is more exemptions
+    let loose = {
+        let (d2, b2) = repo();
+        write(&d2, "locks/a.lock", "one\nmore\n");
+        let h2 = commit(&d2, "append");
+        manifest::compute(&g(&d2), &b2, &h2).unwrap()
+    };
+    assert!(loose.weakening);
+    assert_eq!(
+        loose.weakening_reasons,
+        ["locks/a.lock: appended to an allow-list lock: more exemptions"]
+    );
 }
 
 #[test]
@@ -1185,20 +1295,25 @@ fn expired_manifest_file(d: &Path, base: &str, created: i64, ttl: i64) -> String
 }
 
 #[test]
-fn cli_sign_refuses_an_expired_manifest_before_touching_a_key() {
+fn cli_sign_refuses_guard_manifests_before_touching_a_key() {
+    // Guard cards are signed only by `flynn approve`; `flynn sign` refuses a
+    // guard manifest whether or not it has expired, and never looks at the key.
     let (d, base) = cli_repo();
-    expired_manifest_file(&d, &base, T0, 3600); // long expired
-    let (code, _, err) = bin(&["sign", "old.json", "--key", "nope.pub"], &d);
+    for (created, ttl) in [(T0, 3600), (util::now_unix().unwrap(), 3600)] {
+        expired_manifest_file(&d, &base, created, ttl);
+        let (code, _, err) = bin(&["sign", "old.json", "--key", "nope.pub"], &d);
+        assert_eq!(code, 1);
+        assert!(
+            err.contains("guard manifests are signed only by `flynn approve <PR>`"),
+            "{err}"
+        );
+        assert!(!err.contains("nope.pub"), "{err}");
+    }
+    // anything else that is not a MIRACLE is refused too
+    std::fs::write(d.join("other.txt"), "format = \"something-else\"\n").unwrap();
+    let (code, _, err) = bin(&["sign", "other.txt", "--key", "nope.pub"], &d);
     assert_eq!(code, 1);
-    assert!(
-        err.contains("manifest expired at 2026-12-01T11:00:00Z"),
-        "{err}"
-    );
-    // a manifest that is still valid gets past the expiry check
-    let now = util::now_unix().unwrap();
-    expired_manifest_file(&d, &base, now, 3600);
-    let (_, _, err) = bin(&["sign", "old.json", "--key", "nope.pub"], &d);
-    assert!(!err.contains("expired"), "{err}");
+    assert!(err.contains("not a MIRACLE; refusing to sign"), "{err}");
 }
 
 #[test]

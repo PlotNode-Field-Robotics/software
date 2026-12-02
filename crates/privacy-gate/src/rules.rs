@@ -811,7 +811,7 @@ mod tests {
         for p in &public {
             assert_eq!(hits(&format!("host {p}")), vec![ids::IPV4], "{p}");
         }
-        // Boundaries that are allowed.
+        // Boundaries that are allowed (or private, below).
         for ok in [
             ip(172, 16, 9, 9),
             ip(172, 31, 9, 9),
@@ -826,8 +826,15 @@ mod tests {
             ip(224, 7, 9, 1),
             ip(223, 255, 255, 255),
         ] {
+            // 223.x is public; the RFC 1918 and link-local boundaries are
+            // private ranges (their own rule, PG-09); the rest is allowed.
             let want = if ok.starts_with("223.") {
                 vec![ids::IPV4]
+            } else if ["172.16.", "172.31.", "192.168.", "169.254.", "10."]
+                .iter()
+                .any(|p| ok.starts_with(p))
+            {
+                vec![ids::IPV4_PRIVATE]
             } else {
                 vec![]
             };

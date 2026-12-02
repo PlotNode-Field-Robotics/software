@@ -525,9 +525,9 @@ mod tests {
 
     #[test]
     fn allow_errors_name_the_failing_entry() {
-        let good = "[[allow]]\npath='a'\nrule='vin'\nreason='r'\n";
-        let blank_reason = "[[allow]]\npath='b'\nrule='vin'\nreason=' '\n";
-        let bad_rule = "[[allow]]\npath='b'\nrule='canary'\nreason='r'\n";
+        let good = "[[allow]]\npath='a'\nrule='vin'\nreason='r'\nlines=['0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef']\n";
+        let blank_reason = "[[allow]]\npath='b'\nrule='vin'\nreason=' '\nlines=['0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef']\n";
+        let bad_rule = "[[allow]]\npath='b'\nrule='canary'\nreason='r'\nlines=['0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef']\n";
         let e = parse_allow(&format!("{good}{blank_reason}")).unwrap_err();
         assert!(e.contains("entry 2:"), "{e}");
         let e = parse_allow(&format!("{good}{bad_rule}")).unwrap_err();
@@ -554,16 +554,33 @@ mod tests {
 
     #[test]
     fn images_list_keeps_file_line_numbers() {
-        let v = parse_images("# header\n\nfoo.png\n  bar.png  \n#skip\nbaz.png");
+        let (h1, h2, h3) = ("1".repeat(64), "2".repeat(64), "3".repeat(64));
+        let v = parse_images(&format!(
+            "# header\n\n{h1} foo.png\n  {h2}   bar.png  \n#skip\n{h3} baz.png"
+        ))
+        .unwrap();
+        let got: Vec<(&str, &str, usize)> = v
+            .iter()
+            .map(|p| (p.sha256.as_str(), p.label.as_str(), p.line))
+            .collect();
         assert_eq!(
-            v,
+            got,
             vec![
-                ("foo.png".to_string(), 3),
-                ("bar.png".to_string(), 4),
-                ("baz.png".to_string(), 6),
+                (h1.as_str(), "foo.png", 3),
+                (h2.as_str(), "bar.png", 4),
+                (h3.as_str(), "baz.png", 6),
             ]
         );
-        assert!(parse_images("").is_empty());
+        assert!(parse_images("").unwrap().is_empty());
+        // A bare path (the old format), a short hash, a missing path and a repeated hash are errors.
+        for bad in [
+            "foo.png".to_string(),
+            format!("{} foo.png", "a".repeat(63)),
+            "a".repeat(64),
+            format!("{} x\n{} y", "a".repeat(64), "a".repeat(64)),
+        ] {
+            assert!(parse_images(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -588,10 +605,11 @@ mod tests {
         assert!(e.contains("cannot read"), "{e}");
         // Each file is picked up when present.
         fs::remove_dir(d.join("allow.toml")).unwrap();
-        fs::write(d.join("images.txt"), "x.png\n").unwrap();
+        fs::write(d.join("images.txt"), format!("{} x.png\n", "a".repeat(64))).unwrap();
         fs::write(d.join("identities.txt"), "A B <a@example.com>\n").unwrap();
         let c = Config::load(&d).unwrap();
-        assert_eq!(c.images, vec![("x.png".to_string(), 1)]);
+        assert_eq!(c.images.len(), 1);
+        assert_eq!((c.images[0].label.as_str(), c.images[0].line), ("x.png", 1));
         assert!(c.identity_ok("A B", "a@example.com"));
     }
 }
