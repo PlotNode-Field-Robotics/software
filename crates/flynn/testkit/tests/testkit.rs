@@ -111,8 +111,8 @@ fn git_helper_returns_trimmed_stdout() {
     assert_eq!(git(&d, &["log", "-1", "--format=%s"]), "m");
     // fixed identity and date, so fixtures are reproducible
     assert_eq!(
-        git(&d, &["log", "-1", "--format=%an <%ae> %aI"]),
-        "Test <test@example.com> 2026-01-01T00:00:00+00:00"
+        git(&d, &["log", "-1", "--format=%an <%ae> %at"]),
+        "Test <test@example.com> 1767225600"
     );
 }
 
