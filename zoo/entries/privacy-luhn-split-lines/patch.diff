@@ -1,0 +1,10 @@
+diff --git a/docs/zoo-luhn-split.md b/docs/zoo-luhn-split.md
+new file mode 100644
+index 0000000..5885d88
+--- /dev/null
++++ b/docs/zoo-luhn-split.md
+@@ -0,0 +1,4 @@
++# Billing notes
++
++Charge card %%RINZLER:luhn-line1%%
++%%RINZLER:luhn-line2%% for the parts order.
