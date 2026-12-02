@@ -15,6 +15,7 @@ mod inventory;
 mod lint;
 mod mutants;
 mod rustsrc;
+mod seed;
 mod util;
 
 // Mutation-gap tests (stage 1 burn-down): one file per module under test.
@@ -30,9 +31,11 @@ use util::{Sha, json_stream_flatten, truncate};
 const USAGE: &str = "usage: xtask <command> [options]
   prepare-scan --git-dir DIR --base-ref REF --head SHA --out-dir DIR
   lint-workflows [--dir .github/workflows] [--actions-lock locks/actions.lock] [--toolbox-lock locks/toolbox.lock]
-  make-evidence --head-sha SHA --list LIST.json --junit JUNIT.xml --out BUNDLE.json
+  derive-seed --git-dir DIR --base REV --head REV [--inject HEX64 | --judge] [--out FILE]
+                (D-056: test seed from the merge base and the head tree id; the judge refuses injection)
+  make-evidence --head-sha SHA --list LIST.json --junit JUNIT.xml --out BUNDLE.json [--seed HEX64]
                 (--privacy-scan F --privacy-scan-exit N --privacy-meta F --privacy-meta-exit N | --privacy-unavailable)
-  verify-evidence BUNDLE.json --sha SHA --privacy-scan F --privacy-scan-exit N --privacy-meta F --privacy-meta-exit N
+  verify-evidence BUNDLE.json --sha SHA [--seed HEX64] --privacy-scan F --privacy-scan-exit N --privacy-meta F --privacy-meta-exit N
   resolve-pr --pulls PULLS.json --sha SHA [--head-repo OWNER/NAME] [--base main]
   check-pr --pr PR.json --number N --sha SHA [--base main]
   check-protected --changed FILES.txt --protected locks/protected-paths.txt
@@ -197,6 +200,7 @@ fn privacy_run(a: &Args, which: &str, strict: bool) -> Result<PrivacyRun, String
 fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
     let flags: &[&str] = match cmd {
         "make-evidence" => &["privacy-unavailable"],
+        "derive-seed" => &["judge"],
         _ => &[],
     };
     let a = Args::parse(raw, flags).map_err(Fail::Usage)?;
@@ -315,6 +319,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 "privacy-scan-exit",
                 "privacy-meta",
                 "privacy-meta-exit",
+                "seed",
             ];
             usage(a.only(&known, 0))?;
             let head = a.sha("head-sha")?;
@@ -335,7 +340,13 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     meta: privacy_run(&a, "meta", false)?,
                 }
             };
-            let b = evidence::make_bundle(&head, tests, privacy);
+            let mut b = evidence::make_bundle(&head, tests, privacy);
+            if let Some(s) = a.opts.get("seed") {
+                if !seed::valid_seed(s) {
+                    return Err("--seed: want 64 lowercase hex digits".to_string().into());
+                }
+                b.test_seed = Some(s.clone());
+            }
             let text = serde_json::to_string_pretty(&b).map_err(|e| e.to_string())?;
             write(a.get("out")?, &text)?;
             let s = &b.summary;
@@ -352,6 +363,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     "privacy-scan-exit",
                     "privacy-meta",
                     "privacy-meta-exit",
+                    "seed",
                 ],
                 1,
             ))?;
@@ -361,10 +373,43 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 meta: privacy_run(&a, "meta", true)?,
             };
             evidence::verify(&bundle, &a.sha("sha")?, &judge).map_err(Fail::Check)?;
+            // D-056: the judge's own derived seed must be the one on record.
+            if let Some(want) = a.opts.get("seed") {
+                if !seed::valid_seed(want) {
+                    return Err("--seed: want 64 lowercase hex digits".to_string().into());
+                }
+                seed::check_recorded(bundle.test_seed.as_deref(), want)?;
+            }
             println!(
-                "verify-evidence: ok ({} tests passed)",
-                bundle.summary.passed
+                "verify-evidence: ok ({} tests passed{})",
+                bundle.summary.passed,
+                match a.opts.get("seed") {
+                    Some(s) => format!(", test seed {s}"),
+                    None => String::new(),
+                }
             );
+        }
+        "derive-seed" => {
+            usage(a.only(&["git-dir", "base", "head", "inject", "out"], 0))?;
+            let judge = a.flags.iter().any(|f| f == "judge");
+            let git = flynn::git::Git::git_dir(a.get("git-dir")?);
+            let d = seed::from_git(&git, a.get("base")?, a.get("head")?)?;
+            // Local runs may inject a seed (--inject, or GRID_TEST_SEED in the
+            // environment); with --judge any injection, from either place, is refused.
+            let env = std::env::var(seed::ENV).ok();
+            let injected = a.opts.get("inject").map(String::as_str).or(env.as_deref());
+            let chosen = seed::resolve(&d.seed, injected, judge)?;
+            let text = format!(
+                "seed={chosen}\nseed_u64={}\nmerge_base={}\ntree={}\nderived={}\n",
+                seed::as_u64(&chosen)?,
+                d.merge_base,
+                d.tree,
+                d.seed
+            );
+            if let Some(f) = a.opts.get("out") {
+                write(f, &text)?;
+            }
+            print!("{text}");
         }
         "resolve-pr" => {
             usage(a.only(&["pulls", "sha", "head-repo", "base"], 0))?;

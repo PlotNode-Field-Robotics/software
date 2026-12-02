@@ -65,6 +65,11 @@ pub struct Bundle {
     pub tests: Vec<TestResult>,
     pub summary: Summary,
     pub privacy: Privacy,
+    /// D-056: the seed the tests ran with (`seed::derive`, 64 hex). Optional
+    /// so schema v1 bundles stay valid; the judge requires it to match its
+    /// own derived value whenever it is given one (`verify-evidence --seed`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_seed: Option<String>,
 }
 
 pub fn summarize(tests: &[TestResult]) -> Summary {
@@ -236,6 +241,7 @@ pub fn make_bundle(head: &Sha, tests: Vec<TestResult>, privacy: Privacy) -> Bund
         tests,
         summary,
         privacy,
+        test_seed: None,
     }
 }
 
@@ -388,6 +394,20 @@ mod tests {
         verify(b, &Sha::parse(H).unwrap(), &judge())
             .err()
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn test_seed_is_optional_and_round_trips() {
+        let mut b = passing_bundle();
+        // Absent: not written, and a v1 bundle without the field still parses.
+        let text = serde_json::to_string(&b).unwrap();
+        assert!(!text.contains("test_seed"), "{text}");
+        assert_eq!(parse_bundle(&text).unwrap().test_seed, None);
+        // Present: written and read back exactly.
+        b.test_seed = Some("a".repeat(64));
+        let text = serde_json::to_string(&b).unwrap();
+        assert!(text.contains("\"test_seed\":\"aaaa"), "{text}");
+        assert_eq!(parse_bundle(&text).unwrap(), b);
     }
 
     #[test]

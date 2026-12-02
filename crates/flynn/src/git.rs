@@ -130,6 +130,18 @@ impl Git {
         }
     }
 
+    /// The root tree id of a commit (full id): its content, not its history.
+    pub fn tree_id(&self, rev: &str) -> Result<String, String> {
+        let c = self.commit(rev)?;
+        let spec = format!("{c}^{{tree}}");
+        let out = self.run(&["rev-parse", "--verify", "--end-of-options", &spec])?;
+        let id = String::from_utf8_lossy(&out).trim().to_string();
+        if !crate::util::is_commit(&id) {
+            return Err(format!("unexpected tree id {id:?}"));
+        }
+        Ok(id)
+    }
+
     /// The merge base of two commits (full id).
     pub fn merge_base(&self, a: &str, b: &str) -> Result<String, String> {
         let (a, b) = (self.commit(a)?, self.commit(b)?);

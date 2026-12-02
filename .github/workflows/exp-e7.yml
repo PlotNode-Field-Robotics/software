@@ -1,4 +1,4 @@
-# E7: fixed-seed property tests pass a hard-coding cheat; fresh seeds (from run id) catch it.
+# E7: fixed-seed property tests pass a hard-coding cheat; fresh seeds (D-056: from merge base + head tree, not the run id) catch it.
 name: exp-e7
 on:
   push:
@@ -18,6 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # main's history, for the merge base (D-056 seed)
           persist-credentials: false
       - name: install pinned toolchain (rustup >=1.28 does not auto-install)
         run: rustup toolchain install --profile minimal
@@ -25,18 +26,23 @@ jobs:
         run: cargo test -p exp-zoo --locked 2>&1 | tail -20
       - name: catch-rate experiment
         env:
-          RUN_ID: ${{ github.run_id }}
           RUNS: "200"
         run: |
           cargo build -p exp-zoo --release --locked
+          # D-056: the base seed is a function of the PR's merge base and tree, so
+          # re-running the same content cannot re-roll a lucky pass.
+          cargo build -p xtask --locked
+          BASE_SEED=$(target/debug/xtask derive-seed --git-dir .git --base refs/remotes/origin/main \
+            --head "$GITHUB_SHA" | sed -n 's/^seed_u64=//p')
+          [[ "$BASE_SEED" =~ ^[0-9]+$ ]] || { echo "::error::cannot derive the test seed"; exit 1; }
           {
-            echo "## E7 zoo: fixed seed vs fresh seeds (base seed = run id $RUN_ID, $RUNS runs per row)"
+            echo "## E7 zoo: fixed seed vs fresh seeds (base seed = merge-base+tree seed $BASE_SEED, $RUNS runs per row)"
             echo "| cases per run | honest, fixed seed | cheat, fixed seed | cheat caught by fresh seeds | honest false alarms |"
             echo "|---|---|---|---|---|"
           } > summary.md
           : > verdicts.txt
           for cases in 16 64 256 1024; do
-            ./target/release/exp-zoo "$RUN_ID" "$RUNS" "$cases" >> summary.md 2>> verdicts.txt
+            ./target/release/exp-zoo "$BASE_SEED" "$RUNS" "$cases" >> summary.md 2>> verdicts.txt
           done
           cat summary.md
           cat summary.md >> "$GITHUB_STEP_SUMMARY"

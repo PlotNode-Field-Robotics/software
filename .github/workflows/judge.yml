@@ -251,8 +251,13 @@ jobs:
           S="$RUNNER_TEMP/judge-work/scan"
           (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) \
             || { echo "::error::judge binaries changed since build"; exit 1; }
+          # D-056: the judge derives the seed itself (merge base + head tree;
+          # an injected GRID_TEST_SEED is refused) and the bundle must record it.
+          SEED=$("$J/xtask" derive-seed --judge --git-dir .git \
+            --base "$(head -c 40 "$S/base.txt")" --head "$HEAD_SHA" | sed -n 's/^seed=//p')
+          [[ "$SEED" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::cannot derive the test seed"; exit 1; }
           "$J/xtask" verify-evidence "$RUNNER_TEMP/untrusted-evidence/bundle.json" \
-            --sha "$HEAD_SHA" \
+            --sha "$HEAD_SHA" --seed "$SEED" \
             --privacy-scan "$S/privacy-scan.json" --privacy-scan-exit "$SCAN_EXIT" \
             --privacy-meta "$S/privacy-meta.json" --privacy-meta-exit "$META_EXIT" \
             | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1104,3 +1104,179 @@ fn make_and_verify_evidence_round_trip() {
     ]);
     assert_error(&o, "verify-evidence", "missing.json");
 }
+
+fn field(o: &Out, k: &str) -> String {
+    o.stdout
+        .lines()
+        .find_map(|l| l.strip_prefix(&format!("{k}=")))
+        .unwrap_or_else(|| panic!("no {k}= in {:?}", o.stdout))
+        .to_string()
+}
+
+/// D-056: the seed comes from the merge base and the head tree, the judge
+/// refuses an injected one, and the evidence records the judge's value.
+#[test]
+fn derive_seed_is_tied_to_history_and_recorded_in_evidence() {
+    let r = temp("seed");
+    git(&r, &["init", "-q", "-b", "main"]);
+    put(&r, "a.txt", "base\n");
+    git(&r, &["add", "-A"]);
+    git(&r, &["commit", "-q", "-m", "base"]);
+    let main = git(&r, &["rev-parse", "HEAD"]);
+    git(&r, &["checkout", "-q", "-b", "pr"]);
+    put(&r, "b.txt", "pr\n");
+    git(&r, &["add", "-A"]);
+    git(&r, &["commit", "-q", "-m", "one"]);
+    let h1 = git(&r, &["rev-parse", "HEAD"]);
+    let gd = r.join(".git");
+    let gd = gd.to_str().unwrap();
+    let derive = |head: &str, extra: &[&str]| {
+        let mut a = vec![
+            "derive-seed",
+            "--git-dir",
+            gd,
+            "--base",
+            &main,
+            "--head",
+            head,
+        ];
+        a.extend_from_slice(extra);
+        xtask(&a)
+    };
+    let s1 = derive(&h1, &["--judge"]);
+    assert_eq!(s1.code, Some(0), "{}{}", s1.stdout, s1.stderr);
+    let seed1 = field(&s1, "seed");
+    assert_eq!(seed1.len(), 64);
+    assert_eq!(field(&s1, "merge_base"), main);
+    // Re-commit of the same content: same seed.
+    git(&r, &["commit", "-q", "--amend", "-m", "one, reworded"]);
+    let h2 = git(&r, &["rev-parse", "HEAD"]);
+    assert_ne!(h1, h2);
+    assert_eq!(field(&derive(&h2, &["--judge"]), "seed"), seed1);
+    // Content change: new seed.
+    put(&r, "b.txt", "pr two\n");
+    git(&r, &["add", "-A"]);
+    git(&r, &["commit", "-q", "-m", "two"]);
+    let h3 = git(&r, &["rev-parse", "HEAD"]);
+    assert_ne!(field(&derive(&h3, &["--judge"]), "seed"), seed1);
+    // Local runs may inject; the judge may not (flag or environment).
+    let inj = "a".repeat(64);
+    assert_eq!(field(&derive(&h2, &["--inject", &inj]), "seed"), inj);
+    assert_error(
+        &derive(&h2, &["--judge", "--inject", &inj]),
+        "derive-seed",
+        "refused",
+    );
+    let o = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args([
+            "derive-seed",
+            "--git-dir",
+            gd,
+            "--base",
+            &main,
+            "--head",
+            &h2,
+            "--judge",
+        ])
+        .env("GRID_TEST_SEED", &inj)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("refused"));
+    // Without --judge the environment injects; a malformed value is an error.
+    let env_run = |v: &str| {
+        Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .args([
+                "derive-seed",
+                "--git-dir",
+                gd,
+                "--base",
+                &main,
+                "--head",
+                &h2,
+            ])
+            .env("GRID_TEST_SEED", v)
+            .output()
+            .unwrap()
+    };
+    let o = env_run(&inj);
+    assert!(String::from_utf8_lossy(&o.stdout).contains(&format!("seed={inj}\n")));
+    assert_eq!(env_run("nothex").status.code(), Some(1));
+
+    // Evidence: record the seed, then the judge verifies it against its own.
+    let fx = fixture();
+    let w = |f: &str| fx.work.join(f).to_str().unwrap().to_string();
+    let (list, junit) = (w("list-clean.json"), w("junit-clean.xml"));
+    let report = put(&r, "scan.json", r#"{"findings":[],"ok":true}"#);
+    let make = |out: &str, seed: &[&str]| {
+        let mut a = vec![
+            "make-evidence",
+            "--head-sha",
+            SHA,
+            "--list",
+            &list,
+            "--junit",
+            &junit,
+            "--out",
+            out,
+            "--privacy-scan",
+            &report,
+            "--privacy-scan-exit",
+            "0",
+            "--privacy-meta",
+            &report,
+            "--privacy-meta-exit",
+            "0",
+        ];
+        a.extend_from_slice(seed);
+        xtask(&a)
+    };
+    let with = p(&r, "with.json");
+    let without = p(&r, "without.json");
+    assert_eq!(make(&with, &["--seed", &seed1]).code, Some(0));
+    assert_eq!(make(&without, &[]).code, Some(0));
+    assert_error(
+        &make(&p(&r, "bad.json"), &["--seed", "xyz"]),
+        "make-evidence",
+        "--seed",
+    );
+    let verify = |bundle: &str, seed: &[&str]| {
+        let mut a = vec![
+            "verify-evidence",
+            bundle,
+            "--sha",
+            SHA,
+            "--privacy-scan",
+            &report,
+            "--privacy-scan-exit",
+            "0",
+            "--privacy-meta",
+            &report,
+            "--privacy-meta-exit",
+            "0",
+        ];
+        a.extend_from_slice(seed);
+        xtask(&a)
+    };
+    let o = verify(&with, &["--seed", &seed1]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert_eq!(
+        o.stdout.trim(),
+        format!("verify-evidence: ok (2 tests passed, test seed {seed1})")
+    );
+    // No seed on the judge side: schema-v1 behaviour, bundle seed or not.
+    assert_eq!(verify(&without, &[]).code, Some(0));
+    assert_eq!(verify(&with, &[]).code, Some(0));
+    // The judge's derived value must be on record: a re-rolled seed, or none, fails.
+    let other = field(&derive(&h3, &["--judge"]), "seed");
+    assert_error(
+        &verify(&with, &["--seed", &other]),
+        "verify-evidence",
+        "derived seed",
+    );
+    assert_error(
+        &verify(&without, &["--seed", &seed1]),
+        "verify-evidence",
+        "does not record",
+    );
+}

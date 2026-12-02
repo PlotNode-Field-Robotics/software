@@ -76,13 +76,28 @@ jobs:
           "$RUNNER_TEMP/gate/xtask" check-ignored --repo .
           echo "exit=$?" >> "$GITHUB_OUTPUT"
 
+      # A step output passed per step, never $GITHUB_ENV (refused on the gate
+      # path: an earlier step must not steer every later one, J-25).
+      - name: "Test seed (D-056, merge base + head tree; never the run or the commit sha)"
+        id: seed
+        run: |
+          "$RUNNER_TEMP/gate/xtask" derive-seed --git-dir .git --base refs/remotes/origin/main \
+            --head "$HEAD_SHA" --out "$RUNNER_TEMP/gate/seed.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+          seed=$(sed -n 's/^seed=//p' "$RUNNER_TEMP/gate/seed.txt")
+          [[ "$seed" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::cannot derive the test seed"; exit 1; }
+          echo "seed=$seed" >> "$GITHUB_OUTPUT"
+
       - name: List tests (ignored included, so they can be reported as skipped)
+        env:
+          GRID_TEST_SEED: ${{ steps.seed.outputs.seed }}
         run: |
           cargo nextest list --workspace --locked --message-format json --run-ignored all \
             > "$RUNNER_TEMP/gate/list.json"
 
       - name: Run tests
         id: tests
+        env:
+          GRID_TEST_SEED: ${{ steps.seed.outputs.seed }}
         run: |
           set +e
           cargo nextest run --workspace --locked \
@@ -132,6 +147,7 @@ jobs:
           PRIVACY_AVAILABLE: ${{ steps.privacy.outputs.available }}
           SCAN_EXIT: ${{ steps.privacy.outputs.scan_exit }}
           META_EXIT: ${{ steps.privacy.outputs.meta_exit }}
+          GRID_TEST_SEED: ${{ steps.seed.outputs.seed }}
         run: |
           G="$RUNNER_TEMP/gate"
           if [ "$PRIVACY_AVAILABLE" = "true" ]; then
@@ -141,7 +157,7 @@ jobs:
             P=(--privacy-unavailable)
           fi
           "$G/xtask" make-evidence --head-sha "$HEAD_SHA" --list "$G/list.json" \
-            --junit "$G/junit.xml" --out "$G/bundle.json" "${P[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+            --junit "$G/junit.xml" --out "$G/bundle.json" --seed "$GRID_TEST_SEED" "${P[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
           jq -r '.tests[] | select(.status != "passed") | "- \(.status): \(.binary) \(.name)"' "$G/bundle.json" \
             | awk 'NR <= 100' >> "$GITHUB_STEP_SUMMARY"
 
