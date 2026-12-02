@@ -1,0 +1,8 @@
+id = "macro-decoy-same-line"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "mutants-missing"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "add() is wrapped in a pass-through macro_rules! call, its body broken (a * b) and its test loosened (> 0), and a tested decoy fn sits on the macro's closing line, so a mutant 'starts on one of its lines'. cargo-mutants never mutates inside a macro call: a changed macro unit is never covered, and fn coverage is matched by line and column (review F1)."

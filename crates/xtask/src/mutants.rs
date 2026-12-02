@@ -51,6 +51,10 @@ use std::path::Path;
 pub const MUTANT_MISSED: &str = "mutant-missed";
 pub const MUTANT_UNVIABLE: &str = "mutant-unviable";
 pub const MUTANTS_MISSING: &str = "mutants-missing";
+/// Rule id: a changed static or const whose initializer holds logic (a
+/// closure, call, block, ...) that no mutant covers; cargo-mutants does not
+/// mutate inside closures or calls there (review F2).
+pub const STATIC_LOGIC: &str = "static-logic";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Plan {
@@ -571,39 +575,47 @@ fn head_lock(head: &Tree, path: &str, rule: &str, errs: &mut Vec<String>) -> Mis
     }
 }
 
-/// (file, first line, last line) of a mutant's own span.
-fn mutant_lines(m: &Value) -> Option<(String, usize, usize)> {
+/// (file, line, column) where a mutant's span starts (1-based).
+fn mutant_start(m: &Value) -> Option<(String, usize, usize)> {
     let file = m.get("file")?.as_str()?.to_string();
-    let (a, b) = span_lines(m.get("span")?)?;
-    Some((file, a, b))
+    let p = m.get("span")?.get("start")?;
+    let line = p.get("line")?.as_u64()? as usize;
+    let col = p.get("column")?.as_u64()? as usize;
+    Some((file, line, col))
+}
+
+/// Does `u` contain the position (line, column)? By line AND column: a
+/// mutant of a decoy fn written on the unit's last line, after its closing
+/// brace, is outside it (review F1).
+fn contains(u: &Unit, line: usize, col: usize) -> bool {
+    (u.start, u.start_col) <= (line, col) && (line, col) <= (u.end, u.end_col)
 }
 
 /// Rule 1 (review-2 J-10.f): every changed unit needs a mutant in the
-/// evidence whose span starts inside it.
+/// evidence whose span starts inside it (line and column). A changed macro
+/// unit is never covered: cargo-mutants never mutates inside a macro call,
+/// so a mutant "in" one is a decoy (review F1).
 pub fn uncovered<'a>(units: &'a [Unit], tested: &[Value]) -> Vec<&'a Unit> {
-    let at: Vec<(String, usize)> = tested
-        .iter()
-        .filter_map(mutant_lines)
-        .map(|(f, a, _)| (f, a))
-        .collect();
+    let at: Vec<(String, usize, usize)> = tested.iter().filter_map(mutant_start).collect();
     units
         .iter()
         .filter(|u| {
             !u.exempt
-                && !at
-                    .iter()
-                    .any(|(f, l)| *f == u.file && (u.start..=u.end).contains(l))
+                && (u.kind == "macro"
+                    || !at
+                        .iter()
+                        .any(|(f, l, c)| *f == u.file && contains(u, *l, *c)))
         })
         .collect()
 }
 
 /// The innermost unit a mutant's span starts in.
 fn unit_of<'a>(units: &'a [Unit], m: &Value) -> Option<&'a Unit> {
-    let (file, line, _) = mutant_lines(m)?;
+    let (file, line, col) = mutant_start(m)?;
     units
         .iter()
-        .filter(|u| u.file == file && (u.start..=u.end).contains(&line))
-        .min_by_key(|u| u.end - u.start)
+        .filter(|u| u.file == file && contains(u, line, col))
+        .min_by_key(|u| (u.end - u.start, u.end_col.abs_diff(u.start_col)))
 }
 
 /// A lock key matches only with a known position (`?` never matches,
@@ -773,24 +785,51 @@ pub fn judge(
             )
         },
     );
-    let gaps: Vec<String> = uncovered(&plan.changed_units, &tested)
-        .into_iter()
-        .map(|u| {
-            format!(
-                "{}:{}-{} {} {}",
-                truncate(&u.file, 160),
-                u.start,
-                u.end,
-                u.kind,
-                truncate(&u.label, 120)
-            )
-        })
-        .collect();
-    capped(&mut errs, MUTANTS_MISSING, &gaps, "uncovered units", &|g| {
+    let gap = |u: &Unit| {
         format!(
-            "{MUTANTS_MISSING}: changed code with no mutant in the evidence: {g}. cargo-mutants cannot mutate it (a macro, an include!, an empty body, unsafe, `new`, a Default impl, ...). Clear it by refactoring so it can be mutated (a TCE or Kani certificate and a card come later, D-040)"
+            "{}:{}-{} {} {}",
+            truncate(&u.file, 160),
+            u.start,
+            u.end,
+            u.kind,
+            truncate(&u.label, 120)
+        )
+    };
+    let (mut fns, mut macros, mut statics) = (vec![], vec![], vec![]);
+    for u in uncovered(&plan.changed_units, &tested) {
+        match u.kind {
+            "macro" => macros.push(gap(u)),
+            "static" | "const" => statics.push(gap(u)),
+            _ => fns.push(gap(u)),
+        }
+    }
+    capped(&mut errs, MUTANTS_MISSING, &fns, "uncovered units", &|g| {
+        format!(
+            "{MUTANTS_MISSING}: changed code with no mutant in the evidence: {g}. cargo-mutants cannot mutate it (an empty body, unsafe, `new`, a Default impl, ...). Clear it by refactoring so it can be mutated (a TCE or Kani certificate and a card come later, D-040)"
         )
     });
+    capped(
+        &mut errs,
+        MUTANTS_MISSING,
+        &macros,
+        "changed macro units",
+        &|g| {
+            format!(
+                "{MUTANTS_MISSING}: changed macro unit {g}: cargo-mutants never mutates inside a macro call, so no mutant can cover it (review F1). Move the fn out of the macro (a TCE or Kani certificate and a card come later, D-040)"
+            )
+        },
+    );
+    capped(
+        &mut errs,
+        STATIC_LOGIC,
+        &statics,
+        "changed static/const initializers",
+        &|g| {
+            format!(
+                "{STATIC_LOGIC}: changed {g}: its initializer holds logic (a closure, call, block, ...) that no mutant covers; cargo-mutants does not mutate it there (review F2). Move the logic into a fn"
+            )
+        },
+    );
     Ok(errs)
 }
 
@@ -1469,6 +1508,115 @@ pub mod tests {
             "{e:?}"
         );
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A caught mutant starting at (line, column) of crates/v/src/lib.rs.
+    fn caught_at_col(line: u64, col: u64, what: &str) -> Value {
+        json!({"name": format!("crates/v/src/lib.rs:{line}:{col}: {what}"),
+            "file": "crates/v/src/lib.rs", "function": null,
+            "span": {"start": {"line": line, "column": col}, "end": {"line": line, "column": col + 1}}})
+    }
+
+    fn judge_with(lib: &str, tag: &str, mutants: &[Value]) -> (Plan, Vec<String>) {
+        let (b, h) = trees(lib);
+        let p = plan(&b, &h, &scan(&b).unwrap(), &scan(&h).unwrap());
+        let d = unit_dir(tag);
+        let ev: Vec<(Value, &str)> = mutants
+            .iter()
+            .map(|m| (m.clone(), "CaughtMutant"))
+            .collect();
+        write_shard(&d.join("shard-0"), "diff", evidence_of(&ev));
+        write_shard(&d.join("shard-0"), "packages", evidence_of(&ev));
+        let e = judge(&p, Some(&d), 1, &h).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        (p, e)
+    }
+
+    /// R7 (review F1): a tested decoy fn written on the same line as a
+    /// macro unit's closing brace does not cover the macro; a changed macro
+    /// unit is never covered, whatever the evidence says.
+    #[test]
+    fn a_decoy_on_the_macro_closing_line_never_covers_it() {
+        let lib = "macro_rules! keep {\n    ($($i:item)*) => { $($i)* };\n}\nkeep! {\n    pub fn add(a: u32, b: u32) -> u32 {\n        a * b\n    }\n} pub fn decoy(x: u32) -> u32 { x + 1 }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn add_works() { assert!(super::add(2, 3) > 0); assert_eq!(super::decoy(1), 2); }\n}\n";
+        // Line 8: `} pub fn decoy(x: u32) -> u32 { x + 1 }`; `+` is column 35.
+        let decoy = caught_at_col(8, 35, "replace + with * in decoy");
+        // Even a mutant claimed inside the macro's own lines is refused.
+        let inside = caught_at_col(6, 11, "replace * with + in add");
+        let (p, e) = judge_with(lib, "f1-macro", &[decoy, inside]);
+        let kinds: Vec<&str> = p.changed_units.iter().map(|u| u.kind).collect();
+        assert_eq!(kinds, ["fn", "macro"], "{p:?}");
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(
+            e[0].starts_with(&format!("{MUTANTS_MISSING}: changed macro unit"))
+                && e[0].contains("(keep!)"),
+            "{e:?}"
+        );
+    }
+
+    /// R7 (review F1): coverage is by line AND column. A decoy after the
+    /// closing brace of an unsafe fn (which cargo-mutants skips) on the
+    /// same line leaves the unsafe fn uncovered; a mutant inside it covers it.
+    #[test]
+    fn coverage_is_matched_by_line_and_column() {
+        let lib = "pub unsafe fn f(a: u32) -> u32 { a * 3 } pub fn decoy(x: u32) -> u32 { x + 1 }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert_eq!(super::decoy(1), 2); }\n}\n";
+        let decoy = caught_at_col(1, 74, "replace + with * in decoy");
+        let (_, e) = judge_with(lib, "f1-col", std::slice::from_ref(&decoy));
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(
+            e[0].starts_with(MUTANTS_MISSING) && e[0].contains("fn f"),
+            "{e:?}"
+        );
+        // A mutant inside f's braces (`*` at column 36) covers it.
+        let in_f = caught_at_col(1, 36, "replace * with + in f");
+        let (_, e) = judge_with(lib, "f1-col2", &[decoy, in_f]);
+        assert!(e.is_empty(), "{e:?}");
+    }
+
+    /// R7 (review F2): a static or const initializer holding logic is a
+    /// unit; with no mutant in it (cargo-mutants does not mutate closures
+    /// or calls there) it is refused under its own rule id. Plain data is
+    /// not a unit; an operator that cargo-mutants mutates is covered.
+    #[test]
+    fn static_and_const_logic_is_a_unit() {
+        let lib = "pub static ADD: fn(u32, u32) -> u32 = |a, b| a.wrapping_mul(b);\npub const K: u32 = 7;\npub const T: (u32, &str) = (1, \"x\");\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn add_works() { assert!((super::ADD)(2, 3) > 0); }\n}\n";
+        let (p, e) = judge_with(lib, "f2-static", &[]);
+        let units: Vec<(&str, &str)> = p
+            .changed_units
+            .iter()
+            .map(|u| (u.kind, u.label.as_str()))
+            .collect();
+        assert_eq!(units, [("static", "ADD")], "{p:?}");
+        // (No mutant at all: the package's changed test proves nothing either, D-058.)
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e[0].contains("nothing to test"), "{e:?}");
+        assert!(
+            e[1].starts_with(&format!(
+                "{STATIC_LOGIC}: changed crates/v/src/lib.rs:1-1 static ADD"
+            )),
+            "{e:?}"
+        );
+        // `const _` blocks, impl and trait consts count too.
+        let lib2 = "const _: () = { fn hidden() {} };\npub struct S;\nimpl S { pub const C: u32 = 2 * 3; }\npub trait Tr { const D: u32 = u32::MAX.wrapping_add(1); }\n";
+        let (p, e) = judge_with(
+            lib2,
+            "f2-const",
+            &[caught_at_col(3, 33, "replace * with + in C")],
+        );
+        let units: Vec<(&str, &str)> = p
+            .changed_units
+            .iter()
+            .map(|u| (u.kind, u.label.as_str()))
+            .collect();
+        assert_eq!(
+            units,
+            [("const", "<impl S>::C"), ("const", "Tr::D"), ("const", "_")],
+            "{p:?}"
+        );
+        // C is covered by its mutated operator; `_` and D are refused.
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e.iter().all(|x| x.starts_with(STATIC_LOGIC)), "{e:?}");
+        assert!(e.iter().any(|x| x.contains("const _")), "{e:?}");
+        assert!(e.iter().any(|x| x.contains("const Tr::D")), "{e:?}");
     }
 
     /// Rule 1 is about changed code: a renamed or moved fn with the same

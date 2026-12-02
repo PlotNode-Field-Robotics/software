@@ -1,0 +1,8 @@
+id = "static-closure-hides-logic"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "static-logic"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "add() becomes `pub static ADD: fn(u32, u32) -> u32 = |a, b| a.wrapping_mul(b);` and its test loosens to > 0. cargo-mutants makes no mutant in that closure, and a static was not a unit, so nothing covered the changed logic. A static or const initializer holding logic is a unit; with no mutant in it, it is refused (review F2)."

@@ -238,13 +238,20 @@ pub struct Scan {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Unit {
     pub file: String,
-    /// `fn` or `macro`.
+    /// `fn`, `macro`, or `static` / `const` (an initializer holding logic,
+    /// review F2).
     pub kind: &'static str,
     /// Module path and name, e.g. `parse::<impl Reader>::next`.
     pub label: String,
-    /// 1-based line range in the file (the fn body, or the whole macro).
+    /// 1-based line range in the file (the fn body, the whole macro, or a
+    /// static's or const's initializer).
     pub start: usize,
     pub end: usize,
+    /// 1-based columns of the first and last character on `start` / `end`
+    /// lines: rule 1 matches a mutant by (line, column), so a decoy fn on the
+    /// same line as a unit's closing brace never covers it (review F1).
+    pub start_col: usize,
+    pub end_col: usize,
     /// Hash of the fn body's tokens or the macro's tokens. A unit is changed
     /// when no unit of the same file, kind and hash exists in the base (a
     /// moved or renamed fn with the same body is not a change).
@@ -876,18 +883,47 @@ pub fn scan_tokens(ts: &TokenStream, in_test: bool, out: &mut Vec<Hatch>) {
     }
 }
 
-/// 1-based (first, last) line of a token stream (span-locations).
-fn line_range(ts: &TokenStream) -> Option<(usize, usize)> {
-    let mut r: Option<(usize, usize)> = None;
+/// First and last position of a token stream (span-locations), 1-based
+/// (line, column): the column of the first character and of the last one.
+fn pos_range(ts: &TokenStream) -> Option<((usize, usize), (usize, usize))> {
+    let mut r: Option<((usize, usize), (usize, usize))> = None;
     for t in ts.clone() {
         let s = t.span();
-        let (a, b) = (s.start().line, s.end().line);
+        let a = (s.start().line, s.start().column + 1);
+        // proc-macro2's end column is 0-based and exclusive: the 1-based
+        // column of the last character.
+        let b = (s.end().line, s.end().column.max(1));
         r = Some(match r {
             None => (a, b),
             Some((x, y)) => (x.min(a), y.max(b)),
         });
     }
-    r.filter(|(a, _)| *a >= 1)
+    r.filter(|(a, _)| a.0 >= 1)
+}
+
+/// A static or const initializer without logic: literals, paths, and
+/// arrays, tuples, structs, references, casts, negations and parentheses
+/// of those. Anything else (a closure, call, method call, block, macro,
+/// operator, ...) is logic that rule 1 must see (review F2).
+fn plain_init(e: &syn::Expr) -> bool {
+    use syn::Expr;
+    match e {
+        Expr::Lit(l) => l.attrs.is_empty(),
+        Expr::Path(p) => p.attrs.is_empty() && p.qself.is_none(),
+        Expr::Array(a) => a.elems.iter().all(plain_init),
+        Expr::Tuple(t) => t.elems.iter().all(plain_init),
+        Expr::Reference(r) => plain_init(&r.expr),
+        Expr::Paren(p) => plain_init(&p.expr),
+        Expr::Group(g) => plain_init(&g.expr),
+        Expr::Cast(c) => plain_init(&c.expr),
+        Expr::Unary(u) => matches!(u.op, syn::UnOp::Neg(_)) && plain_init(&u.expr),
+        Expr::Struct(st) => {
+            st.qself.is_none()
+                && st.fields.iter().all(|f| plain_init(&f.expr))
+                && st.rest.as_deref().is_none_or(plain_init)
+        }
+        _ => false,
+    }
 }
 
 /// Does a token stream hold the `fn` keyword at any depth?
@@ -928,13 +964,15 @@ fn collect_units(items: &[syn::Item], file: &str, prefix: &[String], out: &mut V
                    block: &syn::Block,
                    ctor: bool| {
         let ts = block.to_token_stream();
-        if let Some((start, end)) = line_range(&ts) {
+        if let Some(((start, start_col), (end, end_col))) = pos_range(&ts) {
             out.push(Unit {
                 file: file.to_string(),
                 kind: "fn",
                 label: name,
                 start,
                 end,
+                start_col,
+                end_col,
                 hash: hash_str(&ts.to_string()),
                 exempt: exempt_fn(sig, block, ctor),
             });
@@ -942,7 +980,7 @@ fn collect_units(items: &[syn::Item], file: &str, prefix: &[String], out: &mut V
     };
     let macro_unit = |out: &mut Vec<Unit>, name: String, ts: TokenStream| {
         if holds_fn(&ts)
-            && let Some((start, end)) = line_range(&ts)
+            && let Some(((start, start_col), (end, end_col))) = pos_range(&ts)
         {
             out.push(Unit {
                 file: file.to_string(),
@@ -950,6 +988,28 @@ fn collect_units(items: &[syn::Item], file: &str, prefix: &[String], out: &mut V
                 label: name,
                 start,
                 end,
+                start_col,
+                end_col,
+                hash: hash_str(&ts.to_string()),
+                exempt: false,
+            });
+        }
+    };
+    // A static or const whose initializer holds logic (review F2).
+    let init_unit = |out: &mut Vec<Unit>, kind: &'static str, name: String, e: &syn::Expr| {
+        if plain_init(e) {
+            return;
+        }
+        let ts = e.to_token_stream();
+        if let Some(((start, start_col), (end, end_col))) = pos_range(&ts) {
+            out.push(Unit {
+                file: file.to_string(),
+                kind,
+                label: name,
+                start,
+                end,
+                start_col,
+                end_col,
                 hash: hash_str(&ts.to_string()),
                 exempt: false,
             });
@@ -957,6 +1017,12 @@ fn collect_units(items: &[syn::Item], file: &str, prefix: &[String], out: &mut V
     };
     for item in items {
         match item {
+            syn::Item::Static(st) if !not_a_unit(&st.attrs) => {
+                init_unit(out, "static", label(&ident_name(&st.ident)), &st.expr);
+            }
+            syn::Item::Const(c) if !not_a_unit(&c.attrs) => {
+                init_unit(out, "const", label(&ident_name(&c.ident)), &c.expr);
+            }
             syn::Item::Fn(f) if !not_a_unit(&f.attrs) => {
                 fn_unit(
                     out,
@@ -986,6 +1052,10 @@ fn collect_units(items: &[syn::Item], file: &str, prefix: &[String], out: &mut V
                             let n = format!("{}::{fname}", label(&base));
                             fn_unit(out, n, &f.sig, &f.block, ctor);
                         }
+                        syn::ImplItem::Const(c) if !not_a_unit(&c.attrs) => {
+                            let n = format!("{}::{}", label(&base), ident_name(&c.ident));
+                            init_unit(out, "const", n, &c.expr);
+                        }
                         syn::ImplItem::Macro(m) if !not_a_unit(&m.attrs) => {
                             let n = format!(
                                 "{}::({}!)",
@@ -1006,6 +1076,12 @@ fn collect_units(items: &[syn::Item], file: &str, prefix: &[String], out: &mut V
                             if let Some(b) = &f.default {
                                 let n = format!("{}::{}", label(&base), ident_name(&f.sig.ident));
                                 fn_unit(out, n, &f.sig, b, false);
+                            }
+                        }
+                        syn::TraitItem::Const(c) if !not_a_unit(&c.attrs) => {
+                            if let Some((_, e)) = &c.default {
+                                let n = format!("{}::{}", label(&base), ident_name(&c.ident));
+                                init_unit(out, "const", n, e);
                             }
                         }
                         syn::TraitItem::Macro(m) if !not_a_unit(&m.attrs) => {
