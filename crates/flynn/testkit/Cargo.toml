@@ -11,3 +11,7 @@ license = "Apache-2.0"
 base64 = "=0.22.1"
 p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "std", "arithmetic"] }
 sha2 = "=0.10.9"
+
+[dev-dependencies]
+# Verify the testkit's output with the real verifier (workspace crate, no new third-party code).
+sshsig = { path = "../../sshsig" }

@@ -163,4 +163,89 @@ mod tests {
         assert!(pattern_matches("Cargo.lock", "Cargo.lock"));
         assert!(!pattern_matches("Cargo.lock", "x/Cargo.lock"));
     }
+
+    #[test]
+    fn glob_backtracking_and_edges() {
+        let cases: &[(&str, &str, bool)] = &[
+            ("*ab", "aab", true),
+            ("*ab", "aaab", true),
+            ("*ab", "aabb", false),
+            ("a*b*c", "axxbyyc", true),
+            ("a*b*c", "abc", true),
+            ("a*b*c", "axxbyy", false),
+            ("a*b", "ab", true),
+            ("a*b", "a", false),
+            ("a*b", "abx", false),
+            ("ab", "ab", true),
+            ("ab", "abc", false),
+            ("abc", "ab", false),
+            ("*", "", true),
+            ("*", "x/y", true),
+            ("**", "x", true),
+            ("", "", true),
+            ("", "a", false),
+            ("a", "", false),
+            ("*a", "", false),
+            ("a*", "a", true),
+            ("a**", "a", true),
+            ("*/build.rs", "a/b/build.rs", true),
+            ("*/build.rs", "a/b/build.rsx", false),
+            ("*/build.rs", "/build.rs", true),
+            ("x*y*z", "xyyz", true),
+            ("x*y*z", "xzzy", false),
+        ];
+        for (pat, path, want) in cases {
+            assert_eq!(
+                glob_match(pat, path),
+                *want,
+                "glob_match({pat:?}, {path:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_skips_comments_blanks_and_trims() {
+        let v = parse("# c\n\n  locks/  \n  # indented comment\n\t\nCargo.toml\n");
+        assert_eq!(v, vec!["locks/".to_string(), "Cargo.toml".to_string()]);
+        // a comment marker only counts at the start of the trimmed line
+        assert_eq!(parse("a/#b\n"), vec!["a/#b".to_string()]);
+        assert!(parse("").is_empty());
+        assert!(parse("   \n#only\n").is_empty());
+    }
+
+    #[test]
+    fn hits_returns_exactly_the_protected_changed_paths() {
+        let prot = parse("locks/\nCargo.toml\n");
+        let changed = [
+            "src/a.rs",
+            "locks/x",
+            "Cargo.toml",
+            "docs/b.md",
+            "CARGO.toml",
+        ];
+        assert_eq!(
+            hits(&changed, &prot),
+            vec![
+                "locks/x".to_string(),
+                "Cargo.toml".to_string(),
+                "CARGO.toml".to_string()
+            ]
+        );
+        assert!(hits(&["src/a.rs"], &prot).is_empty());
+        assert!(hits(&[], &prot).is_empty());
+    }
+
+    #[test]
+    fn refused_messages_name_the_reason() {
+        let prot = parse("locks/\n");
+        let r = refused(&["LOCKS/a", "locks/ok"], &prot);
+        assert_eq!(r.len(), 1);
+        assert!(r[0].starts_with("LOCKS/a: differs from a protected path only by letter case"));
+        let r = refused(&["docs/caf\u{e9}.md"], &prot);
+        assert_eq!(r.len(), 1);
+        assert!(r[0].contains("non-ASCII path"));
+        assert!(r[0].starts_with("docs/caf"));
+        // plain protected and free paths are not "refused"
+        assert!(refused(&["locks/a", "src/b"], &prot).is_empty());
+    }
 }
