@@ -17,15 +17,20 @@ The gate decides what lands on `main`. Only the SAILER GitHub App can write to
   `rectifier.yml`, not yet in the judge);
 - the gate's self-check passed in the same run: every planted canary was
   caught (otherwise the gate is blind and `ci-ok` fails);
-- the PR's own tests pass, *as reported by a run the PR could influence*.
+- the PR's own tests pass. Since D-053 each verdict is the exit status of
+  that test's own process, recorded by main's nextest on the host (the
+  sealed test room, `docs/sealed-test-room.md`); the PR cannot write the
+  report, but a test process can still lie about itself (residual R1 there).
 
 The `ci-ok` check run's public title is neutral ("All required checks
 passed" or "Required checks failed: <names>"); this page holds the full
 meaning.
 
-The test run executes PR code, so hostile test code can fake its result.
-Until SIREN and CLU exist, the MCP `merge-request` diff review is the real
-gate.
+The test run executes PR code. The sealed test room keeps it from writing
+the report card, but a test (or the code it calls, in the same process) can
+still end its own process with success, and the mutation run is not sealed
+yet. Until SIREN and CLU exist, the MCP `merge-request` diff review is the
+real gate.
 
 ## The flow
 
@@ -112,17 +117,31 @@ gate.
    Job `tests-run` runs PR code, so its result is ignored. The job has
    `contents: read`, no environment and no secrets. It fetches the PR sha as
    plain files. It then starts the pinned toolbox image (`locks/toolbox.lock`)
-   with `docker run`, twice:
+   with `docker run`:
    - `fetch`: `cargo fetch --locked` on the `judge-sandbox` network (below),
      from a copy of the source without any `.cargo/` directory or
      rust-toolchain file, with main's toolchain pinned (`RUSTUP_TOOLCHAIN`)
      and every rustc wrapper variable cleared. So no PR-chosen program (a
      `build.rustc-wrapper`, a toolchain `path`) runs while the network is up
      (self-test `tests-run-hostile` proves it with a marker-writing wrapper);
-   - `test`: build and nextest with `--network none`, so the PR's build
-     scripts, proc macros and tests have no network at all.
+   - `build`: compiles the test binaries with `--network none` (the PR's
+     build scripts and proc macros have no network at all) and writes
+     nextest's binaries metadata and `cargo metadata`. No test runs there;
+   - the **sealed test room** (D-053, `docs/sealed-test-room.md`): a
+     container that only sleeps, `--network none`, source and build output
+     read-only. Main's `xtask sealed-run` first refuses metadata that names a
+     foreign platform or a binary outside the target (either would make
+     nextest run PR bytes on the host), then runs main's nextest (copied
+     out of the pinned image) **on the host** with a cleared environment,
+     a neutral working directory and main's config (`--config-file`; the
+     PR's `.config/nextest.toml` and `.cargo/config.toml` are never read).
+     It lists and runs every test by name, one process per test, each
+     started inside the room with `docker exec` (`xtask room-exec`), and
+     takes each verdict from that process's exit status. It writes
+     `list.json` and `junit.xml` to a host directory no container mounts.
+     The host sees the build output read-only and `noexec`.
 
-   Both containers:
+   All containers:
    - run as the image's non-root user (uid 10001), with all capabilities
      dropped and `no-new-privileges`;
    - have the source mounted read-only, plus only the cargo download dirs
@@ -134,9 +153,12 @@ gate.
      client at the limit (fetch 10 min, test 35 min; TERM, then KILL after
      20 s), and `docker rm -f <name>` then kills the container itself.
 
-   `/out` is a host tmpfs capped at 64 MiB. Inside, nextest runs with
-   `--retries 0 --no-tests fail`. The job copies out only the regular files
-   `list.json` and `junit.xml`, and uploads them as an artifact (kept 1 day).
+   The reader runs nextest with `--retries 0 --no-tests fail`. The job
+   copies out only the regular files `list.json` and `junit.xml` from the
+   reader's directory, and uploads them as an artifact (kept 1 day). Test
+   output in the log sits inside `::stop-commands::` with a fresh token.
+   Self-test `tests-run-forged` and zoo entries `forged-report-file` and
+   `forged-libtest-json` prove a forging test is not believed.
 
    Mutation testing (P3, weakened assertions), job `mutants-run`. `verify`
    plans it with main's xtask (`xtask mutants-plan`, main and the PR read as
@@ -261,9 +283,10 @@ gate.
    directory changes that no target reaches as Rust source (fixtures and
    data read by tests, the manifest, unreached `.rs` files).
 
-   Known residuals (stage 1, not fixed): PR code runs inside the mutants
-   container, so it could forge what lands in `/out`, the same class as the
-   JUnit report; and a PR-owned proc macro or build step can read any file
+   Known residuals (not fixed): PR code runs inside the mutants container,
+   so it could forge what lands in `/out` (`/out`, a host tmpfs capped at
+   64 MiB, is now used only there; the test report is sealed, D-053; the
+   mutants design is in `docs/sealed-test-room.md`, R2); and a PR-owned proc macro or build step can read any file
    at build time, which no source scan sees. The backstops are re-verification after merge on main and
    the nightly RINZLER run.
 
@@ -648,10 +671,12 @@ is merged once by a human; after that, protected changes go through cards.
 
 ## Stage-0 gaps (known, later stages)
 
-- **Hostile test code.** The PR's tests run in `tests-run`. That job holds
-  nothing worth stealing, but the PR controls its VM and its artifact. So the
-  test result is only what the PR reports. SIREN and CLU close this later;
-  until then the MCP merge-request diff review is the real gate.
+- **Hostile test code.** The PR's tests run in `tests-run`'s sealed room.
+  The report is the host-side reader's, but each test process can still end
+  itself with success (and the PR's build scripts and proc macros shape the
+  binaries), and the mutants run is not sealed yet (docs/sealed-test-room.md,
+  R1 to R3). SIREN and CLU close this later; until then the MCP merge-request
+  diff review is the real gate.
 - **No review of content.** MCP review content and BITS are not built yet.
   Gate-protected changes go through FLYNN KEY guard cards (above); the
   MIRACLE state check stops once a card has merged (full chain and live

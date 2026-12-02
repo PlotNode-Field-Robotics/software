@@ -2,30 +2,35 @@
 # Runs inside the toolbox container as uid 10001 (see action.yml).
 # /src is the target commit (read-only). Phases:
 #   fetch  download the locked dependencies (judge-sandbox network)
-#   test   build and run the tests offline (`--network none`); /out is the
-#          only extra writable mount.
+#   build  build the test binaries offline (`--network none`) into
+#          $SEALED_TARGET and write nextest's binaries metadata and `cargo
+#          metadata` to $SEALED_META (the only writable mounts). No test runs
+#          here: the host-side reader runs them in the sealed room (D-053,
+#          docs/sealed-test-room.md). Source and target sit at their host
+#          paths ($SEALED_SRC, $SEALED_TARGET), so compile-time paths hold in
+#          the room.
 #   mutants  one shard (/judge/plan/shard) of the planned cargo-mutants runs,
 #            offline (/judge/plan read-only).
 # Cargo's target dir lives in the container's own writable layer.
 set -uo pipefail
 export CARGO_TARGET_DIR=/work/target CARGO_TERM_COLOR=never CARGO_INCREMENTAL=0
-cd /src
+[ "${1:-}" = build ] || cd /src
 case "${1:-}" in
   fetch)
     cargo fetch --locked
     echo "cargo fetch exit: $?"
     ;;
-  test)
-    export CARGO_NET_OFFLINE=true
-    # nextest's store dir defaults to <workspace>/target/nextest, which is on the
-    # read-only /src mount; keep it in the container's writable layer.
-    printf '[store]\ndir = "/work/nextest"\n[profile.gate]\nretries = 0\nfail-fast = false\n[profile.gate.junit]\npath = "junit.xml"\n' > /tmp/nextest-gate.toml
-    cargo nextest list --workspace --locked --message-format json --run-ignored all > /out/list.json
-    cargo nextest run --workspace --locked \
-      --tool-config-file gate:/tmp/nextest-gate.toml \
-      --profile gate --retries 0 --no-tests fail
-    echo "nextest exit: $?"
-    cp /work/nextest/gate/junit.xml /out/junit.xml
+  build)
+    cd "$SEALED_SRC" || exit 2
+    export CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="$SEALED_TARGET"
+    # Builds every test binary (as `nextest run` would) and lists them; the
+    # list is untrusted data that main's xtask checks before the reader uses it.
+    cargo nextest list --workspace --locked --list-type binaries-only \
+      --message-format json > "$SEALED_META/binaries.json"
+    echo "nextest build exit: $?"
+    cargo metadata --format-version 1 --all-features --no-deps --locked --offline \
+      > "$SEALED_META/cargo-metadata.json"
+    echo "cargo metadata exit: $?"
     ;;
   mutants)
     # Planned by main's xtask (mutants-plan); /judge/plan is read-only.
@@ -59,7 +64,7 @@ case "${1:-}" in
     fi
     ;;
   *)
-    echo "usage: in-container.sh fetch|test|mutants" >&2
+    echo "usage: in-container.sh fetch|build|mutants" >&2
     exit 2
     ;;
 esac
