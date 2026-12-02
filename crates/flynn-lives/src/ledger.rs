@@ -44,6 +44,15 @@ pub enum Payload {
         /// The armored SSH signature.
         signature: String,
     },
+    /// A FLYNN-signed settings baseline seen on main (W-6): its serial is the
+    /// high-water mark, so an older signed baseline cannot be put back.
+    Baseline {
+        serial: u64,
+        /// `sha256:` of the exact baseline bytes.
+        digest: String,
+        /// Fingerprint of the signing key.
+        signer: String,
+    },
 }
 
 impl Payload {
@@ -57,6 +66,7 @@ impl Payload {
                 ..
             } => (completed_at.as_str(), *check_run_id),
             Payload::Card { comment_id, .. } => ("", *comment_id),
+            Payload::Baseline { serial, .. } => ("", *serial),
         }
     }
 
@@ -73,8 +83,20 @@ impl Payload {
                 "card:{comment_id}:{}",
                 sha256_tag(format!("{manifest}\n{signature}").as_bytes())
             ),
+            Payload::Baseline { serial, digest, .. } => format!("baseline:{serial}:{digest}"),
         }
     }
+}
+
+/// The newest sealed settings baseline: (serial, digest).
+pub fn baseline_mark(records: &[Record]) -> Option<(u64, &str)> {
+    records
+        .iter()
+        .filter_map(|r| match &r.body.payload {
+            Payload::Baseline { serial, digest, .. } => Some((*serial, digest.as_str())),
+            _ => None,
+        })
+        .max_by_key(|(s, _)| *s)
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -248,6 +270,27 @@ mod tests {
         assert!(!is_extension("a\n", "b\n"));
         assert!(!is_extension("a", "ab\n"));
         assert!(!is_extension("a\nb\n", "a\n"));
+    }
+
+    #[test]
+    fn baseline_records_round_trip_and_mark_the_highest_serial() {
+        let b = |serial: u64, d: &str| Payload::Baseline {
+            serial,
+            digest: format!("sha256:{}", d.repeat(64)),
+            signer: "SHA256:x".into(),
+        };
+        let mut v = Vec::new();
+        assert_eq!(baseline_mark(&v), None);
+        append_new(
+            &mut v,
+            vec![verdict(1, "success"), b(2, "a"), b(5, "b"), b(3, "c")],
+        );
+        assert_eq!(parse(&render(&v)).unwrap(), v);
+        let (s, d) = baseline_mark(&v).unwrap();
+        assert_eq!((s, d), (5, format!("sha256:{}", "b".repeat(64)).as_str()));
+        assert_eq!(b(2, "a").order_key(), ("", 2));
+        assert_ne!(b(2, "a").key(), b(2, "b").key());
+        assert_eq!(append_new(&mut v, vec![b(5, "b")]), 0, "same fact");
     }
 
     #[test]

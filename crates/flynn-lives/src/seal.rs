@@ -174,7 +174,7 @@ pub fn cross_check(records: &[Record], live: &[Payload]) -> Result<(), String> {
         .iter()
         .filter_map(|p| match p {
             Payload::Verdict { check_run_id, .. } => Some((*check_run_id, p)),
-            Payload::Card { .. } => None,
+            Payload::Card { .. } | Payload::Baseline { .. } => None,
         })
         .collect();
     for r in records {
@@ -220,6 +220,8 @@ pub struct SealConfig<'a> {
     /// Heads and PR numbers known from main's merge commits.
     pub extra_heads: &'a [String],
     pub extra_prs: &'a [u64],
+    /// main's signed settings baseline (text, signature), if it has one.
+    pub baseline: Option<(&'a str, &'a str)>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -227,6 +229,36 @@ pub struct SealStats {
     pub heads: usize,
     pub verdicts_added: usize,
     pub cards_added: usize,
+    /// A new settings baseline serial was sealed (W-6).
+    pub baseline_added: bool,
+    /// Why main's baseline was not sealed (the settings audit fails on it).
+    pub notes: Vec<String>,
+}
+
+/// The baseline record to seal, if main's baseline is validly signed and
+/// newer than the ledger's mark (W-6). Ok(None) with a note otherwise:
+/// sealing goes on, and the settings audit reports the problem.
+pub fn baseline_payload(
+    records: &[Record],
+    text: &str,
+    sig: &str,
+    allowed_signers: &str,
+    pin: &str,
+) -> Result<Option<Payload>, String> {
+    let signer = crate::settings::verify_baseline(text, sig, allowed_signers, pin)
+        .map_err(|e| format!("main's settings baseline is not sealed: signature: {e}"))?;
+    let b = crate::settings::parse_baseline(text)
+        .map_err(|e| format!("main's settings baseline is not sealed: {e}"))?;
+    crate::settings::check_serial(&b, text, records)
+        .map_err(|e| format!("main's settings baseline is not sealed: {e}"))?;
+    if ledger::baseline_mark(records).is_some_and(|(m, _)| m == b.serial) {
+        return Ok(None);
+    }
+    Ok(Some(Payload::Baseline {
+        serial: b.serial,
+        digest: sha256_tag(text.as_bytes()),
+        signer,
+    }))
 }
 
 /// Seal tonight's facts into the ledger text. The result is always an
@@ -257,7 +289,7 @@ pub fn seal_ledger(
     // Heads already sealed are fetched again, to cross-check them below.
     heads.extend(records.iter().filter_map(|r| match &r.body.payload {
         Payload::Verdict { head, .. } => Some(head.clone()),
-        Payload::Card { .. } => None,
+        Payload::Card { .. } | Payload::Baseline { .. } => None,
     }));
 
     let mut check_runs = Vec::new();
@@ -288,6 +320,15 @@ pub fn seal_ledger(
 
     let verdicts_added = ledger::append_new(&mut records, vs);
     let cards_added = ledger::append_new(&mut records, cs);
+    let mut notes = Vec::new();
+    let mut baseline_added = false;
+    if let Some((text, sig)) = cfg.baseline {
+        match baseline_payload(&records, text, sig, cfg.allowed_signers, cfg.flynn_key_fp) {
+            Ok(Some(p)) => baseline_added = ledger::append_new(&mut records, vec![p]) == 1,
+            Ok(None) => {}
+            Err(e) => notes.push(e),
+        }
+    }
     let new_text = ledger::render(&records);
     if !ledger::is_extension(old_text, &new_text) {
         return Err("internal error: the new ledger is not an extension of the old one".into());
@@ -298,6 +339,8 @@ pub fn seal_ledger(
             heads: heads.len(),
             verdicts_added,
             cards_added,
+            baseline_added,
+            notes,
         },
     ))
 }
@@ -403,6 +446,7 @@ mod tests {
             flynn_key_fp: "",
             extra_heads: &[],
             extra_prs: &[],
+            baseline: None,
         };
         let (t1, st) = seal_ledger(&api, &cfg, "").unwrap();
         assert_eq!(
@@ -410,7 +454,8 @@ mod tests {
             SealStats {
                 heads: 1,
                 verdicts_added: 2,
-                cards_added: 0
+                cards_added: 0,
+                ..Default::default()
             }
         );
         assert_eq!(ledger::parse(&t1).unwrap().len(), 2);
@@ -517,6 +562,7 @@ mod tests {
             flynn_key_fp: "",
             extra_heads: &[],
             extra_prs: &[],
+            baseline: None,
         };
         let (t, st) = seal_ledger(&api, &cfg, "").unwrap();
         assert_eq!(st.verdicts_added, 1);
@@ -556,6 +602,7 @@ mod tests {
             flynn_key_fp: "",
             extra_heads: &[],
             extra_prs: &[],
+            baseline: None,
         };
         let (t, st) = seal_ledger(&api, &cfg, "").unwrap();
         assert_eq!(st.verdicts_added, 2);
@@ -623,5 +670,94 @@ mod tests {
             ledger::append_new(&mut recs, vec![forged]);
             assert!(cross_check(&recs, &live).unwrap_err().contains("differs"));
         }
+    }
+
+    #[test]
+    fn a_signed_baseline_is_sealed_once_and_older_ones_are_refused() {
+        use crate::settings::{Baseline, render_baseline};
+        let key = flynn_testkit::TestKey::sk(4);
+        let line = format!(
+            "flynn namespaces=\"grid-guard,grid-miracle\" {}",
+            key.pub_line("")
+        );
+        let pin = AllowedSigners::parse(&line).unwrap().signers[0]
+            .key
+            .fingerprint();
+        let doc = |serial: u64, extra: &str| {
+            let mut sections = std::collections::BTreeMap::new();
+            sections.insert("repo".to_string(), json!({ "x": extra }));
+            let text = render_baseline(&Baseline {
+                serial,
+                accepted_gaps: Default::default(),
+                sections,
+            });
+            let sig = key.sign(text.as_bytes(), NAMESPACE, 0x21, 1);
+            (text, sig)
+        };
+        let (t2, s2) = doc(2, "a");
+        let p = baseline_payload(&[], &t2, &s2, &line, &pin)
+            .unwrap()
+            .unwrap();
+        let mut recs = Vec::new();
+        ledger::append_new(&mut recs, vec![p]);
+        assert_eq!(ledger::baseline_mark(&recs).unwrap().0, 2);
+        // The same baseline again: nothing new.
+        assert_eq!(
+            baseline_payload(&recs, &t2, &s2, &line, &pin).unwrap(),
+            None
+        );
+        // A newer one is sealed; an older one, or another text under serial 2, is not.
+        let (t3, s3) = doc(3, "b");
+        assert!(matches!(
+            baseline_payload(&recs, &t3, &s3, &line, &pin).unwrap(),
+            Some(Payload::Baseline { serial: 3, .. })
+        ));
+        let (t1, s1) = doc(1, "old");
+        assert!(
+            baseline_payload(&recs, &t1, &s1, &line, &pin)
+                .unwrap_err()
+                .contains("older than serial 2")
+        );
+        let (t2b, s2b) = doc(2, "other");
+        assert!(
+            baseline_payload(&recs, &t2b, &s2b, &line, &pin)
+                .unwrap_err()
+                .contains("differs")
+        );
+        // Unsigned or wrongly signed: not sealed.
+        assert!(
+            baseline_payload(&recs, &t3, &s2, &line, &pin)
+                .unwrap_err()
+                .contains("signature")
+        );
+        assert!(baseline_payload(&recs, "{}", &s2, &line, &pin).is_err());
+        let wrong_pin = format!("SHA256:{}", "A".repeat(43));
+        assert!(baseline_payload(&recs, &t3, &s3, &line, &wrong_pin).is_err());
+        // Through seal_ledger: sealed with a note-free run; a bad one only adds a note.
+        let api = Recorded::default().with(
+            "repos/o/r/actions/workflows/judge.yml/runs?event=workflow_run&per_page=100&page=1",
+            200,
+            json!({ "workflow_runs": [] }),
+        );
+        let mut cfg = SealConfig {
+            repo: "o/r",
+            sailer_app_id: APP,
+            allowed_signers: &line,
+            flynn_key_fp: &pin,
+            extra_heads: &[],
+            extra_prs: &[],
+            baseline: Some((&t2, &s2)),
+        };
+        let (text, st) = seal_ledger(&api, &cfg, "").unwrap();
+        assert!(st.baseline_added && st.notes.is_empty());
+        cfg.baseline = Some((&t1, &s1));
+        let (text2, st) = seal_ledger(&api, &cfg, &text).unwrap();
+        assert_eq!(text2, text);
+        assert!(!st.baseline_added);
+        assert!(
+            st.notes[0].contains("older than serial 2"),
+            "{:?}",
+            st.notes
+        );
     }
 }

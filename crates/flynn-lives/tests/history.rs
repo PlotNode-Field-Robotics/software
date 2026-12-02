@@ -588,6 +588,7 @@ fn seal_ledger_collects_signed_cards_from_the_pr_comments() {
         flynn_key_fp: &fx.pin,
         extra_heads: &heads,
         extra_prs: &[],
+        baseline: None,
     };
     let (text, st) = seal::seal_ledger(&api, &cfg, "").unwrap();
     assert_eq!((st.verdicts_added, st.cards_added), (1, 1));

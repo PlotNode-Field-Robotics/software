@@ -22,7 +22,10 @@ use flynn::util::sha256_hex;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const FORMAT: &str = "flynn-settings-baseline/1";
+/// Format 2 adds `serial` (W-6): a signed, increasing number. The ledger
+/// keeps the highest serial seen, so an older signed baseline cannot be
+/// replayed.
+pub const FORMAT: &str = "flynn-settings-baseline/2";
 pub const BASELINE_PATH: &str = "locks/settings-baseline.json";
 pub const SIG_PATH: &str = "locks/settings-baseline.json.sig";
 pub const RULESET_NAME: &str = "main-tower";
@@ -505,6 +508,8 @@ pub fn snapshot(c: &Collected, vars: Option<&BTreeMap<String, String>>) -> Snaps
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Baseline {
+    /// 1, 2, ...: each new baseline Joshua signs takes the next number.
+    pub serial: u64,
     pub accepted_gaps: BTreeSet<String>,
     pub sections: BTreeMap<String, Value>,
 }
@@ -524,6 +529,7 @@ pub fn sorted(v: &Value) -> Value {
 pub fn render_baseline(b: &Baseline) -> String {
     let v = sorted(&json!({
         "format": FORMAT,
+        "serial": b.serial,
         "accepted_gaps": b.accepted_gaps.iter().collect::<Vec<_>>(),
         "sections": b.sections,
     }));
@@ -553,7 +559,12 @@ pub fn parse_baseline(text: &str) -> Result<Baseline, String> {
         .iter()
         .map(|(k, x)| (k.clone(), x.clone()))
         .collect();
+    let serial = v["serial"]
+        .as_u64()
+        .filter(|n| *n >= 1)
+        .ok_or("baseline: serial must be a number from 1 up")?;
     let b = Baseline {
+        serial,
         accepted_gaps: gaps,
         sections,
     };
@@ -565,8 +576,35 @@ pub fn parse_baseline(text: &str) -> Result<Baseline, String> {
     Ok(b)
 }
 
-/// Build a baseline from a snapshot. `accept` must name gaps that exist.
-pub fn make_baseline(snap: &Snapshot, accept: &[String]) -> Result<Baseline, String> {
+/// What a token without the audit App cannot read (W-3): accepted as blind
+/// spots only while the App does not exist.
+pub const GITHUB_TOKEN_GAPS: [&str; 4] = [
+    "ruleset_bypass",
+    "environment_variables",
+    "actions_permissions",
+    "installed_apps",
+];
+
+/// `--accept-gaps`: a comma list, or `auto` (the GITHUB_TOKEN blind spots
+/// without the App, none with it).
+pub fn accept_list(arg: &str, with_app: bool) -> Vec<String> {
+    match arg {
+        "auto" if with_app => Vec::new(),
+        "auto" => GITHUB_TOKEN_GAPS.iter().map(|s| s.to_string()).collect(),
+        list => list
+            .split(',')
+            .filter(|x| !x.is_empty())
+            .map(str::to_string)
+            .collect(),
+    }
+}
+
+/// Build a baseline from a snapshot. `accept` must name gaps that exist;
+/// `serial` must be higher than the last signed baseline's.
+pub fn make_baseline(snap: &Snapshot, accept: &[String], serial: u64) -> Result<Baseline, String> {
+    if serial == 0 {
+        return Err("serial must be a number from 1 up".into());
+    }
     for a in accept {
         if !snap.gaps.contains_key(a) {
             return Err(format!(
@@ -576,9 +614,35 @@ pub fn make_baseline(snap: &Snapshot, accept: &[String]) -> Result<Baseline, Str
         }
     }
     Ok(Baseline {
+        serial,
         accepted_gaps: accept.iter().cloned().collect(),
         sections: snap.sections.clone(),
     })
+}
+
+/// W-6: the baseline must not be older than the newest one the ledger has
+/// sealed (same serial: the same bytes).
+pub fn check_serial(
+    base: &Baseline,
+    text: &str,
+    ledger: &[crate::ledger::Record],
+) -> Result<(), String> {
+    let Some((mark, digest)) = crate::ledger::baseline_mark(ledger) else {
+        return Ok(());
+    };
+    let mine = flynn::util::sha256_tag(text.as_bytes());
+    if base.serial < mark {
+        return Err(format!(
+            "baseline serial {} is older than serial {mark}, already sealed in the ledger (an old baseline put back?)",
+            base.serial
+        ));
+    }
+    if base.serial == mark && mine != digest {
+        return Err(format!(
+            "baseline serial {mark} differs from the baseline sealed under that serial"
+        ));
+    }
+    Ok(())
 }
 
 /// Check the FLYNN KEY signature over the exact baseline bytes.
@@ -761,6 +825,8 @@ pub fn ruleset_consistency(base: &Baseline, ruleset_json: &str) -> Vec<String> {
 }
 
 pub struct AuditInput<'a> {
+    /// The sealed ledger: its highest baseline serial is the floor (W-6).
+    pub ledger: &'a [crate::ledger::Record],
     pub collected: &'a Collected,
     pub vars: Option<&'a BTreeMap<String, String>>,
     pub baseline_text: &'a str,
@@ -788,6 +854,10 @@ pub fn audit(inp: &AuditInput) -> Outcome {
             return o;
         }
     };
+    if let Err(e) = check_serial(&base, inp.baseline_text, inp.ledger) {
+        o.errors.push(e);
+        return o;
+    }
     let live = snapshot(inp.collected, inp.vars);
     let (drift, unaccepted, accepted) = compare(&live, &base);
     o.drift = drift;

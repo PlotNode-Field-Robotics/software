@@ -165,7 +165,7 @@ fn signed(c: &Collected, v: &BTreeMap<String, String>) -> Signed {
     let key = TestKey::sk(3);
     let snap = settings::snapshot(c, Some(v));
     let accept: Vec<String> = snap.gaps.keys().cloned().collect();
-    let b = settings::make_baseline(&snap, &accept).unwrap();
+    let b = settings::make_baseline(&snap, &accept, 1).unwrap();
     let text = settings::render_baseline(&b);
     let line = format!(
         "flynn namespaces=\"grid-guard,grid-miracle\" {}",
@@ -186,6 +186,7 @@ fn signed(c: &Collected, v: &BTreeMap<String, String>) -> Signed {
 
 fn audit(s: &Signed, c: &Collected, v: &BTreeMap<String, String>) -> settings::Outcome {
     settings::audit(&AuditInput {
+        ledger: &[],
         collected: c,
         vars: Some(v),
         baseline_text: &s.text,
@@ -395,6 +396,7 @@ fn variable_drift_names_the_variable_and_never_prints_hashed_values() {
     assert!(!settings::render(&o).contains("7777"));
     // Without VARS_JSON the section is unreadable and the run fails.
     let o = settings::audit(&AuditInput {
+        ledger: &[],
         vars: None,
         ..inp(&s, &c, &v)
     });
@@ -408,6 +410,7 @@ fn variable_drift_names_the_variable_and_never_prints_hashed_values() {
 
 fn inp<'a>(s: &'a Signed, c: &'a Collected, v: &'a BTreeMap<String, String>) -> AuditInput<'a> {
     AuditInput {
+        ledger: &[],
         collected: c,
         vars: Some(v),
         baseline_text: &s.text,
@@ -423,7 +426,7 @@ fn a_blind_spot_not_accepted_in_the_signed_baseline_fails() {
     let (c, v) = (token_view(), vars());
     let snap = settings::snapshot(&c, Some(&v));
     // Accept only some of the gaps.
-    let b = settings::make_baseline(&snap, &["installed_apps".to_string()]).unwrap();
+    let b = settings::make_baseline(&snap, &["installed_apps".to_string()], 1).unwrap();
     let key = TestKey::sk(3);
     let text = settings::render_baseline(&b);
     let line = format!(
@@ -463,7 +466,7 @@ fn a_blind_spot_not_accepted_in_the_signed_baseline_fails() {
             .any(|g| g.0 == "environments" && g.2.contains("Actions: read"))
     );
     // A gap cannot be accepted unless it is one.
-    assert!(settings::make_baseline(&snap, &["environments".to_string()]).is_err());
+    assert!(settings::make_baseline(&snap, &["environments".to_string()], 1).is_err());
 }
 
 #[test]
@@ -583,7 +586,7 @@ fn a_correctly_signed_but_non_canonical_or_wrong_format_baseline_is_refused() {
     let s0 = signed(&c, &v);
     for text in [
         s0.text.replace("  ", "\t"),
-        s0.text.replace("flynn-settings-baseline/1", "other/1"),
+        s0.text.replace("flynn-settings-baseline/2", "other/1"),
         "{}".to_string(),
         "not json".to_string(),
         s0.text
@@ -622,6 +625,7 @@ fn the_signed_baseline_must_agree_with_the_checked_in_ruleset_file() {
     let text = serde_json::to_string_pretty(&file).unwrap();
     let ok = |rb: Option<&str>| {
         settings::audit(&AuditInput {
+            ledger: &[],
             ruleset_baseline: rb,
             ..inp(&s, &admin, &v)
         })
@@ -737,7 +741,7 @@ fn baseline_text_is_canonical_and_round_trips() {
     let (c, v) = (token_view(), vars());
     let snap = settings::snapshot(&c, Some(&v));
     let accept: Vec<String> = snap.gaps.keys().cloned().collect();
-    let b = settings::make_baseline(&snap, &accept).unwrap();
+    let b = settings::make_baseline(&snap, &accept, 1).unwrap();
     let t = settings::render_baseline(&b);
     assert_eq!(settings::parse_baseline(&t).unwrap(), b);
     assert!(t.ends_with("}\n") && t.starts_with("{\n  \"accepted_gaps\""));
@@ -921,6 +925,7 @@ fn empty_values_are_not_the_same_as_missing_ones() {
         gaps: BTreeMap::new(),
     };
     let base = |sections: Value| Baseline {
+        serial: 1,
         accepted_gaps: Default::default(),
         sections: sections
             .as_object()
@@ -988,4 +993,60 @@ fn drift_reports_both_values_readably() {
     c.insert("ruleset:1".into(), resp(200, r));
     let o = audit(&s, &c, &v);
     assert!(o.drift.iter().all(|d| d.live.len() < 200));
+}
+
+#[test]
+fn accepted_gaps_auto_depends_on_the_audit_app() {
+    // W-3: with the read-only App, nothing is accepted by default.
+    assert!(settings::accept_list("auto", true).is_empty());
+    assert_eq!(
+        settings::accept_list("auto", false),
+        settings::GITHUB_TOKEN_GAPS.map(String::from).to_vec()
+    );
+    assert_eq!(settings::accept_list("a,,b", true), ["a", "b"]);
+    assert!(settings::accept_list("", false).is_empty());
+}
+
+#[test]
+fn baseline_serials_are_required_and_never_go_back() {
+    // W-6.
+    let snap = settings::Snapshot::default();
+    assert!(settings::make_baseline(&snap, &[], 0).is_err());
+    let b1 = settings::make_baseline(&snap, &[], 1).unwrap();
+    let t1 = settings::render_baseline(&b1);
+    assert!(t1.contains("\"serial\": 1"), "{t1}");
+    assert_eq!(settings::parse_baseline(&t1).unwrap().serial, 1);
+    for bad in [
+        t1.replace("\"serial\": 1", "\"serial\": 0"),
+        t1.replace("\"serial\": 1", "\"serial\": \"1\""),
+        t1.replace("  \"serial\": 1,\n", ""),
+    ] {
+        assert!(settings::parse_baseline(&bad).is_err(), "{bad}");
+    }
+    let mark = |serial: u64, text: &str| {
+        let mut v = Vec::new();
+        flynn_lives::ledger::append_new(
+            &mut v,
+            vec![flynn_lives::ledger::Payload::Baseline {
+                serial,
+                digest: flynn::util::sha256_tag(text.as_bytes()),
+                signer: "SHA256:x".into(),
+            }],
+        );
+        v
+    };
+    assert!(settings::check_serial(&b1, &t1, &[]).is_ok());
+    assert!(settings::check_serial(&b1, &t1, &mark(1, &t1)).is_ok());
+    assert!(
+        settings::check_serial(&b1, &t1, &mark(2, "x"))
+            .unwrap_err()
+            .contains("older than serial 2")
+    );
+    assert!(
+        settings::check_serial(&b1, &t1, &mark(1, "x"))
+            .unwrap_err()
+            .contains("differs")
+    );
+    let b3 = settings::make_baseline(&snap, &[], 3).unwrap();
+    assert!(settings::check_serial(&b3, &settings::render_baseline(&b3), &mark(2, "x")).is_ok());
 }

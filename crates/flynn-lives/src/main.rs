@@ -2,26 +2,32 @@
 //! library. Exit codes: 0 = ok, 1 = a check failed (fail closed), 2 = usage.
 
 use flynn_lives::api::{Gh, Resp, get_all};
-use flynn_lives::{activity, allowlist, history, ledger, seal, settings};
+use flynn_lives::{activity, allowlist, history, ledger, seal, settings, trust};
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: flynn-lives <command> [--option value ...]
   collect --repo OWNER/NAME --org OWNER --out FILE
       read the settings endpoints with the token in GH_TOKEN
-  baseline --collected FILE --out FILE [--accept-gaps SECTION,SECTION]
-      write a settings baseline from collected responses and the vars in env VARS_JSON
+  baseline --collected FILE --out FILE --serial N [--accept-gaps SECTION,SECTION|auto] [--with-app yes|no]
+      write a settings baseline from collected responses and the vars in env VARS_JSON;
+      N must be higher than the last signed baseline's serial; `auto` accepts the
+      GITHUB_TOKEN blind spots only when the read-only audit App was not used
   sign-baseline --baseline FILE --key KEY.pub
       (macOS, Touch ID) write FILE.sig, namespace grid-guard
   settings-audit --collected FILE --baseline FILE --sig FILE --allowed-signers FILE
-                 --flynn-key-fp SHA256:... [--ruleset-baseline FILE]
+                 --flynn-key-fp SHA256:... --trust-root FILE --ledger FILE [--ruleset-baseline FILE]
       compare live settings (and env VARS_JSON) with the signed baseline
   seal --repo OWNER/NAME --git-dir DIR --tip REF --sailer-app-id N --allowed-signers FILE
-       --flynn-key-fp SHA256:... --ledger FILE --out FILE
-      append tonight's ci-ok verdicts and signed cards to the ledger
+       --flynn-key-fp SHA256:... --trust-root FILE --ledger FILE --out FILE
+       [--baseline FILE --baseline-sig FILE]
+      append tonight's ci-ok verdicts, signed cards and settings baseline serial to the ledger
   history --repo OWNER/NAME --git-dir DIR --tip REF --ledger FILE --allowlist FILE
-          --sailer-login LOGIN --flynn-key-fp SHA256:... --summary-out FILE
-      walk main; exit 1 and name every commit that is not accounted for
+          --sailer-login LOGIN --flynn-key-fp SHA256:... --trust-root FILE --summary-out FILE
+      walk main and its push activity; exit 1 and name every commit, push or
+      attested build that is not accounted for
+  The pin (--flynn-key-fp, vars.FLYNN_KEY_FP) must equal the FLYNN KEY in --trust-root
+  (locks/miracle.toml).
   ledger-verify --ledger FILE [--previous FILE]
       check the hash chain, and that it only grew since --previous";
 
@@ -102,19 +108,25 @@ fn run(cmd: &str, rest: &[String]) -> Result<(), Fail> {
             Ok(())
         }
         "baseline" => {
-            let a = Args::parse(rest, &["collected", "out", "accept-gaps"]).map_err(Fail::Usage)?;
+            let a = Args::parse(
+                rest,
+                &["collected", "out", "accept-gaps", "serial", "with-app"],
+            )
+            .map_err(Fail::Usage)?;
+            let serial: u64 = a
+                .get("serial")?
+                .parse()
+                .map_err(|_| Fail::Usage("--serial must be a number".into()))?;
+            let with_app = match a.opt("with-app").unwrap_or("no") {
+                "yes" => true,
+                "no" => false,
+                _ => return Err(Fail::Usage("--with-app is yes or no".into())),
+            };
             let snap =
                 settings::snapshot(&collected(a.get("collected")?)?, vars_from_env()?.as_ref());
-            let accept: Vec<String> = a
-                .opt("accept-gaps")
-                .map(|s| {
-                    s.split(',')
-                        .filter(|x| !x.is_empty())
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
-            let b = settings::make_baseline(&snap, &accept)?;
+            let accept: Vec<String> =
+                settings::accept_list(a.opt("accept-gaps").unwrap_or(""), with_app);
+            let b = settings::make_baseline(&snap, &accept, serial)?;
             write(a.get("out")?, &settings::render_baseline(&b))?;
             for (sec, why) in &snap.gaps {
                 let state = if accept.contains(sec) {
@@ -141,9 +153,13 @@ fn run(cmd: &str, rest: &[String]) -> Result<(), Fail> {
                     "allowed-signers",
                     "flynn-key-fp",
                     "ruleset-baseline",
+                    "trust-root",
+                    "ledger",
                 ],
             )
             .map_err(Fail::Usage)?;
+            let pin = trust::pinned(&read(a.get("trust-root")?)?, a.get("flynn-key-fp")?)?;
+            let records = ledger::parse(&read_or_empty(a.get("ledger")?)?)?;
             let c = collected(a.get("collected")?)?;
             let vars = vars_from_env()?;
             let (bt, sig, signers) = (
@@ -153,12 +169,13 @@ fn run(cmd: &str, rest: &[String]) -> Result<(), Fail> {
             );
             let rb = a.opt("ruleset-baseline").map(read).transpose()?;
             let o = settings::audit(&settings::AuditInput {
+                ledger: &records,
                 collected: &c,
                 vars: vars.as_ref(),
                 baseline_text: &bt,
                 baseline_sig: &sig,
                 allowed_signers: &signers,
-                flynn_key_fp: a.get("flynn-key-fp")?,
+                flynn_key_fp: &pin,
                 ruleset_baseline: rb.as_deref(),
             });
             print!("{}", settings::render(&o));
@@ -182,9 +199,19 @@ fn run(cmd: &str, rest: &[String]) -> Result<(), Fail> {
                     "flynn-key-fp",
                     "ledger",
                     "out",
+                    "trust-root",
+                    "baseline",
+                    "baseline-sig",
                 ],
             )
             .map_err(Fail::Usage)?;
+            let pin = trust::pinned(&read(a.get("trust-root")?)?, a.get("flynn-key-fp")?)?;
+            let bl = a.opt("baseline").map(read_or_empty).transpose()?;
+            let bs = a.opt("baseline-sig").map(read_or_empty).transpose()?;
+            let baseline = match (bl.as_deref(), bs.as_deref()) {
+                (Some(t), Some(g)) if !t.is_empty() && !g.is_empty() => Some((t, g)),
+                _ => None,
+            };
             let app: u64 = a
                 .get("sailer-app-id")?
                 .parse()
@@ -200,9 +227,10 @@ fn run(cmd: &str, rest: &[String]) -> Result<(), Fail> {
                     repo: a.get("repo")?,
                     sailer_app_id: app,
                     allowed_signers: &signers,
-                    flynn_key_fp: a.get("flynn-key-fp")?,
+                    flynn_key_fp: &pin,
                     extra_heads: &heads,
                     extra_prs: &prs,
+                    baseline,
                 },
                 &old,
             )?;
@@ -211,6 +239,12 @@ fn run(cmd: &str, rest: &[String]) -> Result<(), Fail> {
                 "sealed {} new verdict(s) and {} new card(s) over {} head(s)",
                 st.verdicts_added, st.cards_added, st.heads
             );
+            if st.baseline_added {
+                println!("sealed a new settings baseline serial");
+            }
+            for n in &st.notes {
+                println!("note: {n}");
+            }
             Ok(())
         }
         "history" => {
@@ -225,9 +259,11 @@ fn run(cmd: &str, rest: &[String]) -> Result<(), Fail> {
                     "sailer-login",
                     "flynn-key-fp",
                     "summary-out",
+                    "trust-root",
                 ],
             )
             .map_err(Fail::Usage)?;
+            let pin = trust::pinned(&read(a.get("trust-root")?)?, a.get("flynn-key-fp")?)?;
             let repo = history::Repo::open(a.get("git-dir")?);
             let tip = repo.git.commit(a.get("tip")?)?;
             let records = ledger::parse(&read(a.get("ledger")?)?)?;
@@ -246,7 +282,7 @@ fn run(cmd: &str, rest: &[String]) -> Result<(), Fail> {
                 ledger: &records,
                 allow: &allow,
                 sailer_login: a.get("sailer-login")?,
-                flynn_key_fp: a.get("flynn-key-fp")?,
+                flynn_key_fp: &pin,
             };
             let (mut rep, mut notes) = history::audit(&inp, &overrides)?;
             let reviewed = rep.reviewed();

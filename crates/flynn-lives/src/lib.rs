@@ -21,3 +21,4 @@ pub mod history;
 pub mod ledger;
 pub mod seal;
 pub mod settings;
+pub mod trust;

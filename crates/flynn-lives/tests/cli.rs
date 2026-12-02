@@ -147,6 +147,8 @@ fn baseline_then_audit_end_to_end_with_vars_from_the_environment() {
     let o = bin(
         &[
             "baseline",
+            "--serial",
+            "1",
             "--collected",
             s(&collected),
             "--out",
@@ -159,10 +161,73 @@ fn baseline_then_audit_end_to_end_with_vars_from_the_environment() {
         "{}",
         text(&o)
     );
+    // W-3: `auto` accepts the GITHUB_TOKEN blind spots only without the App.
+    let draft = |extra: &[&str]| {
+        let mut args = vec![
+            "baseline",
+            "--serial",
+            "1",
+            "--collected",
+            s(&collected),
+            "--out",
+            s(&baseline),
+        ];
+        args.extend_from_slice(extra);
+        bin(&args, Some(vars))
+    };
+    let t = text(&draft(&["--accept-gaps", "auto"]));
+    assert!(
+        t.lines()
+            .any(|l| l.starts_with("gap installed_apps") && l.ends_with("; accepted")),
+        "{t}"
+    );
+    let t = text(&draft(&["--accept-gaps", "auto", "--with-app", "yes"]));
+    assert!(
+        t.lines().any(|l| l.starts_with("gap installed_apps")
+            && l.ends_with("NOT accepted (the audit will fail on it)")),
+        "{t}"
+    );
+    assert_eq!(draft(&["--with-app", "maybe"]).status.code(), Some(2));
+    assert_eq!(
+        bin(
+            &[
+                "baseline",
+                "--serial",
+                "x",
+                "--collected",
+                s(&collected),
+                "--out",
+                s(&baseline)
+            ],
+            Some(vars)
+        )
+        .status
+        .code(),
+        Some(2)
+    );
+    assert_eq!(
+        bin(
+            &[
+                "baseline",
+                "--serial",
+                "0",
+                "--collected",
+                s(&collected),
+                "--out",
+                s(&baseline)
+            ],
+            Some(vars)
+        )
+        .status
+        .code(),
+        Some(1)
+    );
     let accept = "rulesets,ruleset_bypass,effective_rules_main,environment_variables,actions_permissions,installed_apps";
     let o = bin(
         &[
             "baseline",
+            "--serial",
+            "1",
             "--collected",
             s(&collected),
             "--out",
@@ -177,6 +242,8 @@ fn baseline_then_audit_end_to_end_with_vars_from_the_environment() {
         bin(
             &[
                 "baseline",
+                "--serial",
+                "1",
                 "--collected",
                 s(&collected),
                 "--out",
@@ -208,10 +275,21 @@ fn baseline_then_audit_end_to_end_with_vars_from_the_environment() {
     )
     .unwrap();
     std::fs::write(&signers, &line).unwrap();
+    let miracle = d.join("miracle.toml");
+    std::fs::write(
+        &miracle,
+        format!("[flynn]\npublic_key = \"{}\"\n", key.pub_line("")),
+    )
+    .unwrap();
+    let ledger = d.join("no-ledger-yet.jsonl");
     let audit = |vars: Option<&str>| {
         bin(
             &[
                 "settings-audit",
+                "--trust-root",
+                s(&miracle),
+                "--ledger",
+                s(&ledger),
                 "--collected",
                 s(&collected),
                 "--baseline",
@@ -228,6 +306,76 @@ fn baseline_then_audit_end_to_end_with_vars_from_the_environment() {
     };
     let ok = audit(Some(vars));
     assert!(ok.status.success(), "{}", text(&ok));
+    // W-6: a pin that is not the trust root's FLYNN KEY is refused.
+    let other = d.join("other-miracle.toml");
+    std::fs::write(
+        &other,
+        format!(
+            "[flynn]\npublic_key = \"{}\"\n",
+            TestKey::sk(9).pub_line("")
+        ),
+    )
+    .unwrap();
+    let o = bin(
+        &[
+            "settings-audit",
+            "--trust-root",
+            s(&other),
+            "--ledger",
+            s(&ledger),
+            "--collected",
+            s(&collected),
+            "--baseline",
+            s(&baseline),
+            "--sig",
+            s(&sig),
+            "--allowed-signers",
+            s(&signers),
+            "--flynn-key-fp",
+            &pin,
+        ],
+        Some(vars),
+    );
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        text(&o).contains("is not the FLYNN KEY in the trust root"),
+        "{}",
+        text(&o)
+    );
+    // W-6: once the ledger holds a newer serial, this (serial 1) baseline is a replay.
+    let newer = flynn_lives::ledger::render(&[flynn_lives::ledger::seal(
+        0,
+        flynn_lives::ledger::ZERO,
+        flynn_lives::ledger::Payload::Baseline {
+            serial: 2,
+            digest: format!("sha256:{}", "0".repeat(64)),
+            signer: pin.clone(),
+        },
+    )]);
+    let sealed = d.join("sealed.jsonl");
+    std::fs::write(&sealed, newer).unwrap();
+    let o = bin(
+        &[
+            "settings-audit",
+            "--trust-root",
+            s(&miracle),
+            "--ledger",
+            s(&sealed),
+            "--collected",
+            s(&collected),
+            "--baseline",
+            s(&baseline),
+            "--sig",
+            s(&sig),
+            "--allowed-signers",
+            s(&signers),
+            "--flynn-key-fp",
+            &pin,
+        ],
+        Some(vars),
+    );
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o).contains("older than serial 2"), "{}", text(&o));
     // A changed variable fails and names it.
     let bad = audit(Some(r#"{"GUARD_APPROVER_ID":"31","SAILER_APP_ID":"4243"}"#));
     assert_eq!(bad.status.code(), Some(1));
@@ -314,7 +462,15 @@ fn seal_then_history_end_to_end_with_a_fake_gh() {
     );
     let tip = git(&r, &["rev-parse", "HEAD"]);
 
-    let fp = format!("SHA256:{}", "A".repeat(43));
+    let flynn_key = TestKey::sk(11);
+    let miracle = d.join("miracle.toml");
+    std::fs::write(
+        &miracle,
+        format!("[flynn]\npublic_key = \"{}\"\n", flynn_key.pub_line("")),
+    )
+    .unwrap();
+    let fp =
+        flynn_lives::trust::fp_from_miracle(&std::fs::read_to_string(&miracle).unwrap()).unwrap();
     let run = serde_json::json!({ "id": 11, "name": "ci-ok", "head_sha": head, "status": "completed",
         "conclusion": "success", "completed_at": "2026-12-01T11:00:00Z", "details_url": "https://example.com/r",
         "output": { "title": "All required checks passed", "summary": "ok" },
@@ -392,6 +548,8 @@ fn seal_then_history_end_to_end_with_a_fake_gh() {
             &d,
             &[
                 "seal",
+                "--trust-root",
+                s(&miracle),
                 "--repo",
                 "o/r",
                 "--git-dir",
@@ -416,6 +574,8 @@ fn seal_then_history_end_to_end_with_a_fake_gh() {
             &d,
             &[
                 "history",
+                "--trust-root",
+                s(&miracle),
                 "--repo",
                 "o/r",
                 "--git-dir",
@@ -565,7 +725,15 @@ fn empty_vars_json_is_no_vars_not_a_parse_error_and_sign_baseline_needs_a_mac() 
     )
     .unwrap();
     let out = d.join("b.json");
-    let a = ["baseline", "--collected", s(&collected), "--out", s(&out)];
+    let a = [
+        "baseline",
+        "--serial",
+        "1",
+        "--collected",
+        s(&collected),
+        "--out",
+        s(&out),
+    ];
     let o = bin(&a, Some("  "));
     assert!(
         o.status.success() && text(&o).contains("repo_vars: VARS_JSON was not provided"),
