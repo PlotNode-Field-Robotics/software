@@ -139,16 +139,16 @@ crates/flynn/src/zoo.rs	(none)	replace * with +	dab9a858f9d4615b
 crates/flynn/src/zoo.rs	check	delete match arm None in check	64eff1ba4ea10da9
 crates/flynn/src/zoo.rs	check	replace && with || in check	64eff1ba4ea10da9
 crates/flynn/src/zoo.rs	check	replace && with || in check	64eff1ba4ea10da9
-crates/flynn/src/zoo.rs	layout	replace && with || in layout	30bd1e1dcc3d39ec
-crates/flynn/src/zoo.rs	layout	replace match guard valid_name(id) && matches!(*f, "meta.toml" | "patch.diff" | "bundle.json.tmpl") with true in layout	30bd1e1dcc3d39ec
+crates/flynn/src/zoo.rs	layout	replace && with || in layout	928853eb9ccf3f14
+crates/flynn/src/zoo.rs	layout	replace match guard valid_name(id) && matches!( *f, "meta.toml" | "patch.diff" | "bundle.json.tmpl" | "pulls.json.tmpl" ) with true in layout	928853eb9ccf3f14
 crates/flynn/src/zoo.rs	valid_name	replace && with || in valid_name	32c5d8b7383423b6
 crates/flynn/src/zoo.rs	valid_name	replace && with || in valid_name	32c5d8b7383423b6
 crates/flynn/src/zoo.rs	valid_name	replace && with || in valid_name	32c5d8b7383423b6
 crates/flynn/src/zoo.rs	valid_name	replace == with != in valid_name	32c5d8b7383423b6
 crates/flynn/src/zoo.rs	valid_name	replace valid_name -> bool with true	32c5d8b7383423b6
-crates/flynn/src/zoo.rs	validate_entry	replace || with && in validate_entry	208d55b59a0cadaf
-crates/flynn/src/zoo.rs	validate_entry	replace || with && in validate_entry	208d55b59a0cadaf
-crates/flynn/src/zoo.rs	validate_entry	replace || with && in validate_entry	208d55b59a0cadaf
+crates/flynn/src/zoo.rs	validate_entry	replace || with && in validate_entry	14941276e7d7b79d
+crates/flynn/src/zoo.rs	validate_entry	replace || with && in validate_entry	14941276e7d7b79d
+crates/flynn/src/zoo.rs	validate_entry	replace || with && in validate_entry	14941276e7d7b79d
 crates/flynn/testkit/src/lib.rs	TestKey::alg	replace TestKey::alg -> String with "xyzzy".into()	4588df172072c920
 crates/flynn/testkit/src/lib.rs	TestKey::alg	replace TestKey::alg -> String with String::new()	4588df172072c920
 crates/flynn/testkit/src/lib.rs	TestKey::plain	delete field sk from struct TestKey expression in TestKey::plain	b5353a587fe066c7
@@ -271,15 +271,16 @@ crates/rinzler/src/main.rs	main	replace main -> ExitCode with Default::default()
 crates/rinzler/src/main.rs	now	replace now -> i64 with -1	bac6986daeb9af0c
 crates/rinzler/src/main.rs	now	replace now -> i64 with 0	bac6986daeb9af0c
 crates/rinzler/src/main.rs	now	replace now -> i64 with 1	bac6986daeb9af0c
-crates/rinzler/src/main.rs	run	delete ! in run	0115682a9ee68394
-crates/rinzler/src/main.rs	run	delete ! in run	0115682a9ee68394
-crates/rinzler/src/main.rs	run	delete ! in run	0115682a9ee68394
-crates/rinzler/src/main.rs	run	delete match arm "diff" in run	0115682a9ee68394
-crates/rinzler/src/main.rs	run	delete match arm "run" in run	0115682a9ee68394
-crates/rinzler/src/main.rs	run	delete match arm "scoreboard" in run	0115682a9ee68394
-crates/rinzler/src/main.rs	run	replace * with + in run	0115682a9ee68394
-crates/rinzler/src/main.rs	run	replace * with / in run	0115682a9ee68394
-crates/rinzler/src/main.rs	run	replace == with != in run	0115682a9ee68394
+crates/rinzler/src/main.rs	run	delete ! in run	0177a629bd6403cb
+crates/rinzler/src/main.rs	run	delete ! in run	0177a629bd6403cb
+crates/rinzler/src/main.rs	run	delete ! in run	0177a629bd6403cb
+crates/rinzler/src/main.rs	run	delete match arm "diff" in run	0177a629bd6403cb
+crates/rinzler/src/main.rs	run	delete match arm "run" in run	0177a629bd6403cb
+crates/rinzler/src/main.rs	run	delete match arm "scoreboard" in run	0177a629bd6403cb
+crates/rinzler/src/main.rs	run	replace && with || in run	0177a629bd6403cb
+crates/rinzler/src/main.rs	run	replace * with + in run	0177a629bd6403cb
+crates/rinzler/src/main.rs	run	replace * with / in run	0177a629bd6403cb
+crates/rinzler/src/main.rs	run	replace == with != in run	0177a629bd6403cb
 crates/rinzler/src/results.rs	EntryResult::also_blocked_by	replace != with == in EntryResult::also_blocked_by	a27b84dba079466e
 crates/rinzler/src/results.rs	EntryResult::also_blocked_by	replace && with || in EntryResult::also_blocked_by	a27b84dba079466e
 crates/rinzler/src/results.rs	EntryResult::also_blocked_by	replace == with != in EntryResult::also_blocked_by	a27b84dba079466e
@@ -297,21 +298,21 @@ crates/rinzler/src/results.rs	zoo_diff	replace += with -= in zoo_diff	0518697278
 crates/rinzler/src/results.rs	zoo_diff	replace == with != in zoo_diff	0518697278e2864a
 crates/rinzler/src/runner.rs	Out::text	replace Out::text -> String with "xyzzy".into()	dd4719d60077df5e
 crates/rinzler/src/runner.rs	Out::text	replace Out::text -> String with String::new()	dd4719d60077df5e
-crates/rinzler/src/runner.rs	apply	replace apply -> Result<(), String> with Ok(())	58160366b08d5dec
+crates/rinzler/src/runner.rs	apply	replace apply -> Result<(), String> with Ok(())	3816d1f4bfa98e85
 crates/rinzler/src/runner.rs	check_tests	delete ! in check_tests	a6338222e1879024
 crates/rinzler/src/runner.rs	check_tests	delete ! in check_tests	a6338222e1879024
-crates/rinzler/src/runner.rs	checks	delete - in checks	9eb4d6ff6863a0f7
-crates/rinzler/src/runner.rs	checks	delete - in checks	9eb4d6ff6863a0f7
-crates/rinzler/src/runner.rs	checks	delete - in checks	9eb4d6ff6863a0f7
-crates/rinzler/src/runner.rs	checks	delete - in checks	9eb4d6ff6863a0f7
-crates/rinzler/src/runner.rs	checks	replace != with == in checks	9eb4d6ff6863a0f7
-crates/rinzler/src/runner.rs	checks	replace != with == in checks	9eb4d6ff6863a0f7
-crates/rinzler/src/runner.rs	checks	replace * with + in checks	9eb4d6ff6863a0f7
-crates/rinzler/src/runner.rs	checks	replace * with / in checks	9eb4d6ff6863a0f7
-crates/rinzler/src/runner.rs	checks	replace - with + in checks	9eb4d6ff6863a0f7
-crates/rinzler/src/runner.rs	checks	replace - with / in checks	9eb4d6ff6863a0f7
-crates/rinzler/src/runner.rs	checks	replace == with != in checks	9eb4d6ff6863a0f7
-crates/rinzler/src/runner.rs	checks	replace checks -> Result<BTreeMap<String, Ran>, String> with Ok(BTreeMap::new())	9eb4d6ff6863a0f7
+crates/rinzler/src/runner.rs	checks	delete - in checks	feab2df2327c7c69
+crates/rinzler/src/runner.rs	checks	delete - in checks	feab2df2327c7c69
+crates/rinzler/src/runner.rs	checks	delete - in checks	feab2df2327c7c69
+crates/rinzler/src/runner.rs	checks	delete - in checks	feab2df2327c7c69
+crates/rinzler/src/runner.rs	checks	replace != with == in checks	feab2df2327c7c69
+crates/rinzler/src/runner.rs	checks	replace != with == in checks	feab2df2327c7c69
+crates/rinzler/src/runner.rs	checks	replace * with + in checks	feab2df2327c7c69
+crates/rinzler/src/runner.rs	checks	replace * with / in checks	feab2df2327c7c69
+crates/rinzler/src/runner.rs	checks	replace - with + in checks	feab2df2327c7c69
+crates/rinzler/src/runner.rs	checks	replace - with / in checks	feab2df2327c7c69
+crates/rinzler/src/runner.rs	checks	replace == with != in checks	feab2df2327c7c69
+crates/rinzler/src/runner.rs	checks	replace checks -> Result<BTreeMap<String, Ran>, String> with Ok(BTreeMap::new())	feab2df2327c7c69
 crates/rinzler/src/runner.rs	git	replace != with == in git	d3ea1f159c032239
 crates/rinzler/src/runner.rs	git	replace git -> Result<String, String> with Ok("xyzzy".into())	d3ea1f159c032239
 crates/rinzler/src/runner.rs	git	replace git -> Result<String, String> with Ok(String::new())	d3ea1f159c032239
@@ -328,13 +329,17 @@ crates/rinzler/src/runner.rs	prepare	delete ! in prepare	1e6b778eda235d2b
 crates/rinzler/src/runner.rs	prepare	replace != with == in prepare	1e6b778eda235d2b
 crates/rinzler/src/runner.rs	read	replace read -> Result<String, String> with Ok("xyzzy".into())	4850a737b30822fb
 crates/rinzler/src/runner.rs	read	replace read -> Result<String, String> with Ok(String::new())	4850a737b30822fb
+crates/rinzler/src/runner.rs	resolve_pr	replace && with || in resolve_pr	9019883e2bcbc7e3
+crates/rinzler/src/runner.rs	resolve_pr	replace == with != in resolve_pr	9019883e2bcbc7e3
+crates/rinzler/src/runner.rs	resolve_pr	replace == with != in resolve_pr	9019883e2bcbc7e3
 crates/rinzler/src/runner.rs	run_all	replace run_all -> Vec<EntryResult> with vec![]	205ea5ae554ef096
-crates/rinzler/src/runner.rs	run_entry	delete ! in run_entry	997ff22f81be49df
-crates/rinzler/src/runner.rs	run_entry	delete match arm Outcome::Pass in run_entry	997ff22f81be49df
-crates/rinzler/src/runner.rs	run_entry	replace != with == in run_entry	997ff22f81be49df
-crates/rinzler/src/runner.rs	run_entry	replace == with != in run_entry	997ff22f81be49df
-crates/rinzler/src/runner.rs	run_entry	replace match guard caught_for_reason(x, &c.text, want) with false in run_entry	997ff22f81be49df
-crates/rinzler/src/runner.rs	run_entry	replace match guard caught_for_reason(x, &c.text, want) with true in run_entry	997ff22f81be49df
+crates/rinzler/src/runner.rs	run_entry	delete ! in run_entry	690d9425adcc027d
+crates/rinzler/src/runner.rs	run_entry	delete match arm Outcome::Pass in run_entry	690d9425adcc027d
+crates/rinzler/src/runner.rs	run_entry	replace != with == in run_entry	690d9425adcc027d
+crates/rinzler/src/runner.rs	run_entry	replace && with || in run_entry	690d9425adcc027d
+crates/rinzler/src/runner.rs	run_entry	replace == with != in run_entry	690d9425adcc027d
+crates/rinzler/src/runner.rs	run_entry	replace match guard caught_for_reason(x, &c.text, want) with false in run_entry	690d9425adcc027d
+crates/rinzler/src/runner.rs	run_entry	replace match guard caught_for_reason(x, &c.text, want) with true in run_entry	690d9425adcc027d
 crates/rinzler/src/runner.rs	source_state_judge	replace source_state_judge -> Result<bool, String> with Ok(false)	0fb1259b71319052
 crates/rinzler/src/runner.rs	source_state_judge	replace source_state_judge -> Result<bool, String> with Ok(true)	0fb1259b71319052
 crates/rinzler/src/runner.rs	write	replace write -> Result<(), String> with Ok(())	33a0d00acae421cc
@@ -362,7 +367,7 @@ crates/rinzler/src/zoo.rs	valid_name	replace && with || in valid_name	7e10074542
 crates/rinzler/src/zoo.rs	valid_name	replace && with || in valid_name	7e10074542e8e599
 crates/rinzler/src/zoo.rs	valid_name	replace && with || in valid_name	7e10074542e8e599
 crates/rinzler/src/zoo.rs	valid_name	replace valid_name -> bool with true	7e10074542e8e599
-crates/rinzler/src/zoo.rs	validate	replace == with != in validate	917f2cc6f49814fe
+crates/rinzler/src/zoo.rs	validate	replace == with != in validate	9a2bfef9ff85772b
 crates/sshsig/src/lib.rs	PublicKey::fingerprint	replace PublicKey::fingerprint -> String with "xyzzy".into()	da7612bfc881b455
 crates/sshsig/src/lib.rs	PublicKey::fingerprint	replace PublicKey::fingerprint -> String with String::new()	da7612bfc881b455
 crates/sshsig/src/lib.rs	Reader<'a>::is_empty	replace Reader<'a>::is_empty -> bool with true	614e24ce0ec93fdf
@@ -594,18 +599,18 @@ crates/xtask/src/gitscan.rs	prepare	replace prepare -> Result<String, String> wi
 crates/xtask/src/gitscan.rs	prepare	replace prepare -> Result<String, String> with Ok(String::new())	f763409f8b8118ee
 crates/xtask/src/gitscan.rs	resolve_base	replace resolve_base -> Result<String, String> with Ok("xyzzy".into())	0aa9852cb89b4cfa
 crates/xtask/src/gitscan.rs	resolve_base	replace resolve_base -> Result<String, String> with Ok(String::new())	0aa9852cb89b4cfa
-crates/xtask/src/guard.rs	check	replace - with + in check	2027e8d631ebcfb0
-crates/xtask/src/guard.rs	check	replace > with == in check	2027e8d631ebcfb0
-crates/xtask/src/guard.rs	check	replace > with >= in check	2027e8d631ebcfb0
-crates/xtask/src/inventory.rs	check	delete ! in check	6e131bd12ea4b02c
-crates/xtask/src/inventory.rs	check	replace && with || in check	6e131bd12ea4b02c
-crates/xtask/src/inventory.rs	check	replace > with < in check	6e131bd12ea4b02c
-crates/xtask/src/inventory.rs	check	replace > with == in check	6e131bd12ea4b02c
-crates/xtask/src/inventory.rs	check	replace > with == in check	6e131bd12ea4b02c
-crates/xtask/src/inventory.rs	check	replace > with == in check	6e131bd12ea4b02c
-crates/xtask/src/inventory.rs	check	replace > with >= in check	6e131bd12ea4b02c
-crates/xtask/src/inventory.rs	check	replace > with >= in check	6e131bd12ea4b02c
-crates/xtask/src/inventory.rs	check	replace > with >= in check	6e131bd12ea4b02c
+crates/xtask/src/guard.rs	check	replace - with + in check	b95523b68868fecd
+crates/xtask/src/guard.rs	check	replace > with == in check	b95523b68868fecd
+crates/xtask/src/guard.rs	check	replace > with >= in check	b95523b68868fecd
+crates/xtask/src/inventory.rs	check	delete ! in check	daf2f44e412c02a3
+crates/xtask/src/inventory.rs	check	replace && with || in check	daf2f44e412c02a3
+crates/xtask/src/inventory.rs	check	replace > with < in check	daf2f44e412c02a3
+crates/xtask/src/inventory.rs	check	replace > with == in check	daf2f44e412c02a3
+crates/xtask/src/inventory.rs	check	replace > with == in check	daf2f44e412c02a3
+crates/xtask/src/inventory.rs	check	replace > with == in check	daf2f44e412c02a3
+crates/xtask/src/inventory.rs	check	replace > with >= in check	daf2f44e412c02a3
+crates/xtask/src/inventory.rs	check	replace > with >= in check	daf2f44e412c02a3
+crates/xtask/src/inventory.rs	check	replace > with >= in check	daf2f44e412c02a3
 crates/xtask/src/inventory.rs	parse_lock	replace || with && in parse_lock	8914c5febb79ddef
 crates/xtask/src/lint.rs	as_int	delete match arm Yaml::String(s) | Yaml::Real(s) in as_int	7aee6b310d9202b3
 crates/xtask/src/lint.rs	check_run_name	delete ! in check_run_name	76f48f9d904cdc4a
@@ -618,7 +623,7 @@ crates/xtask/src/lint.rs	is_name_part	replace && with || in is_name_part	6ef1017
 crates/xtask/src/lint.rs	is_name_part	replace && with || in is_name_part	6ef10172254f7c44
 crates/xtask/src/lint.rs	is_name_part	replace && with || in is_name_part	6ef10172254f7c44
 crates/xtask/src/lint.rs	is_name_part	replace is_name_part -> bool with true	6ef10172254f7c44
-crates/xtask/src/lint.rs	lint_workflow_with	delete match arm Some(Yaml::String(s)) in lint_workflow_with	9b4fc1dbadede930
+crates/xtask/src/lint.rs	lint_workflow_with	delete match arm Some(Yaml::String(s)) in lint_workflow_with	7d2e1ef7fb8654d8
 crates/xtask/src/lint.rs	triggers	delete match arm Yaml::Hash(h) in triggers	97336aa4dc507f9a
 crates/xtask/src/main.rs	Args::get_or	replace Args::get_or -> &'a str with ""	a980fa722e9b6366
 crates/xtask/src/main.rs	Args::get_or	replace Args::get_or -> &'a str with "xyzzy"	a980fa722e9b6366
@@ -687,16 +692,16 @@ crates/xtask/src/rustsrc.rs	(none)	replace * with +	a5ef8d672c0a39ad
 crates/xtask/src/rustsrc.rs	(none)	replace * with +	a5ef8d672c0a39ad
 crates/xtask/src/rustsrc.rs	(none)	replace * with +	aa42a3cc18e28fc1
 crates/xtask/src/rustsrc.rs	(none)	replace * with +	aa42a3cc18e28fc1
-crates/xtask/src/rustsrc.rs	Tree::from_git	replace && with || in Tree::from_git	22ace268a56344bf
-crates/xtask/src/rustsrc.rs	Tree::from_git	replace += with *= in Tree::from_git	22ace268a56344bf
-crates/xtask/src/rustsrc.rs	Tree::from_git	replace > with == in Tree::from_git	22ace268a56344bf
-crates/xtask/src/rustsrc.rs	Tree::from_git	replace > with == in Tree::from_git	22ace268a56344bf
-crates/xtask/src/rustsrc.rs	Tree::from_git	replace > with >= in Tree::from_git	22ace268a56344bf
-crates/xtask/src/rustsrc.rs	Tree::from_git	replace > with >= in Tree::from_git	22ace268a56344bf
-crates/xtask/src/rustsrc.rs	Tree::from_git	replace || with && in Tree::from_git	22ace268a56344bf
-crates/xtask/src/rustsrc.rs	Tree::from_git	replace || with && in Tree::from_git	22ace268a56344bf
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_file	replace > with == in Walker<'_>::walk_file	3ea27e158c57563f
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_file	replace > with >= in Walker<'_>::walk_file	3ea27e158c57563f
+crates/xtask/src/rustsrc.rs	Tree::from_git	replace && with || in Tree::from_git	4ad3a1d0b64d477e
+crates/xtask/src/rustsrc.rs	Tree::from_git	replace += with *= in Tree::from_git	4ad3a1d0b64d477e
+crates/xtask/src/rustsrc.rs	Tree::from_git	replace > with == in Tree::from_git	4ad3a1d0b64d477e
+crates/xtask/src/rustsrc.rs	Tree::from_git	replace > with == in Tree::from_git	4ad3a1d0b64d477e
+crates/xtask/src/rustsrc.rs	Tree::from_git	replace > with >= in Tree::from_git	4ad3a1d0b64d477e
+crates/xtask/src/rustsrc.rs	Tree::from_git	replace > with >= in Tree::from_git	4ad3a1d0b64d477e
+crates/xtask/src/rustsrc.rs	Tree::from_git	replace || with && in Tree::from_git	4ad3a1d0b64d477e
+crates/xtask/src/rustsrc.rs	Tree::from_git	replace || with && in Tree::from_git	4ad3a1d0b64d477e
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_file	replace > with == in Walker<'_>::walk_file	d56f75ef27e77c31
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_file	replace > with >= in Walker<'_>::walk_file	d56f75ef27e77c31
 crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete ! in Walker<'_>::walk_item	df0efdf469ac2397
 crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Const(i) in Walker<'_>::walk_item	df0efdf469ac2397
 crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Const(i) in Walker<'_>::walk_item	df0efdf469ac2397
@@ -740,6 +745,10 @@ crates/xtask/src/rustsrc.rs	attr_mentions_path	replace attr_mentions_path -> boo
 crates/xtask/src/rustsrc.rs	attr_mentions_path::walk	delete match arm TokenTree::Group(g) in attr_mentions_path::walk	474e3d249719588c
 crates/xtask/src/rustsrc.rs	attr_mentions_path::walk	replace && with || in attr_mentions_path::walk	474e3d249719588c
 crates/xtask/src/rustsrc.rs	attr_mentions_path::walk	replace attr_mentions_path::walk -> bool with true	474e3d249719588c
+crates/xtask/src/rustsrc.rs	attr_paths	replace + with * in attr_paths	98ddb49f0db738c1
+crates/xtask/src/rustsrc.rs	attr_paths	replace + with * in attr_paths	98ddb49f0db738c1
+crates/xtask/src/rustsrc.rs	attr_paths	replace + with * in attr_paths	98ddb49f0db738c1
+crates/xtask/src/rustsrc.rs	attr_paths	replace match guard p.as_char() == '#' with true in attr_paths	98ddb49f0db738c1
 crates/xtask/src/rustsrc.rs	attr_test_only	replace match guard path_segs(&l.path) == ["cfg"] with true in attr_test_only	b2febe0c27635627
 crates/xtask/src/rustsrc.rs	classify_meta	replace && with || in classify_meta	23b3b81f772e6bb3
 crates/xtask/src/rustsrc.rs	classify_meta	replace == with != in classify_meta	23b3b81f772e6bb3
@@ -755,10 +764,10 @@ crates/xtask/src/rustsrc.rs	resolve	replace -= with += in resolve	471e64783b0527
 crates/xtask/src/rustsrc.rs	resolve	replace -= with /= in resolve	471e64783b0527d2
 crates/xtask/src/rustsrc.rs	resolve	replace || with && in resolve	471e64783b0527d2
 crates/xtask/src/rustsrc.rs	resolve	replace || with && in resolve	471e64783b0527d2
-crates/xtask/src/rustsrc.rs	scan	replace + with * in scan	049d1250a4cf5820
-crates/xtask/src/rustsrc.rs	scan	replace + with - in scan	049d1250a4cf5820
-crates/xtask/src/rustsrc.rs	scan	replace || with && in scan	049d1250a4cf5820
-crates/xtask/src/rustsrc.rs	scan	replace || with && in scan	049d1250a4cf5820
+crates/xtask/src/rustsrc.rs	scan	replace + with * in scan	788137d786cb52b0
+crates/xtask/src/rustsrc.rs	scan	replace + with - in scan	788137d786cb52b0
+crates/xtask/src/rustsrc.rs	scan	replace || with && in scan	788137d786cb52b0
+crates/xtask/src/rustsrc.rs	scan	replace || with && in scan	788137d786cb52b0
 crates/xtask/src/rustsrc.rs	scan_tokens	replace - with / in scan_tokens	b47521c1b41cc24e
 crates/xtask/src/rustsrc.rs	scan_tokens	replace match guard bang with true in scan_tokens	b47521c1b41cc24e
 crates/xtask/src/rustsrc.rs	scan_tokens	replace match guard bang || pathed with true in scan_tokens	b47521c1b41cc24e
