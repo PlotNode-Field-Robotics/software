@@ -182,6 +182,27 @@ mod tests {
     }
 
     #[test]
+    fn the_repositorys_allowlist_parses_with_its_decisions() {
+        let a =
+            Allowlist::parse(include_str!("../../../locks/flynn-lives-allowlist.toml")).unwrap();
+        assert_eq!(a.commits.len(), 35);
+        assert_eq!(
+            a.commits["9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1"],
+            "break-glass-1 (D-033)"
+        );
+        for c in [
+            "c03796369bcf0872d324e1e55f37c7796c490b96",
+            "6a546936cf957e176bec0adbdc63c430570b2182",
+        ] {
+            assert!(
+                a.commits[c].contains("(D-097: approved after the fact by Joshua 2026-12-02)"),
+                "{c}"
+            );
+        }
+        assert!(a.activities.is_empty());
+    }
+
+    #[test]
     fn reviewed_activities() {
         let t = |extra: &str| format!("format = \"{FORMAT}\"\n{extra}");
         let a = Allowlist::parse(&t(
