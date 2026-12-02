@@ -19,11 +19,17 @@ pub struct AllowEntry {
     pub path: String,
     pub rule: String,
     pub reason: String,
-    /// sha256 (hex) of each excepted line, trimmed (`privacy-gate hash-line`). With
-    /// lines, only those lines are excepted; without, the whole file for this rule
-    /// (older entries; PG-11 prefers lines).
+    /// sha256 (hex) of each excepted line, trimmed (`privacy-gate hash-line`). Every
+    /// entry binds `lines` or `values`: a whole-file exception would also hide a real
+    /// value added to the file later (PG-11).
     #[serde(default)]
     pub lines: Vec<String>,
+    /// Email rule only: sha256 (hex) of each excepted address, lowercased
+    /// (`privacy-gate hash-value`). A finding is excepted when every disallowed
+    /// address on its line is listed. For generated files whose lines move
+    /// (supply-chain/imports.lock).
+    #[serde(default)]
+    pub values: Vec<String>,
 }
 
 /// One allowed image, pinned by content (`<sha256> <path>` in images.txt).
@@ -87,12 +93,24 @@ pub fn parse_allow(text: &str) -> Result<Vec<AllowEntry>, String> {
                 ids::ALLOWABLE.join(", ")
             ));
         }
-        let mut seen = std::collections::HashSet::new();
-        for h in &e.lines {
-            if !is_sha256_hex(h) || !seen.insert(h) {
-                return Err(format!(
-                    "allow.toml entry {n}: lines must be distinct 64-hex lowercase sha256 values"
-                ));
+        if e.lines.is_empty() == e.values.is_empty() {
+            return Err(format!(
+                "allow.toml entry {n}: give exactly one of `lines` (line hashes) or `values` (value hashes); whole-file exceptions are not allowed"
+            ));
+        }
+        if !e.values.is_empty() && e.rule != ids::EMAIL {
+            return Err(format!(
+                "allow.toml entry {n}: `values` is for rule email only"
+            ));
+        }
+        for list in [&e.lines, &e.values] {
+            let mut seen = std::collections::HashSet::new();
+            for h in list {
+                if !is_sha256_hex(h) || !seen.insert(h) {
+                    return Err(format!(
+                        "allow.toml entry {n}: hashes must be distinct 64-hex lowercase sha256 values"
+                    ));
+                }
             }
         }
     }
@@ -218,21 +236,23 @@ impl Config {
     }
 }
 
-/// Which parts of each allow entry matched: the entry, and each of its line hashes.
+/// Which parts of each allow entry matched: the entry, each line hash, each value hash.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Used {
     pub entry: bool,
     pub lines: Vec<bool>,
+    pub values: Vec<bool>,
 }
 
-/// Drop findings covered by an entry: exact path and rule, and (when the entry lists
-/// line hashes) one of those lines. Returns which entries and hashes were used.
+/// Drop findings covered by an entry: exact path and rule, and one of its line hashes,
+/// or (emails) every matched value among its value hashes. Returns what was used.
 pub fn apply_allow(findings: Vec<Finding>, entries: &[AllowEntry]) -> (Vec<Finding>, Vec<Used>) {
     let mut used: Vec<Used> = entries
         .iter()
         .map(|e| Used {
             entry: false,
             lines: vec![false; e.lines.len()],
+            values: vec![false; e.values.len()],
         })
         .collect();
     let kept = findings
@@ -243,16 +263,26 @@ pub fn apply_allow(findings: Vec<Finding>, entries: &[AllowEntry]) -> (Vec<Findi
                 if e.rule != f.rule || e.path != f.path {
                     continue;
                 }
-                if e.lines.is_empty() {
-                    used[i].entry = true;
-                    covered = true;
-                } else if let Some(k) = f
+                if let Some(k) = f
                     .line_hash
                     .as_ref()
                     .and_then(|h| e.lines.iter().position(|l| l == h))
                 {
                     used[i].entry = true;
                     used[i].lines[k] = true;
+                    covered = true;
+                    continue;
+                }
+                let idx: Option<Vec<usize>> = f
+                    .value_hashes
+                    .iter()
+                    .map(|h| e.values.iter().position(|v| v == h))
+                    .collect();
+                if let Some(idx) = idx.filter(|x| !x.is_empty()) {
+                    used[i].entry = true;
+                    for k in idx {
+                        used[i].values[k] = true;
+                    }
                     covered = true;
                 }
             }
@@ -263,15 +293,16 @@ pub fn apply_allow(findings: Vec<Finding>, entries: &[AllowEntry]) -> (Vec<Findi
 }
 
 pub fn unused_findings(entries: &[AllowEntry], used: &[Used]) -> Vec<Finding> {
-    let mut out = Vec::new();
-    for (i, (e, u)) in entries.iter().zip(used).enumerate() {
-        let unused_lines: Vec<String> = u
-            .lines
-            .iter()
+    let unused = |v: &[bool]| -> Vec<String> {
+        v.iter()
             .enumerate()
             .filter(|(_, x)| !**x)
             .map(|(k, _)| (k + 1).to_string())
-            .collect();
+            .collect()
+    };
+    let mut out = Vec::new();
+    for (i, (e, u)) in entries.iter().zip(used).enumerate() {
+        let (l, v) = (unused(&u.lines), unused(&u.values));
         let detail = if !u.entry {
             format!(
                 "entry {} (path {}, rule {}) matches nothing",
@@ -279,13 +310,18 @@ pub fn unused_findings(entries: &[AllowEntry], used: &[Used]) -> Vec<Finding> {
                 e.path,
                 e.rule
             )
-        } else if !unused_lines.is_empty() {
+        } else if !l.is_empty() || !v.is_empty() {
+            let (what, list) = if l.is_empty() {
+                ("value", v)
+            } else {
+                ("line", l)
+            };
             format!(
-                "entry {} (path {}, rule {}): line hash(es) {} match nothing",
+                "entry {} (path {}, rule {}): {what} hash(es) {} match nothing",
                 i + 1,
                 e.path,
                 e.rule,
-                unused_lines.join(", ")
+                list.join(", ")
             )
         } else {
             continue;
@@ -359,8 +395,16 @@ mod tests {
 
     #[test]
     fn parse_and_validate_allow() {
-        let ok = "[[allow]]\npath='a.txt'\nrule='vin'\nreason='fixture'\n";
-        assert_eq!(parse_allow(ok).unwrap().len(), 1);
+        let h = crate::line_sha256("x");
+        let ok = format!("[[allow]]\npath='a.txt'\nrule='vin'\nreason='fixture'\nlines=['{h}']\n");
+        assert_eq!(parse_allow(&ok).unwrap().len(), 1);
+        // Whole-file exceptions are gone; values are for emails only; not both.
+        assert!(parse_allow("[[allow]]\npath='a.txt'\nrule='vin'\nreason='fixture'\n").is_err());
+        let v = format!("[[allow]]\npath='a'\nrule='email'\nreason='r'\nvalues=['{h}']\n");
+        assert!(parse_allow(&v).is_ok());
+        assert!(parse_allow(&v.replace("email", "phone")).is_err());
+        let both = format!("{}lines=['{h}']\n", v);
+        assert!(parse_allow(&both).is_err());
         assert!(parse_allow("[[allow]]\npath='a'\nrule='vin'\nreason=' '\n").is_err());
         assert!(parse_allow("[[allow]]\npath='a'\nrule='canary'\nreason='x'\n").is_err());
         assert!(parse_allow("[[allow]]\npath='a'\nrule='vin'\nreason='x'\nextra=1\n").is_err());
@@ -369,18 +413,28 @@ mod tests {
 
     #[test]
     fn exact_path_and_rule_only() {
-        let e = parse_allow("[[allow]]\npath='a.txt'\nrule='vin'\nreason='r'\n").unwrap();
+        let h = crate::line_sha256("the line");
+        let e = parse_allow(&format!(
+            "[[allow]]\npath='a.txt'\nrule='vin'\nreason='r'\nlines=['{h}']\n"
+        ))
+        .unwrap();
+        let at = |p: &str, rule| {
+            let mut f = Finding::new(p, 1, rule);
+            f.line_hash = Some(h.clone());
+            f
+        };
         let fs = vec![
-            Finding::new("a.txt", 1, ids::VIN),
-            Finding::new("a.txt", 2, ids::EMAIL),
-            Finding::new("b.txt", 1, ids::VIN),
+            at("a.txt", ids::VIN),
+            at("a.txt", ids::EMAIL),
+            at("b.txt", ids::VIN),
         ];
         let (kept, used) = apply_allow(fs, &e);
         assert_eq!(kept.len(), 2);
         assert!(used[0].entry);
         let none = Used {
             entry: false,
-            lines: vec![],
+            lines: vec![false],
+            values: vec![],
         };
         assert!(unused_findings(&e, &[none])[0].rule == ids::ALLOW_UNUSED);
     }
@@ -412,6 +466,34 @@ mod tests {
             let t = format!("[[allow]]\npath='a'\nrule='phone'\nreason='r'\n{bad}\n");
             assert!(parse_allow(&t).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn value_bound_entries_need_every_address_listed() {
+        let addr = |u: &str| crate::line_sha256(&[u, "corp.io"].join("@"));
+        let (a, b, c) = (addr("a"), addr("b"), addr("c"));
+        let e = parse_allow(&format!(
+            "[[allow]]\npath='l.lock'\nrule='email'\nreason='r'\nvalues=['{a}', '{b}', '{c}']\n"
+        ))
+        .unwrap();
+        let mk = |vals: &[&String]| {
+            let mut f = Finding::new("l.lock", 3, ids::EMAIL);
+            f.value_hashes = vals.iter().map(|v| (*v).clone()).collect();
+            f
+        };
+        let other = addr("x");
+        let (kept, used) = apply_allow(
+            vec![mk(&[&a]), mk(&[&a, &b]), mk(&[&a, &other]), mk(&[])],
+            &e,
+        );
+        assert_eq!(
+            kept.len(),
+            2,
+            "an unlisted address or no value keeps the finding"
+        );
+        assert_eq!(used[0].values, vec![true, true, false]);
+        let u = unused_findings(&e, &used);
+        assert!(u[0].detail.as_deref().unwrap().contains("value hash(es) 3"));
     }
 
     #[test]

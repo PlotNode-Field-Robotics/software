@@ -1,0 +1,5 @@
+id = "privacy-utf16-then-ascii"
+class = "privacy-leak"
+expected = "privacy-scan"
+expect_message = "email"
+why = "UTF-16 text with a BOM, then plain ASCII: decoded as UTF-16 the ASCII becomes CJK noise, and the bytes are not valid UTF-8, so a scanner that reads only one view misses the address. The raw view is always scanned too."

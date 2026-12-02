@@ -84,6 +84,82 @@ pub fn check(b: &[u8], kind: Kind) -> Vec<&'static str> {
     out
 }
 
+/// Printable ASCII runs of at least 4 bytes (what `strings` shows).
+fn ascii_runs(b: &[u8], out: &mut Vec<String>) {
+    for run in b.split(|c| !(0x20..0x7F).contains(c) && *c != b'\t') {
+        if run.len() >= 4 {
+            out.push(String::from_utf8_lossy(run).into_owned());
+        }
+    }
+}
+
+/// Text an image carries in its metadata, for the full text scan even when the
+/// image is pinned: PNG tEXt/iTXt (keyword, language, text) and JPEG COM plus the
+/// printable strings of every APPn segment (EXIF ASCII fields, XMP). `None` when a
+/// text chunk is compressed (zTXt, compressed iTXt): it cannot be read, so it fails
+/// closed. Other formats return nothing here (their bytes still get the literal scan).
+pub fn metadata_text(b: &[u8], kind: Kind) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    match kind {
+        Kind::Png => {
+            let mut p = 8;
+            while let (Some(len), Some(ty)) = (be32(b, p), b.get(p + 4..p + 8)) {
+                let data = p.checked_add(8 + len).and_then(|e| b.get(p + 8..e))?;
+                match ty {
+                    b"tEXt" => out.extend(
+                        data.split(|&c| c == 0)
+                            .map(|x| x.iter().map(|&c| char::from(c)).collect()),
+                    ),
+                    b"iTXt" => {
+                        let key_end = data.iter().position(|&x| x == 0)?;
+                        if data.get(key_end + 1) != Some(&0) {
+                            return None; // compressed iTXt
+                        }
+                        let rest = data.get(key_end + 3..)?;
+                        out.push(String::from_utf8_lossy(&data[..key_end]).into_owned());
+                        out.extend(
+                            rest.split(|&c| c == 0)
+                                .map(|x| String::from_utf8_lossy(x).into_owned()),
+                        );
+                    }
+                    b"zTXt" => return None,
+                    b"IEND" => break,
+                    _ => {}
+                }
+                p = p.checked_add(12 + len)?;
+            }
+        }
+        Kind::Jpeg => {
+            let mut p = 2;
+            while let (Some(&ff), Some(&m)) = (b.get(p), b.get(p + 1)) {
+                if ff != 0xFF {
+                    return None;
+                }
+                if m == 0xFF {
+                    p += 1;
+                    continue;
+                }
+                p += 2;
+                match m {
+                    0xD9 | 0xDA => break,
+                    0x01 | 0xD0..=0xD8 => continue,
+                    _ => {}
+                }
+                let len = be16(b, p)?;
+                let seg = b.get(p + 2..p + len.max(2))?;
+                if m == 0xFE {
+                    out.push(String::from_utf8_lossy(seg).into_owned());
+                } else if (0xE0..=0xEF).contains(&m) {
+                    ascii_runs(seg, &mut out);
+                }
+                p += len.max(2);
+            }
+        }
+        _ => {}
+    }
+    Some(out)
+}
+
 fn raw_find(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
@@ -467,5 +543,34 @@ mod tests {
             rules(&jpeg_with(&[b"Exif\0\0".as_slice(), &t].concat())),
             vec![ids::IMAGE_UNPARSEABLE]
         );
+    }
+
+    #[test]
+    fn metadata_text_reads_png_text_chunks_and_jpeg_com_and_app() {
+        let t = metadata_text(
+            &png_with(&[
+                (b"tEXt", b"Author\0Jo Example".to_vec()),
+                (b"iTXt", b"Comment\0\0\0en\0\0caf\xC3\xA9 note".to_vec()),
+            ]),
+            Kind::Png,
+        )
+        .unwrap();
+        assert!(t.contains(&"Jo Example".to_string()) && t.contains(&"caf\u{e9} note".to_string()));
+        assert!(metadata_text(&png_with(&[(b"zTXt", b"k\0\0x".to_vec())]), Kind::Png).is_none());
+        assert!(
+            metadata_text(
+                &png_with(&[(b"iTXt", b"k\0\x01\0\0\0z".to_vec())]),
+                Kind::Png
+            )
+            .is_none()
+        );
+        let mut j = vec![0xFF, 0xD8, 0xFF, 0xFE, 0, 11];
+        j.extend(b"a comment");
+        j.extend(jpeg_with(b"Exif\0\0Serial 12345\0")[2..].to_vec());
+        let t = metadata_text(&j, Kind::Jpeg).unwrap();
+        assert!(t.contains(&"a comment".to_string()), "{t:?}");
+        assert!(t.iter().any(|x| x.contains("Serial 12345")), "{t:?}");
+        assert!(metadata_text(b"\xFF\xD8\x00\x00", Kind::Jpeg).is_none());
+        assert!(metadata_text(b"II*\0", Kind::Tiff).unwrap().is_empty());
     }
 }

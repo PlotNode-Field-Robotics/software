@@ -83,6 +83,56 @@ pub fn new_objects(repo: &Path, range: &str) -> Result<Vec<(String, String)>, St
     parse_rev_list(&out)
 }
 
+/// Commits in the range, and the boundary commits just outside it (`rev-list --boundary`).
+pub fn range_commits(repo: &Path, range: &str) -> Result<(Vec<String>, Vec<String>), String> {
+    check_rev(range)?;
+    let out = run(
+        repo,
+        &["rev-list", "--boundary", "--end-of-options", range, "--"],
+    )?;
+    parse_boundary(&String::from_utf8_lossy(&out))
+}
+
+pub fn parse_boundary(out: &str) -> Result<(Vec<String>, Vec<String>), String> {
+    let (mut inside, mut edge) = (Vec::new(), Vec::new());
+    for l in out.lines().filter(|l| !l.is_empty()) {
+        match l.strip_prefix('-') {
+            Some(b) if is_oid(b) => edge.push(b.to_string()),
+            None if is_oid(l) => inside.push(l.to_string()),
+            _ => return Err("unexpected git rev-list --boundary output".into()),
+        }
+    }
+    Ok((inside, edge))
+}
+
+/// Every (type, id, path) in a commit's tree (`ls-tree -r -z --full-tree`).
+pub fn ls_tree(repo: &Path, commit: &str) -> Result<Vec<(String, String, String)>, String> {
+    check_rev(commit)?;
+    let out = run(repo, &["ls-tree", "-r", "-z", "--full-tree", commit])?;
+    parse_ls_tree(&out)
+}
+
+pub fn parse_ls_tree(out: &[u8]) -> Result<Vec<(String, String, String)>, String> {
+    let mut v = Vec::new();
+    for rec in out.split(|&b| b == 0).filter(|r| !r.is_empty()) {
+        let tab = rec
+            .iter()
+            .position(|&b| b == b'\t')
+            .ok_or("bad ls-tree output")?;
+        let head = String::from_utf8_lossy(&rec[..tab]).into_owned();
+        let f: Vec<&str> = head.split(' ').collect();
+        let [_, kind, oid] = f[..] else {
+            return Err("bad ls-tree output".into());
+        };
+        if !is_oid(oid) {
+            return Err("bad ls-tree output".into());
+        }
+        let path = String::from_utf8_lossy(&rec[tab + 1..]).into_owned();
+        v.push((kind.to_string(), oid.to_ascii_lowercase(), path));
+    }
+    Ok(v)
+}
+
 fn is_oid(s: &str) -> bool {
     (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }

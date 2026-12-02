@@ -162,7 +162,9 @@ struct Scratch {
 }
 
 fn apply(cfg: &Config, repo: &Path, file: &Path, text: &str) -> Result<(), String> {
-    write(file, text)?;
+    // Byte placeholders (non-UTF-8 content) are swapped in only here.
+    std::fs::write(file, synth::expand_bytes(text))
+        .map_err(|e| format!("{}: {e}", file.display()))?;
     let f = file.to_str().ok_or("non-UTF-8 scratch path")?;
     git(cfg, repo, &["apply", "--whitespace=nowarn", f], None)
         .map_err(|e| format!("patch does not apply to this tree (update the zoo entry): {e}"))?;
@@ -199,6 +201,8 @@ fn prepare(cfg: &Config, zoo: &Zoo, e: &Entry) -> Result<Scratch, String> {
         ("canary-b64", synth::canary_base64(&canary)),
         ("canary", canary),
         ("nul", "\0".into()),
+        ("utf16-notes", synth::byte_sentinel("utf16-notes")),
+        ("gzip-utf16", synth::byte_sentinel("gzip-utf16")),
     ];
 
     if !e.meta.setup.is_empty() {

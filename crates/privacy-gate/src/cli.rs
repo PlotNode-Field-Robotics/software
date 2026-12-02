@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 
 const USAGE: &str = "usage: privacy-gate scan (--diff <base>..<head> | --tree) [opts]\n       \
 privacy-gate meta (--commits <range> | --text -) [opts]\n       \
-privacy-gate hash-line   (sha256 of each stdin line, trimmed; run locally only)\n\
+privacy-gate hash-line | hash-value   (sha256 of each stdin line, trimmed / lowercased;\n         \
+for allow.toml `lines` / `values`; run locally only)\n\
 opts: --json  --repo <dir>  --config <privacy dir, default <repo>/privacy>  --private-ids <file>\n\
 exit: 0 clean, 1 findings, 2 usage or config error\n";
 
@@ -65,22 +66,30 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     })
 }
 
-/// `hash-line`: one sha256 per stdin line (trimmed), for allow.toml `lines`.
-fn hash_lines(stdin: &mut dyn Read, out: &mut dyn Write) -> i32 {
+/// `hash-line` / `hash-value`: one sha256 per stdin line (trimmed; lowercased for
+/// values), for allow.toml `lines` and `values`.
+fn hash_lines(stdin: &mut dyn Read, out: &mut dyn Write, lower: bool) -> i32 {
     let mut buf = Vec::new();
     if stdin.read_to_end(&mut buf).is_err() {
         return 2;
     }
     for l in String::from_utf8_lossy(&buf).lines() {
-        let _ = writeln!(out, "{}", crate::line_sha256(l));
+        let l = if lower {
+            l.to_lowercase()
+        } else {
+            l.to_string()
+        };
+        let _ = writeln!(out, "{}", crate::line_sha256(&l));
     }
     0
 }
 
 /// Returns the process exit code.
 pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
-    if args.first().map(String::as_str) == Some("hash-line") {
-        return hash_lines(stdin, out);
+    match args.first().map(String::as_str) {
+        Some("hash-line") => return hash_lines(stdin, out, false),
+        Some("hash-value") => return hash_lines(stdin, out, true),
+        _ => {}
     }
     let o = match parse(args) {
         Ok(o) => o,

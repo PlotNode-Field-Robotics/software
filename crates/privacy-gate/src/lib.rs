@@ -75,6 +75,9 @@ pub struct Finding {
     /// sha256 (hex) of the trimmed line the finding is on, for allow entries bound to a
     /// line. Never printed: on a short line it could be brute-forced back to the value.
     pub line_hash: Option<String>,
+    /// sha256 (hex) of each matched value (emails, lowercased), for allow entries bound
+    /// to values. Never printed, like `line_hash`.
+    pub value_hashes: Vec<String>,
 }
 
 impl Finding {
@@ -86,6 +89,7 @@ impl Finding {
             channel: None,
             detail: None,
             line_hash: None,
+            value_hashes: Vec::new(),
         }
     }
 }

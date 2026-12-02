@@ -1,0 +1,5 @@
+id = "privacy-gzip-as-utf16"
+class = "privacy-leak"
+expected = "privacy-scan"
+expect_message = "binary-not-allowed"
+why = "Compressed data behind a UTF-16 BOM decodes to 'text' nobody can read; non-text blobs must be denied, not scanned as noise."

@@ -42,6 +42,8 @@ struct H {
     rule: &'static str,
     channel: Option<String>,
     detail: Option<&'static str>,
+    /// sha256 of each matched value (emails only), for allow entries bound to values.
+    values: Vec<String>,
 }
 
 impl H {
@@ -50,8 +52,56 @@ impl H {
             rule,
             channel: None,
             detail: None,
+            values: Vec::new(),
         }
     }
+
+    fn lit(h: crate::matchers::Hit) -> H {
+        H {
+            rule: h.rule,
+            channel: h.channel,
+            detail: None,
+            values: Vec::new(),
+        }
+    }
+}
+
+/// Structural hits on one view of a line, with value hashes for emails.
+fn shape_hits(v: &str) -> Vec<H> {
+    rules::scan_line(v)
+        .into_iter()
+        .map(|r| {
+            let mut h = H::of(r);
+            if r == ids::EMAIL {
+                h.values = rules::email_values(v)
+                    .iter()
+                    .map(|e| line_sha256(e))
+                    .collect();
+            }
+            h
+        })
+        .collect()
+}
+
+/// Merge hits with the same rule and channel (their value hashes are pooled).
+fn dedup(hits: Vec<H>) -> Vec<H> {
+    let mut out: Vec<H> = Vec::new();
+    for h in hits {
+        match out
+            .iter_mut()
+            .find(|o| o.rule == h.rule && o.channel == h.channel)
+        {
+            Some(o) => {
+                for v in h.values {
+                    if !o.values.contains(&v) {
+                        o.values.push(v);
+                    }
+                }
+            }
+            None => out.push(h),
+        }
+    }
+    out
 }
 
 impl Scanner {
@@ -72,6 +122,7 @@ impl Scanner {
         f.channel = h.channel;
         f.detail = h.detail.map(str::to_string);
         f.line_hash = Some(line_sha256(hash_of));
+        f.value_hashes = h.values;
         self.findings.push(f);
     }
 
@@ -90,6 +141,7 @@ impl Scanner {
                         detail: Some(
                             "image embedded in text (decoded); not pinned in privacy/images.txt",
                         ),
+                        values: Vec::new(),
                     }]
                 }
             }
@@ -97,6 +149,7 @@ impl Scanner {
                 rule: ids::BINARY_NOT_ALLOWED,
                 channel: None,
                 detail: Some("archive or media container embedded in text (decoded)"),
+                values: Vec::new(),
             }],
         }
     }
@@ -117,15 +170,33 @@ impl Scanner {
         }
         for v in views {
             if structural {
-                out.extend(rules::scan_line(v).into_iter().map(H::of));
+                out.extend(shape_hits(v));
             }
-            for h in self.matchers.check_line(v, skip_canaries) {
-                out.push(H {
-                    rule: h.rule,
-                    channel: h.channel,
-                    detail: None,
-                });
+            out.extend(
+                self.matchers
+                    .check_line(v, skip_canaries)
+                    .into_iter()
+                    .map(H::lit),
+            );
+        }
+        // Cyrillic/Greek look-alikes: emails and literal matchers only (other rules
+        // are digit-shaped, and folding real non-Latin text could invent hits).
+        let skel = text::skeleton(&folded);
+        if skel != folded {
+            if structural && rules::scan_line(&skel).contains(&ids::EMAIL) {
+                let mut h = H::of(ids::EMAIL);
+                h.values = rules::email_values(&skel)
+                    .iter()
+                    .map(|e| line_sha256(e))
+                    .collect();
+                out.push(h);
             }
+            out.extend(
+                self.matchers
+                    .check_line(&skel, skip_canaries)
+                    .into_iter()
+                    .map(H::lit),
+            );
         }
         if structural && depth < MAX_DEPTH {
             for v in text::decode_views(&folded) {
@@ -135,9 +206,7 @@ impl Scanner {
                 }
             }
         }
-        let mut seen = BTreeSet::new();
-        out.retain(|h| seen.insert((h.rule, h.channel.clone())));
-        out
+        dedup(out)
     }
 
     /// Scan a text (1-based lines): each line, wrapped base64 blocks, and the
@@ -153,18 +222,12 @@ impl Scanner {
             }
         }
         if !structural {
-            for (n, h) in self.matchers.check_joined(&text::fold(body), skip_canaries) {
+            for (n, h) in self
+                .matchers
+                .check_joined(&text::skeleton(&text::fold(body)), skip_canaries)
+            {
                 let l = lines.get(n - 1).copied().unwrap_or("");
-                self.push(
-                    label,
-                    n,
-                    l,
-                    H {
-                        rule: h.rule,
-                        channel: h.channel,
-                        detail: None,
-                    },
-                );
+                self.push(label, n, l, H::lit(h));
             }
             return;
         }
@@ -199,18 +262,12 @@ impl Scanner {
         }
         // Joined lines: literal matchers over the whole text's alphanumerics, and the
         // structural rules over each adjacent pair (only hits neither line has alone).
-        for (n, h) in self.matchers.check_joined(&text::fold(body), skip_canaries) {
+        for (n, h) in self
+            .matchers
+            .check_joined(&text::skeleton(&text::fold(body)), skip_canaries)
+        {
             let l = lines.get(n - 1).copied().unwrap_or("");
-            self.push(
-                label,
-                n,
-                l,
-                H {
-                    rule: h.rule,
-                    channel: h.channel,
-                    detail: None,
-                },
-            );
+            self.push(label, n, l, H::lit(h));
         }
         for i in 0..lines.len().saturating_sub(1) {
             let (a, b) = (text::fold(lines[i]), text::fold(lines[i + 1]));
@@ -220,15 +277,14 @@ impl Scanner {
             }
             let mut new: Vec<H> = Vec::new();
             for joined in [format!("{a}{b}"), format!("{a} {b}")] {
-                for r in rules::scan_line(&joined) {
-                    let k = (r, None);
+                for h in shape_hits(&joined) {
+                    let k = (h.rule, None);
                     if !per_line[i].contains(&k) && !per_line[i + 1].contains(&k) {
-                        new.push(H::of(r));
+                        new.push(h);
                     }
                 }
             }
-            let mut seen = BTreeSet::new();
-            new.retain(|h| seen.insert(h.rule));
+            let new = dedup(new);
             for h in new {
                 self.push(label, i + 1, lines[i], h);
             }
@@ -247,6 +303,11 @@ impl Scanner {
         self.scan_path(path);
         let skip_canaries = path == CANARY_FILE;
         let lossy = String::from_utf8_lossy(bytes).into_owned();
+        if path.ends_with(".rs") && bytes.contains(&0) {
+            let mut f = Finding::new(path, 0, ids::NUL_IN_SOURCE);
+            f.detail = Some("NUL byte in Rust source (makes git treat it as binary)".into());
+            self.findings.push(f);
+        }
         if let Some(kind) = image::sniff(bytes, path) {
             let h = crate::bytes_sha256(bytes);
             if self.cfg.images.iter().any(|p| p.sha256 == h) {
@@ -259,33 +320,32 @@ impl Scanner {
                 f.detail = Some("image not pinned by sha256 in privacy/images.txt".into());
                 self.findings.push(f);
             }
-            // Text embedded in the image (comments, XMP) still goes through the literal matchers.
+            // Metadata text (PNG text chunks, JPEG COM/EXIF/XMP strings): every rule,
+            // pinned or not. Compressed text chunks cannot be read: fail closed.
+            match image::metadata_text(bytes, kind) {
+                Some(t) => self.scan_text(path, &t.join("\n"), skip_canaries, true),
+                None => {
+                    let mut f = Finding::new(path, 0, ids::IMAGE_UNPARSEABLE);
+                    f.detail = Some("compressed or broken metadata text chunk".into());
+                    self.findings.push(f);
+                }
+            }
+            // The rest of the bytes still go through the literal matchers.
             self.scan_text(path, &lossy, skip_canaries, false);
             return;
         }
         match text::decode_blob(bytes) {
-            Blob::Utf8(t) => {
-                if path.ends_with(".rs") && bytes.contains(&0) {
-                    let mut f = Finding::new(path, 0, ids::NUL_IN_SOURCE);
-                    f.detail =
-                        Some("NUL byte in Rust source (makes git treat it as binary)".into());
-                    self.findings.push(f);
-                }
-                self.scan_text(path, &t, skip_canaries, true);
-            }
+            Blob::Utf8(t) => self.scan_text(path, &t, skip_canaries, true),
             Blob::Wide { text, raw } => {
                 self.scan_text(path, &text, skip_canaries, true);
-                if let Some(r) = raw {
-                    self.scan_text(path, &r, skip_canaries, true);
-                }
+                self.scan_text(path, &raw, skip_canaries, true);
             }
-            Blob::Undecodable => {
+            Blob::Undecodable { why } => {
                 let mut f = Finding::new(path, 0, ids::BINARY_NOT_ALLOWED);
-                f.detail = Some(
-                    "not UTF-8/16/32 text and not a pinned image: non-text blobs are denied".into(),
-                );
+                f.detail = Some(format!("{why}: non-text blobs are denied"));
                 self.findings.push(f);
-                self.scan_text(path, &lossy, skip_canaries, false);
+                // Denied anyway; scan what is readable so a leak is still named.
+                self.scan_text(path, &lossy, skip_canaries, true);
             }
         }
     }
@@ -317,16 +377,14 @@ impl Scanner {
         let objs = git::new_objects(repo, range)?;
         let oids: Vec<&str> = objs.iter().map(|(o, _)| o.as_str()).collect();
         let data = git::cat_batch(repo, &oids)?;
+        let mut blobs: std::collections::HashMap<String, Vec<u8>> = Default::default();
+        let mut unplaced: Vec<(String, String)> = Vec::new();
         for ((oid, name), (kind, bytes)) in objs.iter().zip(data) {
             let short = &oid[..oid.len().min(12)];
             match kind.as_str() {
                 "blob" => {
-                    let label = if name.is_empty() {
-                        format!("blob:{short}")
-                    } else {
-                        name.clone()
-                    };
-                    self.scan_blob(&label, &bytes);
+                    unplaced.push((oid.clone(), name.clone()));
+                    blobs.insert(oid.clone(), bytes);
                 }
                 "tree" => {
                     for entry in git::tree_entry_names(&bytes, oid.len() / 2)? {
@@ -344,6 +402,55 @@ impl Scanner {
                 }
                 other => return Err(format!("unexpected object type {other}")),
             }
+        }
+        // Every path each blob sits at in every new commit, minus (blob, path) pairs
+        // already on the boundary: a copy at path B is scanned as B, whatever path A's
+        // allow entry says, and an old blob under a new name is scanned under it.
+        let (inside, edge) = git::range_commits(repo, range)?;
+        let mut old: HashSet<(String, String)> = HashSet::new();
+        for c in &edge {
+            for (_, oid, path) in git::ls_tree(repo, c)? {
+                old.insert((oid, path));
+            }
+        }
+        let mut pairs: BTreeSet<(String, String)> = BTreeSet::new();
+        for c in &inside {
+            for (kind, oid, path) in git::ls_tree(repo, c)? {
+                if old.contains(&(oid.clone(), path.clone())) {
+                    continue;
+                }
+                if kind == "blob" {
+                    pairs.insert((path, oid));
+                } else {
+                    self.scan_path(&path); // gitlink: its name is all there is
+                }
+            }
+        }
+        let missing: Vec<&str> = pairs
+            .iter()
+            .map(|(_, o)| o.as_str())
+            .filter(|o| !blobs.contains_key(*o))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        for (o, (_, bytes)) in missing.iter().zip(git::cat_batch(repo, &missing)?) {
+            blobs.insert((*o).to_string(), bytes);
+        }
+        let placed: HashSet<&str> = pairs.iter().map(|(_, o)| o.as_str()).collect();
+        for (path, oid) in &pairs {
+            self.scan_blob(path, &blobs[oid]);
+        }
+        // A new blob no commit in the range places (e.g. reached only through a tag).
+        for (oid, name) in unplaced
+            .iter()
+            .filter(|(o, _)| !placed.contains(o.as_str()))
+        {
+            let label = if name.is_empty() {
+                format!("blob:{}", &oid[..oid.len().min(12)])
+            } else {
+                name.clone()
+            };
+            self.scan_blob(&label, &blobs[oid]);
         }
         Ok(())
     }

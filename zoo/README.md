@@ -45,6 +45,11 @@ placeholders instead, filled in the scratch copy only:
 | `%%RINZLER:canary-zw%%` | that canary with a zero-width space after its fourth character |
 | `%%RINZLER:canary-b64%%` | that canary in standard base64 |
 | `%%RINZLER:nul%%` | one NUL byte |
+| `%%RINZLER:utf16-notes%%` | a UTF-16LE BOM and text with a non-ASCII letter (not valid UTF-8) |
+| `%%RINZLER:gzip-utf16%%` | a UTF-16LE BOM, then gzip-stream bytes |
+
+The last two are bytes, not text: rinzler swaps them in when it writes the
+patch file, so they must sit inside one patch line (they hold no newline).
 
 Two markers shape the scratch history instead of filling a value:
 

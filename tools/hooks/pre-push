@@ -25,12 +25,20 @@ fail() {
 if [ -n "${PRIVACY_GATE+x}" ]; then
     fail "PRIVACY_GATE is set; this hook takes no override. Unset it."
 fi
+# Fixed $HOME-based paths: an environment variable must not be able to point the
+# hook at another binary, pin or list.
+for v in XDG_CONFIG_HOME XDG_DATA_HOME; do
+    if eval "[ -n \"\${$v+x}\" ]"; then
+        fail "$v is set; this hook uses fixed paths under \$HOME. Unset it for git push."
+    fi
+done
+[ -n "${HOME:-}" ] && [ -d "$HOME" ] || fail "HOME is not set"
 
 root=$(cd "$(git rev-parse --show-toplevel)" && pwd -P)
-conf="${XDG_CONFIG_HOME:-$HOME/.config}/grid"
+conf="$HOME/.config/grid"
 ids="$conf/private-identifiers.txt"
 GATE_PIN="$conf/privacy-gate.sha256"
-GATE_BIN="${XDG_DATA_HOME:-$HOME/.local/share}/grid/bin/privacy-gate"
+GATE_BIN="$HOME/.local/share/grid/bin/privacy-gate"
 
 # The binary: installed, outside this checkout, and exactly the pinned build.
 [ -f "$GATE_BIN" ] && [ -x "$GATE_BIN" ] || fail "$GATE_BIN is not installed (see the header of this hook)"

@@ -99,6 +99,17 @@ pub fn scan_line(line: &str) -> Vec<&'static str> {
     out
 }
 
+/// The disallowed email addresses on a line, lowercased. Only for hashing into
+/// allow-entry value bindings; callers never print them.
+pub fn email_values(line: &str) -> Vec<String> {
+    res()
+        .email
+        .captures_iter(line)
+        .filter(|c| !email_allowed(&c[0], &c[1]))
+        .map(|c| c[0].to_ascii_lowercase())
+        .collect()
+}
+
 fn digits(s: &str) -> Vec<u8> {
     s.bytes()
         .filter(u8::is_ascii_digit)
@@ -583,6 +594,14 @@ mod tests {
         assert_eq!(ipv4_class([172, 17, 0, 2]), V4::Private);
         assert!(hits("1.2.3.4.5").is_empty());
         assert!(hits("999.1.1.1").is_empty());
+    }
+
+    #[test]
+    fn email_values_are_the_disallowed_addresses() {
+        let a = format!("{}@{}", "Some.One", "corp.io");
+        let v = email_values(&format!("to {a} cc user@example.com"));
+        assert_eq!(v, vec![a.to_ascii_lowercase()]);
+        assert!(email_values("nobody here").is_empty());
     }
 
     #[test]

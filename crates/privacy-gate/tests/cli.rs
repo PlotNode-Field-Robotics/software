@@ -245,19 +245,18 @@ fn canary_file_itself_is_not_a_finding() {
 #[test]
 fn allow_toml_excepts_exact_path_and_rule_and_unused_fails() {
     let (d, _) = repo();
-    fs::write(d.join("a.txt"), format!("{}\n", email())).unwrap();
-    fs::write(
-        d.join("privacy/allow.toml"),
-        "[[allow]]\npath = \"a.txt\"\nrule = \"email\"\nreason = \"fixture\"\n",
-    )
-    .unwrap();
+    let line = email();
+    fs::write(d.join("a.txt"), format!("{line}\n")).unwrap();
+    let entry = |rule: &str| {
+        format!(
+            "[[allow]]\npath = \"a.txt\"\nrule = \"{rule}\"\nreason = \"fixture\"\nlines = [\"{}\"]\n",
+            privacy_gate::line_sha256(&line)
+        )
+    };
+    fs::write(d.join("privacy/allow.toml"), entry("email")).unwrap();
     assert_eq!(run(&d, &["scan", "--tree"], "").code, 0);
     // Wrong rule: finding stays, and the entry is unused.
-    fs::write(
-        d.join("privacy/allow.toml"),
-        "[[allow]]\npath = \"a.txt\"\nrule = \"ipv4\"\nreason = \"fixture\"\n",
-    )
-    .unwrap();
+    fs::write(d.join("privacy/allow.toml"), entry("ipv4")).unwrap();
     let o = run(&d, &["scan", "--tree"], "");
     assert_eq!(o.code, 1);
     assert!(o.text.contains("email") && o.text.contains("allow-unused"));
@@ -267,12 +266,16 @@ fn allow_toml_excepts_exact_path_and_rule_and_unused_fails() {
     assert_eq!(o.code, 1);
     assert!(o.text.contains("allow-unused"));
     // Canary rule cannot be excepted: config error.
+    fs::write(d.join("privacy/allow.toml"), entry("canary")).unwrap();
+    assert_eq!(run(&d, &["scan", "--tree"], "").code, 2);
+    // Whole-file exceptions (no `lines`/`values`) are refused: config error (PG-11).
     fs::write(
         d.join("privacy/allow.toml"),
-        "[[allow]]\npath = \"a.txt\"\nrule = \"canary\"\nreason = \"x\"\n",
+        "[[allow]]\npath = \"a.txt\"\nrule = \"email\"\nreason = \"fixture\"\n",
     )
     .unwrap();
-    assert_eq!(run(&d, &["scan", "--tree"], "").code, 2);
+    let o = run(&d, &["scan", "--tree"], "");
+    assert!(o.code == 2 && o.text.contains("whole-file"), "{}", o.text);
 }
 
 #[test]
@@ -880,7 +883,10 @@ fn config_dir_wins_over_the_working_tree_and_empty_private_list_fails() {
     fs::write(d.join("a.txt"), format!("{}\n", email())).unwrap();
     fs::write(
         d.join("privacy/allow.toml"),
-        "[[allow]]\npath = \"a.txt\"\nrule = \"email\"\nreason = \"local\"\n",
+        format!(
+            "[[allow]]\npath = \"a.txt\"\nrule = \"email\"\nreason = \"local\"\nlines = [\"{}\"]\n",
+            privacy_gate::line_sha256(&email())
+        ),
     )
     .unwrap();
     assert_eq!(run(&d, &["scan", "--tree"], "").code, 0);
@@ -966,11 +972,29 @@ fn pre_push_hook_is_hardened() {
     // No override variable, whatever its value.
     let o = push(&clean, &[("PRIVACY_GATE", "/bin/true")]);
     assert!(o.code == 1 && o.text.contains("no override"), "{}", o.text);
+    // XDG variables could redirect the binary, pin or list: refused, even if empty.
+    for v in ["XDG_DATA_HOME", "XDG_CONFIG_HOME"] {
+        let o = push(&clean, &[(v, home.to_str().unwrap())]);
+        assert!(
+            o.code == 1 && o.text.contains(&format!("{v} is set")),
+            "{}",
+            o.text
+        );
+        let o = push(&clean, &[(v, "")]);
+        assert!(
+            o.code == 1 && o.text.contains(&format!("{v} is set")),
+            "{}",
+            o.text
+        );
+    }
     // A leak is blocked, and a local allow.toml (not on origin/main) does not help.
     fs::write(d.join("leak.txt"), format!("{}\n", email())).unwrap();
     fs::write(
         d.join("privacy/allow.toml"),
-        "[[allow]]\npath = \"leak.txt\"\nrule = \"email\"\nreason = \"local\"\n",
+        format!(
+            "[[allow]]\npath = \"leak.txt\"\nrule = \"email\"\nreason = \"local\"\nlines = [\"{}\"]\n",
+            privacy_gate::line_sha256(&email())
+        ),
     )
     .unwrap();
     let leak = commit(&d, "leak");
@@ -1002,4 +1026,191 @@ fn pre_push_hook_is_hardened() {
         "{}",
         o.text
     );
+}
+
+// ---- WP-3 review round 2 (R7). ----
+
+fn allow_lines(path: &str, rule: &str, lines: &[&str]) -> String {
+    let hs: Vec<String> = lines
+        .iter()
+        .map(|l| format!("\"{}\"", privacy_gate::line_sha256(l)))
+        .collect();
+    format!(
+        "[[allow]]\npath = \"{path}\"\nrule = \"{rule}\"\nreason = \"fixture\"\nlines = [{}]\n",
+        hs.join(", ")
+    )
+}
+
+/// An allow for path A must not cover the same line (or the same blob) at path B:
+/// tree mode, a new blob at two paths, and an old blob copied to a new path.
+#[test]
+fn allow_for_one_path_does_not_cover_a_copy() {
+    let (d, base) = repo();
+    let line = format!("ok {}", email());
+    fs::write(
+        d.join("privacy/allow.toml"),
+        allow_lines("a.txt", "email", &[&line]),
+    )
+    .unwrap();
+    fs::write(d.join("a.txt"), format!("{line}\n")).unwrap();
+    fs::write(d.join("z.txt"), format!("{line}\n")).unwrap();
+    let o = run(&d, &["scan", "--tree"], "");
+    assert!(o.code == 1 && o.text.contains("z.txt:1: email") && !o.text.contains("a.txt:1"));
+    // Diff mode, one new blob at both paths (git lists it once).
+    let head = commit(&d, "two paths");
+    let o = run(&d, &["scan", "--diff", &format!("{base}..{head}")], "");
+    assert!(
+        o.code == 1 && o.text.contains("z.txt:1: email"),
+        "{}",
+        o.text
+    );
+    assert!(!o.text.contains("a.txt:1"), "{}", o.text);
+    // An old blob copied to a new path is scanned under the new path.
+    fs::remove_file(d.join("z.txt")).unwrap();
+    let mid = commit(&d, "drop z");
+    fs::copy(d.join("a.txt"), d.join("copy.txt")).unwrap();
+    let head = commit(&d, "copy a");
+    let o = run(&d, &["scan", "--diff", &format!("{mid}..{head}")], "");
+    assert!(
+        o.code == 1 && o.text.contains("copy.txt:1: email"),
+        "{}",
+        o.text
+    );
+    assert!(!o.text.contains("a.txt:1"), "{}", o.text);
+}
+
+/// Value-bound allows (generated files such as supply-chain/imports.lock): every
+/// disallowed address on the line must be listed; lines may move.
+#[test]
+fn value_bound_allow_lists_exact_addresses() {
+    let (d, _) = repo();
+    let (a, b) = (email(), ["other.person", "corp.io"].join("@"));
+    let hv = run(&d, &["hash-value"], &format!("{}\n", a.to_uppercase()));
+    assert_eq!(hv.text.trim(), privacy_gate::line_sha256(&a));
+    fs::write(
+        d.join("privacy/allow.toml"),
+        format!(
+            "[[allow]]\npath = \"l.lock\"\nrule = \"email\"\nreason = \"audits\"\nvalues = [\"{}\"]\n",
+            hv.text.trim()
+        ),
+    )
+    .unwrap();
+    fs::write(d.join("l.lock"), format!("x\nwho = \"A <{a}>\"\n")).unwrap();
+    assert_eq!(run(&d, &["scan", "--tree"], "").code, 0);
+    fs::write(d.join("l.lock"), format!("moved\n\nwho = \"A <{a}>\"\n")).unwrap();
+    assert_eq!(run(&d, &["scan", "--tree"], "").code, 0);
+    fs::write(d.join("l.lock"), format!("who = \"{a}, {b}\"\n")).unwrap();
+    let o = run(&d, &["scan", "--tree"], "");
+    assert!(
+        o.code == 1 && o.text.contains("l.lock:1: email"),
+        "{}",
+        o.text
+    );
+    assert!(!o.text.contains(&b) && !o.text.contains(hv.text.trim()));
+}
+
+/// ASCII appended after UTF-16 text is garbled in the wide view; the raw view
+/// is always scanned too.
+#[test]
+fn ascii_after_utf16_text_is_caught() {
+    let (d, base) = repo();
+    let mut b = vec![0xFF, 0xFE];
+    b.extend(
+        "caf\u{e9} notes\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes),
+    );
+    b.extend(format!("mail {}\n", email()).as_bytes());
+    fs::write(d.join("mixed.txt"), &b).unwrap();
+    commit(&d, "mixed");
+    let o = scan_from(&d, &base);
+    assert!(
+        o.code == 1 && o.text.contains("mixed.txt:") && o.text.contains(": email"),
+        "{}",
+        o.text
+    );
+}
+
+/// Compressed data behind a UTF-16 BOM, a PDF that is valid UTF-8, and control-heavy
+/// "text" are denied.
+#[test]
+fn compressed_or_control_heavy_text_is_denied() {
+    let (d, base) = repo();
+    let mut gz = vec![0xFF, 0xFE, 0x1F, 0x8B, 0x08, 0x00];
+    gz.extend([0x61u8, 0x00].repeat(30));
+    fs::write(d.join("a.bin"), &gz).unwrap();
+    fs::write(d.join("doc.pdf"), "%PDF-1.4\n1 0 obj\n").unwrap();
+    let noisy: String = (0..40)
+        .map(|i| if i % 5 == 0 { '\u{1}' } else { 'x' })
+        .collect();
+    fs::write(d.join("n.txt"), format!("{noisy}\nmail {}\n", email())).unwrap();
+    fs::write(d.join("ok.txt"), "page one\x0cpage two\ttab\r\n").unwrap();
+    commit(&d, "binaries");
+    let o = scan_from(&d, &base);
+    for f in ["a.bin", "doc.pdf", "n.txt"] {
+        assert!(
+            o.text.contains(&format!("{f}: binary-not-allowed")),
+            "{f}: {}",
+            o.text
+        );
+    }
+    assert!(
+        o.text.contains("n.txt:2: email"),
+        "a denied blob still names its leak"
+    );
+    assert!(!o.text.contains("ok.txt"), "{}", o.text);
+}
+
+/// Cyrillic/Greek look-alike letters in an email or canary.
+#[test]
+fn confusable_letters_do_not_hide_emails_or_canaries() {
+    let (d, _) = repo();
+    let mail = format!("{}@{}", "some\u{043E}ne", "c\u{043E}rp.io");
+    fs::write(d.join("m.txt"), format!("mail {mail}\n")).unwrap();
+    fs::write(d.join("c.txt"), "x \u{0421}ANARY-TEST-\u{0391}LPHA-1234\n").unwrap();
+    let o = run(&d, &["scan", "--tree"], "");
+    assert!(o.text.contains("m.txt:1: email"), "{}", o.text);
+    assert!(
+        o.text.contains("c.txt:1: canary") && o.text.contains("chan-a"),
+        "{}",
+        o.text
+    );
+}
+
+/// A pinned image's metadata text gets every rule; compressed text chunks fail closed.
+#[test]
+fn pinned_image_metadata_text_is_scanned() {
+    let (d, _) = repo();
+    let png = |chunk: &[u8; 4], data: &[u8]| {
+        let mut v = b"\x89PNG\r\n\x1a\n".to_vec();
+        for (t, c) in [
+            (b"IHDR", vec![0u8; 13]),
+            (chunk, data.to_vec()),
+            (b"IEND", vec![]),
+        ] {
+            v.extend((c.len() as u32).to_be_bytes());
+            v.extend(t);
+            v.extend(&c);
+            v.extend([0u8; 4]);
+        }
+        v
+    };
+    let text = png(b"tEXt", format!("Author\0{}", phone()).as_bytes());
+    let ztxt = png(b"zTXt", b"Comment\0\0x\x9c");
+    fs::write(d.join("a.png"), &text).unwrap();
+    fs::write(d.join("b.png"), &ztxt).unwrap();
+    let pins = format!(
+        "{} a.png\n{} b.png\n",
+        privacy_gate::bytes_sha256(&text),
+        privacy_gate::bytes_sha256(&ztxt)
+    );
+    fs::write(d.join("privacy/images.txt"), pins).unwrap();
+    let o = run(&d, &["scan", "--tree"], "");
+    assert!(
+        o.text.contains("a.png:") && o.text.contains(": phone"),
+        "{}",
+        o.text
+    );
+    assert!(o.text.contains("b.png: image-unparseable"), "{}", o.text);
+    assert!(!o.text.contains("image-not-allowed"), "{}", o.text);
 }

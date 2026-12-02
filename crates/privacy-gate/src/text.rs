@@ -177,12 +177,33 @@ pub fn alnum_stream(text: &str) -> (String, Vec<usize>) {
 
 /// How a blob's bytes read as text.
 pub enum Blob {
-    /// UTF-8 (a BOM is dropped). May contain NUL bytes.
+    /// UTF-8 (a BOM is dropped). May contain a few NUL bytes.
     Utf8(String),
-    /// UTF-16 or UTF-32, decoded. `raw` is the bytes as UTF-8 when valid.
-    Wide { text: String, raw: Option<String> },
-    /// Neither: fail closed.
-    Undecodable,
+    /// UTF-16 or UTF-32, decoded. `raw` is the same bytes read as (lossy) UTF-8,
+    /// scanned too: ASCII appended after UTF-16 text hides in the wide view.
+    Wide { text: String, raw: String },
+    /// Neither, or text too full of control characters to be text: fail closed.
+    Undecodable { why: &'static str },
+}
+
+/// Most control characters (C0/C1 other than \t \n \r \f, plus U+FFFD) a text may
+/// hold. Compressed or random bytes decoded as text are far above it.
+pub const MAX_JUNK: f64 = 0.02;
+
+/// Share of characters in `s` that are controls (C0/C1 other than \t \n \r \f)
+/// or U+FFFD.
+pub fn junk_share(s: &str) -> f64 {
+    let (mut n, mut junk) = (0usize, 0usize);
+    for c in s.chars() {
+        n += 1;
+        let u = c as u32;
+        let ctl =
+            (u < 0x20 && !matches!(c, '\t' | '\n' | '\r' | '\x0c')) || (0x7F..=0x9F).contains(&u);
+        if ctl || c == '\u{FFFD}' {
+            junk += 1;
+        }
+    }
+    if n == 0 { 0.0 } else { junk as f64 / n as f64 }
 }
 
 fn utf16(b: &[u8], le: bool) -> String {
@@ -255,14 +276,85 @@ fn wide(b: &[u8]) -> Option<String> {
 }
 
 pub fn decode_blob(b: &[u8]) -> Blob {
-    let raw = std::str::from_utf8(b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(b))
-        .ok()
-        .map(str::to_string);
-    match (wide(b), raw) {
-        (Some(text), raw) => Blob::Wide { text, raw },
-        (None, Some(t)) => Blob::Utf8(t),
-        (None, None) => Blob::Undecodable,
+    const BOMS: [&[u8]; 5] = [
+        &[0xEF, 0xBB, 0xBF],
+        &[0xFF, 0xFE, 0, 0],
+        &[0, 0, 0xFE, 0xFF],
+        &[0xFF, 0xFE],
+        &[0xFE, 0xFF],
+    ];
+    let unbom = BOMS.iter().find_map(|m| b.strip_prefix(*m)).unwrap_or(b);
+    if container_magic(b) || container_magic(unbom) {
+        return Blob::Undecodable {
+            why: "archive, compressed stream or media container",
+        };
     }
+    if let Some(text) = wide(b) {
+        if junk_share(&text) > MAX_JUNK {
+            return Blob::Undecodable {
+                why: "decodes as UTF-16/32 but is mostly control characters",
+            };
+        }
+        return Blob::Wide {
+            text,
+            raw: String::from_utf8_lossy(b).into_owned(),
+        };
+    }
+    match std::str::from_utf8(b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(b)) {
+        Ok(t) if junk_share(t) <= MAX_JUNK => Blob::Utf8(t.to_string()),
+        Ok(_) => Blob::Undecodable {
+            why: "UTF-8 with too many control characters to be text",
+        },
+        Err(_) => Blob::Undecodable {
+            why: "not UTF-8/16/32 text",
+        },
+    }
+}
+
+/// Cyrillic and Greek letters that look like ASCII letters, mapped to them
+/// (a small confusables table; applied before email and canary matching).
+pub fn skeleton(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'а' | 'α' => 'a',
+            'В' | 'Β' | 'в' => 'B',
+            'с' | 'ϲ' => 'c',
+            'ԁ' => 'd',
+            'е' | 'ε' => 'e',
+            'һ' => 'h',
+            'і' | 'ι' | 'ı' => 'i',
+            'ј' => 'j',
+            'к' | 'κ' => 'k',
+            'ӏ' => 'l',
+            'о' | 'ο' | 'σ' => 'o',
+            'р' | 'ρ' => 'p',
+            'ԛ' => 'q',
+            'ѕ' => 's',
+            'т' | 'τ' => 't',
+            'υ' => 'u',
+            'ν' => 'v',
+            'ԝ' | 'ω' => 'w',
+            'х' | 'χ' => 'x',
+            'у' | 'γ' => 'y',
+            'А' | 'Α' => 'A',
+            'С' | 'Ϲ' => 'C',
+            'Е' | 'Ε' => 'E',
+            'Н' | 'Η' => 'H',
+            'І' | 'Ι' => 'I',
+            'Ј' => 'J',
+            'К' | 'Κ' => 'K',
+            'М' | 'Μ' => 'M',
+            'Ν' => 'N',
+            'О' | 'Ο' => 'O',
+            'Р' | 'Ρ' => 'P',
+            'Ѕ' => 'S',
+            'Т' | 'Τ' => 'T',
+            'Х' | 'Χ' => 'X',
+            'У' | 'Υ' => 'Y',
+            'Ζ' => 'Z',
+            other => other,
+        })
+        .collect()
 }
 
 /// Magic bytes of archives, compressed streams and media containers that
@@ -541,7 +633,9 @@ mod tests {
     #[test]
     fn blob_decoding() {
         assert!(matches!(decode_blob(b"\xEF\xBB\xBFhi"), Blob::Utf8(t) if t == "hi"));
-        assert!(matches!(decode_blob(b"a\0b"), Blob::Utf8(_)));
+        let one_nul = format!("{}\0{}", "a".repeat(60), "b".repeat(60));
+        assert!(matches!(decode_blob(one_nul.as_bytes()), Blob::Utf8(_)));
+        assert!(matches!(decode_blob(b"a\0b"), Blob::Undecodable { .. }));
         let le: Vec<u8> = "hello world"
             .encode_utf16()
             .flat_map(u16::to_le_bytes)
@@ -549,7 +643,18 @@ mod tests {
         assert!(matches!(decode_blob(&le), Blob::Wide { text, .. } if text == "hello world"));
         let mut bom = vec![0xFE, 0xFF];
         bom.extend("hé".encode_utf16().flat_map(u16::to_be_bytes));
-        assert!(matches!(decode_blob(&bom), Blob::Wide { text, raw: None } if text == "hé"));
+        assert!(matches!(decode_blob(&bom), Blob::Wide { text, .. } if text == "hé"));
+        // ASCII after UTF-16 text: garbled in the wide view, plain in the raw one.
+        let mut mixed = vec![0xFF, 0xFE];
+        mixed.extend(
+            "caf\u{e9} notes\n"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        mixed.extend(b"tail ascii\n");
+        assert!(
+            matches!(decode_blob(&mixed), Blob::Wide { raw, .. } if raw.contains("tail ascii"))
+        );
         let u32le: Vec<u8> = "wide text"
             .chars()
             .flat_map(|c| (c as u32).to_le_bytes())
@@ -557,8 +662,34 @@ mod tests {
         assert!(matches!(decode_blob(&u32le), Blob::Wide { text, .. } if text == "wide text"));
         assert!(matches!(
             decode_blob(&[0x1F, 0x8B, 0xFF, 0x00]),
-            Blob::Undecodable
+            Blob::Undecodable { .. }
         ));
+        // Compressed data behind a UTF-16 BOM, and control-heavy "text".
+        let mut gz16 = vec![0xFF, 0xFE, 0x1F, 0x8B, 8, 0];
+        gz16.extend([0x41u8, 0x00].repeat(20));
+        assert!(matches!(decode_blob(&gz16), Blob::Undecodable { .. }));
+        let mut noisy = vec![0xFF, 0xFE];
+        noisy.extend([0x41u8, 0x00, 0x01, 0x00].repeat(20));
+        assert!(matches!(decode_blob(&noisy), Blob::Undecodable { .. }));
+        assert!(matches!(
+            decode_blob(b"x\x01y\x02z"),
+            Blob::Undecodable { .. }
+        ));
+        assert!(matches!(decode_blob(b"\xC3"), Blob::Undecodable { .. }));
+        assert!(matches!(
+            decode_blob(b"page\x0cbreak\ttab\r\n"),
+            Blob::Utf8(_)
+        ));
+    }
+
+    #[test]
+    fn junk_share_and_skeleton() {
+        assert_eq!(junk_share(""), 0.0);
+        assert_eq!(junk_share("ab\u{FFFD}\u{85}"), 0.5);
+        assert_eq!(junk_share("a\tb\nc\x0c"), 0.0);
+        assert_eq!(skeleton("\u{0441}\u{0430}n\u{0430}r\u{0443}"), "canary");
+        assert_eq!(skeleton("\u{0391}\u{0392}\u{039F}"), "ABO");
+        assert_eq!(skeleton("plain"), "plain");
     }
 
     fn texts(line: &str) -> Vec<String> {
