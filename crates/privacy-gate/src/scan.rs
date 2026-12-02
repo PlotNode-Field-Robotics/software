@@ -403,6 +403,35 @@ impl Scanner {
         Ok(())
     }
 
+    /// A raw commit object: every header and the message get every rule, except
+    /// the random base64 body of a signature header's armor
+    /// (`git::split_signature_armor`), which the structural rules would misread
+    /// (a VIN-shaped run in an SSH signature). That body still gets the literal
+    /// lists (canaries, private ids), raw and decoded; if it decodes to text (no
+    /// real signature does), that text gets every rule.
+    fn scan_commit(&mut self, label: &str, raw: &str) {
+        let (rest, armor) = git::split_signature_armor(raw);
+        self.scan_text(label, &rest, false, true);
+        if armor.trim().is_empty() {
+            return;
+        }
+        self.scan_text(label, &armor, false, false);
+        // The base64 body without an OpenPGP checksum line (`=XXXX`) or padding.
+        let body: String = armor
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.starts_with('='))
+            .collect::<String>();
+        match text::base64_decode(body.trim_end_matches('=').as_bytes()) {
+            Some(b) => match text::texty(&b) {
+                Some(t) => self.scan_text(label, &t, false, true),
+                None => self.scan_text(label, &String::from_utf8_lossy(&b), false, false),
+            },
+            // Not one base64 body: not a real signature, so every rule applies.
+            None => self.scan_text(label, &armor, false, true),
+        }
+    }
+
     /// Every object the range adds (`rev-list --objects`): blobs whole, tree entry
     /// names, raw commit and tag objects. Intermediate commits, type changes and
     /// binary-looking files all land in public history, so all are scanned.
@@ -429,8 +458,12 @@ impl Scanner {
                         self.scan_path(&full);
                     }
                 }
-                "commit" | "tag" => {
-                    let label = format!("{kind}:{short}");
+                "commit" => {
+                    let label = format!("commit:{short}");
+                    self.scan_commit(&label, &String::from_utf8_lossy(&bytes));
+                }
+                "tag" => {
+                    let label = format!("tag:{short}");
                     self.scan_text(&label, &String::from_utf8_lossy(&bytes), false, true);
                 }
                 other => return Err(format!("unexpected object type {other}")),

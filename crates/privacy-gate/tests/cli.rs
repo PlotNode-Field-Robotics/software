@@ -1331,3 +1331,101 @@ fn zlib_lookalike_text_passes_and_base64_zlib_is_denied() {
     );
     assert!(o.text.contains("z.txt:1: binary-not-allowed"), "{}", o.text);
 }
+
+/// Write `raw` as a commit object and point `main` at it.
+fn put_commit(d: &Path, raw: &str) -> String {
+    let f = d.join(".git/raw-commit");
+    fs::write(&f, raw).unwrap();
+    let sha = git(
+        d,
+        &["hash-object", "-t", "commit", "-w", f.to_str().unwrap()],
+    );
+    git(d, &["update-ref", "refs/heads/main", &sha]);
+    sha
+}
+
+/// A commit object like HEAD's with `headers` added after the committer line and
+/// message `msg`.
+fn with_headers(d: &Path, headers: &str, msg: &str) -> String {
+    let raw = git(d, &["cat-file", "commit", "HEAD"]);
+    let (head, _) = raw.split_once("\n\n").unwrap();
+    format!("{head}\n{headers}\n{msg}\n")
+}
+
+/// A random SSH signature's base64 can hold a VIN-shaped run. The armored body of
+/// gpgsig / gpgsig-sha256 / mergetag headers is not given the structural rules; every
+/// other header, the message, and text hidden in a fake signature still are.
+#[test]
+fn signature_armor_is_not_misread_but_everything_else_is_scanned() {
+    let (d, base) = repo();
+    fs::write(d.join("c.txt"), "c\n").unwrap();
+    commit(&d, "plain");
+    // Binary-looking signature body with a VIN-shaped run in it.
+    let sig_line = format!(
+        "U1NIU0lHAAAAAQAAADMAAAAL+{}/AAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        vin()
+    );
+    // Sanity: the same line as plain text is a VIN finding.
+    let o = run(&d, &["meta", "--text", "-"], &format!("{sig_line}\n"));
+    assert!(o.code == 1 && o.text.contains(": vin"), "{}", o.text);
+    let armor = |hdr: &str, body: &str| {
+        format!("{hdr} -----BEGIN SSH SIGNATURE-----\n {body}\n -----END SSH SIGNATURE-----\n")
+    };
+    for hdr in ["gpgsig", "gpgsig-sha256"] {
+        put_commit(&d, &with_headers(&d, &armor(hdr, &sig_line), "signed"));
+        let o = scan_from(&d, &base);
+        assert_eq!(o.code, 0, "{hdr}: {}", o.text);
+    }
+    let mergetag = format!(
+        "mergetag object {base}\n type commit\n tag v1\n tagger Test Person <12345+test@users.noreply.github.com> 1700000000 +0000\n \n v1\n -----BEGIN PGP SIGNATURE-----\n \n {sig_line}\n =AbCd\n -----END PGP SIGNATURE-----\n"
+    );
+    put_commit(&d, &with_headers(&d, &mergetag, "merge"));
+    let o = scan_from(&d, &base);
+    assert_eq!(o.code, 0, "mergetag: {}", o.text);
+    // Still caught: the message, another header, a mergetag's own message, text
+    // hidden as a signature body, a broken armor body, and unterminated armor.
+    let cases = [
+        (
+            armor("gpgsig", &sig_line),
+            format!("call {}", phone()),
+            "phone",
+        ),
+        (
+            format!("x-note {}\n{}", phone(), armor("gpgsig", &sig_line)),
+            "m".to_string(),
+            "phone",
+        ),
+        (
+            mergetag.replace(
+                " v1\n -----BEGIN",
+                &format!(" mail {}\n -----BEGIN", email()),
+            ),
+            "m".to_string(),
+            "email",
+        ),
+        (
+            armor("gpgsig", &b64(email().as_bytes())),
+            "m".to_string(),
+            "email",
+        ),
+        (
+            armor("gpgsig", &format!("{sig_line}=AAAA")),
+            "m".to_string(),
+            "vin",
+        ),
+        (
+            format!("gpgsig -----BEGIN SSH SIGNATURE-----\n {sig_line}\n"),
+            "m".to_string(),
+            "vin",
+        ),
+    ];
+    for (i, (headers, msg, rule)) in cases.iter().enumerate() {
+        put_commit(&d, &with_headers(&d, headers, msg));
+        let o = scan_from(&d, &base);
+        let hit = o
+            .text
+            .lines()
+            .any(|l| l.starts_with("commit:") && l.contains(&format!(": {rule}")));
+        assert!(o.code == 1 && hit, "case {i}: {}", o.text);
+    }
+}

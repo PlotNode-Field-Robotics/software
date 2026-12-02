@@ -304,6 +304,76 @@ pub fn log_commits(repo: &Path, range: &str) -> Result<Vec<Commit>, String> {
     Ok(v)
 }
 
+/// Commit headers whose value carries an ASCII-armored signature: `gpgsig`,
+/// `gpgsig-sha256`, and `mergetag` (an embedded signed tag).
+const SIG_HEADERS: [&str; 3] = ["gpgsig", "gpgsig-sha256", "mergetag"];
+
+fn armor_edge(content: &str, edge: &str) -> bool {
+    content.starts_with(edge) && content.ends_with("-----") && content.contains("SIGNATURE")
+}
+
+/// Split a raw commit object into `(rest, armor)`, line for line (both keep the
+/// object's line count; each line is in exactly one, the other has it blank).
+///
+/// `armor` holds only the base64 body lines strictly between a `-----BEGIN
+/// ...SIGNATURE-----` and its `-----END ...SIGNATURE-----` inside a signature
+/// header (`SIG_HEADERS`). That body is random, so the structural rules would
+/// see noise in it (a VIN-shaped run in an SSH signature). Everything else
+/// stays in `rest`: every other header, the armor lines themselves, any armor
+/// line that is not pure base64 (an armor `Comment:` header), a mergetag's
+/// tagger and message, and the commit message.
+///
+/// Fails closed: armor that does not end inside its header puts the whole
+/// object back in `rest`.
+pub fn split_signature_armor(commit: &str) -> (String, String) {
+    let lines: Vec<&str> = commit.split('\n').collect();
+    let mut armor_at = vec![false; lines.len()];
+    let mut in_sig = false;
+    let mut in_armor = false;
+    for (i, line) in lines.iter().enumerate() {
+        if line.is_empty() {
+            break; // end of the headers: the message is never armor
+        }
+        let content = if let Some(c) = line.strip_prefix(' ') {
+            c
+        } else {
+            if in_armor {
+                return (commit.to_string(), String::new());
+            }
+            let (name, value) = line.split_once(' ').unwrap_or((line, ""));
+            in_sig = SIG_HEADERS.contains(&name);
+            value
+        };
+        if !in_sig {
+            continue;
+        }
+        if in_armor {
+            if armor_edge(content, "-----END ") {
+                in_armor = false;
+            } else if content
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+            {
+                armor_at[i] = true;
+            }
+        } else if armor_edge(content, "-----BEGIN ") {
+            in_armor = true;
+        }
+    }
+    if in_armor {
+        return (commit.to_string(), String::new());
+    }
+    let pick = |want: bool| {
+        lines
+            .iter()
+            .zip(&armor_at)
+            .map(|(l, a)| if *a == want { *l } else { "" })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    (pick(false), pick(true))
+}
+
 /// `--date=raw`: `<unix seconds> <+hhmm>`.
 pub fn raw_date(s: &str) -> Result<(i64, String), String> {
     let (t, tz) = s.trim().split_once(' ').ok_or("unexpected git date")?;
@@ -349,6 +419,71 @@ mod tests {
         assert!(parse_hunks("@@ -1 +1,y @@\n").is_err());
         assert!(parse_hunks("@@ -1 +-3 @@\n").is_err());
         assert!(parse_hunks("no headers here\n").expect("empty").is_empty());
+    }
+
+    /// The armor body of gpgsig, gpgsig-sha256 and mergetag headers is split out;
+    /// every other line (other headers, armor edges, armor headers, a mergetag's
+    /// tagger and message, the commit message) stays; unterminated armor fails closed.
+    #[test]
+    fn signature_armor_is_split_out_line_for_line() {
+        let obj = [
+            "tree 0123",
+            "author A <a@example.com> 1 +0000",
+            "committer A <a@example.com> 1 +0000",
+            "gpgsig -----BEGIN SSH SIGNATURE-----",
+            " U1NIU0lHAAAAAQ==",
+            " -----END SSH SIGNATURE-----",
+            "mergetag object 4567",
+            " tagger T <t@example.com> 1 +0000",
+            " ",
+            " tag message",
+            " -----BEGIN PGP SIGNATURE-----",
+            " Comment: kept",
+            " ",
+            " iQEzBAAB",
+            " =abcd",
+            " -----END PGP SIGNATURE-----",
+            "x-other -----BEGIN SSH SIGNATURE-----",
+            " Zm9vYmFy",
+            " -----END SSH SIGNATURE-----",
+            "",
+            "msg",
+            "gpgsig -----BEGIN SSH SIGNATURE-----",
+            " Zm9v",
+        ]
+        .join("\n");
+        let (rest, armor) = split_signature_armor(&obj);
+        let (r, a): (Vec<&str>, Vec<&str>) =
+            (rest.split('\n').collect(), armor.split('\n').collect());
+        assert_eq!(r.len(), obj.split('\n').count());
+        assert_eq!(a.len(), r.len());
+        let moved: Vec<usize> = (0..a.len()).filter(|&i| !a[i].is_empty()).collect();
+        assert_eq!(moved, [4, 12, 13, 14], "{armor:?}");
+        for (i, o) in obj.split('\n').enumerate() {
+            let (want_r, want_a) = if moved.contains(&i) { ("", o) } else { (o, "") };
+            assert_eq!((r[i], a[i]), (want_r, want_a), "line {i}");
+        }
+        assert!(r[7].contains("tagger") && r[9] == " tag message" && r[11] == " Comment: kept");
+        assert_eq!(r[17], " Zm9vYmFy", "only signature headers are split");
+        assert_eq!(r[22], " Zm9v", "the message is never armor");
+        // gpgsig-sha256 is a signature header too.
+        let o = "tree 1\ngpgsig-sha256 -----BEGIN PGP SIGNATURE-----\n iQEz\n -----END PGP SIGNATURE-----\n\nm";
+        assert_eq!(split_signature_armor(o).1, "\n\n iQEz\n\n\n");
+        // Unterminated armor, at the end of the headers or before the next header.
+        for o in [
+            "tree 1\ngpgsig -----BEGIN SSH SIGNATURE-----\n Zm9v\n\nmsg",
+            "tree 1\ngpgsig -----BEGIN SSH SIGNATURE-----\n Zm9v\nauthor x\n\nmsg",
+            "tree 1\ngpgsig -----BEGIN SSH SIGNATURE-----\n Zm9v",
+        ] {
+            assert_eq!(
+                split_signature_armor(o),
+                (o.to_string(), String::new()),
+                "{o:?}"
+            );
+        }
+        // An edge line must name a signature and end with dashes.
+        let o = "tree 1\ngpgsig -----BEGIN PGP MESSAGE-----\n Zm9v\n -----END PGP MESSAGE-----\n";
+        assert_eq!(split_signature_armor(o).0, o);
     }
 
     #[test]
