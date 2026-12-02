@@ -57,7 +57,10 @@ pub fn fetch(dir: &Path, remote: &str, target: &Target) -> Result<Fetched, Strin
         Target::Pr(n) => specs.push(format!("+refs/pull/{n}/head:{PULL_PREFIX}{n}")),
         Target::Head(_) => specs.push(format!("+refs/pull/*/head:{PULL_PREFIX}*")),
     }
-    git.fetch(remote, &specs)?;
+    git.fetch(remote, &specs).map_err(|e| match target {
+        Target::Pr(n) => format!("PR #{n} not found on the remote, or the fetch failed: {e}"),
+        Target::Head(_) => format!("fetch failed: {e}"),
+    })?;
     let refs = git.refs("refs/flynn/")?;
     let main = refs
         .iter()

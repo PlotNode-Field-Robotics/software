@@ -83,9 +83,19 @@ impl Git {
             .output()
             .map_err(|e| format!("cannot run git: {e}"))?;
         if !out.status.success() {
+            // Name the subcommand, not a leading `-c key=value`.
+            let mut sub = args.iter();
+            let mut name = "";
+            while let Some(a) = sub.next() {
+                if *a == "-c" {
+                    sub.next();
+                } else {
+                    name = a;
+                    break;
+                }
+            }
             return Err(format!(
-                "git {} failed: {}",
-                args.first().unwrap_or(&""),
+                "git {name} failed: {}",
                 crate::util::clean(String::from_utf8_lossy(&out.stderr).trim(), 300)
             ));
         }
