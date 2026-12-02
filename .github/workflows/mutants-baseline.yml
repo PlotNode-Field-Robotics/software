@@ -6,7 +6,7 @@
 # Only this repository's own code runs here, never PR code: manual dispatch
 # and pushes that change this file on the stage-1 bundle branch (to refresh
 # the lock after a code change on that branch, touch this file; last: the
-# J-01 round). No secrets,
+# WP-4 round). No secrets,
 # read-only token.
 #
 # YAML because GitHub Actions requires it; the lock logic is
