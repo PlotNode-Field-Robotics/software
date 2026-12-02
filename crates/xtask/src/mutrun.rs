@@ -226,6 +226,88 @@ pub fn classify(args: &[String]) -> Result<Mode, String> {
     }
 }
 
+/// Name of the host-only state file holding a run's canonical package set.
+pub const PACKAGES_FILE: &str = "packages";
+
+/// Split a Build or Test call into (everything else, its package selection).
+/// cargo-mutants selects packages only as `--package=NAME@VERSION` or
+/// `--workspace`; any other selecting form is refused.
+pub fn package_selection(args: &[String]) -> Result<(Vec<String>, Vec<String>), String> {
+    let (mut rest, mut sel) = (vec![], vec![]);
+    for a in args {
+        if a == "--workspace" || a.strip_prefix("--package=").is_some_and(|p| !p.is_empty()) {
+            sel.push(a.clone());
+        } else if matches!(a.as_str(), "-p" | "--package" | "--all" | "--exclude")
+            || a.starts_with("-p")
+            || a.starts_with("--exclude=")
+            || a.starts_with("--package")
+        {
+            return Err(format!(
+                "{RULE}: package selection {:?} is not one cargo-mutants makes; refused",
+                truncate(a, 60)
+            ));
+        } else {
+            rest.push(a.clone());
+        }
+    }
+    sel.sort();
+    sel.dedup();
+    Ok((rest, sel))
+}
+
+/// R7 (sealed2): one fixed package set for every Build and Test call of a
+/// run. cargo-mutants names every package of the run for the baseline but
+/// only the mutated one for a mutant, so a test that reads cargo's arguments
+/// (its parent's command line) could tell a mutant from the baseline. The
+/// first such call of a run (the baseline, which cargo-mutants runs before
+/// any mutant) fixes the set (`recorded` is None); every later call must
+/// select a subset of it and gets exactly that set. Returns the call's new
+/// arguments and the set.
+pub fn canonical_args(
+    args: &[String],
+    recorded: Option<&[String]>,
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let (rest, sel) = package_selection(args)?;
+    let set = match recorded {
+        None => sel,
+        Some(r) => {
+            if let Some(x) = sel.iter().find(|x| !r.contains(x)) {
+                return Err(format!(
+                    "{RULE}: {:?} is outside the run's package set; refused",
+                    truncate(x, 80)
+                ));
+            }
+            r.to_vec()
+        }
+    };
+    let mut out = rest;
+    out.extend(set.iter().cloned());
+    Ok((out, set))
+}
+
+/// The run's canonical package set: recorded by the first Build or Test
+/// call (atomically), read by every later one.
+fn run_packages(state: &str, args: &[String]) -> Result<Vec<String>, String> {
+    use std::io::Write;
+    let p = Path::new(state).join(PACKAGES_FILE);
+    let recorded = match std::fs::read_to_string(&p) {
+        Ok(t) => Some(t.lines().map(str::to_string).collect::<Vec<_>>()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{RULE}: {}: {e}", p.display())),
+    };
+    let (out, set) = canonical_args(args, recorded.as_deref())?;
+    if recorded.is_none() {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&p)
+            .map_err(|e| format!("{RULE}: {}: {e}", p.display()))?;
+        f.write_all(set.join("\n").as_bytes())
+            .map_err(|e| format!("{RULE}: {}: {e}", p.display()))?;
+    }
+    Ok(out)
+}
+
 /// The scratch copy `cwd` lies in: `<scratch>/cargo-mutants-*.tmp` (as
 /// cargo-mutants names its build directories), or None.
 pub fn build_dir_of(cwd: &str, scratch: &str) -> Option<String> {
@@ -651,6 +733,13 @@ pub fn mutants_cargo(args: &[String]) -> u8 {
 
 fn shim(conf: &Conf, args: &[String]) -> Result<u8, String> {
     let mode = classify(args)?;
+    let canon;
+    let args = if matches!(mode, Mode::Build | Mode::Test) {
+        canon = run_packages(&conf.state, args)?;
+        &canon[..]
+    } else {
+        args
+    };
     let cwd = std::env::current_dir().map_err(|e| format!("{RULE}: working directory: {e}"))?;
     let cwd = cwd
         .to_str()
@@ -871,6 +960,8 @@ pub fn mutants_run(o: &RunOpts) -> Result<Vec<String>, Vec<String>> {
     let tok = crate::sealed::stop_token().map_err(one)?;
     for (run, extra) in &o.runs {
         let _ = std::fs::remove_file(Path::new(&o.conf.state).join("errors"));
+        // R7: each run's baseline fixes its own package set.
+        let _ = std::fs::remove_file(Path::new(&o.conf.state).join(PACKAGES_FILE));
         let output = o.work.join(format!("m-{run}"));
         let _ = std::fs::remove_dir_all(&output);
         let mut c = Command::new(&o.cargo_mutants);
@@ -1122,6 +1213,107 @@ mod tests {
         ] {
             assert!(!is_cargo_lock_name(bad), "{bad}");
         }
+    }
+
+    /// R7 (sealed2): every Build and Test call of a run gets the baseline's
+    /// package set, so cargo's arguments are the same for the baseline and
+    /// every mutant; other selections are refused.
+    #[test]
+    fn every_build_and_test_call_gets_the_baseline_package_set() {
+        // As cargo-mutants 27.1.0 calls cargo for `--package a --package b`.
+        let base_build = s(&[
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=b@0.0.0",
+            "--package=a@0.0.0",
+        ]);
+        let (b, set) = canonical_args(&base_build, None).unwrap();
+        assert_eq!(set, ["--package=a@0.0.0", "--package=b@0.0.0"]);
+        assert_eq!(
+            b,
+            s(&[
+                "test",
+                "--no-run",
+                "--verbose",
+                "--package=a@0.0.0",
+                "--package=b@0.0.0"
+            ])
+        );
+        let mutant_build = s(&["test", "--no-run", "--verbose", "--package=a@0.0.0"]);
+        assert_eq!(canonical_args(&mutant_build, Some(&set)).unwrap().0, b);
+        let mutant_test = s(&["test", "--verbose", "--package=b@0.0.0"]);
+        assert_eq!(
+            canonical_args(&mutant_test, Some(&set)).unwrap().0,
+            s(&[
+                "test",
+                "--verbose",
+                "--package=a@0.0.0",
+                "--package=b@0.0.0"
+            ])
+        );
+        // A package outside the set, or `--workspace` after a package set.
+        for bad in [
+            &["test", "--package=c@0.0.0"][..],
+            &["test", "--workspace"][..],
+        ] {
+            let e = canonical_args(&s(bad), Some(&set)).unwrap_err();
+            assert!(e.contains("outside the run's package set"), "{e}");
+        }
+        // A `--workspace` baseline covers `--workspace` calls; no selection is a subset.
+        let w = s(&["--workspace"]);
+        assert_eq!(
+            canonical_args(&s(&["test"]), Some(&w)).unwrap().0,
+            s(&["test", "--workspace"])
+        );
+        // Selections cargo-mutants never makes are refused outright.
+        for bad in [
+            "-p",
+            "-pa",
+            "--package",
+            "--package=",
+            "--all",
+            "--exclude",
+            "--exclude=a",
+        ] {
+            let e = package_selection(&s(&["test", bad, "a"])).unwrap_err();
+            assert!(
+                e.starts_with(RULE) && e.contains("not one cargo-mutants makes"),
+                "{bad}: {e}"
+            );
+        }
+        // Other arguments pass through in order.
+        let (rest, sel) = package_selection(&s(&["test", "--verbose", "--", "--x"])).unwrap();
+        assert_eq!(
+            (rest, sel),
+            (s(&["test", "--verbose", "--", "--x"]), vec![])
+        );
+    }
+
+    /// The state file: the first call records, later calls read it.
+    #[test]
+    fn the_run_package_set_is_recorded_once_in_the_state_dir() {
+        let d = std::env::temp_dir().join(format!("mutrun-pk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let st = d.to_str().unwrap();
+        let a = run_packages(
+            st,
+            &s(&["test", "--no-run", "--package=v@0.0.0", "--package=u@0.0.0"]),
+        )
+        .unwrap();
+        assert_eq!(
+            a,
+            s(&["test", "--no-run", "--package=u@0.0.0", "--package=v@0.0.0"])
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.join(PACKAGES_FILE)).unwrap(),
+            "--package=u@0.0.0\n--package=v@0.0.0"
+        );
+        let b = run_packages(st, &s(&["test", "--package=v@0.0.0"])).unwrap();
+        assert_eq!(b, s(&["test", "--package=u@0.0.0", "--package=v@0.0.0"]));
+        assert!(run_packages(st, &s(&["test", "--package=w@0.0.0"])).is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

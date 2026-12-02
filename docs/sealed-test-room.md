@@ -317,7 +317,11 @@ parallel across `--jobs` scratch copies (each container capped at 6 GiB).
   than for the baseline) and fail on purpose. M3 removes the cheap road
   (a marker); this one is the in-process class of R1. Rule
   `include-own-source`, the early-exit card rule and review cover part of
-  it. Proposed: one canonical package set for every test-phase call.
+  it. The argv road is closed: the shim gives every build and test call of
+  a run the baseline's package set (`canonical_args`, recorded in the
+  host-only state directory by the run's first call), so cargo's arguments
+  are the same for the baseline and every mutant. The source and the
+  target's timestamps remain.
 - **R8: build-time state.** The build phase may write the scratch copy's
   target, so a PR build script (carded, D-061) or proc macro (carded when
   new or changed, D-101) can leave state for the next mutant's build. That
