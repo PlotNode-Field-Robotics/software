@@ -800,6 +800,10 @@ pub const GATE_WORKFLOWS: [&str; 6] = [
 /// (wip/experiments push or dispatch only, never a gate trigger).
 pub const ID_TOKEN_WORKFLOWS: [&str; 2] = ["attest.yml", "exp-e4.yml"];
 
+/// Single (workflow, job id) pairs also allowed `id-token: write`: the
+/// toolbox image attestation job. Top-level `id-token` stays refused there.
+pub const ID_TOKEN_JOBS: [(&str, &str); 1] = [("toolbox.yml", "attest")];
+
 /// `continue-on-error` is refused everywhere except these (workflow, job id)
 /// pairs: judge-selftest's must-fail jobs assert that a step fails closed.
 pub const CONTINUE_ON_ERROR_JOBS: [(&str, &str); 2] = [
@@ -988,7 +992,10 @@ fn check_hardening(wf: &str, doc: &Yaml, err: &mut dyn FnMut(String)) {
                 "{jl}: `secrets: inherit` is refused (pass named secrets)"
             ));
         }
-        if !id_token_ok && id_token_write(key(job, "permissions")) {
+        if !id_token_ok
+            && !ID_TOKEN_JOBS.contains(&(wf, jn))
+            && id_token_write(key(job, "permissions"))
+        {
             err(format!(
                 "{jl}: `id-token: write` is only allowed in attest.yml"
             ));
@@ -1935,6 +1942,12 @@ mod hardening_tests {
         assert!(!has(&lint_workflow("attest.yml", &t, None), "id-token"));
         let top = job("").replace("permissions: {}", "permissions:\n  id-token: write");
         assert!(has(&lint_workflow("merge.yml", &top, None), "id-token"));
+        // toolbox.yml: only the job named `attest`, never top-level or another job.
+        assert!(has(&lint_workflow("toolbox.yml", &t, None), "id-token"));
+        assert!(has(&lint_workflow("toolbox.yml", &top, None), "id-token"));
+        let tb = t.replace("  a:\n", "  attest:\n");
+        assert!(!has(&lint_workflow("toolbox.yml", &tb, None), "id-token"));
+        assert!(has(&lint_workflow("other.yml", &tb, None), "id-token"));
     }
 
     #[test]
