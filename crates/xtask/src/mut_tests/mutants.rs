@@ -12,6 +12,7 @@ fn tree(files: &[(&str, &str)]) -> Tree {
             .iter()
             .map(|(p, t)| (p.to_string(), t.to_string()))
             .collect(),
+        oids: Default::default(),
     }
 }
 
@@ -245,6 +246,14 @@ fn missed(name: &str) -> Value {
         "function": {"function_name": "add", "span": span(1, 3)}, "span": span(2, 2)})
 }
 
+/// The same mutation at another column: the judge dedupes by full name, so
+/// "the same miss twice" needs two distinct names with one lock key.
+fn missed_col(col: usize, name: &str) -> Value {
+    let mut m = missed(name);
+    m["name"] = json!(format!("crates/v/src/lib.rs:2:{col}: {name}"));
+    m
+}
+
 fn evidence_dir(tag: &str, ms: &[Value]) -> PathBuf {
     let top = tmp(tag);
     let mut all = vec![json!({"scenario": "Baseline", "summary": "Success"})];
@@ -273,10 +282,14 @@ fn pkg_plan() -> Plan {
 fn a_locked_miss_is_allowed_once_per_lock_count() {
     let head0 = tree(&[("crates/v/src/lib.rs", SRC)]);
     let m = missed("replace + with * in add");
+    let (m2, m3) = (
+        missed_col(6, "replace + with * in add"),
+        missed_col(7, "replace + with * in add"),
+    );
     let lock = format_missed_lock(&[missed_key(&m, &head0)]);
     let head = tree(&[("crates/v/src/lib.rs", SRC), (MISSED_LOCK, &lock)]);
     // Lock count 1: one identical miss is allowed, the second is new.
-    let d = evidence_dir("lock1", &[m.clone(), m.clone()]);
+    let d = evidence_dir("lock1", &[m.clone(), m2.clone()]);
     let e = judge(&pkg_plan(), Some(&d), 1, &head).unwrap();
     assert_eq!(e.len(), 1, "{e:?}");
     assert!(e[0].starts_with(MUTANT_MISSED) && e[0].contains("replace + with * in add"));
@@ -286,9 +299,9 @@ fn a_locked_miss_is_allowed_once_per_lock_count() {
     // Lock count 2 covers two, not three.
     let lock2 = format_missed_lock(&[missed_key(&m, &head0), missed_key(&m, &head0)]);
     let head2 = tree(&[("crates/v/src/lib.rs", SRC), (MISSED_LOCK, &lock2)]);
-    let d = evidence_dir("lock2", &[m.clone(), m.clone()]);
+    let d = evidence_dir("lock2", &[m.clone(), m2.clone()]);
     assert!(judge(&pkg_plan(), Some(&d), 1, &head2).unwrap().is_empty());
-    let d = evidence_dir("lock2b", &[m.clone(), m.clone(), m.clone()]);
+    let d = evidence_dir("lock2b", &[m.clone(), m2.clone(), m3.clone()]);
     assert_eq!(judge(&pkg_plan(), Some(&d), 1, &head2).unwrap().len(), 1);
 }
 

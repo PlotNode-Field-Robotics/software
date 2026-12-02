@@ -2352,6 +2352,7 @@ mod tests {
         }
         Tree {
             files: files.into_iter().collect(),
+            oids: Default::default(),
         }
     }
 
@@ -2696,6 +2697,7 @@ mod tests {
         );
         let t = Tree {
             files: all.into_iter().collect(),
+            oids: Default::default(),
         };
         scan(&t).unwrap()
     }
@@ -2849,14 +2851,17 @@ mod tests {
     }
 
     #[test]
-    fn attribute_arguments_are_classified_not_rescanned_as_code() {
-        // Only the attribute itself is read; tokens inside its brackets are
-        // not walked again as if they were code.
-        assert!(kinds_of("#[foo(todo!())] fn f() {}").is_empty());
-        assert!(kinds_of("#[foo(unimplemented!(), cfg!(test))] fn f() {}").is_empty());
+    fn attribute_arguments_are_scanned_for_hatches_and_the_body_too() {
+        // The bundle now scans macro calls in attribute arguments (an
+        // attribute macro can expand them into code); the body is scanned as well.
+        assert_eq!(kinds_of("#[foo(todo!())] fn f() {}"), vec!["todo!"]);
+        assert_eq!(
+            kinds_of("#[foo(unimplemented!(), cfg!(test))] fn f() {}"),
+            vec!["unimplemented!", "cfg-test-divergence"]
+        );
         assert_eq!(
             kinds_of("#[foo(todo!())] fn f() { todo!() }"),
-            vec!["todo!"],
+            vec!["todo!", "todo!"],
             "the body is still scanned"
         );
     }

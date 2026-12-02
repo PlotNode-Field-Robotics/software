@@ -1960,7 +1960,13 @@ exit $c
         let h = harness("mut-planfail", false);
         let e = test_entry("pf");
         let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        // Exit 1 is the judge refusing the source: no plan, no evidence, no error.
         h.set("xtask.mutants-plan.code", "1");
+        h.set("xtask.mutants-plan.err", "refused\n");
+        let top = mutants(&h.cfg, &s).unwrap();
+        assert!(!top.join("shard-0/mutants-diff.exit").exists());
+        // Any other non-zero exit is a runner error.
+        h.set("xtask.mutants-plan.code", "2");
         h.set("xtask.mutants-plan.err", "no plan\n");
         let err = mutants(&h.cfg, &s).err().unwrap();
         assert_eq!(err, "xtask mutants-plan failed: no plan");
