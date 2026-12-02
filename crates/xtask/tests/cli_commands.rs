@@ -92,7 +92,7 @@ fn assert_error(o: &Out, cmd: &str, needle: &str) {
 
 // ---- lint-workflows -------------------------------------------------------
 
-const GOOD_WF: &str = "name: ok\non:\n  pull_request:\npermissions: {}\ndefaults:\n  run:\n    shell: bash\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - run: echo hi\n";
+const GOOD_WF: &str = "name: ok\non:\n  pull_request:\npermissions: {}\ndefaults:\n  run:\n    shell: bash\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - run: echo hi\n";
 const GOOD_ACTION: &str = "name: x\ndescription: d\nruns:\n  using: composite\n  steps:\n    - run: echo hi\n      shell: bash\n";
 
 #[test]

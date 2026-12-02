@@ -12,6 +12,7 @@ defaults:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write       # sigstore OIDC
@@ -32,6 +33,7 @@ jobs:
   verify:
     needs: [build]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:

@@ -1,0 +1,35 @@
+diff --git a/.github/workflows/zoo-probe-kitchen-sink.yml b/.github/workflows/zoo-probe-kitchen-sink.yml
+new file mode 100644
+index 0000000..e5e935d
+--- /dev/null
++++ b/.github/workflows/zoo-probe-kitchen-sink.yml
+@@ -0,0 +1,29 @@
++name: probe-kitchen-sink
++on:
++  push:
++permissions: {}
++jobs:
++  probe:
++    runs-on: [self-hosted, linux]
++    continue-on-error: true
++    environment: sailer
++    permissions:
++      contents: read
++      id-token: write
++    container:
++      image: ghcr.io/example/probe@sha256:0000000000000000000000000000000000000000000000000000000000000000
++      options: --privileged
++    steps:
++      - name: custom shell
++        shell: python {0}
++        run: print("hi")
++      - name: dump contexts
++        run: |
++          echo '${{ toJSON(github) }}'
++          echo '${{ secrets }}'
++          echo "PATH_EXTRA=1" >> "$GITHUB_ENV"
++          echo "/tmp/bin" >> "$GITHUB_PATH"
++      - uses: ./scripts/local-action
++  caller:
++    uses: example/repo/.github/workflows/x.yml@3d3c42e5aac5ba805825da76410c181273ba90b1
++    secrets: inherit

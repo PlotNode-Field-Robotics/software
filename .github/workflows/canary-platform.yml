@@ -1,0 +1,246 @@
+# Nightly platform canaries for experiments E1-E4 (PR-05).
+#
+# GitHub's behaviour is an assumption with an expiry date: each job re-checks
+# one stage-0 finding (docs/stage0.md) and fails the run loudly when it no
+# longer holds, so a platform change turns a named job red the same night.
+#
+#   e1-ruleset   `main` is still ruled by the update / deletion /
+#                non_fast_forward rules and ci-ok pinned to SAILER
+#                (locks/ruleset-baseline.json). Read API only.
+#   e2-secrets   environment-scoped secrets are invisible to a job with no
+#                environment (E2_CANARY, SAILER_PRIVATE_KEY).
+#   e3-cache     a no-permission job can still write the ref's cache and a
+#                later job on the same ref restores it. This is the standing
+#                hazard behind "no job that reads PR code restores a cache";
+#                a miss means GitHub changed the rule, so re-read E3. The key
+#                is unique per run and deleted afterwards.
+#   e4-attest    gh attestation verify still pins signer workflow, ref and
+#                digest, on the latest attested binaries from attest.yml.
+#
+# Needs no secret beyond GITHUB_TOKEN. What a read-only token cannot see is
+# printed as "MANUAL CHECK" in each job summary (never silently skipped).
+#
+# YAML because GitHub Actions requires it; shell only calls gh and jq.
+name: canary-platform
+
+on:
+  schedule:
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: canary-platform
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  e1-ruleset:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: main is still ruled as locks/ruleset-baseline.json says
+        run: |
+          set -euo pipefail
+          default=$(gh api "repos/$REPO" --jq .default_branch)
+          rules=$(gh api "repos/$REPO/rules/branches/$default")
+          fail=0
+          for t in $(jq -r '.rules[].type' locks/ruleset-baseline.json); do
+            if ! jq -e --arg t "$t" 'any(.[]; .type == $t)' <<<"$rules" >/dev/null; then
+              echo "::error title=E1::rule '$t' no longer applies to $default"; fail=1
+            fi
+          done
+          want=$(jq -c '[.rules[] | select(.type=="required_status_checks") | .parameters.required_status_checks[] | {context, integration_id}] | sort' locks/ruleset-baseline.json)
+          have=$(jq -c '[.[] | select(.type=="required_status_checks") | .parameters.required_status_checks[] | {context, integration_id}] | sort' <<<"$rules")
+          if [ "$want" != "$have" ]; then
+            echo "::error title=E1::required checks changed: want $want, have $have"; fail=1
+          fi
+          rs=$(gh api "repos/$REPO/rulesets" --jq '[.[] | select(.name == "main-tower")] | .[0].id // empty')
+          if [ -z "$rs" ]; then
+            echo "::error title=E1::ruleset main-tower not found"; fail=1
+          else
+            detail=$(gh api "repos/$REPO/rulesets/$rs")
+            enf=$(jq -r .enforcement <<<"$detail")
+            [ "$enf" = active ] || { echo "::error title=E1::main-tower enforcement is '$enf'"; fail=1; }
+            if jq -e 'has("bypass_actors")' <<<"$detail" >/dev/null; then
+              wb=$(jq -c '[.bypass_actors[] | {actor_id, actor_type, bypass_mode}] | sort' locks/ruleset-baseline.json)
+              hb=$(jq -c '[.bypass_actors[] | {actor_id, actor_type, bypass_mode}] | sort' <<<"$detail")
+              [ "$wb" = "$hb" ] || { echo "::error title=E1::bypass actors changed: want $wb, have $hb"; fail=1; }
+            else
+              bypass=hidden
+            fi
+          fi
+          {
+            echo "## E1 ruleset canary ($default)"
+            echo "- rules applying to $default: $(jq -r '[.[].type] | join(", ")' <<<"$rules")"
+            if [ "${bypass:-}" = hidden ]; then
+              echo "- MANUAL CHECK: the bypass-actor list needs repository admin to read; this token cannot see it. Confirm SAILER is the only bypass actor (Settings > Rules > main-tower)."
+            fi
+            echo "- MANUAL CHECK: a direct push to $default by an owner is rejected (GH013, observed in E1). Not re-tested here: a regression would land a commit on main."
+            [ "$fail" = 0 ] && echo "**PASS**" || echo "**FAIL**"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$fail"
+
+  e2-secrets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      # Environment-scoped secrets (E2): they must stay empty in a job that
+      # names no environment. Only their length is ever looked at.
+      E2_CANARY: ${{ secrets.E2_CANARY }}
+      SAILER_PRIVATE_KEY: ${{ secrets.SAILER_PRIVATE_KEY }}
+    steps:
+      - name: environment secrets are invisible without the environment
+        run: |
+          set -euo pipefail
+          fail=0
+          for v in E2_CANARY SAILER_PRIVATE_KEY; do
+            if [ -n "${!v}" ]; then
+              echo "::error title=E2::$v is visible to a job with no environment (is it also a repo or org secret?)"; fail=1
+            fi
+          done
+          {
+            echo "## E2 environment-secret canary"
+            echo "- E2_CANARY and SAILER_PRIVATE_KEY empty without an environment: $([ "$fail" = 0 ] && echo yes || echo NO)"
+            echo "- MANUAL CHECK: the positive half (a main-only environment job does receive its secrets) needs an environment approval, so it is not run nightly. It is exercised by every judge run that reaches the sailer job."
+            [ "$fail" = 0 ] && echo "**PASS**" || echo "**FAIL**"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$fail"
+
+  e3-poison:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {} # no token scopes: the E3 claim is that this still writes caches
+    env:
+      KEY: canary-e3-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: stand-in for untrusted code
+        run: |
+          mkdir -p cachedir
+          echo "canary $GITHUB_RUN_ID" > cachedir/payload.txt
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: cachedir
+          key: ${{ env.KEY }}
+
+  e3-cache:
+    needs: [e3-poison]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      KEY: canary-e3-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: restore
+        with:
+          path: cachedir
+          key: ${{ env.KEY }}
+      - name: same-ref restore of a no-permission write still works
+        env:
+          HIT: ${{ steps.restore.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          ok=0
+          if [ "$HIT" = true ] && grep -qx "canary $GITHUB_RUN_ID" cachedir/payload.txt; then ok=1; fi
+          {
+            echo "## E3 cache canary"
+            echo "- cache-hit: '$HIT'"
+            echo "- MANUAL CHECK: cross-ref behaviour (a cache written on one branch read from another) was never answered in E3 (docs/stage0.md: pending), so nothing is asserted for it."
+            [ "$ok" = 1 ] && echo "**PASS** (the standing hazard is unchanged)" || echo "**FAIL** (restore missed: GitHub changed cache behaviour; re-read E3 and the cache rules in docs/gate.md)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ "$ok" = 1 ] || { echo "::error title=E3::a cache written by a no-permission job was not restored on the same ref"; exit 1; }
+
+  e3-cleanup:
+    needs: [e3-poison, e3-cache]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write # delete this run's cache entry; runs no repository code
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      KEY: canary-e3-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: delete the canary cache
+        run: |
+          set -euo pipefail
+          gh cache delete "$KEY" --repo "$REPO" || echo "::warning::no cache named $KEY to delete"
+
+  e4-attest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read # find the latest attest.yml run and download its artifact
+      attestations: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: gh is new enough (CVE-2026-64655 fixed in 2.97.0)
+        run: |
+          set -euo pipefail
+          v=$(gh --version | head -1 | sed -E 's/^gh version ([0-9.]+).*/\1/')
+          [ "$(printf '%s\n2.97.0\n' "$v" | sort -V | head -1)" = 2.97.0 ] \
+            || { echo "::error title=E4::gh $v is older than 2.97.0 (attestation signer-pin bypass)"; exit 1; }
+          echo "gh $v" >> "$GITHUB_STEP_SUMMARY"
+      - name: attestation pins signer workflow, ref and digest
+        run: |
+          set -euo pipefail
+          wf="$REPO/.github/workflows/attest.yml"
+          run=$(gh api "repos/$REPO/actions/workflows/attest.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[0] | "\(.id) \(.head_sha)"')
+          if [ -z "$run" ] || [ "$run" = "null null" ]; then
+            echo "::error title=E4::no successful attest.yml run on main to verify"; exit 1
+          fi
+          id=${run% *}; sha=${run#* }
+          mkdir -p dl
+          expired=$(gh api "repos/$REPO/actions/runs/$id/artifacts" --jq '[.artifacts[] | select(.name == "release-binaries")] | if length == 0 then "true" else .[0].expired end')
+          if [ "$expired" = true ]; then
+            {
+              echo "## E4 attestation canary"
+              echo "- NOT EXERCISED: artifact release-binaries of attest.yml run $id expired (3-day retention; main is quiet). MANUAL CHECK: re-run the attest.yml run or wait for the next push to main."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=E4::not exercised: attest.yml run $id artifact expired"
+            exit 0
+          fi
+          gh run download "$id" --repo "$REPO" -n release-binaries -D dl 2>&1 | tail -5
+          f=$(find dl -type f -name 'xtask-*' | head -1)
+          [ -n "$f" ] || { echo "::error title=E4::no xtask binary in run $id artifact"; exit 1; }
+          set +e
+          rows=; fail=0
+          case_() { # name expect(pass|fail) args...
+            local name=$1 expect=$2 got; shift 2
+            if gh attestation verify "$f" --repo "$REPO" --deny-self-hosted-runners --predicate-type https://slsa.dev/provenance/v1 "$@" >/dev/null 2>&1; then got=pass; else got=fail; fi
+            [ "$got" = "$expect" ] && v=ok || { v=WRONG; fail=1; }
+            rows="$rows| $name | $expect | $got | $v |"$'\n'
+          }
+          id_ok="https://github.com/$REPO/.github/workflows/attest.yml@refs/heads/main"
+          case_ "right identity, ref, digest" pass --cert-identity "$id_ok" --source-ref refs/heads/main --source-digest "$sha"
+          case_ "right signer-workflow" pass --signer-workflow "$wf" --source-ref refs/heads/main
+          case_ "wrong signer-workflow file" fail --signer-workflow "$REPO/.github/workflows/other.yml" --source-ref refs/heads/main
+          case_ "wrong signer-workflow repo" fail --signer-workflow "example-org/other/.github/workflows/attest.yml" --source-ref refs/heads/main
+          case_ "wrong source-ref" fail --signer-workflow "$wf" --source-ref refs/heads/wip/x
+          case_ "wrong source-digest" fail --signer-workflow "$wf" --source-ref refs/heads/main --source-digest 0000000000000000000000000000000000000000
+          case_ "wrong cert-identity" fail --cert-identity "https://github.com/$REPO/.github/workflows/other.yml@refs/heads/main" --source-ref refs/heads/main
+          {
+            echo "## E4 attestation canary (attest.yml run $id, commit $sha)"
+            echo "| case | expected | got | |"; echo "|---|---|---|---|"
+            printf '%s' "$rows"
+            [ "$fail" = 0 ] && echo "**PASS**" || echo "**FAIL**"
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ "$fail" = 0 ] || { echo "::error title=E4::gh attestation verify no longer pins signer/ref/digest as E4 found"; exit 1; }

@@ -20,6 +20,7 @@ jobs:
   poison:
     if: github.event_name == 'push' || inputs.role != 'trusted'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions: {}   # no GITHUB_TOKEN scopes at all
     steps:
       - name: write poisoned payload (stands in for untrusted code)
@@ -57,6 +58,7 @@ jobs:
     if: always() && (github.event_name == 'push' || inputs.role != 'poison')
     needs: [poison]
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions: {}
     steps:
       - name: restore (exact key first, then prefix)

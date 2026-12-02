@@ -4,7 +4,7 @@ const SHA: &str = "3d3c42e5aac5ba805825da76410c181273ba90b1";
 
 fn wf(on: &str, run_name: &str, job_extra: &str, steps: &str) -> String {
     format!(
-        "name: t\n{on}\n{run_name}permissions: {{}}\ndefaults:\n  run:\n    shell: bash\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n{job_extra}    steps:\n{steps}"
+        "name: t\n{on}\n{run_name}permissions: {{}}\ndefaults:\n  run:\n    shell: bash\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n{job_extra}    steps:\n{steps}"
     )
 }
 
