@@ -117,6 +117,54 @@ pub fn cards(
     v
 }
 
+/// W-7: check runs on a fork PR's head carry an empty `pull_requests` (and
+/// after D-055 every PR comes from the bot fork). Such a verdict gets its PR
+/// from GitHub's commit-to-PR lookup instead: the one PR into `repo` whose
+/// head is exactly that commit. None when there is no such PR or several.
+pub fn pr_for_head(api: &dyn Api, repo: &str, head: &str) -> Result<Option<u64>, String> {
+    let prs = get_all(api, &format!("repos/{repo}/commits/{head}/pulls"), "")?;
+    let mut found: Vec<u64> = prs
+        .iter()
+        .filter(|p| {
+            p["head"]["sha"].as_str() == Some(head)
+                && p["base"]["repo"]["full_name"]
+                    .as_str()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(repo))
+        })
+        .filter_map(|p| p.get("number").and_then(Value::as_u64))
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    Ok(match found.as_slice() {
+        [one] => Some(*one),
+        _ => None,
+    })
+}
+
+/// Fill in the PR of every verdict whose check run named none (W-7). One
+/// lookup per head.
+pub fn resolve_prs(api: &dyn Api, repo: &str, vs: &mut [Payload]) -> Result<(), String> {
+    let mut cache: std::collections::BTreeMap<String, Option<u64>> = Default::default();
+    for p in vs.iter_mut() {
+        if let Payload::Verdict { pr, head, .. } = p
+            && *pr == 0
+        {
+            let n = match cache.get(head.as_str()) {
+                Some(n) => *n,
+                None => {
+                    let n = pr_for_head(api, repo, head)?;
+                    cache.insert(head.clone(), n);
+                    n
+                }
+            };
+            if let Some(n) = n {
+                *pr = n;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Every sealed verdict must still be exactly what GitHub shows. Check runs
 /// cannot be deleted, so a sealed verdict that GitHub no longer shows (or
 /// shows differently) means the ledger was written to from outside this
@@ -223,8 +271,9 @@ pub fn seal_ledger(
             "check_runs",
         )?);
     }
-    let vs = verdicts(&check_runs, cfg.sailer_app_id);
+    let mut vs = verdicts(&check_runs, cfg.sailer_app_id);
     cross_check(&records, &vs)?;
+    resolve_prs(api, cfg.repo, &mut vs)?;
     let mut prs: BTreeSet<u64> = cfg.extra_prs.iter().copied().collect();
     prs.extend(vs.iter().filter_map(|p| match p {
         Payload::Verdict { pr, .. } if *pr != 0 => Some(*pr),
@@ -459,7 +508,8 @@ mod tests {
                 &format!("repos/o/r/commits/{h}/check-runs?check_name=ci-ok&app_id={APP}&filter=all&per_page=100&page=1"),
                 200,
                 json!({ "check_runs": [r] }),
-            );
+            )
+            .with(&format!("repos/o/r/commits/{h}/pulls?per_page=100&page=1"), 200, json!([]));
         let cfg = SealConfig {
             repo: "o/r",
             sailer_app_id: APP,
@@ -471,6 +521,85 @@ mod tests {
         let (t, st) = seal_ledger(&api, &cfg, "").unwrap();
         assert_eq!(st.verdicts_added, 1);
         assert_eq!(ledger::parse(&t).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn fork_pr_verdicts_get_their_pr_from_the_head_and_its_cards_are_sealed() {
+        // W-7: the check run on a fork PR's head names no PR.
+        let h = "f".repeat(40);
+        let mut r = run(1, &h, APP, "ci-ok", "success");
+        r["pull_requests"] = json!([]);
+        let mut r2 = r.clone();
+        r2["id"] = json!(2);
+        let pulls = json!([
+            { "number": 12, "head": { "sha": h }, "base": { "repo": { "full_name": "O/R" } } },
+            { "number": 13, "head": { "sha": "0".repeat(40) }, "base": { "repo": { "full_name": "o/r" } } },
+            { "number": 14, "head": { "sha": h }, "base": { "repo": { "full_name": "other/r" } } },
+        ]);
+        let api = Recorded::default()
+            .with(
+                "repos/o/r/actions/workflows/judge.yml/runs?event=workflow_run&per_page=100&page=1",
+                200,
+                json!({ "workflow_runs": [{ "head_sha": h }] }),
+            )
+            .with(
+                &format!("repos/o/r/commits/{h}/check-runs?check_name=ci-ok&app_id={APP}&filter=all&per_page=100&page=1"),
+                200,
+                json!({ "check_runs": [r, r2] }),
+            )
+            .with(&format!("repos/o/r/commits/{h}/pulls?per_page=100&page=1"), 200, pulls)
+            .with("repos/o/r/issues/12/comments?per_page=100&page=1", 200, json!([]));
+        let cfg = SealConfig {
+            repo: "o/r",
+            sailer_app_id: APP,
+            allowed_signers: "",
+            flynn_key_fp: "",
+            extra_heads: &[],
+            extra_prs: &[],
+        };
+        let (t, st) = seal_ledger(&api, &cfg, "").unwrap();
+        assert_eq!(st.verdicts_added, 2);
+        for rec in ledger::parse(&t).unwrap() {
+            let Payload::Verdict { pr, .. } = rec.body.payload else {
+                panic!("verdicts only")
+            };
+            assert_eq!(
+                pr, 12,
+                "resolved from the head, and the open PR's comments were read"
+            );
+        }
+        // Two PRs with that exact head, or none: unresolved (0), never a guess.
+        let two = json!([
+            { "number": 12, "head": { "sha": h }, "base": { "repo": { "full_name": "o/r" } } },
+            { "number": 15, "head": { "sha": h }, "base": { "repo": { "full_name": "o/r" } } },
+        ]);
+        let api2 = Recorded::default().with(
+            &format!("repos/o/r/commits/{h}/pulls?per_page=100&page=1"),
+            200,
+            two,
+        );
+        assert_eq!(pr_for_head(&api2, "o/r", &h).unwrap(), None);
+        let dup = json!([
+            { "number": 12, "head": { "sha": h }, "base": { "repo": { "full_name": "o/r" } } },
+            { "number": 12, "head": { "sha": h }, "base": { "repo": { "full_name": "o/r" } } },
+        ]);
+        let api3 = Recorded::default().with(
+            &format!("repos/o/r/commits/{h}/pulls?per_page=100&page=1"),
+            200,
+            dup,
+        );
+        assert_eq!(pr_for_head(&api3, "o/r", &h).unwrap(), Some(12));
+        // An API failure is an error, as everywhere in sealing.
+        let api4 = Recorded::default().with(
+            &format!("repos/o/r/commits/{h}/pulls?per_page=100&page=1"),
+            502,
+            json!({}),
+        );
+        assert!(pr_for_head(&api4, "o/r", &h).is_err());
+        // A verdict that already names its PR is not looked up.
+        let mut named = verdicts(&[run(3, &h, APP, "ci-ok", "success")], APP);
+        resolve_prs(&Recorded::default(), "o/r", &mut named).unwrap();
+        assert!(matches!(named[0], Payload::Verdict { pr: 5, .. }));
     }
 
     #[test]
