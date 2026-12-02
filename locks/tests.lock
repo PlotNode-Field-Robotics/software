@@ -202,7 +202,8 @@ xtask::bin/xtask guard::tests::rejects_bad_cards
 xtask::bin/xtask guard::tests::symlinks_gitlinks_and_gitmodules_are_refused_anywhere
 xtask::bin/xtask guard::tests::valid_bot_card_lifts_the_block
 xtask::bin/xtask guard::tests::weakening_is_information_only
-xtask::bin/xtask inventory::tests::a_carded_lock_change_is_authoritative
+xtask::bin/xtask inventory::tests::an_explicit_lock_removal_frees_only_that_test
+xtask::bin/xtask inventory::tests::appending_to_the_lock_does_not_hide_a_deleted_test
 xtask::bin/xtask inventory::tests::every_source_test_must_pass_by_name
 xtask::bin/xtask inventory::tests::lock_round_trips_and_rejects_bad_lines
 xtask::bin/xtask inventory::tests::missing_head_lock_fails_and_no_base_lock_is_inactive
