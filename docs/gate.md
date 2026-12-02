@@ -30,8 +30,9 @@ meaning.
 
 The test run executes PR code. The sealed test room keeps it from writing
 the report card, but a test (or the code it calls, in the same process) can
-still end its own process with success, and the mutation run is not sealed
-yet. Until SIREN and CLU exist, the MCP `merge-request` diff review is the
+still end its own process with success, or tell a mutated build from the
+unmutated one by reading its own source (R7 there). The mutation run is
+sealed the same way (cargo-mutants on the host). Until SIREN and CLU exist, the MCP `merge-request` diff review is the
 real gate.
 
 ## The flow
@@ -342,10 +343,17 @@ real gate.
    directory changes that no target reaches as Rust source (fixtures and
    data read by tests, the manifest, unreached `.rs` files).
 
-   Known residuals (not fixed): PR code runs inside the mutants container,
-   so it could forge what lands in `/out` (`/out`, a host tmpfs capped at
-   64 MiB, is now used only there; the test report is sealed, D-053; the
-   mutants design is in `docs/sealed-test-room.md`, R2); and a PR-owned proc macro or build step can read any file
+   The mutants run is sealed (D-053, `docs/sealed-test-room.md`, "The
+   mutants path"): main's cargo-mutants runs on the host (`xtask
+   mutants-run`) and writes the evidence into `/out`, a host tmpfs capped at
+   64 MiB that no container mounts; every cargo call it makes is a fresh
+   container (`xtask mutants-cargo`) with the tree and the scratch copy
+   read-only, and only the build phase may write the copy's target. Zoo
+   `forged-mutants-outcomes` and `mutants-marker-file` pin it.
+
+   Known residuals (not fixed): a test or the code under test can still
+   recognise a mutated build from inside (reading its own source, R7 in that
+   doc); and a PR-owned proc macro or build step can read any file
    at build time, which no source scan sees. The backstops are re-verification after merge on main and
    the nightly RINZLER run.
 
@@ -783,8 +791,8 @@ is merged once by a human; after that, protected changes go through cards.
 - **Hostile test code.** The PR's tests run in `tests-run`'s sealed room.
   The report is the host-side reader's, but each test process can still end
   itself with success (and the PR's build scripts and proc macros shape the
-  binaries), and the mutants run is not sealed yet (docs/sealed-test-room.md,
-  R1 to R3). SIREN and CLU close this later; until then the MCP merge-request
+  binaries), or recognise a mutated build from inside
+  (docs/sealed-test-room.md, R1, R3 and R7). SIREN and CLU close this later; until then the MCP merge-request
   diff review is the real gate.
 - **No review of content.** MCP review content and BITS are not built yet.
   Gate-protected changes go through FLYNN KEY guard cards (above); the

@@ -1054,6 +1054,10 @@ fn mutants(cfg: &Config, e: &Entry, s: &Scratch) -> Result<PathBuf, String> {
                 .collect(),
         ));
     }
+    if let Some(image) = sealed_mutants_image(cfg, std::env::var("RINZLER_ROOM_IMAGE").ok())? {
+        sealed_mutants(cfg, s, &plan, &ev, &image)?;
+        runs.clear();
+    }
     for (run, extra) in runs {
         let out = s.dir.join(format!("m-{run}"));
         let mut c = command(Path::new("cargo"), Some(&s.head_tree), cfg);
@@ -1105,6 +1109,108 @@ fn mutants(cfg: &Config, e: &Entry, s: &Scratch) -> Result<PathBuf, String> {
         }
     }
     Ok(top)
+}
+
+/// The room image when one is given and this judge's xtask has the sealed
+/// mutants path (D-053; its usage text names `mutants-run`), else None.
+fn sealed_mutants_image(cfg: &Config, image: Option<String>) -> Result<Option<String>, String> {
+    let Some(image) = image.filter(|i| !i.is_empty()) else {
+        return Ok(None);
+    };
+    let o = run_bin(cfg, "xtask", &[], None)?;
+    Ok(o.text().contains("mutants-run").then_some(image))
+}
+
+/// An executable on PATH.
+fn on_path(name: &str) -> Result<PathBuf, String> {
+    std::env::var_os("PATH")
+        .and_then(|p| {
+            std::env::split_paths(&p)
+                .map(|d| d.join(name))
+                .find(|f| f.is_file())
+        })
+        .ok_or(format!("{name} is not on PATH"))
+}
+
+/// The base tree's toolchain channel (rust-toolchain.toml), as the judge pins it.
+fn toolchain(repo: &Path) -> Result<String, String> {
+    let t = read(&repo.join("rust-toolchain.toml"))?;
+    t.lines()
+        .filter_map(|l| l.trim().strip_prefix("channel"))
+        .filter_map(|r| r.trim().strip_prefix('='))
+        .map(|v| v.trim().trim_matches('"').to_string())
+        .find(|v| !v.is_empty())
+        .ok_or("rust-toolchain.toml has no channel".into())
+}
+
+/// As the judge's mutants-run does it (D-053): the judge's `xtask
+/// mutants-run` runs cargo-mutants here, every cargo call in a fresh
+/// container of the room image, and writes the evidence into `ev`.
+fn sealed_mutants(
+    cfg: &Config,
+    s: &Scratch,
+    plan: &Path,
+    ev: &Path,
+    image: &str,
+) -> Result<(), String> {
+    let canon = |p: &Path| -> Result<String, String> {
+        std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let c = std::fs::canonicalize(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        c.to_str()
+            .map(str::to_string)
+            .ok_or("non-UTF-8 scratch path".into())
+    };
+    write(&plan.join("shard"), "0/1\n")?;
+    let home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")))
+        .ok_or("no CARGO_HOME or HOME")?;
+    let cm = on_path("cargo-mutants")?;
+    let mut name: String = format!(
+        "rinzler-{}",
+        s.dir.file_name().and_then(|n| n.to_str()).unwrap_or("x")
+    )
+    .to_ascii_lowercase()
+    .chars()
+    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+    .collect();
+    name.truncate(36);
+    let name = format!("{}-mut", name.trim_end_matches('-'));
+    let o = run_bin(
+        cfg,
+        "xtask",
+        &[
+            "mutants-run",
+            "--cargo-mutants",
+            cm.to_str().ok_or("non-UTF-8 cargo-mutants path")?,
+            "--image",
+            image,
+            "--src",
+            &canon(&s.head_tree)?,
+            "--scratch",
+            &canon(&s.dir.join("mut-tmp"))?,
+            "--state",
+            &canon(&s.dir.join("mut-state"))?,
+            "--registry",
+            &canon(&home.join("registry"))?,
+            "--git",
+            &canon(&home.join("git"))?,
+            "--name",
+            &name,
+            "--toolchain",
+            &toolchain(&s.repo)?,
+            "--work",
+            &canon(&s.dir.join("mut-work"))?,
+            "--out",
+            &canon(ev)?,
+            "--plan",
+            &canon(plan)?,
+            "--jobs",
+            "2",
+        ],
+        None,
+    )?;
+    write(&s.dir.join("mutants-run.txt"), &o.text())
 }
 
 /// Did check `check` block for the expected reason? Anchored, not an
@@ -1724,6 +1830,35 @@ exit $c
         h.set("xtask..out", "usage: xtask (a | sealed-run | b)\n");
         assert_eq!(sealed_image(&h.cfg, img.clone()), Ok(img));
         assert_eq!(sealed_image(&h.cfg, Some(String::new())), Ok(None));
+    }
+
+    #[test]
+    fn the_sealed_mutants_path_is_used_only_with_an_image_and_a_judge_that_has_it() {
+        let h = harness("sealed-mutants", false);
+        let img = Some("ghcr.io/o/t@sha256:00".to_string());
+        assert_eq!(sealed_mutants_image(&h.cfg, None), Ok(None));
+        h.set("xtask..out", "usage: xtask (a | sealed-run | b)\n");
+        assert_eq!(sealed_mutants_image(&h.cfg, img.clone()), Ok(None));
+        h.set("xtask..out", "usage: xtask (a | mutants-run | b)\n");
+        assert_eq!(sealed_mutants_image(&h.cfg, img.clone()), Ok(img));
+        assert_eq!(sealed_mutants_image(&h.cfg, Some(String::new())), Ok(None));
+    }
+
+    #[test]
+    fn the_toolchain_is_the_base_tree_s_channel() {
+        let d = std::env::temp_dir().join(format!("rinzler-tc-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"1.97.0\"\ncomponents = [\"clippy\"]\n",
+        )
+        .unwrap();
+        assert_eq!(toolchain(&d), Ok("1.97.0".to_string()));
+        std::fs::write(d.join("rust-toolchain.toml"), "[toolchain]\n").unwrap();
+        assert!(toolchain(&d).is_err());
+        std::fs::remove_file(d.join("rust-toolchain.toml")).unwrap();
+        assert!(toolchain(&d).is_err());
+        assert!(on_path("rinzler-no-such-program").is_err());
     }
 
     // ---- prepare ----

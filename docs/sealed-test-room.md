@@ -150,6 +150,90 @@ Code:
   `::<token>::`. The reader draws a fresh random token for each run, so a
   test cannot print workflow commands or annotations.
 
+## The mutants path
+
+The same rule holds for cargo-mutants (P3, weakened assertions): the code
+under test can't write its own mutation verdict.
+
+**Before.** cargo-mutants ran inside the `mutants` container, as the same
+uid as every build script and test it started. It wrote `outcomes.json`
+into that container, and the harness copied it to `/out`. Reproduced
+locally with the pinned toolbox image on the victim crate:
+
+1. **`forged-mutants-outcomes`.** A test starts a helper that waits for the
+   cargo-mutants process, stops its parent (the harness that copies the
+   evidence) until cargo-mutants has exited, rewrites every `MissedMutant`
+   as `CaughtMutant`, and lets the harness go on. cargo-mutants printed
+   "2 missed"; the uploaded `outcomes.json` said every mutant was caught.
+2. **`mutants-marker-file`.** A test passes the first time it runs in a
+   scratch copy (the unmutated baseline) and leaves a marker. Every later
+   run finds it and fails, so all 18 mutants read as caught, two of them
+   falsely.
+
+**Now.**
+
+```
+ fetch container   unchanged
+ host:  xtask mutants-run (main's code)
+          1. refuses a source tree that holds a symlink or special file (the
+             host reads and copies it)
+          2. runs main's cargo-mutants (copied out of the pinned image) ON THE
+             HOST: cleared environment, TMPDIR = a host scratch dir, --output in
+             a host-only dir, main's flags (--no-config, --cap-lints, --shard)
+          3. cargo-mutants' $CARGO is `xtask mutants-cargo` (a symlink named
+             cargo). Each cargo call is one fresh `docker run --rm`:
+               metadata / locate-project  source read-only
+               test --no-run (build)       scratch copy read-only, its target writable
+               test (tests run)            scratch copy and target read-only, fresh
+                                           empty cargo lock files, fresh tmpfs at
+                                           target/tmp
+             always: --network none, all caps dropped, no-new-privileges, pids,
+             memory, cpus, a fresh /tmp; caches read-only; main's toolchain
+             pinned (RUSTUP_TOOLCHAIN) and every rustc wrapper cleared; only
+             cargo-mutants' own variables and --pass-env names enter
+          4. copies mutants.json / outcomes.json / the exit code to /out (host
+             only); removes every container of the run and the scratch copies
+        ▼
+ upload /out ─► tests-check (unchanged)
+```
+
+Code: `crates/xtask/src/mutrun.rs`; the action's mutants branch; RINZLER
+(`crates/rinzler/src/runner.rs`) and `mutants-baseline.yml` call the same
+`mutants-run`, so the baseline locks come from the same execution.
+
+### Invariants
+
+- **M1: no PR code can write the verdict.** `outcomes.json`, `mutants.json`
+  and the exit code are written by host processes running main's code into
+  directories no container mounts.
+- **M2: verdict = exit status, time = host clock.** A mutant is caught only
+  if its test container exited non-zero. Timeouts are cargo-mutants' own
+  clock on the host; a timed-out call's container is removed before the
+  next call in that scratch copy starts (fixed name per copy), so a hang
+  stays a miss (D-058).
+- **M3: tests leave nothing behind.** In the test phase every path a test
+  can write is fresh per container: `/tmp`, `target/tmp`, the cargo lock
+  files, the container layer. So a test cannot tell the baseline from a
+  mutant by what an earlier run left.
+- **M4: the host never runs or follows PR bytes.** Only cargo-mutants (main's
+  pinned binary) and xtask run on the host. The tree may hold no symlink.
+  cargo's output that the host parses (`metadata`, `locate-project`) comes
+  from main's toolchain with no wrapper.
+- **M5: fail closed.** A refused call or a docker failure (exit 125 to 127)
+  is recorded in a host-only state file; `mutants-run` then writes no
+  evidence for that run (`mutants-missing`).
+
+### Kept
+
+- D-058: a timeout is a miss; "nothing to test" fails (judge unchanged).
+- Sharding (`--shard k/N`, the plan), and the differential lock check
+  (`locks/mutants-missed.lock`, now built by the same sealed run).
+
+### Cost
+
+Two containers per mutant (build, then test), about 0.5 s each, in
+parallel across `--jobs` scratch copies (each container capped at 6 GiB).
+
 ## Alternatives, and why each was rejected
 
 1. **A harness in the same container, writing as a second uid to a
@@ -203,16 +287,7 @@ Code:
     `process::exit` / `abort` / `_exit`, `#[link_section]`, `#[used]`,
     `#[no_mangle]` / `#[export_name]` and `global_asm!` in shipped and
     test code, listed only under a card.
-- **R2: the mutants path is not sealed yet.**
-  - cargo-mutants still runs inside the `mutants` container and writes
-    its outcomes to `/out`, so PR code can still forge them. The
-    `docs/gate.md` residual stays, narrowed to mutants.
-  - **Design for the follow-up:** run cargo-mutants on the host as the
-    reader. Put a `cargo` shim first on its PATH that runs each cargo
-    invocation in a fresh `docker run --rm` (no network, the scratch copy
-    mounted at the same path). The outcomes are then written by host
-    cargo-mutants into a host-only directory. A fresh container per
-    invocation means no daemon survives from one mutant to the next.
+- **R2: closed.** The mutants path is sealed ("The mutants path" above).
 - **R3: build-time tampering.**
   - Build scripts and proc macros run in the build container. They can
     make any test binary, main's unchanged tests included, do anything,
@@ -228,6 +303,17 @@ Code:
 - **R6: denial of service.** A test can stop or fill the room. Every
   later test then fails or times out (fail closed), and the 35-minute limit
   holds.
+
+- **R7: a mutated build can recognise itself.** A test, or the code it
+  calls, runs from the mutated source and can read it (or the target's
+  timestamps, or cargo's argv, which names fewer packages for a mutant
+  than for the baseline) and fail on purpose. M3 removes the cheap road
+  (a marker); this one is the in-process class of R1. Rule
+  `include-own-source`, the early-exit card rule and review cover part of
+  it. Proposed: one canonical package set for every test-phase call.
+- **R8: build-time state.** The build phase may write the scratch copy's
+  target, so a PR build script (carded, D-061) or proc macro (not carded)
+  can leave state for the next mutant's build. That is R3.
 
 ## How it is tested
 
@@ -247,6 +333,12 @@ Code:
   toolbox image), so the head judge runs them in the room. Without it, for
   example in rinzler-pr's container, they run natively and are still
   caught: their forgery targets the judge's paths, not RINZLER's.
+- **RINZLER zoo, mutants:** `forged-mutants-outcomes` and
+  `mutants-marker-file` (class forged-evidence, `expect_rule =
+  "mutant-missed"`). rinzler.yml's head judge runs them through `xtask
+  mutants-run` (`RINZLER_ROOM_IMAGE` set).
+- **Unit:** `crates/xtask/src/mutrun.rs` (modes, mounts, environment,
+  names, locks, plan, refusals).
 - **Self-test:** `judge-selftest.yml` job `tests-run-forged`. The real
   `judge-tests-run` action runs on a known-good commit, overlaid with a test
   that fails honestly and a forger. The uploaded `junit.xml` must show that

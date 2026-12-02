@@ -37,13 +37,16 @@
 # PR data is on disk the host gets main's xtask, which plans from git data
 # only (`xtask mutants-plan`, base-sha..expected-sha): the changed .rs files
 # (`cargo mutants --in-diff`) and the packages whose tests changed
-# (`cargo mutants --package`). After the same `fetch` phase, a `mutants`
-# container (like `build`: the PR's tree read-only, `--network none`,
-# same limits) runs `--shard k/N` of each; only each run's exit code,
-# mutants.json and outcomes.json are copied out (from /out, a host tmpfs
-# capped at 64 MiB), as untrusted data for tests-check. The mutants path is
-# not sealed yet: PR code can still forge what lands in /out there
-# (docs/sealed-test-room.md, "What remains").
+# (`cargo mutants --package`). After the same `fetch` phase, the mutants
+# path is sealed too (D-053, docs/sealed-test-room.md "The mutants path"):
+# main's cargo-mutants runs `--shard k/N` of each ON THE HOST (`xtask
+# mutants-run`), and every cargo call it makes runs in a fresh container
+# (`xtask mutants-cargo`: no network, the PR's tree and the scratch copy
+# read-only, only the build phase writes the copy's target; the test phase
+# gets fresh lock files and a fresh tmpfs). Each run's exit code,
+# mutants.json and outcomes.json are written by the host into /out (a host
+# tmpfs capped at 64 MiB that no container mounts), as data for
+# tests-check.
 #
 # Seed (D-056): main's xtask derives GRID_TEST_SEED from the merge base of
 # base-sha and the target, and the target's tree, on both paths, before any
@@ -153,7 +156,7 @@ runs:
         # mounted read-only. The container user writes only to out/ and the
         # cargo download caches (registry/, git/), which nothing trusted reads.
         sudo chown -R 10001:10001 "$W/src" "$W/fetch-src" "$W/registry" "$W/git" "$W/build" "$W/meta"
-        # out/ (mutants only) is a size-capped tmpfs on the host, so the copy-out survives the container.
+        # out/ (mutants only) is a size-capped tmpfs on the host; only the host writes it.
         sudo mount -t tmpfs -o size=64m,mode=0777,nosuid,nodev,noexec judge-out "$W/out"
 
     - id: sandbox
@@ -245,10 +248,29 @@ runs:
           echo "sealed-run exit: $?"
           docker rm -f "$name-room" > /dev/null 2>&1 || true
         else
-          # mutants: as test (the PR's tree, no network), plus the read-only plan.
-          phase mutants 40m none --mount "type=bind,src=$W/src,dst=/src,readonly" \
-            --mount "type=bind,src=$W/out,dst=/out" \
-            --mount "type=bind,src=$W/plan,dst=/judge/plan,readonly" -e "GRID_TEST_SEED=$seed"
+          # mutants, sealed (D-053): main's cargo-mutants (from the pinned
+          # image, never started there) runs ON THE HOST from main's xtask;
+          # every cargo call it makes is a fresh `docker run --rm` of the
+          # image (xtask mutants-cargo): no network, source, scratch copy and
+          # caches read-only, only the build phase writes the copy's target.
+          # outcomes.json is written by the host into $W/out, which no
+          # container mounts; timeouts are the host's clock.
+          (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) || { echo "::error::xtask changed since build"; exit 1; }
+          mkdir -p "$W/mut-bin"
+          cid=$(docker create "$IMAGE") && docker cp "$cid:/usr/local/bin/cargo-mutants" "$W/mut-bin/cargo-mutants"
+          docker rm "$cid" > /dev/null
+          # The host reads the tree as the runner user.
+          sudo chmod -R a+rX "$W/src"
+          GRID_TEST_SEED=$seed; export GRID_TEST_SEED
+          timeout --signal TERM --kill-after 20s 40m \
+            "$J/xtask" mutants-run --cargo-mutants "$W/mut-bin/cargo-mutants" --image "$IMAGE" \
+            --src "$W/src" --scratch "$W/mut-tmp" --state "$W/mut-state" --registry "$W/registry" \
+            --git "$W/git" --name "$name-mut" --toolchain "$toolchain" --work "$W/mut-work" \
+            --out "$W/out" --plan "$W/plan" --pass-env GRID_TEST_SEED
+          echo "mutants-run exit: $?"
+          # Hard kill: whatever a killed run left behind.
+          ids=$(docker ps --all --quiet --filter "label=grid.mutants=$name-mut")
+          [ -z "$ids" ] || docker rm --force $ids > /dev/null 2>&1 || true
         fi
         exit 0
 

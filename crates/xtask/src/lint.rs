@@ -1664,15 +1664,26 @@ mod tests {
         // Read at run time (repository files outside this package).
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+        // The judge and the baseline run cargo-mutants through `xtask
+        // mutants-run` (the sealed mutants path, D-053), whose policy is in
+        // mutrun.rs; RINZLER's native fallback has its own copy.
         for (what, text) in [
             (
-                "judge sandbox",
-                read(".github/actions/judge-tests-run/in-container.sh"),
+                "judge mutants",
+                read(".github/actions/judge-tests-run/action.yml"),
             ),
             (
                 "mutants baseline",
                 read(".github/workflows/mutants-baseline.yml"),
             ),
+        ] {
+            assert!(
+                text.contains("mutants-run --cargo-mutants"),
+                "{what}: not through mutants-run"
+            );
+        }
+        for (what, text) in [
+            ("mutants-run", read("crates/xtask/src/mutrun.rs")),
             ("RINZLER", read("crates/rinzler/src/runner.rs")),
         ] {
             assert!(

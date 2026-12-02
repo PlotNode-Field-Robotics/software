@@ -466,7 +466,7 @@ fn mkdir(p: &Path) -> Result<(), String> {
 
 /// A fresh token for `::stop-commands::` (test output must not issue
 /// workflow commands; it cannot guess the token to turn them back on).
-fn token() -> Result<String, String> {
+pub fn stop_token() -> Result<String, String> {
     use std::io::Read;
     let mut b = [0u8; 16];
     std::fs::File::open("/dev/urandom")
@@ -576,7 +576,7 @@ pub fn sealed_run(o: &RunOpts) -> Result<Vec<String>, Vec<String>> {
         }
         c
     };
-    let tok = token().map_err(one)?;
+    let tok = stop_token().map_err(one)?;
     let mut errs = vec![];
     println!("::stop-commands::{tok}");
     match reader(true).stderr(Stdio::inherit()).output() {

@@ -57,37 +57,45 @@ jobs:
         with:
           persist-credentials: false
 
-      # The pinned toolbox image (locks/toolbox.lock) with the judge sandbox's
-      # limits (memory without extra swap, pids, open files, file size), so a
-      # runaway mutant ends as a timeout or a failed build in its own
-      # container instead of starving the runner. Own code, so the network
-      # stays up for `cargo fetch`.
-      - name: cargo mutants --workspace --shard K/N (toolbox container, capped)
+      - name: Build xtask
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          CARGO_TARGET_DIR="$RUNNER_TEMP/xt" cargo build --release --locked -p xtask
+
+      # The same sealed mutants path as the judge (D-053, xtask mutants-run):
+      # the pinned image's cargo-mutants on the host, every cargo call in a
+      # fresh capped container of the pinned image, so the baseline locks
+      # come from the same execution as the PR runs they are compared with.
+      # Own code, so the fetch container has the network.
+      - name: cargo mutants --workspace --shard K/N (sealed, toolbox containers)
         run: |
           set -uo pipefail
           set +e # cargo-mutants exits 2 when it finds missed mutants: record, do not stop
-          E="$RUNNER_TEMP/ev/shard-$K"; mkdir -p "$E"; chmod 0777 "$E"
+          E="$RUNNER_TEMP/ev/shard-$K"; W="$RUNNER_TEMP/mut"; mkdir -p "$E" "$W/registry" "$W/git" "$W/bin"
           image=$(grep -vE '^[[:space:]]*(#|$)' locks/toolbox.lock)
           [[ "$image" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad locks/toolbox.lock"; exit 1; }
+          toolchain=$(sed -n 's/^channel *= *"\([0-9A-Za-z.-]*\)".*/\1/p' rust-toolchain.toml | head -1)
           docker pull -q "$image" > /dev/null
+          cid=$(docker create "$image") && docker cp "$cid:/usr/local/bin/cargo-mutants" "$W/bin/cargo-mutants"
+          docker rm "$cid" > /dev/null
+          sudo chown -R 10001:10001 "$W/registry" "$W/git"
+          docker run --rm --init --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges \
+            --memory 4g --pids-limit 1024 \
+            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=$GITHUB_WORKSPACE,readonly" \
+            --mount "type=bind,src=$W/registry,dst=/home/toolbox/.cargo/registry" \
+            --mount "type=bind,src=$W/git,dst=/home/toolbox/.cargo/git" \
+            --workdir "$GITHUB_WORKSPACE" -e "RUSTUP_TOOLCHAIN=$toolchain" \
+            --entrypoint cargo "$image" fetch --locked
+          echo "cargo fetch exit: $?"
           t0=$(date +%s)
-          timeout --signal TERM --kill-after 20s 110m docker run --rm --init --user 10001:10001 \
-            --cap-drop ALL --security-opt no-new-privileges \
-            --memory 12g --memory-swap 12g --pids-limit 4096 \
-            --ulimit nofile=8192:8192 --ulimit "fsize=$((4 << 30))" --cpus "$(nproc)" \
-            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/src,readonly" \
-            --mount "type=bind,src=$E,dst=/out" \
-            -e K -e SHARDS -e CARGO_TERM_COLOR=never -e CARGO_INCREMENTAL=0 \
-            --workdir /src --entrypoint bash "$image" -c '
-              export TMPDIR=/work/tmp; mkdir -p "$TMPDIR"
-              cargo fetch --locked
-              cargo mutants --no-config --no-shuffle --cap-lints=true --copy-vcs=true --build-timeout=600 --jobs 2 \
-                --workspace --shard "$K/$SHARDS" --output /work/m
-              echo "$?" > /out/mutants-full.exit
-              cp /work/m/mutants.out/mutants.json /out/mutants-full-list.json
-              cp /work/m/mutants.out/outcomes.json /out/mutants-full.json
-              exit 0'
-          echo "container exit: $?"
+          timeout --signal TERM --kill-after 20s 110m \
+            "$RUNNER_TEMP/xt/release/xtask" mutants-run --cargo-mutants "$W/bin/cargo-mutants" --image "$image" \
+            --src "$GITHUB_WORKSPACE" --scratch "$W/tmp" --state "$W/state" --registry "$W/registry" \
+            --git "$W/git" --name "baseline-$K" --toolchain "$toolchain" --work "$W/work" --out "$E" \
+            --full "$K/$SHARDS"
+          echo "mutants-run exit: $?"
+          ids=$(docker ps --all --quiet --filter "label=grid.mutants=baseline-$K")
+          [ -z "$ids" ] || docker rm --force $ids > /dev/null 2>&1 || true
           secs=$(( $(date +%s) - t0 ))
           echo "$secs" > "$E/seconds"
           n=$(jq 'length' "$E/mutants-full-list.json" 2>/dev/null || echo "?")

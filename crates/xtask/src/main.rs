@@ -14,6 +14,7 @@ mod guard;
 mod inventory;
 mod lint;
 mod mutants;
+mod mutrun;
 mod rustsrc;
 mod sealed;
 mod seed;
@@ -89,7 +90,13 @@ const USAGE: &str = "usage: xtask <command> [options]
                 (sealed test room, D-053: the reader on the host lists and runs every test
                  through room-exec; writes list.json and junit.xml to --out)
   room-exec ROOM PROGRAM [ARGS...]
-                (nextest's target runner for sealed-run: one test process in the room)";
+                (nextest's target runner for sealed-run: one test process in the room)
+  mutants-run --cargo-mutants BIN --image IMG@sha256:.. --src DIR --scratch DIR --state DIR
+              --registry DIR --git DIR --name NAME --toolchain T --work DIR --out DIR
+              (--plan DIR | --full K/N) [--jobs N] [--memory 6g] [--pass-env NAME,NAME]
+                (sealed mutants path, D-053: main's cargo-mutants on the host, every cargo
+                 call in a fresh container through mutants-cargo; evidence to --out)
+  mutants-cargo ARGS...   (cargo-mutants' $CARGO for mutants-run; also run as a `cargo` symlink)";
 
 /// Where `.github/actions/judge-guard` fetches the judged head.
 const ZOO_PR_REF: &str = "refs/remotes/guard-target";
@@ -920,6 +927,74 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 Err(errs) => return Err(Fail::Check(errs)),
             }
         }
+        "mutants-run" => {
+            usage(a.only(
+                &[
+                    "cargo-mutants",
+                    "image",
+                    "src",
+                    "scratch",
+                    "state",
+                    "registry",
+                    "git",
+                    "name",
+                    "toolchain",
+                    "work",
+                    "out",
+                    "plan",
+                    "full",
+                    "jobs",
+                    "memory",
+                    "pass-env",
+                ],
+                0,
+            ))?;
+            let runs = match (a.opts.get("plan"), a.opts.get("full")) {
+                (Some(p), None) => mutrun::plan_runs(std::path::Path::new(p))?,
+                (None, Some(k)) => mutrun::full_run(k)?,
+                _ => return Err(Fail::Usage("give exactly one of --plan, --full".into())),
+            };
+            let names = sealed::parse_pass_env(a.get_or("pass-env", ""))?;
+            let mut pass_env = vec![];
+            for n in &names {
+                let v = std::env::var(n)
+                    .map_err(|_| format!("{}: --pass-env {n} is not set", mutrun::RULE))?;
+                pass_env.push((n.clone(), v));
+            }
+            let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+            let jobs: usize = match a.opts.get("jobs") {
+                Some(_) => a.num("jobs")?,
+                None => (cpus / 2).max(1),
+            };
+            let conf = mutrun::Conf {
+                image: a.get("image")?.to_string(),
+                src: a.get("src")?.to_string(),
+                scratch: a.get("scratch")?.to_string(),
+                state: a.get("state")?.to_string(),
+                registry: a.get("registry")?.to_string(),
+                git: a.get("git")?.to_string(),
+                name: a.get("name")?.to_string(),
+                toolchain: a.get("toolchain")?.to_string(),
+                memory: a.get_or("memory", "6g").to_string(),
+                cpus,
+                pass: names,
+            };
+            let o = mutrun::RunOpts {
+                cargo_mutants: a.get("cargo-mutants")?.into(),
+                xtask: std::env::current_exe()
+                    .map_err(|e| format!("{}: current_exe: {e}", mutrun::RULE))?,
+                conf,
+                work: a.get("work")?.into(),
+                out: a.get("out")?.into(),
+                runs,
+                jobs,
+                pass_env,
+            };
+            match mutrun::mutants_run(&o) {
+                Ok(notes) => notes.iter().for_each(|n| println!("{n}")),
+                Err(errs) => return Err(Fail::Check(errs)),
+            }
+        }
         "derezz-plan" => {
             usage(a.only(
                 &["graphql", "now", "max-age-days", "delete-out", "stale-out"],
@@ -944,11 +1019,21 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
 }
 
 fn main() -> ExitCode {
+    // cargo-mutants calls `$CARGO`: mutants-run points it at a symlink named
+    // `cargo` to this binary (the sealed mutants path's shim).
+    let argv0 = std::env::args().next().unwrap_or_default();
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    if std::path::Path::new(&argv0).file_name() == Some(std::ffi::OsStr::new("cargo")) {
+        return ExitCode::from(mutrun::mutants_cargo(&argv));
+    }
     let Some((cmd, rest)) = argv.split_first() else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
+    if cmd == "mutants-cargo" {
+        // cargo's own arguments follow: no option parsing.
+        return ExitCode::from(mutrun::mutants_cargo(rest));
+    }
     if cmd == "room-exec" {
         // nextest appends the test binary and its own flags: no option parsing.
         eprintln!("xtask room-exec: {}", sealed::room_exec(rest));
