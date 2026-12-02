@@ -23,8 +23,10 @@ flynn buildscript::tests::info_parsing
 flynn buildscript::tests::manifest_edit_without_build_key_change_is_free
 flynn buildscript::tests::new_build_rs_in_new_crate
 flynn buildscript::tests::renamed_build_script
+flynn buildscript::tests::string_literals_are_read_lexically
 flynn buildscript::tests::unparseable_manifest_fails_closed_when_changed
 flynn buildscript::tests::unrelated_change_is_free
+flynn buildscript::tests::what_a_build_script_reaches_needs_a_card
 flynn buildscript::tests::workspace_package_build_key
 flynn card::tests::diff_separates_far_hunks
 flynn card::tests::diff_shows_changes_with_context
@@ -147,8 +149,10 @@ flynn::mutants parse_raw_reads_several_records_in_order
 flynn::mutants parse_raw_refuses_malformed_lines
 flynn::mutants retire_file_swap_is_allowed_and_reported
 flynn::mutants retired_file_needs_same_class_and_no_controls
+flynn::mutants retired_file_needs_the_same_check_and_rule_id
 flynn::mutants retired_file_refuses_everything_that_is_not_a_clean_swap
 flynn::mutants retired_file_valid_swap_is_read
+flynn::mutants retiring_many_onto_one_existing_entry_is_refused
 flynn::mutants retiring_never_allows_editing_or_deleting_the_old_entry
 flynn::mutants show_file_byte_limit_is_16_kib
 flynn::mutants show_file_hides_a_file_with_a_line_over_200_characters
@@ -551,6 +555,7 @@ xtask::bin/xtask gitscan::tests::parse_ignored_tracked_splits_nul
 xtask::bin/xtask gitscan::tests::ranges_handle_empty_base
 xtask::bin/xtask guard::tests::build_script_outside_the_list_needs_a_card
 xtask::bin/xtask guard::tests::case_variant_and_non_ascii_paths_are_refused
+xtask::bin/xtask guard::tests::d087_a_card_for_this_head_passes_a_stale_nightly
 xtask::bin/xtask guard::tests::env_approval_fails_closed
 xtask::bin/xtask guard::tests::env_approval_pins_the_approver
 xtask::bin/xtask guard::tests::env_approval_reads_the_current_attempt_only
@@ -578,6 +583,7 @@ xtask::bin/xtask inventory::tests::unlocked_tests_are_noted_with_their_count_and
 xtask::bin/xtask lint::hardening_tests::composite_actions_hardened
 xtask::bin/xtask lint::hardening_tests::continue_on_error_only_for_allow_listed_job
 xtask::bin/xtask lint::hardening_tests::github_env_only_refused_on_gate_path
+xtask::bin/xtask lint::hardening_tests::hardening_findings_carry_their_rule_id
 xtask::bin/xtask lint::hardening_tests::id_token_only_in_attest
 xtask::bin/xtask lint::hardening_tests::local_uses_must_be_under_github
 xtask::bin/xtask lint::hardening_tests::missing_timeout_refused_but_reusable_call_exempt
@@ -661,8 +667,10 @@ xtask::bin/xtask mut_tests::util::every_field_bound_is_enforced_on_its_own
 xtask::bin/xtask mut_tests::util::thirty_day_months_have_no_31st
 xtask::bin/xtask mut_tests::util::truncate_marks_only_real_cuts
 xtask::bin/xtask mutants::tests::a_changed_unit_without_a_mutant_fails
+xtask::bin/xtask mutants::tests::a_decoy_on_the_macro_closing_line_never_covers_it
 xtask::bin/xtask mutants::tests::a_missing_mutants_list_is_missing_even_at_exit_0
 xtask::bin/xtask mutants::tests::a_timeout_is_not_caught
+xtask::bin/xtask mutants::tests::coverage_is_matched_by_line_and_column
 xtask::bin/xtask mutants::tests::identical_mutations_in_one_fn_are_distinct_keys
 xtask::bin/xtask mutants::tests::incomplete_or_missing_evidence_fails_closed
 xtask::bin/xtask mutants::tests::judge_reads_shards_and_allows_only_locked_misses
@@ -673,6 +681,7 @@ xtask::bin/xtask mutants::tests::plan_follows_changed_fixtures_and_unreached_fil
 xtask::bin/xtask mutants::tests::plan_follows_changed_test_helpers
 xtask::bin/xtask mutants::tests::plan_follows_changed_tests_and_changed_code
 xtask::bin/xtask mutants::tests::rule_1_exemptions_are_syntactic
+xtask::bin/xtask mutants::tests::static_and_const_logic_is_a_unit
 xtask::bin/xtask mutants::tests::the_plan_knows_each_planned_package_directory
 xtask::bin/xtask mutants::tests::units_change_with_their_body_only
 xtask::bin/xtask mutants::tests::unknown_positions_never_match
