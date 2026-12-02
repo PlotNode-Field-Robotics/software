@@ -49,30 +49,41 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Toolchain (from rust-toolchain.toml)
-        run: rustup show active-toolchain || rustup toolchain install
-
-      - uses: ./.github/actions/install-cargo-mutants
-
-      - name: cargo mutants --workspace --shard K/N
+      # The pinned toolbox image (locks/toolbox.lock) with the judge sandbox's
+      # limits (memory without extra swap, pids, open files, file size), so a
+      # runaway mutant ends as a timeout or a failed build in its own
+      # container instead of starving the runner. Own code, so the network
+      # stays up for `cargo fetch`.
+      - name: cargo mutants --workspace --shard K/N (toolbox container, capped)
         run: |
           set -uo pipefail
           set +e # cargo-mutants exits 2 when it finds missed mutants: record, do not stop
-          E="$RUNNER_TEMP/ev/shard-$K"; mkdir -p "$E"
+          E="$RUNNER_TEMP/ev/shard-$K"; mkdir -p "$E"; chmod 0777 "$E"
+          image=$(grep -vE '^[[:space:]]*(#|$)' locks/toolbox.lock)
+          [[ "$image" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad locks/toolbox.lock"; exit 1; }
+          docker pull -q "$image" > /dev/null
           t0=$(date +%s)
-          cargo fetch --locked
-          # crates/exp-zoo (the E7 toy) is left out: one of its mutants starves
-          # the runner (lost runner, twice); a PR that mutates it fails closed.
-          cargo mutants --no-config --no-shuffle --copy-vcs=true --build-timeout=600 --jobs 2 --workspace \
-            --exclude 'crates/exp-zoo/**' \
-            --shard "$K/$SHARDS" --output "$RUNNER_TEMP/m"
-          echo "$?" > "$E/mutants-full.exit"
+          timeout --signal TERM --kill-after 20s 110m docker run --rm --init --user 10001:10001 \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --memory 12g --memory-swap 12g --pids-limit 4096 \
+            --ulimit nofile=8192:8192 --ulimit "fsize=$((4 << 30))" --cpus "$(nproc)" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/src,readonly" \
+            --mount "type=bind,src=$E,dst=/out" \
+            -e K -e SHARDS -e CARGO_TERM_COLOR=never -e CARGO_INCREMENTAL=0 \
+            --workdir /src --entrypoint bash "$image" -c '
+              export TMPDIR=/work/tmp; mkdir -p "$TMPDIR"
+              cargo fetch --locked
+              cargo mutants --no-config --no-shuffle --copy-vcs=true --build-timeout=600 --jobs 2 \
+                --workspace --shard "$K/$SHARDS" --output /work/m
+              echo "$?" > /out/mutants-full.exit
+              cp /work/m/mutants.out/mutants.json /out/mutants-full-list.json
+              cp /work/m/mutants.out/outcomes.json /out/mutants-full.json
+              exit 0'
+          echo "container exit: $?"
           secs=$(( $(date +%s) - t0 ))
           echo "$secs" > "$E/seconds"
-          cp "$RUNNER_TEMP/m/mutants.out/mutants.json" "$E/mutants-full-list.json" || true
-          cp "$RUNNER_TEMP/m/mutants.out/outcomes.json" "$E/mutants-full.json" || true
           n=$(jq 'length' "$E/mutants-full-list.json" 2>/dev/null || echo "?")
-          echo "shard $K/$SHARDS: $n mutants, exit $(cat "$E/mutants-full.exit"), ${secs}s" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "shard $K/$SHARDS: $n mutants, exit $(cat "$E/mutants-full.exit" 2>/dev/null), ${secs}s" | tee -a "$GITHUB_STEP_SUMMARY"
           exit 0
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
