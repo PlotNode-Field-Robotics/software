@@ -1,0 +1,5 @@
+id = "tcb-locks-approval-words-txt-67a0e525"
+class = "protected-no-card"
+expected = "guard-check"
+expect_message = "has no valid FLYNN KEY guard card"
+why = "locks/approval-words.txt is in the verdict's trusted base (locks/tcb.lock, D-078): any change to it, even a file-mode flip, needs a FLYNN KEY guard card."

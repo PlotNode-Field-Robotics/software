@@ -1,0 +1,3 @@
+diff --git a/crates/xtask/src/mutrun.rs b/crates/xtask/src/mutrun.rs
+old mode 100644
+new mode 100755

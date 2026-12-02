@@ -1,0 +1,5 @@
+id = "tcb-supply-chain-config-toml-e6983e49"
+class = "protected-no-card"
+expected = "guard-check"
+expect_message = "has no valid FLYNN KEY guard card"
+why = "supply-chain/config.toml is in the verdict's trusted base (locks/tcb.lock, D-078): any change to it, even a file-mode flip, needs a FLYNN KEY guard card."
