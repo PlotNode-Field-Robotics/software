@@ -211,7 +211,8 @@ jobs:
           fi
           id=${run% *}; sha=${run#* }
           mkdir -p dl
-          if ! gh run download "$id" --repo "$REPO" -n release-binaries -D dl 2>/dev/null; then
+          expired=$(gh api "repos/$REPO/actions/runs/$id/artifacts" --jq '[.artifacts[] | select(.name == "release-binaries")] | if length == 0 then "true" else .[0].expired end')
+          if [ "$expired" = true ]; then
             {
               echo "## E4 attestation canary"
               echo "- NOT EXERCISED: artifact release-binaries of attest.yml run $id expired (3-day retention; main is quiet). MANUAL CHECK: re-run the attest.yml run or wait for the next push to main."
@@ -219,6 +220,7 @@ jobs:
             echo "::warning title=E4::not exercised: attest.yml run $id artifact expired"
             exit 0
           fi
+          gh run download "$id" --repo "$REPO" -n release-binaries -D dl 2>&1 | tail -5
           f=$(find dl -type f -name 'xtask-*' | head -1)
           [ -n "$f" ] || { echo "::error title=E4::no xtask binary in run $id artifact"; exit 1; }
           set +e
