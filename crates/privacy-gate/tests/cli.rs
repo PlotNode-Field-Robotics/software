@@ -1306,3 +1306,28 @@ fn non_ascii_digits_do_not_hide_phones_or_canaries() {
         o.text
     );
 }
+
+/// Text that starts like a zlib header (`x = 1`, `x^2`, `x}`) is text; base64 of a
+/// zlib stream is still denied.
+#[test]
+fn zlib_lookalike_text_passes_and_base64_zlib_is_denied() {
+    let (d, base) = repo();
+    for (f, t) in [
+        ("a.txt", "x = 1\n"),
+        ("b.txt", "x^2 + y^2\n"),
+        ("c.txt", "x} closing\n"),
+    ] {
+        fs::write(d.join(f), t).unwrap();
+    }
+    let mut z = vec![0x78, 0x5E];
+    z.extend((0u8..30).map(|i| i.wrapping_mul(53) | 0x80));
+    fs::write(d.join("z.txt"), format!("data: {}\n", b64(&z))).unwrap();
+    commit(&d, "text");
+    let o = scan_from(&d, &base);
+    assert!(
+        !o.text.contains("a.txt") && !o.text.contains("b.txt") && !o.text.contains("c.txt"),
+        "{}",
+        o.text
+    );
+    assert!(o.text.contains("z.txt:1: binary-not-allowed"), "{}", o.text);
+}

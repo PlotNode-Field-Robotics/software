@@ -349,8 +349,14 @@ pub fn decode_blob(b: &[u8]) -> Blob {
             raw: String::from_utf8_lossy(b).into_owned(),
         };
     }
-    match std::str::from_utf8(b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(b)) {
-        Ok(t) if !not_text(t) => Blob::Utf8(t.to_string()),
+    let utf8 = std::str::from_utf8(b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(b));
+    if utf8.is_ok_and(|t| !not_text(t)) {
+        return Blob::Utf8(utf8.map(str::to_string).unwrap_or_default());
+    }
+    if zlib_magic(b) {
+        return Blob::Undecodable { why: "zlib stream" };
+    }
+    match utf8 {
         Ok(_) => Blob::Undecodable {
             why: "UTF-8 with too many control characters to be text",
         },
@@ -420,9 +426,19 @@ pub fn container_magic(b: &[u8]) -> bool {
         b"Rar!",
         b"\x00\x00\x00\x0CJXL ",
     ];
-    // zlib: CMF 0x78 (deflate, 32K window) and a header checksum that divides by 31.
-    let zlib = b.len() >= 2 && b[0] == 0x78 && (u16::from(b[0]) << 8 | u16::from(b[1])) % 31 == 0;
-    zlib || MAGIC.iter().any(|m| b.starts_with(m)) || (b.len() >= 12 && &b[4..8] == b"ftyp")
+    MAGIC.iter().any(|m| b.starts_with(m)) || (b.len() >= 12 && &b[4..8] == b"ftyp")
+}
+
+/// A zlib stream header: CMF 0x78 and one of the standard FLG bytes (levels 1, 2-5,
+/// 6, 7-9). `x^2` is also such a header, so it is used only on bytes that are
+/// already not text: decoded base64, or a blob that failed the text checks.
+pub fn zlib_magic(b: &[u8]) -> bool {
+    b.len() >= 2 && b[0] == 0x78 && matches!(b[1], 0x01 | 0x5E | 0x9C | 0xDA)
+}
+
+/// Embedded-binary test for decoded bytes: any container magic, zlib included.
+pub fn compressed_magic(b: &[u8]) -> bool {
+    container_magic(b) || zlib_magic(b)
 }
 
 /// What one decoding produced.
@@ -454,7 +470,7 @@ fn classify(b: Vec<u8>) -> Option<View> {
     if let Some(t) = texty(&b) {
         Some(View::Text(t))
     } else if b.len() >= MIN_EMBEDDED
-        && (crate::image::sniff(&b, "").is_some() || container_magic(&b))
+        && (crate::image::sniff(&b, "").is_some() || compressed_magic(&b))
     {
         Some(View::Binary(b))
     } else {
@@ -768,11 +784,48 @@ mod tests {
 
     #[test]
     fn zlib_header_is_container_magic() {
-        assert!(container_magic(&[0x78, 0x9C, 1]));
-        assert!(container_magic(&[0x78, 0xDA]));
-        assert!(container_magic(&[0x78, 0x01]));
-        assert!(!container_magic(&[0x78, 0x9D]));
-        assert!(!container_magic(b"xy plain"));
+        for ok in [[0x78u8, 0x01], [0x78, 0x5E], [0x78, 0x9C], [0x78, 0xDA]] {
+            assert!(zlib_magic(&ok) && compressed_magic(&ok), "{ok:?}");
+        }
+        assert!(!zlib_magic(&[0x78, 0x9D]) && !zlib_magic(&[0x78]) && !zlib_magic(b"x "));
+        assert!(
+            !container_magic(&[0x78, 0x9C]),
+            "zlib is only for non-text bytes"
+        );
+        // Text files that start like a zlib header are text.
+        for t in ["x = 1\n", "x^2 + y^2\n", "x} closing\n"] {
+            assert!(matches!(decode_blob(t.as_bytes()), Blob::Utf8(_)), "{t}");
+        }
+        // A real zlib stream (not text) is labelled as one.
+        let mut z = vec![0x78, 0x9C];
+        z.extend((0u8..30).map(|i| i.wrapping_mul(53) | 0x80));
+        assert!(matches!(decode_blob(&z), Blob::Undecodable { why } if why == "zlib stream"));
+        // And base64 of it is an embedded binary.
+        let b64 = b64(&z);
+        assert!(
+            decode_views(&b64)
+                .iter()
+                .any(|v| matches!(v, View::Binary(b) if zlib_magic(b)))
+        );
+    }
+
+    pub(crate) fn b64(b: &[u8]) -> String {
+        const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = String::new();
+        for c in b.chunks(3) {
+            let n = c
+                .iter()
+                .enumerate()
+                .fold(0u32, |a, (i, &x)| a | (u32::from(x) << (16 - 8 * i)));
+            for i in 0..4 {
+                s.push(if i <= c.len() {
+                    char::from(A[((n >> (18 - 6 * i)) & 63) as usize])
+                } else {
+                    '='
+                });
+            }
+        }
+        s
     }
 
     #[test]

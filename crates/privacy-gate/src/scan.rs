@@ -249,7 +249,7 @@ impl Scanner {
                     if let Some(t) = text::texty(&b) {
                         hits.extend(self.line_hits(&t.replace('\n', " "), skip_canaries, true, 1));
                     } else if b.len() >= text::MIN_EMBEDDED
-                        && (image::sniff(&b, "").is_some() || text::container_magic(&b))
+                        && (image::sniff(&b, "").is_some() || text::compressed_magic(&b))
                     {
                         hits.extend(self.embedded(&b));
                     }
