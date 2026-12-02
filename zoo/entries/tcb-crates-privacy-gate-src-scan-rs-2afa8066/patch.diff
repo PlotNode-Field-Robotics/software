@@ -1,0 +1,3 @@
+diff --git a/crates/privacy-gate/src/scan.rs b/crates/privacy-gate/src/scan.rs
+old mode 100644
+new mode 100755

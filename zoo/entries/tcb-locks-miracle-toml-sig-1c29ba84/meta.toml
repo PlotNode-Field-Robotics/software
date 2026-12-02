@@ -1,0 +1,5 @@
+id = "tcb-locks-miracle-toml-sig-1c29ba84"
+class = "protected-no-card"
+expected = "guard-check"
+expect_message = "has no valid FLYNN KEY guard card"
+why = "locks/miracle.toml.sig is in the verdict's trusted base (locks/tcb.lock, D-078): any change to it, even a file-mode flip, needs a FLYNN KEY guard card."

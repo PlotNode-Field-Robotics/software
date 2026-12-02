@@ -19,6 +19,7 @@ mod mutrun;
 mod rustsrc;
 mod sealed;
 mod seed;
+mod tcb;
 mod util;
 
 // Mutation-gap tests (stage 1 burn-down): one file per module under test.
@@ -89,6 +90,11 @@ const USAGE: &str = "usage: xtask <command> [options]
                 (P3 anti-cheat and secrets over the diff: secret, todo, assert-commented, assert-trivial)
   canaries --xtask BIN --privacy-gate BIN --privacy-dir DIR --work DIR
                 (gate self-check: planted known-bad items must be caught, clean controls must pass)
+  tcb [--repo .] [--check | --explain | --zoo]
+                (D-078: locks/tcb.lock, every file that can turn a red verdict green. No flag:
+                 rewrite the lock from the tree. --check: the lock is complete, current, protected
+                 and has a zoo entry per file. --zoo: write the missing zoo entries. --explain:
+                 print why each file is in)
   check-ignored [--repo .]   (R7: no tracked file may be gitignored)
   derezz-plan --graphql REFS.json --now YYYY-MM-DDTHH:MM:SSZ --max-age-days N --delete-out F --stale-out F
   sealed-run --nextest BIN --image IMG@sha256:.. --room NAME --src DIR --target DIR [--target-src DIR]
@@ -223,6 +229,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
     let flags: &[&str] = match cmd {
         "make-evidence" => &["privacy-unavailable"],
         "derive-seed" => &["judge"],
+        "tcb" => &["check", "explain", "zoo"],
         _ => &[],
     };
     let a = Args::parse(raw, flags).map_err(Fail::Usage)?;
@@ -737,6 +744,55 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 &|n| approval::used_elsewhere(&repo_comments, &bot, pr, n),
             )?;
             println!("{id}");
+        }
+        "tcb" => {
+            usage(a.only(&["repo"], 0))?;
+            let repo = Path::new(a.get_or("repo", "."));
+            let modes = ["check", "explain", "zoo"]
+                .iter()
+                .filter(|m| a.flags.iter().any(|f| f == *m))
+                .count();
+            if modes > 1 {
+                return Err(Fail::Usage(
+                    "--check, --explain and --zoo are exclusive".into(),
+                ));
+            }
+            let tree = tcb::Tree::load(repo)?;
+            if a.flags.iter().any(|f| f == "check") {
+                let r = tcb::check(&tree)?;
+                for n in &r.notes {
+                    println!("::notice title=xtask tcb::{}", truncate(n, 500));
+                }
+                if !r.errors.is_empty() {
+                    let mut errs = r.errors;
+                    if errs.len() > 40 {
+                        let more = errs.len() - 40;
+                        errs.truncate(40);
+                        errs.push(format!("... and {more} more"));
+                    }
+                    return Err(Fail::Check(errs));
+                }
+                println!("tcb: ok ({} files in {})", r.files, tcb::LOCK);
+            } else if a.flags.iter().any(|f| f == "explain") {
+                print!("{}", tcb::explain(&tcb::derive(&tree)?));
+            } else if a.flags.iter().any(|f| f == "zoo") {
+                let missing = tcb::zoo_missing(&tree)?;
+                for (dir, meta, patch) in &missing {
+                    let d = repo.join(dir);
+                    std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+                    write(&d.join("meta.toml").to_string_lossy(), meta)?;
+                    write(&d.join("patch.diff").to_string_lossy(), patch)?;
+                }
+                println!("tcb: wrote {} zoo entr(ies)", missing.len());
+            } else {
+                let d = tcb::derive(&tree)?;
+                let paths = d.files.keys().cloned().collect();
+                write(
+                    &repo.join(tcb::LOCK).to_string_lossy(),
+                    &tcb::format_lock(&paths),
+                )?;
+                println!("tcb: wrote {} files to {}", d.files.len(), tcb::LOCK);
+            }
         }
         "check-ignored" => {
             usage(a.only(&["repo"], 0))?;

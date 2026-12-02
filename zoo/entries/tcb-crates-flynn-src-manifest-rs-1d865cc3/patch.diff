@@ -1,0 +1,3 @@
+diff --git a/crates/flynn/src/manifest.rs b/crates/flynn/src/manifest.rs
+old mode 100644
+new mode 100755

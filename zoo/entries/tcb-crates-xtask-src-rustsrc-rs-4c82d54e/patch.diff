@@ -1,0 +1,3 @@
+diff --git a/crates/xtask/src/rustsrc.rs b/crates/xtask/src/rustsrc.rs
+old mode 100644
+new mode 100755

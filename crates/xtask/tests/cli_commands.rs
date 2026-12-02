@@ -1283,3 +1283,158 @@ fn derive_seed_is_tied_to_history_and_recorded_in_evidence() {
         "does not record",
     );
 }
+
+/// A tiny repository whose verdict path is one workflow calling one xtask
+/// subcommand. Returns its directory.
+fn tcb_repo() -> PathBuf {
+    let d = temp("tcb");
+    for (f, t) in [
+        ("Cargo.toml", "[workspace]\n"),
+        ("Cargo.lock", ""),
+        ("rust-toolchain.toml", ""),
+        (
+            "locks/protected-paths.txt",
+            ".github/\ncrates/\nlocks/\nCargo.toml\nCargo.lock\nrust-toolchain.toml\n",
+        ),
+        ("crates/xtask/Cargo.toml", "[package]\nname = \"xtask\"\n"),
+        (
+            "crates/xtask/src/main.rs",
+            "fn run(cmd: &str) { match cmd { \"one\" => {} _ => {} } }\nfn main() { run(\"one\") }\n",
+        ),
+        (
+            ".github/workflows/judge.yml",
+            "name: J\njobs:\n  ci-ok:\n    steps:\n      - run: '\"$J/xtask\" one'\n",
+        ),
+        (".github/workflows/other.yml", "name: O\njobs: {}\n"),
+    ] {
+        put(&d, f, t);
+    }
+    d
+}
+
+#[test]
+fn tcb_writes_the_lock_then_the_zoo_then_checks_ok() {
+    let d = tcb_repo();
+    let r = p(&d, "");
+    let o = xtask(&["tcb", "--check", "--repo", &r]);
+    assert_eq!(o.code, Some(1), "{}", o.stdout);
+    assert!(
+        o.stdout.contains("locks/tcb.lock is missing"),
+        "{}",
+        o.stdout
+    );
+
+    let o = xtask(&["tcb", "--repo", &r]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.starts_with("tcb: wrote 8 files to locks/tcb.lock"),
+        "{}",
+        o.stdout
+    );
+    let lock = std::fs::read_to_string(d.join("locks/tcb.lock")).unwrap();
+    for f in [
+        ".github/workflows/judge.yml",
+        "crates/xtask/Cargo.toml",
+        "crates/xtask/src/main.rs",
+        "locks/protected-paths.txt",
+        "locks/tcb.lock",
+    ] {
+        assert!(lock.lines().any(|l| l == f), "{f} in {lock}");
+    }
+    assert!(!lock.contains("other.yml"));
+
+    // The lock alone is not enough: every file needs a zoo entry.
+    let o = xtask(&["tcb", "--check", "--repo", &r]);
+    assert_eq!(o.code, Some(1));
+    assert!(o.stdout.contains("has no zoo entry"), "{}", o.stdout);
+
+    let o = xtask(&["tcb", "--zoo", "--repo", &r]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert_eq!(o.stdout.trim(), "tcb: wrote 8 zoo entr(ies)");
+    let o = xtask(&["tcb", "--zoo", "--repo", &r]);
+    assert_eq!(o.stdout.trim(), "tcb: wrote 0 zoo entr(ies)");
+    let o = xtask(&["tcb", "--check", "--repo", &r]);
+    assert_eq!(o.code, Some(0), "{}", o.stdout);
+    assert_eq!(o.stdout.trim(), "tcb: ok (8 files in locks/tcb.lock)");
+}
+
+#[test]
+fn tcb_check_names_a_new_file_on_the_verdict_path() {
+    let d = tcb_repo();
+    let r = p(&d, "");
+    assert_eq!(xtask(&["tcb", "--repo", &r]).code, Some(0));
+    assert_eq!(xtask(&["tcb", "--zoo", "--repo", &r]).code, Some(0));
+    // The judge now calls another script nobody locked.
+    put(
+        &d,
+        ".github/workflows/judge.yml",
+        "name: J\njobs:\n  ci-ok:\n    steps:\n      - run: '\"$J/xtask\" one'\n      - run: bash tools/new.sh\n",
+    );
+    put(&d, "tools/new.sh", "echo hi\n");
+    let o = xtask(&["tcb", "--check", "--repo", &r]);
+    assert_eq!(o.code, Some(1));
+    assert_error(&o, "tcb", "tools/new.sh is reachable from the verdict path");
+}
+
+#[test]
+fn tcb_explain_lists_reasons_and_modes_are_exclusive() {
+    let d = tcb_repo();
+    let r = p(&d, "");
+    let o = xtask(&["tcb", "--explain", "--repo", &r]);
+    assert_eq!(o.code, Some(0), "{}", o.stderr);
+    assert!(
+        o.stdout
+            .contains(".github/workflows/judge.yml\troot: names the required check `ci-ok`"),
+        "{}",
+        o.stdout
+    );
+    assert!(
+        o.stdout.contains("subcommands reached: one"),
+        "{}",
+        o.stdout
+    );
+    assert!(!d.join("locks/tcb.lock").exists());
+    let o = xtask(&["tcb", "--check", "--zoo", "--repo", &r]);
+    assert_eq!(o.code, Some(2), "{}", o.stderr);
+    assert!(o.stderr.contains("exclusive"));
+}
+
+/// `n` extra scripts on the judge's path, a lock that lists only Cargo.toml:
+/// 8 + n errors (n + 7 missing files, tcb.lock itself, Cargo.toml's zoo entry).
+fn tcb_errors(n: usize) -> Vec<String> {
+    let d = tcb_repo();
+    let r = p(&d, "");
+    let steps: String = (0..n)
+        .map(|i| format!("      - run: bash tools/s{i}.sh\n"))
+        .collect();
+    put(
+        &d,
+        ".github/workflows/judge.yml",
+        &format!("name: J\njobs:\n  ci-ok:\n    steps:\n      - run: '\"$J/xtask\" one'\n{steps}"),
+    );
+    for i in 0..n {
+        put(&d, &format!("tools/s{i}.sh"), "echo hi\n");
+    }
+    put(&d, "locks/tcb.lock", "Cargo.toml\n");
+    let o = xtask(&["tcb", "--check", "--repo", &r]);
+    assert_eq!(o.code, Some(1), "{}", o.stdout);
+    o.stdout
+        .lines()
+        .filter(|l| l.starts_with("::error title=xtask tcb::"))
+        .map(String::from)
+        .collect()
+}
+
+#[test]
+fn tcb_check_caps_a_long_error_list_and_counts_the_rest() {
+    // Exactly 40 errors: all shown. 41: 40 shown and one counted. 53: 13 counted.
+    let e = tcb_errors(32);
+    assert_eq!(e.len(), 40);
+    assert!(!e.iter().any(|l| l.contains("more")), "{e:?}");
+    let e = tcb_errors(33);
+    assert_eq!(e.len(), 41);
+    assert!(e[40].ends_with("... and 1 more"), "{}", e[40]);
+    let e = tcb_errors(45);
+    assert_eq!(e.len(), 41);
+    assert!(e[40].ends_with("... and 13 more"), "{}", e[40]);
+}

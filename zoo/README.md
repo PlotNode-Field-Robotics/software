@@ -123,3 +123,14 @@ Make the change in a clone of main (or main + `setup/victim.diff`), take
 `git diff --cached --binary`, replace any leak with a placeholder, and add
 `meta.toml`. `cargo test -p rinzler` checks the layout and the metadata; the
 nightly run proves the entry is caught.
+
+## `tcb-*` entries: one per trusted-base file (D-078)
+
+`locks/tcb.lock` lists every file that can turn a red verdict green, and
+every file in it has an entry here: `tcb-<path slug>-<fnv hash of the path>`,
+a mode-flip patch (`old mode`/`new mode` only, so it applies whatever the
+file's content becomes) that must be caught by `guard-check` with no FLYNN KEY
+card. They are generated, never hand-written: `xtask tcb --zoo` writes the
+missing ones (it never overwrites), and the judge's `xtask tcb --check` fails a
+PR whose lock names a file without an entry. A file whose mode later changes
+needs a new entry beside the old one (entries are append-only).

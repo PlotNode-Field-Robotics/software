@@ -181,6 +181,23 @@ jobs:
             --actions-lock "$P/locks/actions.lock" --toolbox-lock "$P/locks/toolbox.lock" \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # D-078: locks/tcb.lock lists every file that can turn a red verdict
+      # green. The PR's whole tree is read from the object store as data (never
+      # checked out or run) and main's xtask re-derives the list from it: a
+      # reachable file missing from the PR's lock, a lock entry whose file is
+      # gone, a file outside the protected paths or without a zoo entry fails.
+      - name: TCB lock (main's xtask, PR tree as data)
+        env:
+          J: ${{ steps.build.outputs.dir }}
+          DIGESTS: ${{ steps.build.outputs.digests }}
+        run: |
+          P="$RUNNER_TEMP/judge-work/pr-full-tree"
+          (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) \
+            || { echo "::error::judge binaries changed since build"; exit 1; }
+          top=$(git ls-tree --name-only "$HEAD_SHA" | tr '\n' ' ')
+          "$J/xtask" export-tree --git-dir .git --rev "$HEAD_SHA" --paths "$top" --out "$P"
+          "$J/xtask" tcb --check --repo "$P" | tee -a "$GITHUB_STEP_SUMMARY"
+
       # Protected paths are judged by job `guard` (FLYNN KEY guard cards).
       - name: Privacy gate (main's binaries, PR read as git data)
         id: privacy

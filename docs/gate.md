@@ -65,6 +65,16 @@ real gate.
      refused), and the lint runs over them with the PR's own locks (lock
      changes are protected paths and need a FLYNN KEY card). A carded
      workflow change thus still gets a trusted lint before merge.
+   - Checks the trusted-base lock (D-078) with main's `xtask tcb --check`:
+     the PR's whole tree is exported as plain files and the list of files
+     that can turn a red verdict green is derived again from it (the judge
+     and SAILER workflows, the actions and scripts they call, the `xtask`
+     modules their subcommands reach, `privacy-gate`, `flynn`, `sshsig`,
+     `rinzler`, the toolbox pin and the locks they read). It fails if a
+     reached file is missing from `locks/tcb.lock`, the lock names a file
+     that is gone, a listed file is outside `locks/protected-paths.txt`, or
+     a listed file has no zoo entry. `xtask tcb` rewrites the lock and
+     `xtask tcb --zoo` writes the missing entries.
    - Runs main's `privacy-gate` over the PR diff and commits.
    - Runs main's `xtask check-diff` over the PR diff (git data only), a
      lint (see above). Every rule compares identities between base and

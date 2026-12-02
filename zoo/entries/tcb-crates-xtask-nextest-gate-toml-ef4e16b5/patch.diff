@@ -1,0 +1,3 @@
+diff --git a/crates/xtask/nextest-gate.toml b/crates/xtask/nextest-gate.toml
+old mode 100644
+new mode 100755

@@ -1,0 +1,3 @@
+diff --git a/crates/xtask/src/inventory.rs b/crates/xtask/src/inventory.rs
+old mode 100644
+new mode 100755

@@ -1,0 +1,3 @@
+diff --git a/.github/actions/judge-tools/cargo-trusted.sh b/.github/actions/judge-tools/cargo-trusted.sh
+old mode 100644
+new mode 100755

@@ -1,0 +1,4 @@
+# Verdict roots beyond the workflows that name `ci-ok` (those are found by
+# `xtask tcb`). One `path  # reason` per line; each path must exist.
+# Protected: locks/ needs a FLYNN KEY card to change.
+.github/workflows/rinzler.yml  # D-035 B / D-037: runs both judges over the zoo; a judge change that catches fewer known-bad PRs is blocked
