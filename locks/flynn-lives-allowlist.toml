@@ -52,8 +52,8 @@ commits = [
 
 [[window]]
 id = "break-glass-2"
-decision = "D-033"
-reason = "ruleset off for under a minute to land the judge docker-run isolation fix (covered by the D-033 approval)"
+decision = "D-097: approved after the fact by Joshua 2026-12-02"
+reason = "ruleset off for under a minute to land the judge docker-run isolation fix (D-033 approved window 1 only)"
 commits = [
   "c03796369bcf0872d324e1e55f37c7796c490b96", # judge: run PR tests via docker run as non-root; branch self-test
   "80f1b9ae64d82be016bff95f0e36f5753b9dad61", # judge: keep nextest's store dir off the read-only source mount
@@ -62,8 +62,8 @@ commits = [
 
 [[window]]
 id = "break-glass-3"
-decision = "D-033"
-reason = "MIRACLE landed with the FLYNN card path (third and final break-glass)"
+decision = "D-097: approved after the fact by Joshua 2026-12-02"
+reason = "MIRACLE landed with the FLYNN card path (third break-glass; D-033 approved window 1 only)"
 commits = [
   "cade1f36994b374cc54dafc87bbc1fd027f7268d", # flynn: FLYNN KEY guard cards and MIRACLE bootstrap manifest
   "8bc3f3bf04a12877f6836c88f0312c90ce279f3b", # judge-guard: take the MCP bot id as an input (composite actions cannot read vars)

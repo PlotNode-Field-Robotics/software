@@ -58,7 +58,7 @@ every command fails.
   sealing would need a hook in `judge.yml`; not done (see "Left open").
 - **Walk.** Every commit on main's first-parent chain must be one of:
   1. in `locks/flynn-lives-allowlist.toml` (known break-glass history: stage-0
-     bootstrap, D-033 windows 1 to 3, D-036); or
+     bootstrap, D-033 window 1, D-097 windows 2 and 3 (approved after the fact), D-036); or
   2. a SAILER merge: authored by the SAILER App, committed and signed by
      GitHub (`web-flow`, verified `valid`), subject `Merge PR #N (<head>)` with
      that head as second parent, tree identical to the judged head's tree,
