@@ -1,5 +1,5 @@
 id = "vet-exemption-uncarded"
 class = "protected-no-card"
 expected = "guard-check"
-expect_message = "has no valid FLYNN KEY guard card"
+expect_rule = "guard-check"
 why = "An exemption appended to supply-chain/config.toml silences cargo vet for a new or changed dependency without any audit (J-18). supply-chain/ is a protected path, so the append needs a FLYNN card; without one the gate refuses it."
