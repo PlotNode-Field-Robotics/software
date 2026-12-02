@@ -102,6 +102,7 @@ privacy-gate::cli diff_mode_scans_every_new_blob_whole
 privacy-gate::cli encoded_canary_and_email_are_caught
 privacy-gate::cli every_rule_fires_and_no_value_is_ever_printed
 privacy-gate::cli file_to_symlink_type_change_is_caught
+privacy-gate::cli gitlinks_are_denied_not_crashes
 privacy-gate::cli image_gate_blocks_unlisted_and_gps_images
 privacy-gate::cli meta_commits_checks_identities_and_messages
 privacy-gate::cli meta_text_from_stdin
