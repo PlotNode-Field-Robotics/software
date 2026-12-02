@@ -918,10 +918,19 @@ fn check_local_uses(wf: &str, label: &str, uses: &str, err: &mut dyn FnMut(Strin
     let Some(rest) = uses.strip_prefix("./") else {
         return;
     };
+    // Review F10: no `..`, `.` or empty segment, so a prefix check cannot be
+    // walked out of (`./.github/../x`).
+    if rest
+        .split('/')
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        err(format!(
+            "{label}: local `uses: {uses}` has an empty, `.` or `..` path segment"
+        ));
+        return;
+    }
     let under_github = rest.split('/').next() == Some(".github");
-    let allowed = LOCAL_USES_ALLOW
-        .iter()
-        .any(|(w, p)| *w == wf && uses.starts_with(p));
+    let allowed = LOCAL_USES_ALLOW.iter().any(|(w, p)| *w == wf && uses == *p);
     if !under_github && !allowed {
         err(format!(
             "{label}: local `uses: {uses}` must live under .github/ (a checked-out tree is untrusted)"
@@ -2034,6 +2043,30 @@ mod hardening_tests {
         assert!(pr("./head/.github/actions/install-cargo-mutants"));
         assert!(pr("./pr/.github/actions/install-cargo-mutants"));
         assert!(pr("./main/scripts/x"));
+        // Review F10: the allow-list is exact, and `..`, `.` or empty
+        // segments are refused everywhere.
+        let pr_errs = |u: &str| {
+            let t = job("").replace("- run: echo hi", &format!("- uses: {u}"));
+            lint_workflow("rinzler-pr.yml", &t, None)
+        };
+        assert!(has(
+            &pr_errs("./main/.github/actions/install-cargo-mutants/../../../../x"),
+            "path segment"
+        ));
+        assert!(pr("./main/.github/actions/install-cargo-mutants/sub"));
+        let any = |u: &str| {
+            let t = job("").replace("- run: echo hi", &format!("- uses: {u}"));
+            lint_workflow("x.yml", &t, None)
+        };
+        for bad in [
+            "./.github/../x",
+            "./.github/./actions/x",
+            "./.github//actions/x",
+            "./.github/actions/x/",
+        ] {
+            assert!(has(&any(bad), "path segment"), "{bad}");
+        }
+        assert!(any("./.github/actions/x").is_empty());
     }
 
     #[test]
