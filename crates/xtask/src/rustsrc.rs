@@ -2900,4 +2900,324 @@ mod tests {
             "the body is still scanned"
         );
     }
+
+    // ---- token-level helpers ----
+
+    fn toks(s: &str) -> TokenStream {
+        s.parse().unwrap()
+    }
+
+    fn fn_with(src: &str) -> syn::ItemFn {
+        syn::parse_str(&format!("{src} fn f() {{}}")).unwrap()
+    }
+
+    fn hatches_of(src: &str, in_test: bool) -> Vec<&'static str> {
+        let mut out = vec![];
+        scan_tokens(&toks(src), in_test, &mut out);
+        out.iter().map(|h| h.label()).collect()
+    }
+
+    #[test]
+    fn resolve_walks_dots_and_refuses_what_leaves_the_root() {
+        let ok = |d: &str, r: &str| resolve(d, r);
+        assert_eq!(ok("a/b", "c.rs"), Ok("a/b/c.rs".to_string()));
+        assert_eq!(ok("a/b", "../c.rs"), Ok("a/c.rs".to_string()));
+        assert_eq!(ok("a/b", "./c.rs"), Ok("a/b/c.rs".to_string()));
+        assert_eq!(ok("a/b", "x//c.rs"), Ok("a/b/x/c.rs".to_string()));
+        // A parent step that lands exactly on the root is fine; one more is not.
+        assert_eq!(ok("a", "x/.."), Ok("a".to_string()));
+        assert_eq!(ok("", "a/.."), Ok(String::new()));
+        assert_eq!(ok("a", ".."), Ok(String::new()));
+        for (d, r) in [
+            ("a", "../.."),
+            ("a", "../../.."),
+            ("a", "./../.."),
+            ("a", "x//../../.."),
+            ("", ".."),
+            ("a/b", "../../.."),
+        ] {
+            let e = resolve(d, r).unwrap_err();
+            assert!(
+                e.contains("absolute or not a plain relative path"),
+                "{d} {r}: {e}"
+            );
+        }
+        // Each of the four plain-path refusals fires on its own.
+        for r in ["/etc/x.rs", "a\\b.rs", "c:x.rs", ""] {
+            let e = resolve("a/b", r).unwrap_err();
+            assert!(e.starts_with(&format!("{r:?}")), "{r:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn hashes_are_stable_and_cover_the_tokens() {
+        assert_eq!(hash_str(""), "e3b0c44298fc1c14");
+        assert_eq!(hash_str("abc"), "ba7816bf8f01cfea");
+        let a: syn::ItemFn = syn::parse_str("fn a() {}").unwrap();
+        let b: syn::ItemFn = syn::parse_str("fn b() {}").unwrap();
+        assert_eq!(hash_tokens(&a), hash_str("fn a () { }"));
+        assert_eq!(hash_tokens(&a).len(), 16);
+        assert_ne!(hash_tokens(&a), hash_tokens(&b));
+        // Layout does not matter, tokens do.
+        let a2: syn::ItemFn = syn::parse_str("fn  a( )  {  }").unwrap();
+        assert_eq!(hash_tokens(&a), hash_tokens(&a2));
+    }
+
+    #[test]
+    fn attr_paths_finds_path_in_attributes_only() {
+        let paths = |s: &str| {
+            let mut out = vec![];
+            attr_paths(&toks(s), false, &mut out);
+            out
+        };
+        let a = |p: &str| Ok(p.to_string());
+        assert_eq!(paths("#[path = \"a.rs\"] mod m;"), vec![a("a.rs")]);
+        // An inner attribute counts, at the start or after other tokens.
+        assert_eq!(paths("#![path = \"a.rs\"]"), vec![a("a.rs")]);
+        assert_eq!(paths("x y #![path = \"b.rs\"]"), vec![a("b.rs")]);
+        // Inside any group, and after other tokens.
+        assert_eq!(
+            paths("fn f() { x; #[path = \"c.rs\"] mod m; }"),
+            vec![a("c.rs")]
+        );
+        // An attribute nested in an attribute's arguments counts once.
+        assert_eq!(paths("#[foo(#[path = \"d.rs\"])] mod m;"), vec![a("d.rs")]);
+        // Not an attribute: a bracket group after some other punctuation,
+        // a path outside brackets, and a path that is not `path =`.
+        assert!(paths("let v = [path = \"e.rs\"];").is_empty());
+        assert!(paths("path = \"e.rs\";").is_empty());
+        assert!(paths("#[foo(x = path)] #[pathy = \"e.rs\"] #[path] #[path(\"e.rs\")]").is_empty());
+        // A value that is not a string literal is reported as an error.
+        assert_eq!(
+            paths("#[path = concat!(\"a\", \"b\")]"),
+            vec![Err("concat".to_string())]
+        );
+        assert_eq!(paths("#[path = 1]"), vec![Err("1".to_string())]);
+    }
+
+    #[test]
+    fn attr_mentions_path_looks_inside_attribute_lists_only() {
+        for yes in [
+            "#[cfg_attr(a, path = \"x.rs\")]",
+            "#[cfg_attr(a, cfg_attr(b, path = \"x.rs\"))]",
+            "#[foo(path = 1)]",
+        ] {
+            assert!(attr_mentions_path(&fn_with(yes).attrs[0]), "{yes}");
+        }
+        for no in [
+            "#[path = \"x.rs\"]",
+            "#[path]",
+            "#[cfg_attr(a, b = c)]",
+            "#[cfg_attr(a, x = path)]",
+            "#[cfg_attr(a, pathx = 1)]",
+            "#[cfg_attr(a, path)]",
+        ] {
+            assert!(!attr_mentions_path(&fn_with(no).attrs[0]), "{no}");
+        }
+    }
+
+    #[test]
+    fn divergent_means_a_bare_cfg_that_mentions_test_beyond_test_only() {
+        assert!(attr_divergent(&fn_with("#[cfg(not(test))]").attrs[0]));
+        assert!(attr_divergent(&fn_with("#[cfg(any(test, unix))]").attrs[0]));
+        assert!(!attr_divergent(&fn_with("#[cfg(test)]").attrs[0]));
+        assert!(!attr_divergent(&fn_with("#[cfg(unix)]").attrs[0]));
+        // Only `cfg` itself: another attribute that mentions test is not one.
+        assert!(!attr_divergent(&fn_with("#[foo(not(test))]").attrs[0]));
+        assert!(!attr_divergent(
+            &fn_with("#[cfg_attr(not(test), inline)]").attrs[0]
+        ));
+        assert!(!attr_divergent(&fn_with("#[inline]").attrs[0]));
+    }
+
+    #[test]
+    fn check_includes_refuses_paths_outside_the_package() {
+        let file = "crates/demo/src/lib.rs";
+        let check = |src: &str| {
+            check_includes(file, &toks(src), "crates/demo").map(|r| (r.paths, r.includes))
+        };
+        let e = check("#[path = \"../../other/x.rs\"] mod m;").unwrap_err();
+        assert!(
+            e.contains("\"../../other/x.rs\" -> crates/other/x.rs, outside package crates/demo"),
+            "{e}"
+        );
+        let (paths, includes) =
+            check("#[path = \"../x.rs\"] mod m; #[path = \"y.rs\"] mod n;").unwrap();
+        assert_eq!(paths, 2);
+        assert!(includes.is_empty());
+        // include! of source inside the package is followed; data is not.
+        let (_, includes) = check("include!(\"gen.rs\"); include_str!(\"d.txt\");").unwrap();
+        assert_eq!(includes, vec!["crates/demo/src/gen.rs".to_string()]);
+        // Outside the package: refused for source and data, except the
+        // shared data directories, and only for data.
+        let e = check("include!(\"../../other/x.rs\");").unwrap_err();
+        assert!(
+            e.contains("include! of crates/other/x.rs resolves outside package"),
+            "{e}"
+        );
+        let e = check("include_str!(\"../../other/x.txt\");").unwrap_err();
+        assert!(
+            e.contains("include_str! of crates/other/x.txt resolves outside package"),
+            "{e}"
+        );
+        assert!(check("include_str!(\"../../../locks/x.lock\");").is_ok());
+        assert!(check("include_bytes!(\"../../../privacy/x.bin\");").is_ok());
+        let e = check("include!(\"../../../locks/x.rs\");").unwrap_err();
+        assert!(
+            e.contains("include! of locks/x.rs resolves outside package"),
+            "{e}"
+        );
+        let e = check("include_str!(\"../../../lockfile/x.txt\");").unwrap_err();
+        assert!(e.contains("resolves outside package"), "{e}");
+    }
+
+    #[test]
+    fn scan_tokens_reads_paths_and_bangs_exactly() {
+        // `use core::todo as t;`: a path position counts without a bang.
+        assert_eq!(hatches_of("use core::todo as later;", false), vec!["todo!"]);
+        assert_eq!(
+            hatches_of("use std::unimplemented as later;", false),
+            vec!["unimplemented!"]
+        );
+        // The name followed by `::` is not a path position.
+        assert!(hatches_of("let a b todo::x;", false).is_empty());
+        assert!(hatches_of("let a b unimplemented::x;", false).is_empty());
+        // The name alone is neither a call nor a path.
+        assert!(hatches_of("let todo = 1; let unimplemented = 2;", false).is_empty());
+        assert!(hatches_of("let a = todo + 1;", false).is_empty());
+        // Calls, and shipped code only.
+        assert_eq!(
+            hatches_of("todo!(); unimplemented!();", false),
+            vec!["todo!", "unimplemented!"]
+        );
+        assert!(hatches_of("todo!(); unimplemented!(); cfg!(test);", true).is_empty());
+        assert!(hatches_of("use core::todo as later;", true).is_empty());
+        // `cfg` needs the bang and a `test` in its arguments.
+        assert!(hatches_of("cfg(test); cfg!(unix);", false).is_empty());
+        assert_eq!(hatches_of("cfg!(test)", false), vec!["cfg-test-divergence"]);
+        // Only `#[..]` groups are attributes: a bracket group after other
+        // punctuation is data.
+        assert!(hatches_of("let a = [ignore]; let b = [allow(dead_code)];", false).is_empty());
+        assert_eq!(hatches_of("#[ignore] fn f() {}", false), vec!["ignore"]);
+        assert_eq!(hatches_of("#![allow(dead_code)]", false), vec!["allow"]);
+        assert_eq!(hatches_of("x #![allow(dead_code)]", false), vec!["allow"]);
+        assert_eq!(hatches_of("x y #[ignore]", true), vec!["ignore"]);
+        assert_eq!(
+            hatches_of("fn f() { { #[ignore] fn g() {} } }", false),
+            vec!["ignore"]
+        );
+        // An attribute's arguments are scanned once, not again as a bare group.
+        assert_eq!(
+            hatches_of("#[foo(todo!())] fn f() {}", false),
+            vec!["todo!"]
+        );
+        assert_eq!(hatches_of("#![foo(todo!())]", false), vec!["todo!"]);
+    }
+
+    // ---- module walk: path attributes and test-code fingerprints ----
+
+    fn lib_with(lib: &str, more: &[(&str, &str)]) -> Result<Scan, String> {
+        let mut files = vec![
+            ("crates/demo/Cargo.toml", MANIFEST),
+            ("crates/demo/src/lib.rs", lib),
+        ];
+        files.extend_from_slice(more);
+        scan(&tree(&files))
+    }
+
+    #[test]
+    fn unwalked_path_attributes_are_counted_exactly() {
+        let more = [
+            ("crates/demo/src/x.rs", "pub fn a() {}\n"),
+            ("crates/demo/src/y.rs", "pub fn b() {}\n"),
+            ("crates/demo/src/m.rs", "pub fn c() {}\n"),
+        ];
+        // One `path` module is followed; the one in a fn body is not.
+        let e = lib_with(
+            "#[path = \"x.rs\"] mod x;\npub fn f() { #[path = \"y.rs\"] mod y; }\n",
+            &more,
+        )
+        .unwrap_err();
+        assert!(
+            e.starts_with(OUT_OF_PACKAGE) && e.contains("lib.rs: 1 `path"),
+            "{e}"
+        );
+        // A `path` (or cfg_attr path) on an inline module is refused on its
+        // own, counting that one attribute, before the rest of the file.
+        for attr in ["#[path = \"x.rs\"]", "#[cfg_attr(unix, path = \"x.rs\")]"] {
+            let lib = format!("{attr} mod m {{ }}\npub fn f() {{ #[path = \"y.rs\"] mod y; }}\n");
+            let e = lib_with(&lib, &more).unwrap_err();
+            assert!(
+                e.starts_with(OUT_OF_PACKAGE) && e.contains("lib.rs: 1 `path"),
+                "{attr}: {e}"
+            );
+        }
+    }
+
+    #[test]
+    fn path_attributes_on_file_modules_are_refused_unless_plain() {
+        let more = [
+            ("crates/demo/src/a.rs", "pub fn a() {}\n"),
+            ("crates/demo/src/b.rs", "pub fn b() {}\n"),
+            ("crates/demo/src/m.rs", "pub fn c() {}\n"),
+        ];
+        let e = lib_with("#[cfg_attr(unix, path = \"a.rs\")] mod m;\n", &more).unwrap_err();
+        assert!(e.contains("module m: `path` inside cfg_attr"), "{e}");
+        // Another attribute that merely mentions `path` is not a cfg_attr: the
+        // module walk simply does not follow it.
+        let e = lib_with("#[foo(path = \"a.rs\")] mod m;\n", &more).unwrap_err();
+        assert!(
+            e.contains("attribute(s) the module walk does not follow")
+                && !e.contains("inside cfg_attr"),
+            "{e}"
+        );
+        // A cfg_attr without a path is fine.
+        let s = lib_with(
+            "#[cfg_attr(unix, inline)] mod m;\n",
+            &[("crates/demo/src/m.rs", "pub fn c() {}\n")],
+        )
+        .unwrap();
+        assert!(s.reached.contains("crates/demo/src/m.rs"));
+        // One plain `#[path]` only.
+        let e = lib_with("#[path = \"a.rs\"] #[path = \"b.rs\"] mod m;\n", &more).unwrap_err();
+        assert!(
+            e.contains("module m: `#[path]` that is not a single string literal"),
+            "{e}"
+        );
+        let s = lib_with(
+            "#[path = \"b.rs\"] mod m;\n",
+            &[("crates/demo/src/b.rs", "pub fn b() {}\n")],
+        )
+        .unwrap();
+        assert!(s.reached.contains("crates/demo/src/b.rs"));
+    }
+
+    #[test]
+    fn test_only_impl_members_in_shipped_impls_are_test_code() {
+        let lib = |shipped: u8, helper: u8| {
+            format!(
+                "pub struct S;\nimpl S {{\n    pub fn shipped() -> u8 {{ {shipped} }}\n    #[cfg(test)]\n    fn helper() -> u8 {{ {helper} }}\n}}\n"
+            )
+        };
+        let fingerprint =
+            |src: &str| lib_with(src, &[]).unwrap().test_code["crates/demo/src/lib.rs"].clone();
+        let want = {
+            let f = syn::parse_file(&lib(1, 2)).unwrap();
+            let syn::Item::Impl(i) = &f.items[1] else {
+                unreachable!("impl")
+            };
+            hash_str(&i.items[1].to_token_stream().to_string())
+        };
+        assert_eq!(fingerprint(&lib(1, 2)), want);
+        // The shipped member does not move it; the test-only member does.
+        assert_eq!(fingerprint(&lib(7, 2)), want);
+        assert_ne!(fingerprint(&lib(1, 3)), want);
+        // A whole test-only impl is recorded once, as a whole.
+        let all = "pub struct S;\n#[cfg(test)]\nimpl S {\n    fn helper() -> u8 { 2 }\n}\n";
+        let want_all = {
+            let f = syn::parse_file(all).unwrap();
+            hash_str(&f.items[1].to_token_stream().to_string())
+        };
+        assert_eq!(fingerprint(all), want_all);
+    }
 }
