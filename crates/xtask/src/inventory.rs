@@ -326,4 +326,77 @@ mod tests {
         });
         assert!(r.errors.is_empty(), "{:?}", r.errors);
     }
+
+    fn many(b: &str, n: usize) -> Vec<TestFn> {
+        (0..n).map(|i| tf(b, &format!("t{i:03}"))).collect()
+    }
+
+    #[test]
+    fn lock_line_with_an_empty_binary_id_is_rejected() {
+        assert!(parse_lock(" name\n").is_err());
+        assert!(parse_lock("a name\n").is_ok());
+        let e = parse_lock("# c\n\n b\n").unwrap_err();
+        assert!(e.contains(":3:"), "line number is 1-based: {e}");
+    }
+
+    #[test]
+    fn removed_tests_are_listed_up_to_fifty_then_counted() {
+        let removed = |n: usize| {
+            let base = many("v", n);
+            let lock = ids(&base);
+            run(Some(&lock), Some(&lock), &base, &[], &[]).errors
+        };
+        let e = removed(50);
+        assert_eq!(e.len(), 50, "exactly fifty is listed in full");
+        assert!(e.iter().all(|x| x.contains("test removed: v t")));
+        let e = removed(51);
+        assert_eq!(e.len(), 51);
+        assert!(e[50].ends_with("... and 1 more tests removed"), "{}", e[50]);
+        let e = removed(7);
+        assert_eq!(e.len(), 7);
+        assert!(!e.iter().any(|x| x.contains("more tests removed")));
+    }
+
+    #[test]
+    fn tests_that_did_not_run_are_listed_up_to_fifty_then_counted() {
+        let not_run = |n: usize| {
+            let head = many("v", n);
+            run(None, None, &head, &head, &[]).errors
+        };
+        let e = not_run(50);
+        assert_eq!(e.len(), 50);
+        assert!(e.iter().all(|x| x.starts_with(TEST_NOT_RUN)));
+        assert!(!e.iter().any(|x| x.contains("... and")));
+        let e = not_run(52);
+        assert_eq!(e.len(), 51);
+        assert!(e[50].ends_with("... and 2 more"), "{}", e[50]);
+    }
+
+    #[test]
+    fn unlocked_tests_are_noted_with_their_count_and_only_in_scope() {
+        let base = vec![tf("v", "a")];
+        let lock = ids(&base);
+        let mut head = base.clone();
+        head.extend([tf("v", "new1"), tf("v", "new2"), tf("w", "other")]);
+        let only_v: BTreeSet<String> = ["v".to_string()].into();
+        let go = |packages: Option<&BTreeSet<String>>| {
+            check(&Input {
+                base_lock: Some(&lock),
+                head_lock: Some(&lock),
+                base_tests: &base,
+                head_tests: &head,
+                results: &passed(&head),
+                packages,
+            })
+        };
+        let notes = go(Some(&only_v)).notes;
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].starts_with("2 test(s) not yet in"), "{notes:?}");
+        let notes = go(None).notes;
+        assert!(notes[0].starts_with("3 test(s) not yet in"), "{notes:?}");
+        // Everything locked: no note at all.
+        let all = ids(&head);
+        let r = run(Some(&all), Some(&all), &head, &head, &passed(&head));
+        assert!(r.errors.is_empty() && r.notes.is_empty(), "{:?}", r.notes);
+    }
 }

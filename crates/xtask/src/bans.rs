@@ -149,3 +149,117 @@ pub fn mutants_lock(
     let n = keys.len();
     Ok((mutants::format_missed_lock(&keys), n, tested))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rustsrc::tests::Repo;
+    use serde_json::{Value, json};
+
+    const SRC: &str = "pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n";
+
+    fn mutant(mutation: &str) -> Value {
+        json!({"name": format!("crates/v/src/lib.rs:2:5: {mutation}"), "file": "crates/v/src/lib.rs",
+            "function": {"function_name": "add", "return_type": "-> u32",
+                "span": {"start": {"line": 1, "column": 1}, "end": {"line": 3, "column": 2}}},
+            "span": {"start": {"line": 2, "column": 5}, "end": {"line": 2, "column": 10}}})
+    }
+
+    /// One shard's `full` run: a passing baseline, then the mutants.
+    fn write_full(d: &Path, baseline: &str, ms: &[(&str, &str)]) {
+        std::fs::create_dir_all(d).unwrap();
+        let mut all = vec![json!({"scenario": "Baseline", "summary": baseline})];
+        let mut list = vec![];
+        for (m, summary) in ms {
+            let m = mutant(m);
+            all.push(json!({"scenario": {"Mutant": m.clone()}, "summary": summary}));
+            list.push(m);
+        }
+        std::fs::write(d.join("mutants-full.exit"), "0\n").unwrap();
+        std::fs::write(
+            d.join("mutants-full-list.json"),
+            Value::Array(list).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("mutants-full.json"),
+            json!({"outcomes": all, "end_time": "2026-12-01T00:00:00Z"}).to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn mutants_lock_collects_the_misses_of_every_shard_and_counts_what_ran() {
+        let r = Repo::new("bans-lock");
+        let blob = r.blob(SRC.as_bytes());
+        let rev = r.tree(&[("100644", &blob, "crates/v/src/lib.rs")]);
+        let d = r.dir.join("evidence");
+        write_full(
+            &d.join("shard-0"),
+            "Success",
+            &[
+                ("replace + with * in add", "MissedMutant"),
+                ("replace add -> u32 with 0", "CaughtMutant"),
+            ],
+        );
+        write_full(
+            &d.join("shard-1"),
+            "Success",
+            &[
+                ("replace + with - in add", "MissedMutant"),
+                ("replace add -> u32 with 1", "CaughtMutant"),
+                ("replace add -> u32 with 2", "Unviable"),
+            ],
+        );
+        let (text, missed, tested) = mutants_lock(&r.git_dir(), &rev, &d, 2).unwrap();
+        assert_eq!(missed, 2);
+        assert_eq!(tested, 5, "mutants run, baselines not counted");
+        let tree = Tree::from_git(&r.git_dir(), &rev).unwrap();
+        let keys = [
+            mutants::missed_key(&mutant("replace + with * in add"), &tree),
+            mutants::missed_key(&mutant("replace + with - in add"), &tree),
+        ];
+        assert_eq!(text, mutants::format_missed_lock(&keys));
+        assert!(text.starts_with("# Mutants already missed on main"));
+        let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with("crates/v/src/lib.rs\tadd\treplace + with * in add\t"));
+        assert!(lines[1].starts_with("crates/v/src/lib.rs\tadd\treplace + with - in add\t"));
+        // The text round-trips into the lock the judge reads.
+        let lock = mutants::parse_missed_lock(&text).unwrap();
+        assert_eq!(lock.len(), 2);
+        assert!(lock.values().all(|n| *n == 1));
+    }
+
+    #[test]
+    fn mutants_lock_refuses_incomplete_evidence() {
+        let r = Repo::new("bans-lock-bad");
+        let blob = r.blob(SRC.as_bytes());
+        let rev = r.tree(&[("100644", &blob, "crates/v/src/lib.rs")]);
+        let d = r.dir.join("evidence");
+        write_full(
+            &d.join("shard-0"),
+            "Success",
+            &[("replace + with * in add", "MissedMutant")],
+        );
+        // Shard 1 left nothing behind.
+        let e = mutants_lock(&r.git_dir(), &rev, &d, 2).unwrap_err();
+        assert!(e.starts_with(mutants::MUTANTS_MISSING), "{e}");
+        assert!(e.contains("full shard 1/2"), "{e}");
+        // A shard whose baseline fails is refused even with misses recorded.
+        write_full(
+            &d.join("shard-1"),
+            "Failure",
+            &[("replace + with - in add", "MissedMutant")],
+        );
+        let e = mutants_lock(&r.git_dir(), &rev, &d, 2).unwrap_err();
+        assert!(e.contains("baseline Failure"), "{e}");
+        assert!(e.contains("full shard 1/2"), "{e}");
+        // A single clean shard works and an empty run is an empty lock.
+        let one = r.dir.join("one");
+        write_full(&one.join("shard-0"), "Success", &[]);
+        let (text, missed, tested) = mutants_lock(&r.git_dir(), &rev, &one, 1).unwrap();
+        assert_eq!((missed, tested), (0, 0));
+        assert!(text.lines().all(|l| l.starts_with('#')), "{text}");
+    }
+}
