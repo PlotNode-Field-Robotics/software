@@ -118,6 +118,9 @@ pub fn tree_refusals(entries: &[flynn::git::Entry]) -> Vec<String> {
     out
 }
 
+/// Rule id of the "protected change without a valid card" refusal.
+pub const NO_GUARD_CARD: &str = "no-guard-card";
+
 pub fn check(i: &Input) -> Result<Outcome, Vec<String>> {
     let prot = protected::parse(i.protected_text);
     if prot.is_empty() {
@@ -154,8 +157,9 @@ pub fn check(i: &Input) -> Result<Outcome, Vec<String>> {
     if hits.is_empty() {
         return Ok(Outcome::unguarded());
     }
+    // Stable rule id (review-2 J-12.b): RINZLER entries match `no-guard-card`.
     let mut errs = vec![format!(
-        "PR changes {} gate-protected path(s) and has no valid FLYNN KEY guard card for head {}:",
+        "{NO_GUARD_CARD}: PR changes {} gate-protected path(s) and has no valid FLYNN KEY guard card for head {}:",
         hits.len(),
         i.head
     )];
@@ -755,6 +759,7 @@ mod tests {
         };
         let e = check(&input(&[])).unwrap_err();
         assert!(e[0].contains("2 gate-protected"), "{e:?}");
+        assert!(e[0].starts_with("no-guard-card: PR changes"), "{e:?}");
         assert!(e.iter().any(|x| x.contains("crates/c/gen.rs")));
         assert!(e.iter().any(|x| x.contains("crates/c/Cargo.toml")));
         // With a card for that diff, the same input is accepted.

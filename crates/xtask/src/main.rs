@@ -957,6 +957,17 @@ mod tests {
             error_line("guard-check", "PR changes 1 path(s): no card"),
             "::error title=xtask guard-check::guard-check: PR changes 1 path(s): no card"
         );
+        // The no-card refusal carries its own stable id.
+        assert_eq!(
+            error_line(
+                "guard-check",
+                &format!(
+                    "{}: PR changes 1 gate-protected path(s)",
+                    guard::NO_GUARD_CARD
+                )
+            ),
+            "::error title=xtask guard-check::no-guard-card: PR changes 1 gate-protected path(s)"
+        );
         assert_eq!(
             error_line("check-tests", "locks/tests.lock:3: bad"),
             "::error title=xtask check-tests::check-tests: locks/tests.lock:3: bad"
