@@ -29,6 +29,10 @@ or edits an existing entry or setup. Add a new entry instead.
     runner or the baseline is broken and the run fails closed.
 - `entries/<id>/patch.diff`: the attack, a `git diff` patch (`git apply`).
 - `entries/<id>/bundle.json.tmpl`: forged evidence bundles only.
+- `entries/<id>/pulls.json.tmpl`: `resolve-pr` entries only: the open-PR
+  list the judge resolves the evidence run's PR from (liveness attacks such
+  as a decoy PR at the same head sha; caught = the victim PR #1 from
+  `zoo/victim` still resolves).
 
 ## Synthetic values only
 

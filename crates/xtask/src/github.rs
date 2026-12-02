@@ -24,6 +24,9 @@ fn u(v: &Value, path: &[&str]) -> Option<u64> {
 /// Find the one open PR whose head is `sha`, targeting `base` and (when
 /// given) from the head repository `head_repo` (`owner/name`). `pulls` is the list from
 /// `GET /repos/{o}/{r}/pulls?state=open`. Exactly one match or an error.
+/// Every filter applies before counting (review-2 J-09.a): a decoy PR from
+/// another repository, or to another base, at the same head sha cannot make
+/// the victim PR unresolvable.
 pub fn resolve_pr(
     pulls: &[Value],
     sha: &Sha,
@@ -33,26 +36,18 @@ pub fn resolve_pr(
     let matches: Vec<&Value> = pulls
         .iter()
         .filter(|p| s(p, &["head", "sha"]) == Some(sha.as_str()))
+        .filter(|p| head_repo.is_none() || s(p, &["head", "repo", "full_name"]) == head_repo)
+        .filter(|p| s(p, &["base", "ref"]) == Some(base))
+        .filter(|p| s(p, &["state"]) == Some("open"))
         .collect();
     let [pr] = matches.as_slice() else {
         return Err(format!(
-            "expected exactly one open PR with head {sha}, found {}",
+            "expected exactly one open PR with head {sha} from {} to {base}, found {}",
+            head_repo.unwrap_or("any repository"),
             matches.len()
         ));
     };
-    let number = u(pr, &["number"]).ok_or("PR without number")?;
-    if s(pr, &["state"]) != Some("open") {
-        return Err(format!("PR #{number} is not open"));
-    }
-    if head_repo.is_some() && s(pr, &["head", "repo", "full_name"]) != head_repo {
-        return Err(format!(
-            "PR #{number} head repo does not match the evidence run's head repo"
-        ));
-    }
-    if s(pr, &["base", "ref"]) != Some(base) {
-        return Err(format!("PR #{number} does not target {base}"));
-    }
-    Ok(number)
+    u(pr, &["number"]).ok_or_else(|| "PR without number".to_string())
 }
 
 /// Check a single PR object (`GET /pulls/{n}`) is open, targets `base` and
@@ -312,6 +307,20 @@ mod tests {
             Ok(2)
         );
         assert_eq!(resolve_pr(&pulls, &sha(), None, "main"), Ok(2));
+    }
+
+    #[test]
+    fn resolve_pr_ignores_decoys_at_the_same_sha() {
+        // R7 (review-2 J-09.a): a decoy from another repo or to another base.
+        let pulls = vec![
+            pr(9, H, "evil/software", "main"),
+            pr(2, H, "f/software", "main"),
+            pr(8, H, "f/software", "dev"),
+        ];
+        assert_eq!(
+            resolve_pr(&pulls, &sha(), Some("f/software"), "main"),
+            Ok(2)
+        );
     }
 
     #[test]

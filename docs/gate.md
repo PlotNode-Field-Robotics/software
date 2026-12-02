@@ -338,6 +338,9 @@ gate.
    Then the merge job, which runs no repo code, works inside the
    one-at-a-time lock:
    - it checks that `main` is an ancestor of the head;
+   - it re-fetches the PR inside the lock and requires it still open, not
+     a draft, into `main` of this repository (same repository id) at the
+     judged head;
    - it re-checks, just before merging, that `ci-ok` is still a success,
      that the same bot comment still exists, unedited, and (guarded PRs)
      and (guarded PRs) that the card comment still exists, unedited;

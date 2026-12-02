@@ -129,7 +129,9 @@ jobs:
           gh api "repos/$REPO/actions/runs?head_sha=$sha&event=pull_request&per_page=100" > "$D/runs.json"
           pushed=$("$X" pushed-at --runs "$D/runs.json" --sha "$sha")
 
-          gh api --paginate "repos/$REPO/issues/$pr/comments?per_page=100" > "$D/comments.json"
+          # Only the MCP bot's comments (by id) are read (review-2 J-09.a).
+          gh api --paginate "repos/$REPO/issues/$pr/comments?per_page=100" \
+            --jq '[.[] | select((.user.id | tostring) == $ENV.BOT_ID)]' > "$D/comments.json"
           comment=$("$X" check-merge-request --comments "$D/comments.json" --bot "$BOT" --bot-id "$BOT_ID" \
             --sha "$sha" --pushed-at "$pushed")
           [[ "$comment" =~ ^[0-9]+$ ]] || { echo "::error::no merge-request comment"; exit 1; }
@@ -277,10 +279,17 @@ jobs:
           git -C "$G" merge-base --is-ancestor refs/remotes/origin/main "$SHA" \
             || { echo "::error::PR head does not contain current main; update the branch and re-judge"; exit 1; }
 
-      - name: Re-check ci-ok and the merge-request comment (inside the lock)
+      - name: Re-check the PR, ci-ok and the merge-request comment (inside the lock)
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO_ID: ${{ github.repository_id }}
         run: |
+          # The PR itself, re-fetched inside the lock (review-2 J-06, PF-06):
+          # still open, not a draft, into main of this repository, same head.
+          ok=$(gh api "repos/$REPO/pulls/$PR" --jq '
+            .state == "open" and .draft == false and .base.ref == "main"
+            and .base.repo.id == ($ENV.REPO_ID | tonumber) and .head.sha == $ENV.SHA') || ok=false
+          [ "$ok" = "true" ] || { echo "::error::PR #$PR is no longer open, ready, into main of this repository at $SHA"; exit 1; }
           ok=$(gh api "repos/$REPO/commits/$SHA/check-runs?check_name=ci-ok&app_id=$APP_ID&filter=all&per_page=100" --jq '
             [.check_runs[] | select(.name == "ci-ok" and .app.id == ($ENV.APP_ID | tonumber))]
             | max_by(.id)

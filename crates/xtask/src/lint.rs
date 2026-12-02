@@ -1011,15 +1011,11 @@ mod tests {
         // merge.yml must have one
         let e = lint_workflow("merge.yml", &good(), None);
         assert!(e.iter().any(|m| m.contains("run-name")), "{e:?}");
+        // good() carries the pipefail defaults every workflow needs.
         assert!(
             lint_workflow(
                 "merge.yml",
-                // merge.yml is on the gate path: it also needs the pipefail defaults.
-                &with("'PR ${{ github.event.issue.number }}'").replacen(
-                    "permissions: {}\n",
-                    "permissions: {}\ndefaults:\n  run:\n    shell: bash\n",
-                    1
-                ),
+                &with("'PR ${{ github.event.issue.number }}'"),
                 None
             )
             .is_empty()
@@ -1295,6 +1291,32 @@ mod tests {
             "{:?}",
             check_selftest_parity(&a, &b)
         );
+    }
+
+    #[test]
+    fn merge_rechecks_the_pr_inside_the_lock_and_reads_only_trusted_comments() {
+        // R7 (review-2 J-06/PF-06, J-09.a), on the real workflow files.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+        let merge = read(".github/workflows/merge.yml");
+        let lock_step = merge
+            .split("- name: Re-check the PR, ci-ok and the merge-request comment (inside the lock)")
+            .nth(1)
+            .expect("inside-lock re-check step");
+        let lock_step = lock_step.split("- name: ").next().unwrap_or("");
+        for need in [
+            "repos/$REPO/pulls/$PR",
+            ".state == \"open\"",
+            ".draft == false",
+            ".base.ref == \"main\"",
+            ".base.repo.id == ($ENV.REPO_ID | tonumber)",
+            ".head.sha == $ENV.SHA",
+        ] {
+            assert!(lock_step.contains(need), "merge lock step lacks {need}");
+        }
+        assert!(merge.contains("--jq '[.[] | select((.user.id | tostring) == $ENV.BOT_ID)]'"));
+        let guard = read(".github/actions/judge-guard/action.yml");
+        assert_eq!(guard.matches("--jq \"$trusted\"").count(), 2);
     }
 
     #[test]

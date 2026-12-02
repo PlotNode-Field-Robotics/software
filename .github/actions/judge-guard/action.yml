@@ -117,9 +117,13 @@ runs:
             || { echo "::error::checkout is not main"; exit 1; }
           # Cards live at most 7 days; 8 days of repo comments cover every earlier nonce use.
           SINCE=$((NOW - 8 * 86400))
-          gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" > "$W/comments.json"
+          # Only comments that can carry a card (the MCP bot by id, or the
+          # repository owner) are kept: other users' comments cannot grow
+          # the files the judge reads (review-2 J-09.a).
+          trusted='[.[] | select(.user.type == "User" and ((.user.id | tostring) == $ENV.BOT_ID or .author_association == "OWNER"))]'
+          gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" --jq "$trusted" > "$W/comments.json"
           gh api --paginate "repos/$REPO/issues/comments?since=$(date -u -d "@$SINCE" +%Y-%m-%dT%H:%M:%SZ)&per_page=100" \
-            > "$W/repo-comments.json"
+            --jq "$trusted" > "$W/repo-comments.json"
         fi
 
         "$J/xtask" prepare-scan --git-dir .git --base-ref "$BASE_REF" --head "$EXPECTED_SHA" --out-dir "$W/scan"

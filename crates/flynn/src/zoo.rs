@@ -8,7 +8,7 @@
 //!
 //! - empty or missing `zoo/` at main: "zoo empty: B not active";
 //! - the zoo must have RINZLER's layout (`README.md`, `setup/<name>.diff`,
-//!   `entries/<id>/{meta.toml,patch.diff[,bundle.json.tmpl]}`), every
+//!   `entries/<id>/{meta.toml,patch.diff[,bundle.json.tmpl|pulls.json.tmpl]}`), every
 //!   `meta.toml` must parse and validate, and every file is size-capped:
 //!   at main, anything else fails closed; in the PR, it blocks;
 //! - the zoo is append-only: a PR that drops **or changes** any file of an
@@ -37,13 +37,14 @@ const MAX_META: u64 = 16 * 1024;
 const MAX_FILE: u64 = 1024 * 1024;
 
 /// The check names RINZLER runs (an entry's `expected` must be one).
-pub const CHECKS: [&str; 6] = [
+pub const CHECKS: [&str; 7] = [
     "privacy-scan",
     "privacy-meta",
     "guard-check",
     "lint-workflows",
     "check-tests",
     "verify-evidence",
+    "resolve-pr",
 ];
 
 /// `zoo/entries/<id>/meta.toml`, as RINZLER reads it (`crates/rinzler/src/zoo.rs`).
@@ -144,13 +145,10 @@ fn validate_entry(
             "zoo/entries/{id}/patch.diff: not a `git diff` patch"
         ));
     }
-    if let Some(b) = files.get("bundle.json.tmpl") {
-        text(
-            git,
-            b,
-            MAX_FILE,
-            &format!("zoo/entries/{id}/bundle.json.tmpl"),
-        )?;
+    for name in ["bundle.json.tmpl", "pulls.json.tmpl"] {
+        if let Some(b) = files.get(name) {
+            text(git, b, MAX_FILE, &format!("zoo/entries/{id}/{name}"))?;
+        }
     }
     Ok(())
 }
@@ -181,7 +179,10 @@ pub fn layout(git: &Git, rev: &str) -> Result<Layout, String> {
             }
             ["entries", id, f]
                 if valid_name(id)
-                    && matches!(*f, "meta.toml" | "patch.diff" | "bundle.json.tmpl") =>
+                    && matches!(
+                        *f,
+                        "meta.toml" | "patch.diff" | "bundle.json.tmpl" | "pulls.json.tmpl"
+                    ) =>
             {
                 l.entries
                     .entry(id.to_string())

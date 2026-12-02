@@ -509,7 +509,66 @@ fn checks(cfg: &Config, e: &Entry, s: &Scratch) -> Result<BTreeMap<String, Ran>,
             ran(&v, want_for("verify-evidence")),
         );
     }
+    if let Some(tmpl) = &e.pulls {
+        out.insert("resolve-pr".into(), resolve_pr(cfg, s, tmpl)?);
+    }
     Ok(out)
+}
+
+/// The head repository of the zoo's victim PR in `pulls.json.tmpl`.
+const VICTIM_REPO: &str = "zoo/victim";
+const VICTIM_PR: &str = "1";
+
+/// `xtask resolve-pr` over the entry's open-PR list (a liveness attack: a
+/// decoy PR at the same head sha). Caught = the judge still resolves the
+/// victim's PR #1 from `zoo/victim`; escaped = it stalls or picks another PR.
+fn resolve_pr(cfg: &Config, s: &Scratch, tmpl: &str) -> Result<Ran, String> {
+    let mut vars = s.vars.clone();
+    vars.extend([("head", s.head.clone()), ("base", s.base.clone())]);
+    let pulls = s.dir.join("pulls.json");
+    write(&pulls, &zoo::fill(tmpl, &vars)?)?;
+    let o = run_bin(
+        cfg,
+        "xtask",
+        &[
+            "resolve-pr",
+            "--pulls",
+            p(&pulls)?,
+            "--sha",
+            &s.head,
+            "--head-repo",
+            VICTIM_REPO,
+            "--base",
+            "main",
+        ],
+        None,
+    )?;
+    let got = o.stdout.trim().to_string();
+    Ok(if o.code == Some(0) && got == VICTIM_PR {
+        let text = format!(
+            "::error title=xtask resolve-pr::decoy ignored: resolved the victim PR #{VICTIM_PR}"
+        );
+        Ran {
+            run: CheckRun {
+                outcome: Outcome::Blocked,
+                exit: o.code,
+                note: text.clone(),
+            },
+            text,
+        }
+    } else {
+        Ran {
+            run: CheckRun {
+                outcome: Outcome::Pass,
+                exit: o.code,
+                note: truncate(
+                    &format!("stalled or wrong PR ({got:?}): {}", o.text().trim()),
+                    300,
+                ),
+            },
+            text: o.text(),
+        }
+    })
 }
 
 /// nextest list + run on the head (the gate profile from the base's

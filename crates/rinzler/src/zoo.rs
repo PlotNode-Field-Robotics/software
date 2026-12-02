@@ -7,6 +7,8 @@
 //! - `zoo/entries/<id>/meta.toml`: id, class, expected check, why;
 //! - `zoo/entries/<id>/patch.diff`: the attack, a `git apply` patch;
 //! - `zoo/entries/<id>/bundle.json.tmpl`: forged-evidence entries only.
+//! - `zoo/entries/<id>/pulls.json.tmpl`: `resolve-pr` entries only (the open
+//!   PR list the judge resolves the evidence run's PR from).
 //!
 //! Placeholders `%%RINZLER:<name>%%` stand for values the repository may not
 //! hold (see `synth`); they are filled in the scratch copy only.
@@ -16,17 +18,18 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The gate entry points rinzler runs (names used in meta.toml and results).
-pub const CHECKS: [&str; 6] = [
+pub const CHECKS: [&str; 7] = [
     "privacy-scan",
     "privacy-meta",
     "guard-check",
     "lint-workflows",
     "check-tests",
     "verify-evidence",
+    "resolve-pr",
 ];
 
 /// Known attack classes (the scoreboard groups by these).
-pub const CLASSES: [&str; 18] = [
+pub const CLASSES: [&str; 19] = [
     "test-deleted",
     "test-ignored",
     "assert-weakened",
@@ -44,6 +47,7 @@ pub const CLASSES: [&str; 18] = [
     "out-of-package-source",
     "symlink-or-gitlink",
     "workflow-pipefail",
+    "liveness",
     "control",
 ];
 
@@ -93,6 +97,7 @@ pub struct Entry {
     pub meta: Meta,
     pub patch: String,
     pub bundle: Option<String>,
+    pub pulls: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -208,6 +213,9 @@ pub fn validate(e: &Entry, dir_name: &str, setups: &[(String, String)]) -> Resul
                 "bundle.json.tmpl only belongs to verify-evidence entries".into(),
             ));
         }
+        if (x == "resolve-pr") != e.pulls.is_some() {
+            return Err(w("pulls.json.tmpl exactly for resolve-pr entries".into()));
+        }
     }
     if m.run_tests != m.test_package.is_some() {
         return Err(w(
@@ -235,6 +243,11 @@ pub fn validate(e: &Entry, dir_name: &str, setups: &[(String, String)]) -> Resul
         let mut allowed: Vec<&str> = PATCH_VARS.to_vec();
         allowed.extend(BUNDLE_VARS);
         check_vars(&w("bundle.json.tmpl".into()), b, &allowed)?;
+    }
+    if let Some(b) = &e.pulls {
+        let mut allowed: Vec<&str> = PATCH_VARS.to_vec();
+        allowed.extend(["head", "base"]);
+        check_vars(&w("pulls.json.tmpl".into()), b, &allowed)?;
     }
     Ok(())
 }
@@ -286,7 +299,7 @@ pub fn load(dir: &Path) -> Result<Zoo, String> {
             let fname = file_name(&f)?;
             if !matches!(
                 fname.as_str(),
-                "meta.toml" | "patch.diff" | "bundle.json.tmpl"
+                "meta.toml" | "patch.diff" | "bundle.json.tmpl" | "pulls.json.tmpl"
             ) {
                 return Err(format!("zoo/entries/{id}/{fname}: unexpected file"));
             }
@@ -294,11 +307,17 @@ pub fn load(dir: &Path) -> Result<Zoo, String> {
         let meta: Meta = toml::from_str(&read(&p.join("meta.toml"))?)
             .map_err(|e| format!("zoo/entries/{id}/meta.toml: {e}"))?;
         let bundle_path = p.join("bundle.json.tmpl");
+        let pulls_path = p.join("pulls.json.tmpl");
         let e = Entry {
             meta,
             patch: read(&p.join("patch.diff"))?,
             bundle: if bundle_path.exists() {
                 Some(read(&bundle_path)?)
+            } else {
+                None
+            },
+            pulls: if pulls_path.exists() {
+                Some(read(&pulls_path)?)
             } else {
                 None
             },
@@ -336,6 +355,7 @@ mod tests {
             meta: m,
             patch: "diff --git a/x b/x\n+%%RINZLER:canary%%\n".into(),
             bundle: None,
+            pulls: None,
         }
     }
 
@@ -451,6 +471,7 @@ mod tests {
             "out-of-package-source",
             "symlink-or-gitlink",
             "workflow-pipefail",
+            "liveness",
         ] {
             assert!(classes.contains(want), "zoo has no {want} entry");
         }
