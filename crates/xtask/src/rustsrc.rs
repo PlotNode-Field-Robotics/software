@@ -2626,16 +2626,26 @@ mod tests {
 
     #[test]
     fn macro_and_path_forms_of_the_stub_macros_are_found_at_any_position() {
-        assert_eq!(kinds_of("pub use core::todo;"), vec!["todo!"]);
-        assert_eq!(
-            kinds_of("pub use std::unimplemented;"),
-            vec!["unimplemented!"]
-        );
-        assert_eq!(kinds_of("pub use a::b::c::todo as t;"), vec!["todo!"]);
-        // Plain identifiers named like the macros are not stubs.
-        assert!(kinds_of("pub fn f() -> u8 { let todo = 1; todo }").is_empty());
-        assert!(kinds_of("pub fn f() -> u8 { let unimplemented = 1; unimplemented }").is_empty());
-        assert!(kinds_of("pub fn f(todo: u8) -> u8 { todo + 1 }").is_empty());
+        let refused = |lib: &str| {
+            scan(&tree(&[
+                ("crates/demo/Cargo.toml", MANIFEST),
+                ("crates/demo/src/lib.rs", lib),
+            ]))
+            .unwrap_err()
+        };
+        // Any use of the names other than a direct `name!` call (re-export,
+        // alias, path, plain identifier) is refused as a macro alias.
+        for lib in [
+            "pub use core::todo;",
+            "pub use std::unimplemented;",
+            "pub use a::b::c::todo as t;",
+            "pub fn f() -> u8 { let todo = 1; todo }",
+            "pub fn f() -> u8 { let unimplemented = 1; unimplemented }",
+            "pub fn f(todo: u8) -> u8 { todo + 1 }",
+        ] {
+            let e = refused(lib);
+            assert!(e.starts_with("macro-alias:"), "{lib}: {e}");
+        }
         assert_eq!(
             kinds_of("pub fn f() { unimplemented!() }"),
             vec!["unimplemented!"]
