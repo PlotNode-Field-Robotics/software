@@ -233,7 +233,7 @@ mod tests {
                 .arg("-c")
                 .arg(format!("set -euo pipefail; . '{lib}'; {script}"))
                 .env_clear()
-                .env("PATH", "/usr/bin:/bin")
+                .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
                 .output()
                 .unwrap();
             (

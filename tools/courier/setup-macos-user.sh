@@ -13,6 +13,8 @@
 # or the bot's token. It stops at the first error. Undo: "Teardown" in
 # tools/courier/README.md.
 set -euo pipefail
+# Fixed PATH: macOS keeps chown, dseditgroup and friends in /usr/sbin.
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 umask 077
 
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
