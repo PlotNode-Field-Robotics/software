@@ -30,6 +30,10 @@ pub const BASELINE_PATH: &str = "locks/settings-baseline.json";
 pub const SIG_PATH: &str = "locks/settings-baseline.json.sig";
 pub const RULESET_NAME: &str = "main-tower";
 pub const GUARD_ENV: &str = "guard-approve";
+/// The environment that holds the read-only audit App's secrets (W-3).
+pub const AUDIT_ENV: &str = "flynn-audit";
+/// The ledger branch (W-5).
+pub const LEDGER_BRANCH: &str = "flynn-ledger";
 /// Repo variables whose values are public (a key fingerprint, an App id) and
 /// are kept readable in the baseline. Every other value is stored as sha256.
 pub const PLAIN_VARS: [&str; 2] = ["FLYNN_KEY_FP", "SAILER_APP_ID"];
@@ -38,7 +42,7 @@ pub const PLAIN_VARS: [&str; 2] = ["FLYNN_KEY_FP", "SAILER_APP_ID"];
 pub fn needs(section: &str) -> &'static str {
     match section {
         "repo" => "Metadata: read",
-        "rulesets" | "effective_rules_main" | "branch_main" => {
+        "rulesets" | "effective_rules_main" | "effective_rules_ledger" | "branch_main" => {
             "Metadata: read (public repo) or Administration: read"
         }
         "ruleset_bypass" => {
@@ -119,6 +123,11 @@ pub fn collect(api: &dyn Api, repo: &str, org: &str) -> Result<Collected, String
         &mut c,
         "rules_main".into(),
         format!("repos/{repo}/rules/branches/{}", enc(&default)),
+    )?;
+    get(
+        &mut c,
+        "rules_ledger".into(),
+        format!("repos/{repo}/rules/branches/{LEDGER_BRANCH}"),
     )?;
     get(
         &mut c,
@@ -331,27 +340,32 @@ pub fn snapshot(c: &Collected, vars: Option<&BTreeMap<String, String>>) -> Snaps
             }
         }
     }
-    match ok("rules_main").and_then(|r| r.body.as_array()) {
-        Some(a) => {
-            let mut v: Vec<String> = a
-                .iter()
-                .map(|r| {
-                    let id = r.get("ruleset_id").and_then(Value::as_u64).unwrap_or(0);
-                    format!(
-                        "{}@{}/{}",
-                        strs(r, "type"),
-                        strs(r, "ruleset_source"),
-                        names_by_id
-                            .get(&id)
-                            .cloned()
-                            .unwrap_or_else(|| format!("id:{id}"))
-                    )
-                })
-                .collect();
-            v.sort();
-            s.sections.insert("effective_rules_main".into(), json!(v));
+    for (key, sec) in [
+        ("rules_main", "effective_rules_main"),
+        ("rules_ledger", "effective_rules_ledger"),
+    ] {
+        match ok(key).and_then(|r| r.body.as_array()) {
+            Some(a) => {
+                let mut v: Vec<String> = a
+                    .iter()
+                    .map(|r| {
+                        let id = r.get("ruleset_id").and_then(Value::as_u64).unwrap_or(0);
+                        format!(
+                            "{}@{}/{}",
+                            strs(r, "type"),
+                            strs(r, "ruleset_source"),
+                            names_by_id
+                                .get(&id)
+                                .cloned()
+                                .unwrap_or_else(|| format!("id:{id}"))
+                        )
+                    })
+                    .collect();
+                v.sort();
+                s.sections.insert(sec.into(), json!(v));
+            }
+            None => gap(&mut s, sec, why(key)),
         }
-        None => gap(&mut s, "effective_rules_main", why("rules_main")),
     }
     match ok("branch_main") {
         Some(r) => {
@@ -785,6 +799,50 @@ pub fn invariants(live: &Snapshot, vars: Option<&BTreeMap<String, String>>) -> V
                 {
                     e.push(format!(
                         "environments.{GUARD_ENV}.reviewers is not the user in GUARD_APPROVER_ID"
+                    ));
+                }
+            }
+        }
+        // W-3: the audit App's secrets are usable from main only.
+        if let Some(a) = envs.get(AUDIT_ENV) {
+            if a["deployment_branch_policy"]["custom_branch_policies"] != json!(true) {
+                e.push(format!(
+                    "environments.{AUDIT_ENV} must allow selected branches only (deployment branch policy)"
+                ));
+            }
+            if let Some(p) = live.sections.get("environment_branch_policies")
+                && p.get(AUDIT_ENV) != Some(&json!(["branch:main"]))
+            {
+                e.push(format!(
+                    "environment_branch_policies.{AUDIT_ENV} must be exactly the branch main"
+                ));
+            }
+        }
+    }
+    // W-5: the ledger branch is append-only at the git level, with no bypass.
+    if let Some(rules) = live
+        .sections
+        .get("effective_rules_ledger")
+        .and_then(Value::as_array)
+    {
+        let rules: Vec<&str> = rules.iter().filter_map(Value::as_str).collect();
+        for want in ["deletion", "non_fast_forward"] {
+            if !rules.iter().any(|r| r.starts_with(&format!("{want}@"))) {
+                e.push(format!(
+                    "branch {LEDGER_BRANCH} has no `{want}` rule (a ruleset with no bypass must protect it)"
+                ));
+            }
+        }
+        if let Some(bypass) = live.sections.get("ruleset_bypass") {
+            for r in &rules {
+                let name = r.rsplit_once('/').map_or("", |(_, n)| n);
+                if bypass
+                    .get(name)
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty())
+                {
+                    e.push(format!(
+                        "ruleset {name:?} protecting {LEDGER_BRANCH} has bypass actors"
                     ));
                 }
             }

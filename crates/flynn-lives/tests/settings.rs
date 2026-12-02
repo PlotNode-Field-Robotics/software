@@ -80,6 +80,16 @@ fn token_view() -> Collected {
         ),
     );
     put(
+        "rules_ledger",
+        resp(
+            200,
+            json!([
+                { "type": "deletion", "ruleset_source": REPO, "ruleset_id": 2 },
+                { "type": "non_fast_forward", "ruleset_source": REPO, "ruleset_id": 2 },
+            ]),
+        ),
+    );
+    put(
         "branch_main",
         resp(
             200,
@@ -705,6 +715,11 @@ fn collect_records_refusals_instead_of_hiding_them() {
             "orgs/example-org/installations?per_page=100",
             403,
             json!({}),
+        )
+        .with(
+            &format!("repos/{REPO}/rules/branches/flynn-ledger"),
+            200,
+            json!([]),
         );
     let c = settings::collect(&api, REPO, "example-org").unwrap();
     let keys: Vec<&str> = c.keys().map(String::as_str).collect();
@@ -713,6 +728,7 @@ fn collect_records_refusals_instead_of_hiding_them() {
         "rulesets",
         "ruleset:7",
         "rules_main",
+        "rules_ledger",
         "branch_main",
         "branch_protection",
         "environments",
@@ -1019,7 +1035,7 @@ fn baseline_serials_are_required_and_never_go_back() {
     for bad in [
         t1.replace("\"serial\": 1", "\"serial\": 0"),
         t1.replace("\"serial\": 1", "\"serial\": \"1\""),
-        t1.replace("  \"serial\": 1,\n", ""),
+        t1.replace(",\n  \"serial\": 1", ""),
     ] {
         assert!(settings::parse_baseline(&bad).is_err(), "{bad}");
     }
@@ -1049,4 +1065,103 @@ fn baseline_serials_are_required_and_never_go_back() {
     );
     let b3 = settings::make_baseline(&snap, &[], 3).unwrap();
     assert!(settings::check_serial(&b3, &settings::render_baseline(&b3), &mark(2, "x")).is_ok());
+}
+
+#[test]
+fn the_ledger_branch_must_be_append_only_without_bypass() {
+    // W-5.
+    let (c, v) = (token_view(), vars());
+    let snap = settings::snapshot(&c, Some(&v));
+    assert_eq!(
+        snap.sections["effective_rules_ledger"],
+        json!([
+            format!("deletion@{REPO}/id:2"),
+            format!("non_fast_forward@{REPO}/id:2")
+        ])
+    );
+    assert!(settings::invariants(&snap, Some(&v)).is_empty());
+    let mut c2 = token_view();
+    c2.insert(
+        "rules_ledger".into(),
+        resp(
+            200,
+            json!([{ "type": "deletion", "ruleset_source": REPO, "ruleset_id": 2 }]),
+        ),
+    );
+    let e = settings::invariants(&settings::snapshot(&c2, Some(&v)), Some(&v));
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("no `non_fast_forward` rule"), "{e:?}");
+    c2.insert("rules_ledger".into(), resp(200, json!([])));
+    assert_eq!(
+        settings::invariants(&settings::snapshot(&c2, Some(&v)), Some(&v)).len(),
+        2
+    );
+    // Unreadable: a gap (fails unless the signed baseline accepts it).
+    c2.insert("rules_ledger".into(), resp(403, json!({})));
+    let snap = settings::snapshot(&c2, Some(&v));
+    assert!(snap.gaps.contains_key("effective_rules_ledger"));
+    // With bypass actors visible (the App), a bypass on that ruleset fails.
+    let mut snap = settings::snapshot(&c, Some(&v));
+    snap.sections.insert(
+        "ruleset_bypass".into(),
+        json!({ "id:2": [{ "actor_id": 1, "actor_type": "RepositoryRole" }], "main-tower": [] }),
+    );
+    let e = settings::invariants(&snap, Some(&v));
+    assert!(
+        e.iter()
+            .any(|x| x.contains("\"id:2\" protecting flynn-ledger has bypass actors")),
+        "{e:?}"
+    );
+    snap.sections
+        .insert("ruleset_bypass".into(), json!({ "id:2": [] }));
+    assert!(settings::invariants(&snap, Some(&v)).is_empty());
+}
+
+#[test]
+fn the_audit_apps_environment_is_main_only() {
+    // W-3.
+    let v = vars();
+    let mut c = token_view();
+    let mut envs = c["environments"].body.clone();
+    let audit_env = |custom: bool| {
+        json!({ "name": "flynn-audit", "can_admins_bypass": true, "protection_rules": [],
+                "deployment_branch_policy": { "protected_branches": false, "custom_branch_policies": custom } })
+    };
+    envs["environments"]
+        .as_array_mut()
+        .unwrap()
+        .push(audit_env(true));
+    c.insert("environments".into(), resp(200, envs.clone()));
+    let pol = |names: Value| resp(200, json!({ "branch_policies": names }));
+    c.insert(
+        "env_branches:flynn-audit".into(),
+        pol(json!([{ "type": "branch", "name": "main" }])),
+    );
+    c.insert("env_vars:flynn-audit".into(), resp(403, json!({})));
+    for n in ["guard-approve", "sailer"] {
+        c.insert(format!("env_branches:{n}"), pol(json!([])));
+    }
+    let ok = settings::invariants(&settings::snapshot(&c, Some(&v)), Some(&v));
+    assert!(ok.is_empty(), "{ok:?}");
+    c.insert(
+        "env_branches:flynn-audit".into(),
+        pol(json!([{ "type": "branch", "name": "main" }, { "type": "branch", "name": "wip/*" }])),
+    );
+    let e = settings::invariants(&settings::snapshot(&c, Some(&v)), Some(&v));
+    assert!(
+        e.iter()
+            .any(|x| x.contains("must be exactly the branch main")),
+        "{e:?}"
+    );
+    envs["environments"].as_array_mut().unwrap().pop();
+    envs["environments"]
+        .as_array_mut()
+        .unwrap()
+        .push(audit_env(false));
+    c.insert("environments".into(), resp(200, envs));
+    let e = settings::invariants(&settings::snapshot(&c, Some(&v)), Some(&v));
+    assert!(
+        e.iter().any(|x| x.contains("selected branches only")),
+        "{e:?}"
+    );
 }

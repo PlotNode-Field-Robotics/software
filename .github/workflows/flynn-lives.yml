@@ -1,32 +1,49 @@
 # FLYNN LIVES (D-049, D-051, D-052): the nightly watchdogs.
 #
-# Job `watch` (read-only token, main's code only):
-#   1. seal      append every DUMONT ci-ok verdict and every signed FLYNN card
-#                to the hash-chained ledger (branch `flynn-ledger`); refuses a
-#                ledger that GitHub's own check runs contradict;
+# Job `watch` (read-only tokens, main's code only):
+#   0. anchor    the ledger read back from branch `flynn-ledger` must be a file
+#                this workflow attested on main (W-5); otherwise it is not
+#                extended tonight;
+#   1. seal      append every DUMONT ci-ok verdict, every signed FLYNN card and
+#                main's signed settings baseline serial to the hash-chained
+#                ledger; refuses a ledger that GitHub's own check runs
+#                contradict;
 #   2. history   walk main: every commit must be a SAILER merge with a sealed
 #                ci-ok success (and a valid card when protected paths changed),
 #                or be in locks/flynn-lives-allowlist.toml, or be covered by a
-#                signed override card; any other commit fails the run and is
-#                named in the job summary;
+#                signed override card; also read the push activity of main and
+#                the ledger branch and every attest.yml run (W-2). Anything
+#                else fails the run and is named in the job summary;
 #   3. settings  compare GitHub's live settings with the FLYNN-signed
 #                locks/settings-baseline.json; any drift fails the run and
-#                names the field.
-# The run fails if any of them fails; the three always all run.
+#                names the field. Read with the read-only audit App's token
+#                when the App is configured (W-3), else the job's token.
+# History and settings ALWAYS run, whatever happened to the ledger (W-4); with
+# no new ledger, the walk uses the ledger as read. Each outcome is reported
+# separately, and the run fails if any of them failed.
 #
 # Job `publish-ledger` (contents: write, no repository code): pushes the new
-# ledger fast-forward only to the orphan branch `flynn-ledger`.
+# ledger fast-forward only to the orphan branch `flynn-ledger`, then attests
+# it (the anchor the next night checks).
+#
+# Runs nightly, by hand, and on every push to main, so that the courier's
+# check (W-1: a green run at main's current tip, at most 26 h old) holds
+# right after each merge.
 #
 # Manual run with mode `baseline-draft`: writes a draft baseline (no account
 # ids: hashes only) as an artifact, for Joshua to sign with `flynn-lives
 # sign-baseline` and carry in through a card (docs/flynn-lives.md).
 #
 # YAML because GitHub Actions requires it; the logic lives in crates/flynn-lives.
+# The shell glue only checks inputs and runs `gh attestation verify` (Sigstore
+# verification, which this repository does not reimplement).
 name: FLYNN LIVES
 
 on:
   schedule:
     - cron: "41 8 * * *"
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       mode:
@@ -34,10 +51,14 @@ on:
         type: choice
         options: [audit, baseline-draft]
         default: audit
-      accept_gaps:
-        description: "baseline-draft only: sections the token cannot read, accepted as blind spots"
+      serial:
+        description: "baseline-draft only: the new baseline's serial (one more than the last signed one)"
         type: string
-        default: "ruleset_bypass,environment_variables,actions_permissions,installed_apps"
+        default: ""
+      accept_gaps:
+        description: "baseline-draft only: sections accepted as blind spots; auto = the GITHUB_TOKEN blind spots without the audit App, none with it"
+        type: string
+        default: "auto"
 
 permissions: {}
 
@@ -56,27 +77,33 @@ env:
 
 jobs:
   watch:
-    # Scheduled and manual runs on main only: the workflow, the code and the
-    # locks it reads are main's.
+    # Scheduled, pushed and manual runs on main only: the workflow, the code
+    # and the locks it reads are main's.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # The read-only audit App's id and key live here. The environment allows
+    # the branch main only (a settings invariant checks it).
+    environment: flynn-audit
     permissions:
       contents: read
-      actions: read # judge runs, environments (the same read guard-approve uses)
+      actions: read # judge and attest runs, environments (the same read guard-approve uses)
       checks: read # ci-ok check runs
       issues: read # PR comments (cards)
       pull-requests: read
+      attestations: read # the ledger's anchor
     outputs:
       ledger_ok: ${{ steps.verify.outputs.ok }}
       ledger_sha256: ${{ steps.verify.outputs.sha256 }}
+    # No token at job level (W-8): build scripts of dependencies never see
+    # one. Each step that reads GitHub gets its own.
     env:
-      GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       ORG: ${{ github.repository_owner }}
       SAILER_APP_ID: ${{ vars.SAILER_APP_ID }}
       FLYNN_KEY_FP: ${{ vars.FLYNN_KEY_FP }}
       SAILER_LOGIN: plotnode-sailer[bot]
+      TRUST_ROOT: locks/miracle.toml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -113,28 +140,72 @@ jobs:
             *) echo "::error::cannot read the ledger branch"; exit 1 ;;
           esac
 
-      - name: Seal tonight's verdicts and cards
+      # W-5: the ledger read back must be exactly a file this workflow
+      # attested on main (publish-ledger), so a rewritten branch is not taken
+      # as the truth. Going back to an older attested ledger needs a
+      # force-push or a deletion of the branch, which the activity check (W-2)
+      # flags and the branch's ruleset refuses.
+      - name: Check the ledger's anchor (attestation)
+        id: anchor
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          f="$RUNNER_TEMP/lv/ledger.old"
+          if [ ! -s "$f" ]; then echo "empty ledger: nothing to anchor"; exit 0; fi
+          gh attestation verify "$f" --repo "$REPO" \
+            --signer-workflow "$REPO/.github/workflows/flynn-lives.yml" \
+            --source-ref refs/heads/main \
+            --predicate-type https://slsa.dev/provenance/v1 --deny-self-hosted-runners > /dev/null
+
+      - name: Seal tonight's verdicts, cards and baseline serial
+        id: seal
+        if: steps.anchor.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           target/release/flynn-lives seal --repo "$REPO" --git-dir . --tip HEAD \
             --sailer-app-id "$SAILER_APP_ID" --allowed-signers locks/allowed_signers \
-            --flynn-key-fp "$FLYNN_KEY_FP" \
+            --flynn-key-fp "$FLYNN_KEY_FP" --trust-root "$TRUST_ROOT" \
+            --baseline locks/settings-baseline.json --baseline-sig locks/settings-baseline.json.sig \
             --ledger "$RUNNER_TEMP/lv/ledger.old" --out "$RUNNER_TEMP/lv/ledger.jsonl" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Verify the ledger only grew
         id: verify
+        if: steps.seal.outcome == 'success'
+        continue-on-error: true
         run: |
           target/release/flynn-lives ledger-verify --ledger "$RUNNER_TEMP/lv/ledger.jsonl" \
             --previous "$RUNNER_TEMP/lv/ledger.old" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "ok=true" >> "$GITHUB_OUTPUT"
           echo "sha256=$(sha256sum < "$RUNNER_TEMP/lv/ledger.jsonl" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
-      - name: Walk main
+      # W-4: the walk and the audit run whatever happened above; without a
+      # verified new ledger they use the ledger as read.
+      - name: Pick the ledger for the walk
+        if: always()
+        env:
+          VERIFY: ${{ steps.verify.outcome }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/lv"
+          if [ "$VERIFY" = "success" ]; then
+            cp "$RUNNER_TEMP/lv/ledger.jsonl" "$RUNNER_TEMP/lv/walk.jsonl"
+          else
+            cp "$RUNNER_TEMP/lv/ledger.old" "$RUNNER_TEMP/lv/walk.jsonl" 2>/dev/null || : > "$RUNNER_TEMP/lv/walk.jsonl"
+            echo "no new ledger tonight ($VERIFY): the walk uses the ledger as read" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Walk main, its pushes and its attested builds
         id: history
+        if: always()
         continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           target/release/flynn-lives history --repo "$REPO" --git-dir . --tip HEAD \
-            --ledger "$RUNNER_TEMP/lv/ledger.jsonl" --allowlist locks/flynn-lives-allowlist.toml \
-            --sailer-login "$SAILER_LOGIN" --flynn-key-fp "$FLYNN_KEY_FP" \
+            --ledger "$RUNNER_TEMP/lv/walk.jsonl" --allowlist locks/flynn-lives-allowlist.toml \
+            --sailer-login "$SAILER_LOGIN" --flynn-key-fp "$FLYNN_KEY_FP" --trust-root "$TRUST_ROOT" \
             --summary-out "$RUNNER_TEMP/lv/history.md"
 
       - name: Show the history report
@@ -142,15 +213,54 @@ jobs:
         run: |
           [ -f "$RUNNER_TEMP/lv/history.md" ] && cat "$RUNNER_TEMP/lv/history.md" >> "$GITHUB_STEP_SUMMARY" || true
 
-      - name: Read the live settings (the job's own token)
-        id: collect
-        continue-on-error: true
+      # W-3: the read-only audit App, when configured in environment
+      # flynn-audit (variable FLYNN_AUDIT_APP_ID, secret FLYNN_AUDIT_APP_KEY).
+      # Without it the job's own token reads what it can, and the blind spots
+      # show as gaps. The token is masked by the action and never printed.
+      - name: Is the audit App configured?
+        id: has_app
+        if: always()
+        env:
+          APP_ID: ${{ vars.FLYNN_AUDIT_APP_ID }}
         run: |
+          if [[ "$APP_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "yes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "no audit App configured: settings are read with the job's token" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - id: app
+        if: always() && steps.has_app.outputs.yes == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.FLYNN_AUDIT_APP_ID }}
+          private-key: ${{ secrets.FLYNN_AUDIT_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-actions: read
+          permission-administration: read
+          permission-environments: read
+          permission-variables: read
+          permission-organization-administration: read
+
+      - name: Read the live settings
+        id: collect
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          APP: ${{ steps.app.outcome }}
+          HAS_APP: ${{ steps.has_app.outputs.yes }}
+        run: |
+          if [ "$HAS_APP" = "true" ] && [ "$APP" != "success" ]; then
+            echo "::warning::the audit App is configured but its token could not be made; reading with the job's token"
+          fi
           target/release/flynn-lives collect --repo "$REPO" --org "$ORG" --out "$RUNNER_TEMP/lv/collected.json"
 
       - name: Settings audit against the signed baseline
         id: settings
-        if: github.event.inputs.mode != 'baseline-draft'
+        if: always() && github.event.inputs.mode != 'baseline-draft'
         continue-on-error: true
         env:
           VARS_JSON: ${{ toJSON(vars) }}
@@ -160,21 +270,26 @@ jobs:
           target/release/flynn-lives settings-audit --collected "$RUNNER_TEMP/lv/collected.json" \
             --baseline locks/settings-baseline.json --sig locks/settings-baseline.json.sig \
             --allowed-signers locks/allowed_signers --flynn-key-fp "$FLYNN_KEY_FP" \
+            --trust-root "$TRUST_ROOT" --ledger "$RUNNER_TEMP/lv/walk.jsonl" \
             --ruleset-baseline locks/ruleset-baseline.json | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Draft a settings baseline (manual, mode baseline-draft)
-        if: github.event.inputs.mode == 'baseline-draft'
+        if: always() && github.event.inputs.mode == 'baseline-draft'
         env:
           VARS_JSON: ${{ toJSON(vars) }}
           ACCEPT_GAPS: ${{ github.event.inputs.accept_gaps }}
+          SERIAL: ${{ github.event.inputs.serial }}
+          WITH_APP: ${{ steps.app.outcome == 'success' && 'yes' || 'no' }}
         run: |
+          [[ "$SERIAL" =~ ^[1-9][0-9]*$ ]] || { echo "::error::set the serial input (one more than the last signed baseline's)"; exit 1; }
           mkdir -p "$RUNNER_TEMP/lv/draft"
           target/release/flynn-lives baseline --collected "$RUNNER_TEMP/lv/collected.json" \
-            --out "$RUNNER_TEMP/lv/draft/settings-baseline.json" --accept-gaps "$ACCEPT_GAPS" | tee -a "$GITHUB_STEP_SUMMARY"
+            --out "$RUNNER_TEMP/lv/draft/settings-baseline.json" --serial "$SERIAL" \
+            --accept-gaps "$ACCEPT_GAPS" --with-app "$WITH_APP" | tee -a "$GITHUB_STEP_SUMMARY"
           # `baseline` rejects a section that is not a gap, so a wrong list stops here.
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event.inputs.mode == 'baseline-draft'
+        if: always() && github.event.inputs.mode == 'baseline-draft'
         with:
           name: flynn-lives-baseline-draft
           path: ${{ runner.temp }}/lv/draft/settings-baseline.json
@@ -182,43 +297,73 @@ jobs:
           retention-days: 3
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.verify.outcome == 'success'
         with:
           name: flynn-lives-ledger
           path: ${{ runner.temp }}/lv/ledger.jsonl
           if-no-files-found: error
           retention-days: 1
 
+      # W-1 heartbeat hook: one line per run, whatever its outcome. The
+      # courier on the Mac alarms when no green run is fresh; D-089 adds an
+      # ntfy push here.
+      - name: Heartbeat
+        if: always()
+        env:
+          RUN_ID: ${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.sha }}
+          ANCHOR: ${{ steps.anchor.outcome }}
+          SEAL: ${{ steps.seal.outcome }}
+          VERIFY: ${{ steps.verify.outcome }}
+          HISTORY: ${{ steps.history.outcome }}
+          COLLECT: ${{ steps.collect.outcome }}
+          SETTINGS: ${{ steps.settings.outcome }}
+        run: |
+          line="FLYNN LIVES heartbeat $(date -u +%Y-%m-%dT%H:%M:%SZ) run $RUN_ID ($EVENT) main $HEAD_SHA: anchor=$ANCHOR seal=$SEAL verify=$VERIFY history=$HISTORY collect=$COLLECT settings=$SETTINGS"
+          echo "$line"
+          printf '\n%s\n' "$line" >> "$GITHUB_STEP_SUMMARY"
+          # D-089: send "$line" to ntfy here.
+
       - name: Fail the run if any watchdog failed
         if: always()
         env:
+          ANCHOR: ${{ steps.anchor.outcome }}
+          SEAL: ${{ steps.seal.outcome }}
+          VERIFY: ${{ steps.verify.outcome }}
           HISTORY: ${{ steps.history.outcome }}
           COLLECT: ${{ steps.collect.outcome }}
           SETTINGS: ${{ steps.settings.outcome }}
         run: |
           bad=""
+          [ "$ANCHOR" = "success" ] || bad+=" ledger-anchor($ANCHOR)"
+          [ "$SEAL" = "success" ] || bad+=" seal($SEAL)"
+          [ "$VERIFY" = "success" ] || bad+=" ledger-verify($VERIFY)"
           [ "$HISTORY" = "success" ] || bad+=" history($HISTORY)"
           [ "$COLLECT" = "success" ] || bad+=" collect($COLLECT)"
           # skipped = baseline-draft mode, which audits nothing
           [ "$SETTINGS" = "success" ] || [ "$SETTINGS" = "skipped" ] || bad+=" settings($SETTINGS)"
           if [ -n "$bad" ]; then
-            echo "::error title=FLYNN LIVES::failed:$bad (see the job summary for the commits and fields)"
+            echo "::error title=FLYNN LIVES::failed:$bad (see the job summary for the commits, pushes and fields)"
             exit 1
           fi
 
   publish-ledger:
-    # Pushes the sealed ledger fast-forward only. Runs no repository code: it
-    # copies one file, checks that it only grew and that it is the file the
-    # watch job verified, and pushes. Sealing does not depend on the audits
-    # passing (a failing history audit must not stop verdicts being sealed).
+    # Pushes the sealed ledger fast-forward only, then attests it (the anchor
+    # the next run checks, W-5). Runs no repository code: it copies one file,
+    # checks that it only grew and that it is the file the watch job
+    # verified, and pushes. Sealing does not depend on the audits passing (a
+    # failing history audit must not stop verdicts being sealed).
     needs: watch
     if: always() && needs.watch.outputs.ledger_ok == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write # the ledger branch only; main is protected by the ruleset
+      id-token: write # the ledger's attestation
+      attestations: write
     env:
       REPO: ${{ github.repository }}
-      GH_TOKEN: ${{ github.token }}
       WANT_SHA: ${{ needs.watch.outputs.ledger_sha256 }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -226,7 +371,19 @@ jobs:
           name: flynn-lives-ledger
           path: ${{ runner.temp }}/new
 
+      - name: Check the ledger digest
+        run: |
+          [[ "$WANT_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::no ledger digest from the watch job"; exit 1; }
+          [ "$(sha256sum < "$RUNNER_TEMP/new/ledger.jsonl" | cut -d' ' -f1)" = "$WANT_SHA" ] || { echo "::error::the ledger is not the verified file"; exit 1; }
+
+      # Attested before the push: a pushed ledger always has its anchor (W-5).
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/new/ledger.jsonl
+
       - name: Push the ledger
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           [[ "$WANT_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::no ledger digest from the watch job"; exit 1; }
           N="$RUNNER_TEMP/new/ledger.jsonl"
