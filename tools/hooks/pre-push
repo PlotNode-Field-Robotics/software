@@ -1,41 +1,81 @@
 #!/bin/sh
 # Local pre-push hook. Shell on purpose: git hooks are plain executables and this only wires
 # arguments together; all matching logic lives in the Rust binary (which never prints matched values).
-# Runs the repo gate over what is about to be pushed, plus the private-identifier matcher.
+# Runs the repo gate over every object about to be pushed, plus the private-identifier matcher.
 # The private list lives OUTSIDE the repo and is never committed or hashed into it.
+#
+# Hardened (J-09.f): no override variable; the binary is a verified install outside any
+# checkout (never target/ or PATH); the privacy config comes from origin/main, not the
+# working tree; an empty private list is refused.
+#
+# Install (Claude does this over SSH, D-032): take privacy-gate from PERMANENCE CODE's
+# attested build of main, check it with
+#   gh attestation verify <file> --repo PlotNode-Field-Robotics/software \
+#     --signer-workflow PlotNode-Field-Robotics/software/.github/workflows/attest.yml
+# then copy it to $GATE_BIN below and write its sha256 (first field) to $GATE_PIN.
 set -eu
 
 ZERO=0000000000000000000000000000000000000000
 EMPTY_TREE=4b825dc642cb6eb9a060e54bf8d69288fbee4904
-root=$(git rev-parse --show-toplevel)
-ids="$HOME/.config/grid/private-identifiers.txt"
+fail() {
+    echo "pre-push: $1" >&2
+    exit 1
+}
 
-gate=""
-for c in "${PRIVACY_GATE:-}" "$root/target/release/privacy-gate" "$root/target/debug/privacy-gate"; do
-    if [ -n "$c" ] && [ -x "$c" ]; then gate=$c; break; fi
+if [ -n "${PRIVACY_GATE+x}" ]; then
+    fail "PRIVACY_GATE is set; this hook takes no override. Unset it."
+fi
+
+root=$(cd "$(git rev-parse --show-toplevel)" && pwd -P)
+conf="${XDG_CONFIG_HOME:-$HOME/.config}/grid"
+ids="$conf/private-identifiers.txt"
+GATE_PIN="$conf/privacy-gate.sha256"
+GATE_BIN="${XDG_DATA_HOME:-$HOME/.local/share}/grid/bin/privacy-gate"
+
+# The binary: installed, outside this checkout, and exactly the pinned build.
+[ -f "$GATE_BIN" ] && [ -x "$GATE_BIN" ] || fail "$GATE_BIN is not installed (see the header of this hook)"
+bindir=$(cd "$(dirname "$GATE_BIN")" && pwd -P)
+case "$bindir/" in
+"$root"/*) fail "$GATE_BIN is inside the checkout; install it outside" ;;
+esac
+[ -f "$GATE_PIN" ] || fail "$GATE_PIN is missing (sha256 of the installed binary)"
+want=$(awk 'NR == 1 { print $1 }' "$GATE_PIN")
+if command -v sha256sum >/dev/null 2>&1; then
+    have=$(sha256sum "$GATE_BIN" | awk '{ print $1 }')
+else
+    have=$(shasum -a 256 "$GATE_BIN" | awk '{ print $1 }')
+fi
+case "$want" in
+*[!0-9a-f]* | "") fail "$GATE_PIN does not hold a sha256" ;;
+esac
+[ "${#want}" -eq 64 ] || fail "$GATE_PIN does not hold a sha256"
+[ "$want" = "$have" ] || fail "$GATE_BIN does not match the pinned sha256; reinstall it"
+
+# The private list: present and not empty (an empty list turns the matcher off).
+[ -f "$ids" ] || fail "$ids is missing (one private identifier per line)"
+grep -v '^[[:space:]]*#' "$ids" | grep -q '[^[:space:]]' || fail "$ids lists no identifiers"
+
+# The config: origin/main's privacy/ directory, never the working tree's.
+git rev-parse -q --verify 'refs/remotes/origin/main^{commit}' >/dev/null 2>&1 ||
+    fail "refs/remotes/origin/main is missing; run git fetch origin main"
+cfg=$(mktemp -d)
+trap 'rm -rf "$cfg"' EXIT
+for f in allow.toml images.txt canaries.txt identities.txt commit-exceptions.toml; do
+    if git cat-file -e "refs/remotes/origin/main:privacy/$f" 2>/dev/null; then
+        git cat-file blob "refs/remotes/origin/main:privacy/$f" >"$cfg/$f"
+    fi
 done
-if [ -z "$gate" ] && command -v privacy-gate >/dev/null 2>&1; then gate=$(command -v privacy-gate); fi
-if [ -z "$gate" ]; then
-    echo "pre-push: privacy-gate binary not found; run: cargo build --release -p privacy-gate" >&2
-    exit 1
-fi
-if [ ! -f "$ids" ]; then
-    echo "pre-push: $ids is missing; create it (one identifier per line, may be empty)" >&2
-    exit 1
-fi
 
 status=0
 while read -r _local_ref local_sha _remote_ref remote_sha; do
     [ "$local_sha" = "$ZERO" ] && continue # branch deletion
     if [ "$remote_sha" != "$ZERO" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
         base=$remote_sha
-    elif git rev-parse -q --verify refs/remotes/origin/main >/dev/null 2>&1; then
-        base=$(git merge-base origin/main "$local_sha" 2>/dev/null || echo "$EMPTY_TREE")
     else
-        base=$EMPTY_TREE
+        base=$(git merge-base refs/remotes/origin/main "$local_sha" 2>/dev/null || echo "$EMPTY_TREE")
     fi
     if [ "$base" = "$EMPTY_TREE" ]; then commits=$local_sha; else commits="$base..$local_sha"; fi
-    "$gate" scan --repo "$root" --diff "$base..$local_sha" --private-ids "$ids" || status=1
-    "$gate" meta --repo "$root" --commits "$commits" --private-ids "$ids" || status=1
+    "$GATE_BIN" scan --repo "$root" --config "$cfg" --diff "$base..$local_sha" --private-ids "$ids" </dev/null || status=1
+    "$GATE_BIN" meta --repo "$root" --config "$cfg" --commits "$commits" --private-ids "$ids" </dev/null || status=1
 done
 exit $status

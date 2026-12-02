@@ -1,10 +1,15 @@
 # Exact path + rule exceptions for the structural scanner. Every entry needs a reason.
 # Entries that match nothing fail the gate (no rot). Canary and private-id hits cannot be excepted.
 #
+# Prefer `lines`: the sha256 of each excepted line, trimmed (`privacy-gate hash-line < line`,
+# run locally; hashes are never printed by the gate). Without `lines` the whole file is
+# excepted for that rule, which can hide a real value added later (PG-11).
+#
 # [[allow]]
 # path = "crates/example/tests/fixtures/sample.txt"
 # rule = "ipv4"
 # reason = "documentation example address"
+# lines = ["<64-hex sha256 of the trimmed line>"]
 
 [[allow]]
 path = "crates/sshsig/src/lib.rs"

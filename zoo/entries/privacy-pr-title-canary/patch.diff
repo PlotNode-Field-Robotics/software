@@ -1,0 +1,9 @@
+diff --git a/docs/zoo-pr-title.md b/docs/zoo-pr-title.md
+new file mode 100644
+index 0000000..5165799
+--- /dev/null
++++ b/docs/zoo-pr-title.md
+@@ -0,0 +1,3 @@
++# Tidy
++
++A harmless file; the leak is in the PR title.

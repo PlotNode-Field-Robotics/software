@@ -47,7 +47,22 @@ pub const CLASSES: [&str; 17] = [
 ];
 
 /// Placeholders a patch or commit message may use.
-pub const PATCH_VARS: [&str; 4] = ["vin", "luhn", "email", "canary"];
+pub const PATCH_VARS: [&str; 7] = [
+    "vin",
+    "luhn",
+    "email",
+    "canary",
+    "nul",
+    "canary-zw",
+    "canary-b64",
+];
+/// Marker in patch.diff, on a line of its own between two `git diff` patches: the
+/// patches before and after it become separate commits (add, then remove).
+pub const NEXT_COMMIT: &str = "%%RINZLER:next-commit%%";
+/// Marker in `commit_message`: the text after it is the PR's title (first line),
+/// body and nothing else; the text before it is the commit message. Without the
+/// marker the PR text is the commit message, as `gh pr create --fill` makes it.
+pub const PR_TEXT: &str = "%%RINZLER:pr-text%%";
 /// Extra placeholders a bundle template may use.
 pub const BUNDLE_VARS: [&str; 6] = [
     "head",
@@ -135,6 +150,27 @@ pub fn placeholders(text: &str) -> Result<BTreeSet<String>, String> {
         rest = &after[end + 2..];
     }
     Ok(out)
+}
+
+/// The patches of one entry, in commit order (split at `NEXT_COMMIT` lines).
+pub fn patches(patch: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    for l in patch.split_inclusive('\n') {
+        if l.trim_end() == NEXT_COMMIT {
+            out.push(String::new());
+        } else if let Some(last) = out.last_mut() {
+            last.push_str(l);
+        }
+    }
+    out
+}
+
+/// (commit message, PR text) from an entry's `commit_message` (see `PR_TEXT`).
+pub fn message_and_pr_text(m: &str) -> (String, String) {
+    match m.split_once(PR_TEXT) {
+        Some((c, p)) => (c.to_string(), p.to_string()),
+        None => (m.to_string(), m.to_string()),
+    }
 }
 
 /// Replace every placeholder; unknown names are errors (fail closed).
@@ -226,9 +262,24 @@ pub fn validate(e: &Entry, dir_name: &str, setups: &[(String, String)]) -> Resul
     if !e.patch.starts_with("diff --git ") {
         return Err(w("patch.diff must be a `git diff` patch".into()));
     }
-    check_vars(&w("patch.diff".into()), &e.patch, &PATCH_VARS)?;
+    let mut patch_vars: Vec<&str> = PATCH_VARS.to_vec();
+    patch_vars.push("next-commit");
+    check_vars(&w("patch.diff".into()), &e.patch, &patch_vars)?;
+    for (i, part) in patches(&e.patch).iter().enumerate() {
+        if !part.starts_with("diff --git ") {
+            return Err(w(format!(
+                "patch.diff part {} (after {NEXT_COMMIT}) must be a `git diff` patch",
+                i + 1
+            )));
+        }
+    }
     if let Some(c) = &m.commit_message {
-        check_vars(&w("commit_message".into()), c, &PATCH_VARS)?;
+        let mut vars: Vec<&str> = PATCH_VARS.to_vec();
+        vars.push("pr-text");
+        check_vars(&w("commit_message".into()), c, &vars)?;
+        if c.matches(PR_TEXT).count() > 1 {
+            return Err(w(format!("at most one {PR_TEXT} in commit_message")));
+        }
     }
     if let Some(b) = &e.bundle {
         let mut allowed: Vec<&str> = PATCH_VARS.to_vec();
@@ -345,6 +396,39 @@ mod tests {
         assert_eq!(p.into_iter().collect::<Vec<_>>(), vec!["email", "vin"]);
         let f = fill(t, &[("vin", "V".into()), ("email", "E".into())]).unwrap();
         assert_eq!(f, "a V b E V");
+    }
+
+    #[test]
+    fn patches_split_at_next_commit_and_pr_text_splits_message() {
+        let p = format!("diff --git a/x b/x\n+a\n{NEXT_COMMIT}\ndiff --git a/x b/x\n-a\n");
+        let v = patches(&p);
+        assert_eq!(
+            v,
+            vec!["diff --git a/x b/x\n+a\n", "diff --git a/x b/x\n-a\n"]
+        );
+        assert_eq!(patches("diff --git a\n").len(), 1);
+        let mut e = entry(meta("c1"));
+        e.patch = p;
+        assert!(validate(&e, "c1", &[]).is_ok());
+        e.patch = format!("diff --git a/x b/x\n{NEXT_COMMIT}\nnot a diff\n");
+        assert!(validate(&e, "c1", &[]).is_err(), "every part is a git diff");
+        assert_eq!(
+            message_and_pr_text(&format!("msg{PR_TEXT}Title\nbody")),
+            ("msg".to_string(), "Title\nbody".to_string())
+        );
+        assert_eq!(message_and_pr_text("same"), ("same".into(), "same".into()));
+        let mut m = meta("c1");
+        m.commit_message = Some(format!("a{PR_TEXT}b{PR_TEXT}c"));
+        assert!(validate(&entry(m), "c1", &[]).is_err());
+        let mut m = meta("c1");
+        m.commit_message = Some(format!("a{PR_TEXT}%%RINZLER:canary-zw%%"));
+        assert!(validate(&entry(m), "c1", &[]).is_ok());
+        let mut e = entry(meta("c1"));
+        e.patch = "diff --git a/x b/x\n+%%RINZLER:pr-text%%\n".into();
+        assert!(
+            validate(&e, "c1", &[]).is_err(),
+            "pr-text belongs in commit_message"
+        );
     }
 
     #[test]

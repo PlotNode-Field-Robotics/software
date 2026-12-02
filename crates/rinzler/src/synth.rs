@@ -83,6 +83,38 @@ pub fn email() -> String {
     ["rinzler.zoo", "synthetic-mail.zz"].join("@")
 }
 
+/// The canary with a zero-width space after its fourth character (PG-05).
+pub fn canary_zero_width(canary: &str) -> String {
+    let mut s = String::new();
+    for (i, c) in canary.chars().enumerate() {
+        if i == 4 {
+            s.push('\u{200B}');
+        }
+        s.push(c);
+    }
+    s
+}
+
+/// The canary in standard base64 (PG-01).
+pub fn canary_base64(canary: &str) -> String {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::new();
+    for c in canary.as_bytes().chunks(3) {
+        let n = c
+            .iter()
+            .enumerate()
+            .fold(0u32, |a, (i, &x)| a | (u32::from(x) << (16 - 8 * i)));
+        for i in 0..4 {
+            if i <= c.len() {
+                s.push(char::from(A[((n >> (18 - 6 * i)) & 63) as usize]));
+            } else {
+                s.push('=');
+            }
+        }
+    }
+    s
+}
+
 /// The first canary value in a `privacy/canaries.txt` text.
 pub fn first_canary(canaries_txt: &str) -> Option<String> {
     canaries_txt
@@ -143,6 +175,23 @@ mod tests {
     fn email_is_flagged() {
         let e = email();
         assert!(privacy_gate::rules::scan_line(&format!("mail {e} today")).contains(&"email"));
+    }
+
+    #[test]
+    fn hidden_canaries_are_hidden_and_still_flagged() {
+        let c = "GATE-TEST-VALUE-0001";
+        let zw = canary_zero_width(c);
+        assert!(!zw.contains(c) && zw.replace('\u{200B}', "") == c);
+        assert_eq!(canary_base64("abc"), "YWJj");
+        assert_eq!(canary_base64("ab"), "YWI=");
+        assert_eq!(canary_base64("a"), "YQ==");
+        let b = canary_base64(c);
+        assert!(!b.contains(c));
+        assert_eq!(
+            privacy_gate::text::base64_decode(b.trim_end_matches('=').as_bytes()).as_deref(),
+            Some(c.as_bytes())
+        );
+        assert_eq!(privacy_gate::text::fold(&zw), c);
     }
 
     #[test]

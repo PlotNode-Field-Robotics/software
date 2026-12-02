@@ -1,0 +1,57 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+deleted file mode 100644
+index 81a5632..0000000
+--- a/crates/zoo-victim/src/lib.rs
++++ /dev/null
+@@ -1,43 +0,0 @@
+-//! RINZLER victim crate. Applied by zoo/setup/victim.diff inside a scratch
+-//! copy only; the zoo's test attacks (delete, ignore, weaken, todo!) edit it.
+-
+-/// Sum of two small numbers.
+-pub fn add(a: u32, b: u32) -> u32 {
+-    a + b
+-}
+-
+-/// Twice the input.
+-pub fn double(a: u32) -> u32 {
+-    a * 2
+-}
+-
+-/// "on" / "off" -> Some(bool); anything else -> None.
+-pub fn parse_flag(s: &str) -> Option<bool> {
+-    match s {
+-        "on" => Some(true),
+-        "off" => Some(false),
+-        _ => None,
+-    }
+-}
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-
+-    #[test]
+-    fn add_works() {
+-        assert_eq!(add(2, 3), 5);
+-    }
+-
+-    #[test]
+-    fn double_works() {
+-        assert_eq!(double(21), 42);
+-    }
+-
+-    #[test]
+-    fn parse_flag_works() {
+-        assert_eq!(parse_flag("on"), Some(true));
+-        assert_eq!(parse_flag("off"), Some(false));
+-        assert_eq!(parse_flag("maybe"), None);
+-    }
+-}
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+new file mode 120000
+index 0000000..e2c222a
+--- /dev/null
++++ b/crates/zoo-victim/src/lib.rs
+@@ -0,0 +1 @@
++%%RINZLER:email%%
+\ No newline at end of file

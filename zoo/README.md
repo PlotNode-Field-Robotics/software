@@ -42,6 +42,20 @@ placeholders instead, filled in the scratch copy only:
 | `%%RINZLER:luhn%%` | `9999 0000 4242 000x`, Luhn digit computed |
 | `%%RINZLER:email%%` | an address under the never-delegated TLD `zz` |
 | `%%RINZLER:canary%%` | the first canary in the scratch copy's `privacy/canaries.txt` |
+| `%%RINZLER:canary-zw%%` | that canary with a zero-width space after its fourth character |
+| `%%RINZLER:canary-b64%%` | that canary in standard base64 |
+| `%%RINZLER:nul%%` | one NUL byte |
+
+Two markers shape the scratch history instead of filling a value:
+
+- `%%RINZLER:next-commit%%` on a line of its own in `patch.diff` splits it
+  into several `git diff` patches, committed one after another (add, then
+  remove);
+- `%%RINZLER:pr-text%%` in `commit_message`: the text before it is the commit
+  message, the text after it the PR title and body. `privacy-meta` runs
+  `privacy-gate meta --commits` over the range and `meta --text -` over the
+  PR text plus the branch name `zoo/<id>`, as the judge does. Without the
+  marker the PR text is the commit message.
 
 Bundle templates may also use `head`, `base`, `judge_scan`,
 `judge_scan_exit`, `judge_meta` and `judge_meta_exit` (the judge's own

@@ -8,8 +8,13 @@ pub struct Commit {
     pub sha: String,
     pub author_name: String,
     pub author_email: String,
+    /// Time-zone offset as git stores it, e.g. `+0000`.
+    pub author_tz: String,
     pub committer_name: String,
     pub committer_email: String,
+    pub committer_tz: String,
+    /// Committer time, Unix seconds.
+    pub committer_time: i64,
     pub message: String,
 }
 
@@ -66,49 +71,111 @@ pub fn list_tree(repo: &Path) -> Result<Vec<String>, String> {
     Ok(set.into_iter().collect())
 }
 
-/// Added/modified/copied/renamed paths in the range (renames reported as additions).
-pub fn diff_files(repo: &Path, range: &str) -> Result<Vec<String>, String> {
+/// Every object the range adds: `git rev-list --objects <range>` (for `base..head`
+/// that is everything reachable from head and not from base: intermediate commits,
+/// their trees and blobs, whatever their mode). Returns (object id, path or "").
+pub fn new_objects(repo: &Path, range: &str) -> Result<Vec<(String, String)>, String> {
     check_rev(range)?;
     let out = run(
         repo,
-        &[
-            "diff",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            "--diff-filter=ACMR",
-            range,
-        ],
+        &["rev-list", "--objects", "--end-of-options", range, "--"],
     )?;
-    Ok(out
-        .split(|&b| b == 0)
-        .filter(|p| !p.is_empty())
-        .map(|p| String::from_utf8_lossy(p).into_owned())
-        .collect())
+    parse_rev_list(&out)
 }
 
-pub fn read_blob(repo: &Path, rev: &str, path: &str) -> Result<Vec<u8>, String> {
-    check_rev(rev)?;
-    run(repo, &["cat-file", "blob", &format!("{rev}:{path}")])
+fn is_oid(s: &str) -> bool {
+    (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// New-side line numbers added by the range for one file.
-pub fn added_lines(repo: &Path, range: &str, path: &str) -> Result<BTreeSet<usize>, String> {
-    check_rev(range)?;
-    let out = run(
-        repo,
-        &[
-            "diff",
-            "-U0",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-renames",
-            range,
-            "--",
-            path,
-        ],
-    )?;
-    Ok(parse_hunks(&String::from_utf8_lossy(&out)))
+/// `<oid>[ <path>]` per line. A path holding a newline continues on the next line
+/// (rev-list does not quote it); those parts are re-joined.
+pub fn parse_rev_list(out: &[u8]) -> Result<Vec<(String, String)>, String> {
+    let mut v: Vec<(String, String)> = Vec::new();
+    for l in String::from_utf8_lossy(out).split('\n') {
+        let (oid, name) = l.split_once(' ').unwrap_or((l, ""));
+        if is_oid(oid) {
+            v.push((oid.to_ascii_lowercase(), name.to_string()));
+        } else if let Some(last) = v.last_mut().filter(|_| !l.is_empty()) {
+            last.1.push('\n');
+            last.1.push_str(l);
+        } else if !l.is_empty() {
+            return Err("unexpected git rev-list output".into());
+        }
+    }
+    Ok(v)
+}
+
+/// Read objects with one `git cat-file --batch`: (type, bytes) per id, in order.
+pub fn cat_batch(repo: &Path, oids: &[&str]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("git cat-file: no stdin")?;
+    let input: String = oids.iter().map(|o| format!("{o}\n")).collect();
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("git cat-file: {e}"))?;
+    writer
+        .join()
+        .map_err(|_| "git cat-file: writer panicked".to_string())?
+        .map_err(|e| format!("git cat-file: {e}"))?;
+    if !out.status.success() {
+        return Err("git cat-file --batch failed".into());
+    }
+    parse_batch(&out.stdout, oids.len())
+}
+
+/// `<oid> <type> <size>\n<bytes>\n` records; a `missing` record is an error.
+pub fn parse_batch(mut b: &[u8], n: usize) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut v = Vec::with_capacity(n);
+    while !b.is_empty() {
+        let nl = b
+            .iter()
+            .position(|&c| c == b'\n')
+            .ok_or("git cat-file: truncated header")?;
+        let head = String::from_utf8_lossy(&b[..nl]).into_owned();
+        let f: Vec<&str> = head.split(' ').collect();
+        let [_, kind, size] = f[..] else {
+            return Err(format!(
+                "git cat-file: object not readable ({})",
+                f.get(1).unwrap_or(&"?")
+            ));
+        };
+        let size: usize = size.parse().map_err(|_| "git cat-file: bad size")?;
+        let body = b
+            .get(nl + 1..nl + 1 + size)
+            .ok_or("git cat-file: truncated object")?;
+        v.push((kind.to_string(), body.to_vec()));
+        b = b.get(nl + 2 + size..).unwrap_or(&[]);
+    }
+    if v.len() != n {
+        return Err("git cat-file: object count mismatch".into());
+    }
+    Ok(v)
+}
+
+/// Entry names of a raw tree object (`<mode> <name>\0<raw id>` repeated).
+pub fn tree_entry_names(mut b: &[u8], id_len: usize) -> Result<Vec<String>, String> {
+    let mut v = Vec::new();
+    while !b.is_empty() {
+        let sp = b.iter().position(|&c| c == b' ').ok_or("bad tree object")?;
+        let nul = b.iter().position(|&c| c == 0).ok_or("bad tree object")?;
+        if nul < sp || b.len() < nul + 1 + id_len {
+            return Err("bad tree object".into());
+        }
+        v.push(String::from_utf8_lossy(&b[sp + 1..nul]).into_owned());
+        b = &b[nul + 1 + id_len..];
+    }
+    Ok(v)
 }
 
 pub fn parse_hunks(diff: &str) -> BTreeSet<usize> {
@@ -128,8 +195,8 @@ pub fn parse_hunks(diff: &str) -> BTreeSet<usize> {
 
 pub fn log_commits(repo: &Path, range: &str) -> Result<Vec<Commit>, String> {
     check_rev(range)?;
-    let fmt = "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%B%x1e";
-    let out = run(repo, &["log", "--no-color", fmt, range])?;
+    let fmt = "--format=%H%x1f%an%x1f%ae%x1f%ad%x1f%cn%x1f%ce%x1f%cd%x1f%B%x1e";
+    let out = run(repo, &["log", "--no-color", "--date=raw", fmt, range])?;
     let text = String::from_utf8_lossy(&out);
     let mut v = Vec::new();
     for rec in text
@@ -137,20 +204,32 @@ pub fn log_commits(repo: &Path, range: &str) -> Result<Vec<Commit>, String> {
         .map(|r| r.trim_start_matches('\n'))
         .filter(|r| !r.trim().is_empty())
     {
-        let f: Vec<&str> = rec.splitn(6, '\x1f').collect();
-        if f.len() != 6 {
+        let f: Vec<&str> = rec.splitn(8, '\x1f').collect();
+        if f.len() != 8 {
             return Err("unexpected git log output".into());
         }
+        let (_, author_tz) = raw_date(f[3])?;
+        let (committer_time, committer_tz) = raw_date(f[6])?;
         v.push(Commit {
             sha: f[0].to_string(),
             author_name: f[1].to_string(),
             author_email: f[2].to_string(),
-            committer_name: f[3].to_string(),
-            committer_email: f[4].to_string(),
-            message: f[5].to_string(),
+            author_tz,
+            committer_name: f[4].to_string(),
+            committer_email: f[5].to_string(),
+            committer_tz,
+            committer_time,
+            message: f[7].to_string(),
         });
     }
     Ok(v)
+}
+
+/// `--date=raw`: `<unix seconds> <+hhmm>`.
+pub fn raw_date(s: &str) -> Result<(i64, String), String> {
+    let (t, tz) = s.trim().split_once(' ').ok_or("unexpected git date")?;
+    let t = t.parse::<i64>().map_err(|_| "unexpected git date")?;
+    Ok((t, tz.to_string()))
 }
 
 #[cfg(test)]
@@ -169,5 +248,38 @@ mod tests {
         assert_eq!(range_head("abc"), "abc");
         assert_eq!(range_head("a.."), "HEAD");
         assert!(check_rev("--output=x").is_err());
+    }
+
+    #[test]
+    fn rev_list_batch_tree_and_date_parsing() {
+        let a = "a".repeat(40);
+        let b = "b".repeat(40);
+        let out = format!("{a}\n{b} dir/odd\nname\n");
+        let v = parse_rev_list(out.as_bytes()).unwrap();
+        assert_eq!(
+            v,
+            vec![
+                (a.clone(), String::new()),
+                (b.clone(), "dir/odd\nname".into())
+            ]
+        );
+        assert!(parse_rev_list(b"junk\n").is_err());
+        let batch = format!("{a} blob 3\nabc\n{b} commit 0\n\n");
+        let r = parse_batch(batch.as_bytes(), 2).unwrap();
+        assert_eq!(r[0], ("blob".into(), b"abc".to_vec()));
+        assert_eq!(r[1].0, "commit");
+        assert!(parse_batch(format!("{a} missing\n").as_bytes(), 1).is_err());
+        assert!(parse_batch(batch.as_bytes(), 3).is_err());
+        let mut t = b"100644 a.txt\0".to_vec();
+        t.extend([7u8; 20]);
+        t.extend(b"40000 sub dir\0");
+        t.extend([9u8; 20]);
+        assert_eq!(tree_entry_names(&t, 20).unwrap(), vec!["a.txt", "sub dir"]);
+        assert!(tree_entry_names(b"100644 x\0short", 20).is_err());
+        assert_eq!(
+            raw_date("1700000000 -0700").unwrap(),
+            (1_700_000_000, "-0700".into())
+        );
+        assert!(raw_date("x").is_err());
     }
 }

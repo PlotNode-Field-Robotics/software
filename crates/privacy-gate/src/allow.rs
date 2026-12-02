@@ -19,6 +19,26 @@ pub struct AllowEntry {
     pub path: String,
     pub rule: String,
     pub reason: String,
+    /// sha256 (hex) of each excepted line, trimmed (`privacy-gate hash-line`). With
+    /// lines, only those lines are excepted; without, the whole file for this rule
+    /// (older entries; PG-11 prefers lines).
+    #[serde(default)]
+    pub lines: Vec<String>,
+}
+
+/// One allowed image, pinned by content (`<sha256> <path>` in images.txt).
+#[derive(Clone, Debug)]
+pub struct ImagePin {
+    pub sha256: String,
+    pub label: String,
+    /// Line number in images.txt.
+    pub line: usize,
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 #[derive(Deserialize)]
@@ -46,8 +66,8 @@ pub struct Identity {
 #[derive(Default)]
 pub struct Config {
     pub allow: Vec<AllowEntry>,
-    /// Allowed binary images: (path, line number in images.txt).
-    pub images: Vec<(String, usize)>,
+    /// Allowed binary images, pinned by sha256 of their bytes.
+    pub images: Vec<ImagePin>,
     pub identities: Vec<Identity>,
     pub commit_exceptions: Vec<CommitException>,
 }
@@ -66,6 +86,14 @@ pub fn parse_allow(text: &str) -> Result<Vec<AllowEntry>, String> {
                 "allow.toml entry {n}: rule must be one of {}",
                 ids::ALLOWABLE.join(", ")
             ));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for h in &e.lines {
+            if !is_sha256_hex(h) || !seen.insert(h) {
+                return Err(format!(
+                    "allow.toml entry {n}: lines must be distinct 64-hex lowercase sha256 values"
+                ));
+            }
         }
     }
     Ok(f.allow)
@@ -100,14 +128,32 @@ pub fn parse_commit_exceptions(text: &str) -> Result<Vec<CommitException>, Strin
     Ok(f.exception)
 }
 
-pub fn parse_images(text: &str) -> Vec<(String, usize)> {
-    text.lines()
-        .enumerate()
-        .filter_map(|(i, l)| {
-            let l = l.trim();
-            (!l.is_empty() && !l.starts_with('#')).then(|| (l.to_string(), i + 1))
-        })
-        .collect()
+/// `images.txt`: `<sha256 of the file> <path>` per line. A bare path (the old
+/// format) is an error: images are pinned by content, not by name (WP-3).
+pub fn parse_images(text: &str) -> Result<Vec<ImagePin>, String> {
+    let mut out: Vec<ImagePin> = Vec::new();
+    for (i, l) in text.lines().enumerate() {
+        let l = l.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let n = i + 1;
+        let (h, label) = l.split_once(char::is_whitespace).unwrap_or((l, ""));
+        if !is_sha256_hex(h) || label.trim().is_empty() {
+            return Err(format!(
+                "images.txt line {n}: expected `<sha256 of the file> <path>` (images are pinned by content)"
+            ));
+        }
+        if out.iter().any(|p| p.sha256 == h) {
+            return Err(format!("images.txt line {n}: duplicate sha256"));
+        }
+        out.push(ImagePin {
+            sha256: h.to_string(),
+            label: label.trim().to_string(),
+            line: n,
+        });
+    }
+    Ok(out)
 }
 
 /// Lines of `Name <email>`.
@@ -147,7 +193,9 @@ impl Config {
         let allow = read_opt(&dir.join("allow.toml"))?
             .map(|t| parse_allow(&t))
             .transpose()?;
-        let images = read_opt(&dir.join("images.txt"))?.map(|t| parse_images(&t));
+        let images = read_opt(&dir.join("images.txt"))?
+            .map(|t| parse_images(&t))
+            .transpose()?;
         let identities = read_opt(&dir.join("identities.txt"))?
             .map(|t| parse_identities(&t))
             .transpose()?;
@@ -170,16 +218,41 @@ impl Config {
     }
 }
 
-/// Drop findings covered by an exact path+rule entry. Returns which entries were used.
-pub fn apply_allow(findings: Vec<Finding>, entries: &[AllowEntry]) -> (Vec<Finding>, Vec<bool>) {
-    let mut used = vec![false; entries.len()];
+/// Which parts of each allow entry matched: the entry, and each of its line hashes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Used {
+    pub entry: bool,
+    pub lines: Vec<bool>,
+}
+
+/// Drop findings covered by an entry: exact path and rule, and (when the entry lists
+/// line hashes) one of those lines. Returns which entries and hashes were used.
+pub fn apply_allow(findings: Vec<Finding>, entries: &[AllowEntry]) -> (Vec<Finding>, Vec<Used>) {
+    let mut used: Vec<Used> = entries
+        .iter()
+        .map(|e| Used {
+            entry: false,
+            lines: vec![false; e.lines.len()],
+        })
+        .collect();
     let kept = findings
         .into_iter()
         .filter(|f| {
             let mut covered = false;
             for (i, e) in entries.iter().enumerate() {
-                if e.rule == f.rule && e.path == f.path {
-                    used[i] = true;
+                if e.rule != f.rule || e.path != f.path {
+                    continue;
+                }
+                if e.lines.is_empty() {
+                    used[i].entry = true;
+                    covered = true;
+                } else if let Some(k) = f
+                    .line_hash
+                    .as_ref()
+                    .and_then(|h| e.lines.iter().position(|l| l == h))
+                {
+                    used[i].entry = true;
+                    used[i].lines[k] = true;
                     covered = true;
                 }
             }
@@ -189,23 +262,39 @@ pub fn apply_allow(findings: Vec<Finding>, entries: &[AllowEntry]) -> (Vec<Findi
     (kept, used)
 }
 
-pub fn unused_findings(entries: &[AllowEntry], used: &[bool]) -> Vec<Finding> {
-    entries
-        .iter()
-        .zip(used)
-        .enumerate()
-        .filter(|(_, (_, u))| !**u)
-        .map(|(i, (e, _))| {
-            let mut f = Finding::new("privacy/allow.toml", 0, ids::ALLOW_UNUSED);
-            f.detail = Some(format!(
+pub fn unused_findings(entries: &[AllowEntry], used: &[Used]) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for (i, (e, u)) in entries.iter().zip(used).enumerate() {
+        let unused_lines: Vec<String> = u
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| !**x)
+            .map(|(k, _)| (k + 1).to_string())
+            .collect();
+        let detail = if !u.entry {
+            format!(
                 "entry {} (path {}, rule {}) matches nothing",
                 i + 1,
                 e.path,
                 e.rule
-            ));
-            f
-        })
-        .collect()
+            )
+        } else if !unused_lines.is_empty() {
+            format!(
+                "entry {} (path {}, rule {}): line hash(es) {} match nothing",
+                i + 1,
+                e.path,
+                e.rule,
+                unused_lines.join(", ")
+            )
+        } else {
+            continue;
+        };
+        let mut f = Finding::new("privacy/allow.toml", 0, ids::ALLOW_UNUSED);
+        f.detail = Some(detail);
+        out.push(f);
+    }
+    out
 }
 
 /// Findings for commit exceptions that matched no commit (full-history runs only).
@@ -288,8 +377,54 @@ mod tests {
         ];
         let (kept, used) = apply_allow(fs, &e);
         assert_eq!(kept.len(), 2);
-        assert_eq!(used, vec![true]);
-        assert!(unused_findings(&e, &[false])[0].rule == ids::ALLOW_UNUSED);
+        assert!(used[0].entry);
+        let none = Used {
+            entry: false,
+            lines: vec![],
+        };
+        assert!(unused_findings(&e, &[none])[0].rule == ids::ALLOW_UNUSED);
+    }
+
+    #[test]
+    fn line_bound_entries_except_only_their_lines() {
+        let h1 = crate::line_sha256("  phone fixture one ");
+        let h2 = crate::line_sha256("never seen");
+        let e = parse_allow(&format!(
+            "[[allow]]\npath='a.txt'\nrule='phone'\nreason='r'\nlines=['{h1}', '{h2}']\n"
+        ))
+        .unwrap();
+        let mut hit = Finding::new("a.txt", 1, ids::PHONE);
+        hit.line_hash = Some(crate::line_sha256("phone fixture one"));
+        let mut other = Finding::new("a.txt", 2, ids::PHONE);
+        other.line_hash = Some(crate::line_sha256("phone fixture two"));
+        let (kept, used) = apply_allow(vec![hit, other], &e);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].line, 2);
+        assert_eq!(used[0].lines, vec![true, false]);
+        let u = unused_findings(&e, &used);
+        assert_eq!(u.len(), 1);
+        assert!(u[0].detail.as_deref().unwrap().contains("line hash(es) 2"));
+        for bad in [
+            "lines=['abc']".to_string(),
+            format!("lines=['{}']", h1.to_uppercase()),
+            format!("lines=['{h1}', '{h1}']"),
+        ] {
+            let t = format!("[[allow]]\npath='a'\nrule='phone'\nreason='r'\n{bad}\n");
+            assert!(parse_allow(&t).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn images_are_pinned_by_hash() {
+        let h = crate::bytes_sha256(b"img");
+        let v = parse_images(&format!("# c\n{h}  docs/pic.png\n")).unwrap();
+        assert_eq!(
+            (v[0].sha256.as_str(), v[0].label.as_str(), v[0].line),
+            (h.as_str(), "docs/pic.png", 2)
+        );
+        assert!(parse_images("docs/pic.png\n").is_err());
+        assert!(parse_images(&format!("{h}\n")).is_err());
+        assert!(parse_images(&format!("{h} a\n{h} b\n")).is_err());
     }
 
     #[test]
