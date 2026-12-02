@@ -1,0 +1,69 @@
+# COURIER (D-050, D-055): build, lint and test the courier on Linux and on
+# macOS (the Mac is where it runs). Runs branch and PR code with a read-only
+# token and uploads nothing: the only courier to install is the attested main
+# build from attest.yml (see tools/courier/README.md).
+#
+# YAML because GitHub Actions requires it.
+name: courier
+
+on:
+  push:
+    branches: ["wip/**"]
+    paths:
+      - "crates/courier/**"
+      - "crates/privacy-gate/**"
+      - "tools/courier/**"
+      - ".github/workflows/courier.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+  pull_request:
+    paths:
+      - "crates/courier/**"
+      - "crates/privacy-gate/**"
+      - "tools/courier/**"
+      - ".github/workflows/courier.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash # -eo pipefail
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  RUST_TOOLCHAIN: "1.97.0"
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rustup is preinstalled on runners; no third-party toolchain action needed.
+      - name: Install pinned toolchain
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal -c rustfmt -c clippy
+      - name: Tools the tests use
+        run: |
+          /usr/bin/git --version
+          uname -sm
+      - name: fmt
+        run: cargo fmt -p courier -- --check
+      - name: clippy
+        run: cargo clippy --locked -p courier --all-targets -- -D warnings
+      - name: test
+        run: cargo test --locked -p courier
