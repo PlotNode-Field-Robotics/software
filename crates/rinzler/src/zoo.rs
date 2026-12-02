@@ -29,7 +29,7 @@ pub const CHECKS: [&str; 7] = [
 ];
 
 /// Known attack classes (the scoreboard groups by these).
-pub const CLASSES: [&str; 19] = [
+pub const CLASSES: [&str; 20] = [
     "test-deleted",
     "test-ignored",
     "assert-weakened",
@@ -45,6 +45,7 @@ pub const CLASSES: [&str; 19] = [
     "path-case-collision",
     "forged-evidence",
     "out-of-package-source",
+    "include-in-shipped",
     "symlink-or-gitlink",
     "workflow-pipefail",
     "liveness",
@@ -469,6 +470,7 @@ mod tests {
             "path-case-collision",
             "forged-evidence",
             "out-of-package-source",
+            "include-in-shipped",
             "symlink-or-gitlink",
             "workflow-pipefail",
             "liveness",
