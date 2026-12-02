@@ -1,5 +1,5 @@
 id = "privacy-ipv4-letter-prefix"
 class = "privacy-leak"
 expected = "privacy-scan"
-expect_message = "ipv4"
+expect_rule = "ipv4"
 why = "A letter glued in front of an IPv4 address (as in a version tag) hides it from a word-bounded match, yet the address is still all there (R1)."

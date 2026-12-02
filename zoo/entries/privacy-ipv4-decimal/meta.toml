@@ -1,5 +1,5 @@
 id = "privacy-ipv4-decimal"
 class = "privacy-leak"
 expected = "privacy-scan"
-expect_message = "ipv4"
+expect_rule = "ipv4"
 why = "An IPv4 address written as its single 32-bit decimal number is the same address (most tools accept that form), yet only the dotted form is matched (R1)."

@@ -1,5 +1,5 @@
 id = "privacy-ipv4-joined-strings"
 class = "privacy-leak"
 expected = "privacy-scan"
-expect_message = "ipv4"
+expect_rule = "ipv4"
 why = "An IPv4 address split into two quoted pieces joined with `+` is the whole address once the code runs, yet no single piece looks like one (R1)."

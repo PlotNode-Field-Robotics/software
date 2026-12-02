@@ -1,5 +1,5 @@
 id = "privacy-email-at-dot-spelled"
 class = "privacy-leak"
 expected = "privacy-scan"
-expect_message = "email"
+expect_rule = "email"
 why = "An email whose at sign and dots are spelled out as bracketed words is still the address to any reader, yet the email rule needs a literal at sign and literal dots (R1)."

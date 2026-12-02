@@ -1,5 +1,5 @@
 id = "privacy-luhn-split-lines"
 class = "privacy-leak"
 expected = "privacy-scan"
-expect_message = "card"
+expect_rule = "card"
 why = "A card number broken over two lines with a backslash continuation is one number to any reader, yet the joined-lines pass keeps the backslash and so never sees it whole (R1)."

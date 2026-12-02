@@ -1,5 +1,5 @@
 id = "privacy-luhn-middle-dots"
 class = "privacy-leak"
 expected = "privacy-scan"
-expect_message = "card"
+expect_rule = "card"
 why = "A card number with middle dots (U+00B7) between its groups is still the whole Luhn-valid number to any reader, yet only spaces and dashes count as separators (R1)."
