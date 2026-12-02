@@ -1,36 +1,74 @@
-//! The courier's folders on the Mac (all mode 0700, under
-//! `~/.local/share/grid/courier/`):
+//! The courier's folders on the Mac.
 //!
-//! - `inbox/`: cloud agents drop `<id>.bundle`, then `<id>.toml` (write it as
-//!   `.<id>.toml.tmp` and rename it, so a half-written request is never read);
+//! Private to the dedicated `courier` user (all 0700, under
+//! `~courier/.local/share/grid/courier/`, C-2):
 //! - `done/<id>-<UTC>/`: published, with `result.txt`;
-//! - `blocked/<id>-<UTC>/`: refused, with `report.txt` (locations only);
+//! - `blocked/<id>-<UTC>/`: refused, with `report.txt`;
 //! - `failed/<id>-<UTC>/`: an error (network, gh, bad bundle), with `error.txt`;
-//!   move the files back into `inbox/` to retry;
 //! - `work/`: scratch repositories, removed after each run;
-//! - `published.log`: the append-only, hash-chained log (hashes only);
+//! - `published.log` and `published.head`: the append-only, hash-chained log
+//!   and its anchor (C-4);
+//! - `FROZEN`: present = the courier refuses every run until a human checks
+//!   it and deletes it (a private-list hit, a log that could not be written);
+//! - `alerts.log`: the alert hook's record (ntfy later, D-089);
+//! - `watchdog-waiver`: an optional, short, human-written waiver of the FLYNN
+//!   LIVES freshness check (bootstrap only);
 //! - `courier.lock`: one run at a time.
+//!
+//! Shared with Joshua's user (production: `/Users/Shared/grid-courier`):
+//! - `inbox/` (mode 1730, group staff): agents drop `<id>.bundle`, then
+//!   `<id>.toml` (write it as `.<id>.toml.tmp` and rename it). They can add
+//!   files but cannot list the folder;
+//! - `status.txt` (0644): the only output the agents' user can read.
 
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 pub const ROOT_SUBDIR: &str = ".local/share/grid/courier";
+/// The folder Joshua's user shares with the courier (inbox and status only).
+pub const SHARED_DIR: &str = "/Users/Shared/grid-courier";
 
 #[derive(Clone, Debug)]
 pub struct Layout {
     pub root: PathBuf,
+    /// Holds `inbox/` and `status.txt`.
+    pub shared: PathBuf,
 }
 
 impl Layout {
+    /// Everything under `home` (tests, and `verify-log`).
     pub fn under_home(home: &Path) -> Layout {
+        let root = home.join(ROOT_SUBDIR);
+        Layout {
+            shared: root.join("shared"),
+            root,
+        }
+    }
+
+    /// The real thing: private folders in the courier's home, the inbox in
+    /// [`SHARED_DIR`].
+    pub fn production(home: &Path) -> Layout {
         Layout {
             root: home.join(ROOT_SUBDIR),
+            shared: PathBuf::from(SHARED_DIR),
         }
     }
 
     pub fn inbox(&self) -> PathBuf {
-        self.root.join("inbox")
+        self.shared.join("inbox")
+    }
+    pub fn status(&self) -> PathBuf {
+        self.shared.join("status.txt")
+    }
+    pub fn frozen(&self) -> PathBuf {
+        self.root.join("FROZEN")
+    }
+    pub fn alerts(&self) -> PathBuf {
+        self.root.join("alerts.log")
+    }
+    pub fn waiver(&self) -> PathBuf {
+        self.root.join("watchdog-waiver")
     }
     pub fn done(&self) -> PathBuf {
         self.root.join("done")
@@ -52,19 +90,57 @@ impl Layout {
     }
 
     /// Create every folder (0700) and refuse folders others can write to.
+    /// The shared folder and the inbox may be created 0700 here (tests); the
+    /// setup script gives them their shared modes. Either way the inbox
+    /// must pass [`check_inbox`].
     pub fn ensure(&self) -> Result<(), String> {
         for d in [
             self.root.clone(),
-            self.inbox(),
             self.done(),
             self.blocked(),
             self.failed(),
             self.work(),
+            self.shared.clone(),
         ] {
             make_private_dir(&d)?;
         }
-        Ok(())
+        let inbox = self.inbox();
+        if fs::symlink_metadata(&inbox).is_err() {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&inbox)
+                .map_err(|e| format!("cannot create {}: {e}", inbox.display()))?;
+        }
+        check_inbox(&inbox, current_uid(&self.root)?)
     }
+}
+
+/// The inbox: a real folder owned by the courier, no access for others, not
+/// listable by the group; group write (agents dropping requests) only with
+/// the sticky bit, so nobody but the courier can rename or delete what
+/// someone else dropped.
+pub fn check_inbox(d: &Path, uid: u32) -> Result<(), String> {
+    let md = fs::symlink_metadata(d).map_err(|e| format!("cannot stat {}: {e}", d.display()))?;
+    if !md.file_type().is_dir() {
+        return Err(format!("{} is not a directory", d.display()));
+    }
+    if md.uid() != uid {
+        return Err(format!("{} is not owned by the courier", d.display()));
+    }
+    let mode = md.permissions().mode();
+    if mode & 0o007 != 0 || mode & 0o040 != 0 {
+        return Err(format!(
+            "{} is readable or usable by others (want mode 1730)",
+            d.display()
+        ));
+    }
+    if mode & 0o020 != 0 && mode & 0o1000 == 0 {
+        return Err(format!(
+            "{} is group-writable without the sticky bit (want mode 1730)",
+            d.display()
+        ));
+    }
+    Ok(())
 }
 
 /// `mkdir -p` with 0700 for what it creates; an existing folder must be a real
@@ -89,7 +165,7 @@ pub fn make_private_dir(d: &Path) -> Result<(), String> {
 }
 
 /// The uid of this process, read from a file it just created (no libc).
-fn current_uid(scratch_dir: &Path) -> Result<u32, String> {
+pub fn current_uid(scratch_dir: &Path) -> Result<u32, String> {
     let probe = scratch_dir.join(format!(".uid-probe-{}", std::process::id()));
     let f = fs::OpenOptions::new()
         .write(true)
@@ -132,6 +208,11 @@ pub fn read_regular(p: &Path, max: u64) -> Result<Vec<u8>, String> {
     if !md.file_type().is_file() {
         return Err(format!("{} is not a regular file", p.display()));
     }
+    // A hard link could make a file the agents cannot read (the private
+    // list, the log) appear in the inbox under a request's name.
+    if md.nlink() != 1 {
+        return Err(format!("{} has more than one hard link", p.display()));
+    }
     // Read at most one byte more than allowed: a file that grows after the
     // stat still cannot exceed the limit unnoticed.
     let mut buf = Vec::with_capacity(md.len().min(max) as usize);
@@ -160,6 +241,99 @@ pub fn check_not_shared_writable(p: &Path, what: &str) -> Result<(), String> {
             "{what} {} is writable by group or others",
             p.display()
         ));
+    }
+    Ok(())
+}
+
+/// A file only the courier may touch (C-2, C-5): opened without following a
+/// symlink, a regular file with one link, owned by `uid`, mode 0600 or
+/// tighter. Returns the open file. `what` names it in the error; the
+/// content is never part of an error.
+pub fn open_private_file(p: &Path, uid: u32, what: &str) -> Result<fs::File, String> {
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW)
+        .open(p)
+        .map_err(|e| format!("{what} {}: {e}", p.display()))?;
+    let md = f
+        .metadata()
+        .map_err(|e| format!("{what} {}: {e}", p.display()))?;
+    if !md.file_type().is_file() || md.nlink() != 1 {
+        return Err(format!(
+            "{what} {} is not a plain file with one link",
+            p.display()
+        ));
+    }
+    if md.uid() != uid {
+        return Err(format!(
+            "{what} {} is not owned by the courier",
+            p.display()
+        ));
+    }
+    if md.permissions().mode() & 0o077 != 0 {
+        return Err(format!(
+            "{what} {} is readable or writable by group or others (chmod 600 it)",
+            p.display()
+        ));
+    }
+    Ok(f)
+}
+
+/// [`open_private_file`] when the file exists; Ok(false) when it does not.
+pub fn check_private_if_present(p: &Path, uid: u32, what: &str) -> Result<bool, String> {
+    match fs::symlink_metadata(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        _ => open_private_file(p, uid, what).map(|_| true),
+    }
+}
+
+/// A folder only the courier may use: a real directory owned by `uid`,
+/// mode 0700 or tighter.
+pub fn check_private_dir(d: &Path, uid: u32, what: &str) -> Result<(), String> {
+    let md = fs::symlink_metadata(d).map_err(|e| format!("{what} {}: {e}", d.display()))?;
+    if !md.file_type().is_dir() {
+        return Err(format!("{what} {} is not a directory", d.display()));
+    }
+    if md.uid() != uid {
+        return Err(format!(
+            "{what} {} is not owned by the courier",
+            d.display()
+        ));
+    }
+    if md.permissions().mode() & 0o077 != 0 {
+        return Err(format!(
+            "{what} {} is open to group or others (chmod 700 it)",
+            d.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Replace `p` atomically with `bytes` (a 0600 temporary file next to it,
+/// synced, then renamed over it).
+pub fn replace_private(p: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
+    use std::io::Write;
+    let name = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("bad file name")?;
+    let tmp = p.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(O_NOFOLLOW)
+        .open(&tmp)
+        .map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
+    let done = f
+        .write_all(bytes)
+        .and_then(|()| f.set_permissions(fs::Permissions::from_mode(mode)))
+        .and_then(|()| f.sync_all())
+        .and_then(|()| fs::rename(&tmp, p));
+    if let Err(e) = done {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("cannot write {}: {e}", p.display()));
     }
     Ok(())
 }
@@ -197,7 +371,22 @@ mod tests {
         fs::create_dir_all(&home).unwrap();
         let l = Layout::under_home(&home);
         assert_eq!(l.root, home.join(".local/share/grid/courier"));
-        assert_eq!(l.inbox(), l.root.join("inbox"));
+        assert_eq!(l.shared, l.root.join("shared"));
+        assert_eq!(l.inbox(), l.shared.join("inbox"));
+        assert_eq!(l.status(), l.shared.join("status.txt"));
+        assert_eq!(l.frozen(), l.root.join("FROZEN"));
+        assert_eq!(l.alerts(), l.root.join("alerts.log"));
+        assert_eq!(l.waiver(), l.root.join("watchdog-waiver"));
+        let p = Layout::production(Path::new("/private/var/courier"));
+        assert_eq!(
+            p.root,
+            Path::new("/private/var/courier/.local/share/grid/courier")
+        );
+        assert_eq!(p.inbox(), Path::new("/Users/Shared/grid-courier/inbox"));
+        assert_eq!(
+            p.status(),
+            Path::new("/Users/Shared/grid-courier/status.txt")
+        );
         assert_eq!(l.done(), l.root.join("done"));
         assert_eq!(l.blocked(), l.root.join("blocked"));
         assert_eq!(l.failed(), l.root.join("failed"));
@@ -210,13 +399,45 @@ mod tests {
             assert_eq!(m, 0o700, "{}", d.display());
         }
         // A folder others can write is refused.
-        fs::set_permissions(l.inbox(), fs::Permissions::from_mode(0o777)).unwrap();
+        fs::set_permissions(l.done(), fs::Permissions::from_mode(0o777)).unwrap();
         assert!(
             l.ensure()
                 .unwrap_err()
                 .contains("writable by group or others")
         );
+        fs::set_permissions(l.done(), fs::Permissions::from_mode(0o700)).unwrap();
+        // The inbox: 1730 (the shared mode) and 0700 are fine, nothing looser.
+        let uid = current_uid(&l.root).unwrap();
+        for (mode, ok) in [
+            (0o1730, true),
+            (0o700, true),
+            (0o730, false),
+            (0o1770, false),
+            (0o1731, false),
+            (0o1734, false),
+            (0o704, false),
+        ] {
+            fs::set_permissions(l.inbox(), fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(check_inbox(&l.inbox(), uid).is_ok(), ok, "{mode:o}");
+            assert_eq!(l.ensure().is_ok(), ok, "{mode:o}");
+        }
         fs::set_permissions(l.inbox(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            check_inbox(&l.inbox(), uid + 1)
+                .unwrap_err()
+                .contains("not owned")
+        );
+        assert!(check_inbox(&l.root.join("missing"), uid).is_err());
+        assert!(
+            check_inbox(&l.log(), uid).is_err(),
+            "a missing file is not an inbox"
+        );
+        fs::write(l.root.join("plain"), b"x").unwrap();
+        assert!(
+            check_inbox(&l.root.join("plain"), uid)
+                .unwrap_err()
+                .contains("not a directory")
+        );
         // A symlink in place of a folder is refused.
         fs::remove_dir(l.failed()).unwrap();
         std::os::unix::fs::symlink(l.done(), l.failed()).unwrap();
@@ -258,6 +479,98 @@ mod tests {
         fs::set_permissions(&p, fs::Permissions::from_mode(0o602)).unwrap();
         assert!(check_not_shared_writable(&p, "list").is_err());
         assert!(check_not_shared_writable(&d.join("missing"), "list").is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn private_files_and_dirs_are_owner_only() {
+        let d = tmp("private");
+        fs::create_dir_all(&d).unwrap();
+        let uid = current_uid(&d).unwrap();
+        let p = d.join("list.txt");
+        fs::write(&p, b"secret-content-xyz").unwrap();
+        for (mode, ok) in [
+            (0o600, true),
+            (0o400, true),
+            (0o640, false),
+            (0o604, false),
+            (0o610, false),
+        ] {
+            fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
+            let r = open_private_file(&p, uid, "list");
+            assert_eq!(r.is_ok(), ok, "{mode:o}");
+            if let Err(e) = r {
+                assert!(
+                    e.contains("chmod 600") && !e.contains("secret-content"),
+                    "{e}"
+                );
+            }
+        }
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(
+            open_private_file(&p, uid + 1, "list")
+                .unwrap_err()
+                .contains("not owned")
+        );
+        let link = d.join("link.txt");
+        std::os::unix::fs::symlink(&p, &link).unwrap();
+        assert!(
+            open_private_file(&link, uid, "list").is_err(),
+            "no symlinks"
+        );
+        let hard = d.join("hard.txt");
+        fs::hard_link(&p, &hard).unwrap();
+        assert!(
+            open_private_file(&p, uid, "list")
+                .unwrap_err()
+                .contains("one link")
+        );
+        assert!(read_regular(&hard, 100).unwrap_err().contains("hard link"));
+        fs::remove_file(&hard).unwrap();
+        assert!(open_private_file(&d, uid, "list").is_err(), "a folder");
+        assert!(!check_private_if_present(&d.join("none"), uid, "x").unwrap());
+        assert!(check_private_if_present(&p, uid, "x").unwrap());
+        assert!(check_private_if_present(&link, uid, "x").is_err());
+        // Folders.
+        let sub = d.join("sub");
+        fs::create_dir(&sub).unwrap();
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(check_private_dir(&sub, uid, "gh").is_ok());
+        assert!(
+            check_private_dir(&sub, uid + 1, "gh")
+                .unwrap_err()
+                .contains("not owned")
+        );
+        for m in [0o750, 0o701, 0o710] {
+            fs::set_permissions(&sub, fs::Permissions::from_mode(m)).unwrap();
+            assert!(
+                check_private_dir(&sub, uid, "gh")
+                    .unwrap_err()
+                    .contains("chmod 700")
+            );
+        }
+        assert!(
+            check_private_dir(&p, uid, "gh")
+                .unwrap_err()
+                .contains("not a directory")
+        );
+        assert!(check_private_dir(&d.join("none"), uid, "gh").is_err());
+        // Atomic replace.
+        let r = d.join("anchor");
+        replace_private(&r, b"one", 0o600).unwrap();
+        replace_private(&r, b"two", 0o644).unwrap();
+        assert_eq!(fs::read(&r).unwrap(), b"two");
+        assert_eq!(
+            fs::metadata(&r).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        assert_eq!(
+            fs::read_dir(&d).unwrap().count(),
+            4,
+            "no temporary file left"
+        );
+        assert!(replace_private(&d.join("none/x"), b"", 0o600).is_err());
+        assert!(replace_private(Path::new("/"), b"", 0o600).is_err());
         fs::remove_dir_all(&d).unwrap();
     }
 

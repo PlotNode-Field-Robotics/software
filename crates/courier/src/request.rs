@@ -8,7 +8,7 @@
 //! bundle_sha256 = "<64 hex>"   # sha256 of <id>.bundle (pr, push)
 //! bundle_ref = "HEAD"          # optional: which ref of the bundle (default: its only one)
 //! force = false                # optional: allow a non-fast-forward update (leased)
-//! base = "main"                # pr: base branch in repo
+//! base = "main"                # pr: must be "main" (ALLOWED_BASES)
 //! title = "..."                # pr
 //! body = """..."""             # pr
 //! draft = false                # pr, optional
@@ -114,6 +114,22 @@ impl Request {
 pub fn valid_id(id: &str) -> bool {
     let b = id.as_bytes();
     (1..=80).contains(&b.len()) && b[0].is_ascii_alphanumeric() && safe_name(id)
+}
+
+/// The only PR bases (C-6): SAILER merges into `main` alone, so a PR into
+/// any other branch (`flynn-ledger` included) has no business existing.
+pub const ALLOWED_BASES: [&str; 1] = ["main"];
+
+/// Longest PR body a request may carry: GitHub's limit less the room the
+/// courier's log anchor needs (C-4).
+pub const MAX_BODY_CHARS: usize = MAX_TEXT_CHARS - crate::log::TRAILER_RESERVE;
+
+pub fn check_base(base: &str) -> Result<(), String> {
+    check_ref_syntax(base)?;
+    if !ALLOWED_BASES.contains(&base) {
+        return Err("PRs may only target main".into());
+    }
+    Ok(())
 }
 
 /// Branch names the courier refuses to push to, whatever the case.
@@ -241,14 +257,14 @@ pub fn parse(id: &str, bytes: &[u8], allowed_repo: &str) -> Result<Request, Stri
             forbid(&raw.comment, "comment", kind)?;
             let p = push(&raw)?;
             let base = need(raw.base, "base", kind)?;
-            check_ref_syntax(&base).map_err(|e| format!("request:base: {e}"))?;
+            check_base(&base).map_err(|e| format!("request:base: {e}"))?;
             let title = need(raw.title, "title", kind)?;
             text_len("title", &title, MAX_TITLE_CHARS)?;
             if title.contains(['\n', '\r']) {
                 return Err("request:title: must be one line".into());
             }
             let body = need(raw.body, "body", kind)?;
-            text_len("body", &body, MAX_TEXT_CHARS)?;
+            text_len("body", &body, MAX_BODY_CHARS)?;
             Action::Pr {
                 push: p,
                 base,
@@ -457,8 +473,22 @@ mod tests {
         );
         let body_gone = pr_toml("").replace("body = \"\"\"B\nline 2\"\"\"\n", "");
         assert!(err(&body_gone).starts_with("request:body: required"));
-        let long_body = pr_toml("").replace("B\nline 2", &"b".repeat(MAX_TEXT_CHARS + 1));
+        let long_body = pr_toml("").replace("B\nline 2", &"b".repeat(MAX_BODY_CHARS + 1));
         assert!(err(&long_body).contains("longer than"));
+        let max_body = pr_toml("").replace("B\nline 2", &"b".repeat(MAX_BODY_CHARS));
+        assert!(parse("x", max_body.as_bytes(), REPO).is_ok());
+        assert_eq!(MAX_BODY_CHARS, 65_408);
+    }
+
+    #[test]
+    fn prs_may_only_target_main() {
+        for b in ["flynn-ledger", "wip/other", "Main", "master", "release"] {
+            let e = err(&pr_toml("").replace("base = \"main\"", &format!("base = \"{b}\"")));
+            assert_eq!(e, "request:base: PRs may only target main", "{b}");
+        }
+        assert!(check_base("main").is_ok());
+        assert!(check_base("refs/heads/main").is_err());
+        assert_eq!(ALLOWED_BASES, ["main"]);
     }
 
     #[test]

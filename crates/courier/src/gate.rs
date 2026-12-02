@@ -216,6 +216,48 @@ fn redact_paths(all: &mut [Finding], cfg_dir: &Path, private_ids: &Path) -> Resu
     Ok(())
 }
 
+/// A finding from the private identifier list or a canary: the rules whose
+/// location alone would tell an agent which of its candidates is on the list.
+pub fn is_list_hit(f: &Finding) -> bool {
+    f.rule == privacy_gate::ids::PRIVATE_ID || f.rule == privacy_gate::ids::CANARY
+}
+
+/// What the courier tells about findings (C-1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocationPolicy {
+    /// Every finding names its location (the original D-050 wording).
+    ShowAll,
+    /// A list or canary hit names nothing: no file, line, field, commit or
+    /// count (Joshua, 2026-12-02: C-1 yes).
+    WithholdListHits,
+}
+
+/// The policy in force.
+pub const LOCATION_POLICY: LocationPolicy = LocationPolicy::WithholdListHits;
+
+/// The one place that decides whether a finding's location may be shown.
+/// A `<path-name>` finding is withheld with list hits too: the path itself
+/// matched, and the gate does not say by which rule.
+pub fn may_show_location(f: &Finding, policy: LocationPolicy) -> bool {
+    match policy {
+        LocationPolicy::ShowAll => true,
+        LocationPolicy::WithholdListHits => !is_list_hit(f) && f.path != PATH_LABEL,
+    }
+}
+
+/// The only line a request with a withheld finding gets.
+pub const WITHHELD: &str = "private-identifier hit, request blocked";
+
+/// The report for a set of findings: one line each (see [`format_finding`]),
+/// or, when any location must be withheld, only [`WITHHELD`] (Err).
+pub fn report_lines(all: &[Finding], policy: LocationPolicy) -> Result<Vec<String>, String> {
+    if all.iter().all(|f| may_show_location(f, policy)) {
+        Ok(all.iter().map(format_finding).collect())
+    } else {
+        Err(WITHHELD.to_string())
+    }
+}
+
 /// One line per finding: location, rule, `[REDACTED]`, fixed detail. Never a
 /// matched value; control and invisible characters in paths become `?`.
 pub fn format_finding(f: &Finding) -> String {
@@ -281,6 +323,45 @@ mod tests {
         );
         let g = Finding::new("x", 0, "gitlink");
         assert_eq!(format_finding(&g), "x: gitlink [REDACTED]");
+    }
+
+    #[test]
+    fn list_hits_withhold_the_whole_report() {
+        let phone = Finding::new("docs/a.md", 3, privacy_gate::ids::PHONE);
+        let id = Finding::new("request:comment", 2732, privacy_gate::ids::PRIVATE_ID);
+        let canary = Finding::new("commit:0123456789ab", 0, privacy_gate::ids::CANARY);
+        let path = Finding::new(PATH_LABEL, 0, privacy_gate::ids::EMAIL);
+        assert!(!is_list_hit(&phone) && !is_list_hit(&path));
+        assert!(is_list_hit(&id) && is_list_hit(&canary));
+        for f in [&phone, &id, &canary, &path] {
+            assert!(may_show_location(f, LocationPolicy::ShowAll));
+        }
+        let w = LocationPolicy::WithholdListHits;
+        assert!(may_show_location(&phone, w));
+        assert!(!may_show_location(&id, w));
+        assert!(!may_show_location(&canary, w));
+        assert!(!may_show_location(&path, w));
+        assert_eq!(LOCATION_POLICY, w, "Joshua's C-1 answer");
+        assert_eq!(
+            report_lines(std::slice::from_ref(&phone), w).unwrap(),
+            vec!["docs/a.md:3: phone [REDACTED]".to_string()]
+        );
+        assert_eq!(report_lines(&[], w).unwrap(), Vec::<String>::new());
+        for set in [
+            vec![phone.clone(), id.clone()],
+            vec![canary.clone()],
+            vec![path.clone(), phone.clone()],
+        ] {
+            let e = report_lines(&set, w).unwrap_err();
+            assert_eq!(e, WITHHELD);
+            assert!(!e.contains("2732") && !e.contains("request:") && !e.contains("docs/"));
+        }
+        assert_eq!(
+            report_lines(&[phone, id], LocationPolicy::ShowAll)
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test]

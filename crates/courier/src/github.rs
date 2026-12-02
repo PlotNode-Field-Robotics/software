@@ -3,7 +3,7 @@
 //! Bodies go to `gh api --input -` on stdin, never on the command line.
 
 use crate::Settings;
-use crate::request::{check_branch, check_ref_syntax};
+use crate::request::{check_base, check_branch};
 use crate::util::clean;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -60,8 +60,13 @@ impl GhApi {
 
 impl Api for GhApi {
     fn preflight(&mut self) -> Result<(), String> {
+        use std::os::unix::fs::MetadataExt;
         check_trusted_binary(&self.gh, 0)?;
-        check_login_dir(&self.config_dir)
+        // The courier user owns its home (checked at start-up, C-2).
+        let uid = std::fs::metadata(&self.home)
+            .map_err(|e| format!("HOME: {e}"))?
+            .uid();
+        check_login_dir(&self.config_dir, uid)
     }
 
     fn call(&mut self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
@@ -149,33 +154,46 @@ pub fn check_trusted_binary(p: &Path, want_uid: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// The bot's gh config folder exists and its login file (if any) is private.
-/// Only metadata is read, never the file.
-pub fn check_login_dir(dir: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    let md = std::fs::metadata(dir).map_err(|e| {
-        format!(
-            "bot gh login folder {}: {e} (run: GH_CONFIG_DIR={} gh auth login)",
-            dir.display(),
-            dir.display()
-        )
-    })?;
-    if !md.is_dir() {
+/// The bot's gh config folder: a real folder owned by the courier user
+/// (`uid`), 0700, and its login file (if any) the courier's alone, 0600
+/// (C-2). Only metadata is read, never the file's content.
+pub fn check_login_dir(dir: &Path, uid: u32) -> Result<(), String> {
+    if std::fs::symlink_metadata(dir).is_err() {
         return Err(format!(
-            "bot gh login folder {} is not a folder",
+            "bot gh login folder {} is missing (see tools/courier/README.md: setup)",
             dir.display()
         ));
     }
-    let hosts = dir.join("hosts.yml");
-    if let Ok(h) = std::fs::metadata(&hosts)
-        && h.permissions().mode() & 0o077 != 0
-    {
-        return Err(format!(
-            "{} is readable or writable by group or others (chmod 600 it)",
-            hosts.display()
-        ));
-    }
+    crate::layout::check_private_dir(dir, uid, "bot gh login folder")?;
+    crate::layout::check_private_if_present(&dir.join("hosts.yml"), uid, "bot gh login file")?;
     Ok(())
+}
+
+/// The newest courier log anchor GitHub holds (C-4): from the bot's most
+/// recently updated PRs on the upstream repository, the anchor with the
+/// highest sequence number. Bodies of PRs by anyone else are ignored.
+pub fn remote_anchor(api: &mut dyn Api, s: &Settings) -> Result<Option<(u64, String)>, String> {
+    let list = api.call(
+        "GET",
+        &format!(
+            "repos/{}/pulls?state=all&sort=updated&direction=desc&per_page=100",
+            s.upstream_repo
+        ),
+        None,
+    )?;
+    let items = list.as_array().ok_or("GitHub's PR list is not a list")?;
+    Ok(items
+        .iter()
+        .filter(|p| {
+            p["user"]["login"]
+                .as_str()
+                .is_some_and(|l| l.eq_ignore_ascii_case(&s.bot_login))
+                && p["head"]["repo"]["full_name"]
+                    .as_str()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(&s.fork_repo))
+        })
+        .filter_map(|p| crate::log::parse_trailer(p["body"].as_str()?))
+        .max_by_key(|(seq, _)| *seq))
 }
 
 /// `gh` must be logged in as the bot before anything is published (else a
@@ -244,7 +262,7 @@ pub fn open_or_update_pr(
         draft,
     } = *t;
     check_branch(branch)?;
-    check_ref_syntax(base)?;
+    check_base(base)?;
     let head = format!("{}:{branch}", s.fork_owner());
     let list = api.call(
         "GET",
@@ -467,9 +485,14 @@ mod tests {
         assert!(g.preflight().unwrap_err().contains("writable"));
         // A root-owned system binary passes the binary check; then the login folder counts.
         g.gh = PathBuf::from("/usr/bin/env");
-        assert!(g.preflight().unwrap_err().contains("gh auth login"));
+        assert!(g.preflight().unwrap_err().contains("is missing"));
         std::fs::create_dir_all(&g.config_dir).unwrap();
+        std::fs::set_permissions(&g.config_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(g.preflight().unwrap_err().contains("chmod 700"));
+        std::fs::set_permissions(&g.config_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(g.preflight().is_ok());
+        g.home = d.join("no-home");
+        assert!(g.preflight().unwrap_err().starts_with("HOME"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -499,6 +522,60 @@ mod tests {
         assert!(check_method("PATCH").is_ok());
         assert!(check_method("get").is_err());
         assert!(check_method("DELETE").is_err());
+    }
+
+    struct One(Value);
+    impl Api for One {
+        fn preflight(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn call(&mut self, m: &str, p: &str, _: Option<&Value>) -> Result<Value, String> {
+            assert_eq!(m, "GET");
+            assert_eq!(
+                p,
+                "repos/Org-X/software/pulls?state=all&sort=updated&direction=desc&per_page=100"
+            );
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn the_newest_bot_anchor_is_found() {
+        let s = Settings {
+            upstream_repo: "Org-X/software".into(),
+            upstream_url: "u".into(),
+            fork_repo: "bot-x/software".into(),
+            fork_url: "f".into(),
+            bot_login: "bot-x".into(),
+            push_config: vec![],
+            push_env: vec![],
+        };
+        let h = |c: char| c.to_string().repeat(64);
+        let pr = |login: &str, fork: &str, seq: u64, c: char| {
+            json!({
+                "user": { "login": login },
+                "head": { "repo": { "full_name": fork } },
+                "body": format!("x<!-- courier-log seq={seq} head={} -->", h(c)),
+            })
+        };
+        let list = json!([
+            pr("bot-x", "bot-x/software", 4, 'a'),
+            pr("Bot-X", "BOT-X/software", 9, 'b'),
+            pr("someone", "bot-x/software", 50, 'c'),
+            pr("bot-x", "someone/software", 60, 'd'),
+            { "user": { "login": "bot-x" }, "head": { "repo": { "full_name": "bot-x/software" } }, "body": null },
+            { "user": { "login": "bot-x" }, "head": { "repo": { "full_name": "bot-x/software" } }, "body": "no anchor" },
+        ]);
+        assert_eq!(
+            remote_anchor(&mut One(list), &s).unwrap(),
+            Some((9, h('b')))
+        );
+        assert_eq!(remote_anchor(&mut One(json!([])), &s).unwrap(), None);
+        assert!(
+            remote_anchor(&mut One(json!({})), &s)
+                .unwrap_err()
+                .contains("not a list")
+        );
     }
 
     #[test]
@@ -552,22 +629,36 @@ mod tests {
         );
         assert!(check_trusted_binary(&d.join("missing"), me).is_err());
 
-        // Login folder: present, hosts.yml private if present.
+        // Login folder: the courier's own, 0700; hosts.yml 0600 if present.
         let cfg = d.join("cfg");
-        assert!(check_login_dir(&cfg).unwrap_err().contains("gh auth login"));
+        assert!(
+            check_login_dir(&cfg, me)
+                .unwrap_err()
+                .contains("is missing")
+        );
         std::fs::write(&cfg, b"").unwrap();
-        assert!(check_login_dir(&cfg).unwrap_err().contains("not a folder"));
+        assert!(
+            check_login_dir(&cfg, me)
+                .unwrap_err()
+                .contains("not a directory")
+        );
         std::fs::remove_file(&cfg).unwrap();
         std::fs::create_dir(&cfg).unwrap();
-        assert!(check_login_dir(&cfg).is_ok());
+        std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(check_login_dir(&cfg, me).is_ok());
+        assert!(
+            check_login_dir(&cfg, me + 1)
+                .unwrap_err()
+                .contains("not owned")
+        );
         let hosts = cfg.join("hosts.yml");
         std::fs::write(&hosts, b"x").unwrap();
         std::fs::set_permissions(&hosts, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(check_login_dir(&cfg).unwrap_err().contains("chmod 600"));
+        assert!(check_login_dir(&cfg, me).unwrap_err().contains("chmod 600"));
         std::fs::set_permissions(&hosts, std::fs::Permissions::from_mode(0o640)).unwrap();
-        assert!(check_login_dir(&cfg).is_err());
+        assert!(check_login_dir(&cfg, me).is_err());
         std::fs::set_permissions(&hosts, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(check_login_dir(&cfg).is_ok());
+        assert!(check_login_dir(&cfg, me).is_ok());
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

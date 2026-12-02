@@ -1,14 +1,16 @@
 //! One `courier run`: every request in the inbox, once.
 
 use crate::Settings;
-use crate::gate::{self, CONFIG_FILES, format_finding};
+use crate::freeze;
+use crate::gate::{self, CONFIG_FILES, LOCATION_POLICY};
 use crate::git::Git;
 use crate::github::{self, Api};
 use crate::layout::{self, Layout, fresh_dir, read_regular, write_new_private};
 use crate::log::{self, Event};
 use crate::publish;
 use crate::request::{self, Action, MAX_REQUEST_BYTES, Request, check_bundle_ref};
-use crate::util::{clean, sha256_hex, utc_compact};
+use crate::util::{clean, sha256_hex, utc_compact, utc_rfc3339};
+use crate::watchdog;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -66,6 +68,9 @@ pub enum Outcome {
     Failed(String),
     /// Dry run: clean, and what would be published.
     WouldPublish(Vec<String>),
+    /// A private-list or canary hit: one fixed line, no location, no count,
+    /// and the courier freezes (C-1).
+    ListHit,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -89,11 +94,19 @@ impl Summary {
     }
 }
 
-/// The private list must exist, must not be writable by others, and must list
-/// at least one identifier. Its content is counted, never shown.
-pub fn check_private_list(p: &Path) -> Result<(), String> {
-    layout::check_not_shared_writable(p, "private identifier list")?;
-    let text = fs::read_to_string(p).map_err(|e| {
+/// The private list must be the courier's alone (C-2, C-5): a plain file
+/// owned by `uid`, mode 0600 or tighter, opened without following a symlink,
+/// in a folder nobody else can write to; and it must list at least one
+/// identifier. Its content is counted, never shown.
+pub fn check_private_list(p: &Path, uid: u32) -> Result<(), String> {
+    use std::io::Read;
+    let dir = p
+        .parent()
+        .ok_or("the private identifier list has no folder")?;
+    layout::check_not_shared_writable(dir, "the private identifier list's folder")?;
+    let mut f = layout::open_private_file(p, uid, "private identifier list")?;
+    let mut text = String::new();
+    f.read_to_string(&mut text).map_err(|e| {
         format!(
             "cannot read the private identifier list {}: {e}",
             p.display()
@@ -144,8 +157,19 @@ impl Drop for Scratch {
     }
 }
 
-/// Run once. Errors before any request is looked at (lock, private list,
-/// broken log, network) leave the inbox untouched and return Err.
+/// `status.txt` in the shared folder: the only courier output the agents'
+/// user can read (C-2). Replaced after every run that is not a dry run.
+pub fn write_status(ctx: &Ctx, lines: &[String]) -> Result<(), String> {
+    let mut text = format!("courier run {}\n", utc_rfc3339(ctx.now));
+    for l in lines {
+        text.push_str(l);
+        text.push('\n');
+    }
+    layout::replace_private(&ctx.layout.status(), text.as_bytes(), 0o644)
+}
+
+/// Run once. Errors before any request is looked at (lock, freeze, private
+/// list, broken log, network) leave the inbox untouched and return Err.
 pub fn run(ctx: &Ctx, api: &mut dyn Api, out: &mut dyn Write) -> Result<Summary, String> {
     ctx.settings.validate()?;
     ctx.layout.ensure()?;
@@ -157,8 +181,24 @@ pub fn run(ctx: &Ctx, api: &mut dyn Api, out: &mut dyn Write) -> Result<Summary,
         .map_err(|e| format!("cannot open the lock file: {e}"))?;
     lock.try_lock()
         .map_err(|_| "another courier run holds the lock; try again later".to_string())?;
-    check_private_list(ctx.private_ids)?;
-    log::verify(&ctx.layout.log())?;
+    let uid = layout::current_uid(&ctx.layout.root)?;
+    if let Err(e) = freeze::check(ctx.layout, uid) {
+        if !ctx.dry_run {
+            let _ = write_status(
+                ctx,
+                &[
+                    "the courier is frozen: requests wait in the inbox until Joshua clears it"
+                        .into(),
+                ],
+            );
+        }
+        return Err(e);
+    }
+    check_private_list(ctx.private_ids, uid)?;
+    let logp = ctx.layout.log();
+    layout::check_private_if_present(&logp, uid, "published.log")?;
+    layout::check_private_if_present(&log::anchor_path(&logp), uid, "published.head")?;
+    log::verify(&logp)?;
     if ctx.dry_run {
         let _ = writeln!(
             out,
@@ -174,6 +214,9 @@ pub fn run(ctx: &Ctx, api: &mut dyn Api, out: &mut dyn Write) -> Result<Summary,
     }
     if ids.is_empty() {
         let _ = writeln!(out, "courier: inbox empty");
+        if !ctx.dry_run {
+            write_status(ctx, &["inbox empty".into()])?;
+        }
         return Ok(Summary::default());
     }
     let run_dir = fresh_dir(
@@ -185,16 +228,39 @@ pub fn run(ctx: &Ctx, api: &mut dyn Api, out: &mut dyn Write) -> Result<Summary,
     build_cache(ctx.settings, &cache)?;
     let cfg_dir = run_dir.join("privacy");
     gate_config(&cache, &cfg_dir)?;
+    let tip = Git::bare(&cache).commit(UPSTREAM_MAIN)?;
 
     let mut sum = Summary::default();
     let mut ready: Option<Result<(), String>> = None;
-    for id in ids {
+    let mut status = Vec::new();
+    let total = ids.len();
+    for (n, id) in ids.iter().enumerate() {
         let req_dir = run_dir.join(format!("req-{id}"));
+        let job = Job {
+            ctx,
+            cache: &cache,
+            cfg_dir: &cfg_dir,
+            req_dir: &req_dir,
+            id,
+            uid,
+            tip: &tip,
+        };
         let (outcome, request_sha) = match layout::make_private_dir(&req_dir) {
-            Ok(()) => process(ctx, &cache, &cfg_dir, &req_dir, &id, api, &mut ready),
+            Ok(()) => process(&job, api, &mut ready, out),
             Err(e) => (Outcome::Failed(e), sha256_hex(b"")),
         };
-        report(ctx, &id, &outcome, &request_sha, out, &mut sum);
+        status.extend(report(ctx, id, &outcome, &request_sha, out, &mut sum));
+        if ctx.layout.frozen().exists() {
+            let left = total - n - 1;
+            let _ = writeln!(out, "courier: frozen; {left} request(s) left in the inbox");
+            status.push(format!(
+                "the courier is frozen: {left} request(s) wait in the inbox until Joshua clears it"
+            ));
+            break;
+        }
+    }
+    if !ctx.dry_run {
+        write_status(ctx, &status)?;
     }
     Ok(sum)
 }
@@ -409,28 +475,18 @@ fn receive(
 }
 
 fn process(
-    ctx: &Ctx,
-    cache: &Path,
-    cfg_dir: &Path,
-    req_dir: &Path,
-    id: &str,
+    job: &Job,
     api: &mut dyn Api,
     ready: &mut Option<Result<(), String>>,
+    out: &mut dyn Write,
 ) -> (Outcome, String) {
-    let req_path = ctx.layout.inbox().join(format!("{id}.toml"));
+    let req_path = job.ctx.layout.inbox().join(format!("{}.toml", job.id));
     let raw = match read_regular(&req_path, MAX_REQUEST_BYTES as u64) {
         Ok(b) => b,
         Err(e) => return (failed(format!("request: {e}")), sha256_hex(b"")),
     };
     let request_sha = sha256_hex(&raw);
-    let job = Job {
-        ctx,
-        cache,
-        cfg_dir,
-        req_dir,
-        id,
-    };
-    let o = check_and_publish(&job, api, ready, &raw, &request_sha);
+    let o = check_and_publish(job, api, ready, &raw, &request_sha, out);
     (o, request_sha)
 }
 
@@ -441,6 +497,60 @@ struct Job<'a> {
     cfg_dir: &'a Path,
     req_dir: &'a Path,
     id: &'a str,
+    /// The courier user's uid (owner of everything private).
+    uid: u32,
+    /// Upstream `main` as fetched in this run.
+    tip: &'a str,
+}
+
+/// Everything that must hold before the first publish of a run (checked once
+/// per run): the trusted `gh`, the bot login, a live FLYNN LIVES (W-1), and
+/// GitHub's newest log anchor matching the local log (C-4).
+fn get_ready(job: &Job, api: &mut dyn Api, out: &mut dyn Write) -> Result<(), String> {
+    let ctx = job.ctx;
+    api.preflight()?;
+    github::ensure_bot(api, &ctx.settings.bot_login)?;
+    match watchdog::read_waiver(ctx.layout, job.uid, ctx.now) {
+        Ok(Some(until)) => freeze::alert(
+            ctx.layout,
+            ctx.now,
+            &format!(
+                "the FLYNN LIVES check is WAIVED until {} (watchdog-waiver)",
+                utc_rfc3339(until)
+            ),
+            out,
+        ),
+        Ok(None) => match watchdog::check(api, &ctx.settings.upstream_repo, job.tip, ctx.now) {
+            Ok(line) => {
+                let _ = writeln!(out, "courier: {line}");
+            }
+            Err(e) => {
+                freeze::alert(
+                    ctx.layout,
+                    ctx.now,
+                    &format!("publishing stopped, FLYNN LIVES is not alive: {e}"),
+                    out,
+                );
+                return Err(e);
+            }
+        },
+        Err(e) => {
+            freeze::alert(
+                ctx.layout,
+                ctx.now,
+                &format!("publishing stopped: {e}"),
+                out,
+            );
+            return Err(e);
+        }
+    }
+    if let Some((seq, head)) = github::remote_anchor(api, ctx.settings)?
+        && let Err(e) = log::check_point(&ctx.layout.log(), seq, &head)
+    {
+        freeze::freeze_and_alert(ctx.layout, ctx.now, &format!("log anchor: {e}"), out);
+        return Err(e);
+    }
+    Ok(())
 }
 
 fn check_and_publish(
@@ -449,6 +559,7 @@ fn check_and_publish(
     ready: &mut Option<Result<(), String>>,
     raw: &[u8],
     request_sha: &str,
+    out: &mut dyn Write,
 ) -> Outcome {
     let (ctx, cache, cfg_dir, req_dir, id) = (job.ctx, job.cache, job.cfg_dir, job.req_dir, job.id);
     let req = match request::parse(id, raw, &ctx.settings.upstream_repo) {
@@ -488,21 +599,28 @@ fn check_and_publish(
         Ok(f) => f,
         Err(e) => return failed(format!("privacy gate error: {e}")),
     };
-    if !findings.is_empty() {
-        return Outcome::Blocked(findings.iter().map(format_finding).collect());
+    match gate::report_lines(&findings, LOCATION_POLICY) {
+        Ok(lines) if lines.is_empty() => {}
+        Ok(lines) => return Outcome::Blocked(lines),
+        Err(_) => return Outcome::ListHit,
     }
 
     if ctx.dry_run {
         return Outcome::WouldPublish(plan_lines(ctx.settings, &req, incoming.as_ref()));
     }
-    let ready_now = ready.get_or_insert_with(|| {
-        api.preflight()?;
-        github::ensure_bot(api, &ctx.settings.bot_login)
-    });
+    let ready_now = ready.get_or_insert_with(|| get_ready(job, api, out));
     if let Err(e) = ready_now {
         return failed(format!("not publishing: {e}"));
     }
-    publish_request(ctx, api, &req, incoming.as_ref(), request_sha, &bundle_sha)
+    publish_request(
+        ctx,
+        api,
+        &req,
+        incoming.as_ref(),
+        request_sha,
+        &bundle_sha,
+        out,
+    )
 }
 
 fn plan_lines(s: &Settings, req: &Request, inc: Option<&Incoming>) -> Vec<String> {
@@ -531,6 +649,21 @@ fn plan_lines(s: &Settings, req: &Request, inc: Option<&Incoming>) -> Vec<String
     v
 }
 
+/// Something was published but could not be logged (C-4): a hard stop.
+/// The courier freezes; the request is FAILED with what did go out.
+fn unlogged(ctx: &Ctx, done: &[String], e: &str, out: &mut dyn Write) -> Outcome {
+    let why = freeze::freeze_and_alert(
+        ctx.layout,
+        ctx.now,
+        &format!("published.log could not be written after a publish: {e}"),
+        out,
+    );
+    failed(format!(
+        "{}; but NOT logged ({why}); the courier is frozen",
+        done.join("; ")
+    ))
+}
+
 fn publish_request(
     ctx: &Ctx,
     api: &mut dyn Api,
@@ -538,13 +671,21 @@ fn publish_request(
     inc: Option<&Incoming>,
     request_sha: &str,
     bundle_sha: &str,
+    out: &mut dyn Write,
 ) -> Outcome {
     let s = ctx.settings;
     let logp = ctx.layout.log();
     let mut done = Vec::new();
-    let warn = |r: Result<Option<String>, String>, done: &mut Vec<String>| match r {
-        Ok(Some(w)) | Err(w) => done.push(format!("warning: {w}")),
-        Ok(None) => {}
+    // Ok(None): logged; Ok(Some(w)): logged, with a warning; Err: not logged.
+    let log_it = |ev: &Event, done: &mut Vec<String>| -> Result<(), String> {
+        match log::append(&logp, ctx.now, ev, ctx.chflags) {
+            Ok(None) => Ok(()),
+            Ok(Some(w)) => {
+                done.push(format!("warning: {w}"));
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
     };
     if let (Some(p), Some(i)) = (req.push(), inc) {
         if let Err(e) = publish::push(
@@ -565,7 +706,9 @@ fn publish_request(
             bundle_sha256: bundle_sha,
             forced: i.lease.is_some(),
         };
-        warn(log::append(&logp, ctx.now, &ev, ctx.chflags), &mut done);
+        if let Err(e) = log_it(&ev, &mut done) {
+            return unlogged(ctx, &done, &e, out);
+        }
     }
     match &req.action {
         Action::Pr {
@@ -576,6 +719,12 @@ fn publish_request(
             draft,
         } => {
             let commit = inc.map(|i| i.head.as_str()).unwrap_or("");
+            // The body carries the log's head as GitHub's copy of the anchor.
+            let body = match log::verify(&logp) {
+                Ok(h) => format!("{body}{}", log::trailer(&h)),
+                Err(e) => return unlogged(ctx, &done, &e, out),
+            };
+            let body = body.as_str();
             let text = github::PrText {
                 branch: &push.branch,
                 base,
@@ -598,7 +747,9 @@ fn publish_request(
                 body,
                 request_sha256: request_sha,
             };
-            warn(log::append(&logp, ctx.now, &ev, ctx.chflags), &mut done);
+            if let Err(e) = log_it(&ev, &mut done) {
+                return unlogged(ctx, &done, &e, out);
+            }
         }
         Action::Comment { issue, text } => {
             let (cid, url) = match github::post_comment(api, s, *issue, text) {
@@ -613,14 +764,18 @@ fn publish_request(
                 text,
                 request_sha256: request_sha,
             };
-            warn(log::append(&logp, ctx.now, &ev, ctx.chflags), &mut done);
+            if let Err(e) = log_it(&ev, &mut done) {
+                return unlogged(ctx, &done, &e, out);
+            }
         }
         Action::Push(_) => {}
     }
     Outcome::Published(done)
 }
 
-/// Print, count, and (unless dry run) move the request into its outcome folder.
+/// Print, count, and (unless dry run) move the request into its outcome
+/// folder. A list hit freezes the courier, dry run or not. Returns the lines
+/// for `status.txt`.
 fn report(
     ctx: &Ctx,
     id: &str,
@@ -628,7 +783,7 @@ fn report(
     request_sha: &str,
     out: &mut dyn Write,
     sum: &mut Summary,
-) {
+) -> Vec<String> {
     let (tag, lines, dest, file): (&str, Vec<String>, PathBuf, &str) = match o {
         Outcome::Published(l) => {
             sum.published += 1;
@@ -653,21 +808,56 @@ fn report(
             sum.would_publish += 1;
             ("dry run, clean", l.clone(), PathBuf::new(), "")
         }
+        Outcome::ListHit => {
+            sum.blocked += 1;
+            (
+                "BLOCKED",
+                vec![gate::WITHHELD.to_string()],
+                ctx.layout.blocked(),
+                "report.txt",
+            )
+        }
     };
     let _ = writeln!(out, "{id}: {tag}");
     for l in &lines {
         let _ = writeln!(out, "  {l}");
     }
-    if ctx.dry_run || file.is_empty() {
-        return;
+    let mut status: Vec<String> = std::iter::once(format!("{id}: {tag}"))
+        .chain(lines.iter().map(|l| format!("  {l}")))
+        .collect();
+    if *o == Outcome::ListHit {
+        // C-1: no second try, dry run included (a dry run is an oracle too).
+        freeze::freeze_and_alert(
+            ctx.layout,
+            ctx.now,
+            &format!(
+                "request {} hit the private identifier list or a canary",
+                clean(id, 80)
+            ),
+            out,
+        );
+        status.push("  the courier is now frozen".into());
     }
-    if let Outcome::Blocked(found) = o {
+    if ctx.dry_run || file.is_empty() {
+        return status;
+    }
+    let found = match o {
+        Outcome::Blocked(found) => Some(found.len()),
+        Outcome::ListHit => Some(1),
+        _ => None,
+    };
+    if let Some(findings) = found {
         let ev = Event::Blocked {
-            findings: found.len(),
+            findings,
             request_sha256: request_sha,
         };
         if let Err(e) = log::append(&ctx.layout.log(), ctx.now, &ev, ctx.chflags) {
-            let _ = writeln!(out, "  warning: {e}");
+            freeze::freeze_and_alert(
+                ctx.layout,
+                ctx.now,
+                &format!("published.log could not be written: {e}"),
+                out,
+            );
         }
     }
     let moved = fresh_dir(&dest, &format!("{id}-{}", utc_compact(ctx.now))).and_then(|d| {
@@ -695,6 +885,7 @@ fn report(
             let _ = writeln!(out, "  warning: {e}");
         }
     }
+    status
 }
 
 #[cfg(test)]
@@ -800,17 +991,41 @@ mod tests {
         let d = std::env::temp_dir().join(format!("courier-list-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o700)).unwrap();
+        let uid = layout::current_uid(&d).unwrap();
         let p = d.join("ids.txt");
-        assert!(check_private_list(&p).is_err());
+        assert!(check_private_list(&p, uid).is_err());
         fs::write(&p, "# only a comment\n\n   \n").unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
-        let e = check_private_list(&p).unwrap_err();
+        let e = check_private_list(&p, uid).unwrap_err();
         assert!(e.contains("lists no identifiers"));
         fs::write(&p, "# c\nzq-synthetic-marker-1\n").unwrap();
-        assert!(check_private_list(&p).is_ok());
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o666)).unwrap();
-        let e = check_private_list(&p).unwrap_err();
-        assert!(e.contains("writable") && !e.contains("zq-synthetic"), "{e}");
+        assert!(check_private_list(&p, uid).is_ok());
+        // C-5: readable by group or others, or writable, is refused.
+        for mode in [0o666, 0o640, 0o604, 0o644, 0o620] {
+            fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
+            let e = check_private_list(&p, uid).unwrap_err();
+            assert!(
+                e.contains("chmod 600") && !e.contains("zq-synthetic"),
+                "{mode:o}: {e}"
+            );
+        }
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o400)).unwrap();
+        assert!(check_private_list(&p, uid).is_ok());
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
+        // Owned by someone else, a symlink, or in a folder others can write.
+        assert!(
+            check_private_list(&p, uid + 1)
+                .unwrap_err()
+                .contains("not owned")
+        );
+        let link = d.join("link.txt");
+        std::os::unix::fs::symlink(&p, &link).unwrap();
+        assert!(check_private_list(&link, uid).is_err());
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(check_private_list(&p, uid).unwrap_err().contains("folder"));
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(check_private_list(Path::new("/"), uid).is_err());
         fs::remove_dir_all(&d).unwrap();
     }
 

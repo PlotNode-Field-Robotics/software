@@ -3,6 +3,7 @@
 
 use courier::env::{REEXEC_MARK, clean_env, home_from, is_clean};
 use courier::github::GhApi;
+use courier::identity::{self, COURIER_HOME, COURIER_USER};
 use courier::layout::Layout;
 use courier::run::{Ctx, run};
 use courier::{PRIVATE_IDS_SUBPATH, Settings, log, util};
@@ -13,9 +14,10 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 
 const USAGE: &str = "usage: courier run [--dry-run]   publish (or, with --dry-run, only check) every request in the inbox\n       \
-courier verify-log           check published.log's hash chain\n       \
+courier verify-log           check published.log's hash chain and its anchor\n       \
 courier help\n\
-inbox: ~/.local/share/grid/courier/inbox (<id>.bundle, then <id>.toml)\n\
+run only as the user `courier` (launchd; tools/courier/README.md)\n\
+inbox: /Users/Shared/grid-courier/inbox (<id>.bundle, then <id>.toml); results: status.txt next to it\n\
 exit: 0 clean, 1 something blocked, 2 an error or a failed request\n";
 
 fn main() -> ExitCode {
@@ -61,9 +63,15 @@ fn fail(msg: &str) -> ExitCode {
 }
 
 fn cli(argv: &[&str], home: &Path, out: &mut dyn Write) -> u8 {
-    let layout = Layout::under_home(home);
+    let layout = Layout::production(home);
     match argv {
         ["run"] | ["run", "--dry-run"] => {
+            let who = identity::check_home_is(home, Path::new(COURIER_HOME))
+                .and_then(|()| identity::check(Path::new(identity::ID), COURIER_USER, home));
+            if let Err(e) = who {
+                eprintln!("courier: {}", util::clean(&e, 500));
+                return 2;
+            }
             let settings = Settings::production(home);
             let ids = home.join(PRIVATE_IDS_SUBPATH);
             let chflags = Path::new(log::CHFLAGS);

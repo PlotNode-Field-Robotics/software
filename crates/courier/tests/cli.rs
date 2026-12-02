@@ -57,6 +57,7 @@ fn help_and_usage() {
         assert_eq!(c, 0);
         assert!(out.starts_with("usage: courier run [--dry-run]"), "{out}");
         assert!(out.contains("verify-log"));
+        assert!(out.contains("run only as the user `courier`"), "{out}");
     }
     for bad in [
         &[][..],
@@ -73,55 +74,32 @@ fn help_and_usage() {
 }
 
 #[test]
-fn run_refuses_without_a_private_list() {
-    let h = home("nolist");
-    let (c, out, err) = courier(&h, &["run"]);
-    assert_eq!(c, 2, "{out}{err}");
-    assert!(err.contains("private identifier list"), "{err}");
-    list(&h, "# only comments\n");
-    let (c, _, err) = courier(&h, &["run", "--dry-run"]);
-    assert_eq!(c, 2);
-    assert!(err.contains("lists no identifiers"), "{err}");
-    fs::remove_dir_all(&h).unwrap();
-}
-
-#[test]
-fn run_with_an_empty_inbox_needs_no_network_and_prints_no_secret() {
-    let h = home("empty");
+fn run_refuses_anyone_but_the_courier_user() {
+    // C-2: this test user is not `courier`, so `run` stops before it creates,
+    // reads or locks anything (the run itself is tested in tests/courier.rs).
+    let h = home("notcourier");
     list(&h, &format!("{SECRET}\n"));
-    let (c, out, err) = courier(&h, &["run"]);
-    assert_eq!(c, 0, "{out}{err}");
-    assert!(out.contains("courier: inbox empty"), "{out}");
-    assert!(out.contains("0 published, 0 blocked, 0 failed"), "{out}");
-    assert!(!out.contains("dry run:"), "{out}");
-    let (c, out, err) = courier(&h, &["run", "--dry-run"]);
-    assert_eq!(c, 0, "{out}{err}");
+    for args in [&["run"][..], &["run", "--dry-run"][..]] {
+        let (c, out, err) = courier(&h, args);
+        assert_eq!(c, 2, "{out}{err}");
+        assert!(out.is_empty(), "{out}");
+        // Here HOME is a temporary folder, so the home check refuses first;
+        // the user check itself is tested in `identity`.
+        assert!(
+            err.contains("not the courier's home /private/var/courier"),
+            "{err}"
+        );
+        assert!(!err.contains("zorblatt"));
+    }
     assert!(
-        out.contains("courier: dry run: nothing is published"),
-        "{out}"
+        !h.join(".local").exists(),
+        "nothing is created for a refused run"
     );
-    assert!(!out.contains("zorblatt") && !err.contains("zorblatt"));
-    let root = h.join(".local/share/grid/courier");
-    for d in ["inbox", "done", "blocked", "failed", "work"] {
-        let m = fs::metadata(root.join(d)).unwrap().permissions().mode() & 0o777;
-        assert_eq!(m, 0o700, "{d}");
-    }
-    // The list is never copied into the courier's folders.
-    for e in fs::read_dir(&root).unwrap() {
-        let p = e.unwrap().path();
-        if p.is_file() {
-            assert!(
-                !fs::read_to_string(&p)
-                    .unwrap_or_default()
-                    .contains("zorblatt")
-            );
-        }
-    }
     fs::remove_dir_all(&h).unwrap();
 }
 
 #[test]
-fn verify_log_reports_the_chain() {
+fn verify_log_reports_the_chain_and_its_anchor() {
     let h = home("log");
     let (c, out, _) = courier(&h, &["verify-log"]);
     assert_eq!(c, 0);
@@ -132,11 +110,22 @@ fn verify_log_reports_the_chain() {
     let (c, _, err) = courier(&h, &["verify-log"]);
     assert_eq!(c, 2);
     assert!(err.contains("published.log line 1"), "{err}");
-    // A broken log also stops `run`, before anything else happens.
-    list(&h, &format!("{SECRET}\n"));
-    let (c, _, err) = courier(&h, &["run"]);
+    // A deleted log is not a fresh one once the anchor exists (C-4).
+    fs::remove_file(root.join("published.log")).unwrap();
+    fs::write(
+        root.join("published.head"),
+        courier::log::render_anchor(&courier::log::Head {
+            lines: 2,
+            hash: "a".repeat(64),
+        }),
+    )
+    .unwrap();
+    let (c, _, err) = courier(&h, &["verify-log"]);
     assert_eq!(c, 2);
-    assert!(err.contains("published.log line 1"), "{err}");
+    assert!(
+        err.contains("published.log is missing") && err.contains("2 line(s)"),
+        "{err}"
+    );
     fs::remove_dir_all(&h).unwrap();
 }
 

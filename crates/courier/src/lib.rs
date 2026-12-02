@@ -9,25 +9,36 @@
 //! to the bot fork and opens or updates the PR, or posts the comment.
 //!
 //! Invariants:
-//! - A hit blocks and names its location. Nothing is ever stripped or
-//!   rewritten.
-//! - The private identifier list never leaves the Mac: it is read by the
-//!   gate's matcher only, never printed, logged or copied.
-//! - Pushes go only to the bot fork, never to `main` or any org repository.
+//! - A hit blocks. A structural hit (an email, a phone number shape, a hidden
+//!   character) names its location. A private-list or canary hit names
+//!   nothing and freezes the courier until a human clears it (C-1).
+//!   Nothing is ever stripped or rewritten.
+//! - The courier runs as its own macOS user (C-2). Only that user can read
+//!   the private identifier list, the bot's `gh` login and the log; Joshua's
+//!   user (and every agent using it) can only drop requests into the shared
+//!   inbox and read `status.txt`. The list is read by the gate's matcher
+//!   only, never printed, logged or copied.
+//! - Pushes go only to the bot fork, never to `main` or any org repository;
+//!   PRs go only into `main` (C-6).
+//! - Nothing is published while FLYNN LIVES is stale or red (W-1), or when
+//!   the log cannot record it (C-4).
 //! - Token values are never handled: `gh` (with the bot's own config
 //!   directory) talks to GitHub and serves git's credential requests.
 
 pub mod env;
+pub mod freeze;
 pub mod gate;
 pub mod git;
 pub mod github;
 pub mod hidden;
+pub mod identity;
 pub mod layout;
 pub mod log;
 pub mod publish;
 pub mod request;
 pub mod run;
 pub mod util;
+pub mod watchdog;
 
 use std::path::Path;
 

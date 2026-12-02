@@ -76,6 +76,53 @@ pub fn utc_compact(secs: u64) -> String {
     format!("{y:04}{m:02}{d:02}T{hh:02}{mm:02}{ss:02}Z")
 }
 
+/// Days since 1970-01-01 of a proleptic Gregorian date (Hinnant's
+/// `days_from_civil`).
+pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = i64::from((m + 9) % 12);
+    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Parse `YYYY-MM-DDTHH:MM:SSZ` (what GitHub returns; UTC only) into seconds
+/// since the epoch. Anything else, or a time before 1970, is None.
+pub fn parse_utc(s: &str) -> Option<u64> {
+    let b = s.as_bytes();
+    if b.len() != 20 || b[19] != b'Z' {
+        return None;
+    }
+    let shape_ok = [4, 7].iter().all(|&i| b[i] == b'-')
+        && b[10] == b'T'
+        && [13, 16].iter().all(|&i| b[i] == b':');
+    if !shape_ok {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| -> Option<u32> {
+        let t = &s[r];
+        if t.bytes().all(|c| c.is_ascii_digit()) {
+            t.parse().ok()
+        } else {
+            None
+        }
+    };
+    let (y, mo, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (h, mi, se) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    if !(1..=12).contains(&mo) || d == 0 || h > 23 || mi > 59 || se > 59 {
+        return None;
+    }
+    let days = days_from_civil(i64::from(y), mo, d);
+    // Reject 2026-02-30 and the like: the date must round-trip.
+    if civil_from_days(days) != (i64::from(y), mo, d) {
+        return None;
+    }
+    let secs = days * 86_400 + i64::from(h * 3600 + mi * 60 + se);
+    u64::try_from(secs).ok()
+}
+
 /// Seconds since the Unix epoch, now.
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now()
@@ -139,6 +186,35 @@ mod tests {
         assert_eq!(civil_from_days(-1), (1969, 12, 31));
         assert_eq!(civil_from_days(59), (1970, 3, 1));
         assert_eq!(civil_from_days(58), (1970, 2, 28));
+    }
+
+    #[test]
+    fn parse_utc_round_trips_and_refuses_other_shapes() {
+        for t in [0, 951_782_400, 1_709_210_096, 1_796_256_000, 4_102_444_799] {
+            assert_eq!(parse_utc(&utc_rfc3339(t)), Some(t));
+        }
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(1969, 12, 31), -1);
+        for bad in [
+            "",
+            "2026-12-02T13:20:00",
+            "2026-12-02T13:20:00+00:00",
+            "2026-12-02 13:20:00Z",
+            "2026/12/02T13:20:00Z",
+            "2026-12-02T13-20-00Z",
+            "2026-13-02T13:20:00Z",
+            "2026-00-02T13:20:00Z",
+            "2026-02-30T13:20:00Z",
+            "2026-12-00T13:20:00Z",
+            "2026-12-02T24:00:00Z",
+            "2026-12-02T23:60:00Z",
+            "2026-12-02T23:59:60Z",
+            "1969-12-31T23:59:59Z",
+            "2026-1a-02T13:20:00Z",
+            "+026-12-02T13:20:00Z",
+        ] {
+            assert_eq!(parse_utc(bad), None, "{bad}");
+        }
     }
 
     #[test]

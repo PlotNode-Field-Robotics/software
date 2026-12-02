@@ -9,6 +9,21 @@
 //! deletion or reordering breaks the chain, and the courier refuses to run
 //! until the log is repaired by hand. On macOS the file also gets the
 //! user append-only flag (`chflags uappend`) when it is created.
+//!
+//! Anchors (C-4): a chain alone cannot show that its last lines were cut
+//! off, or that the whole file was deleted. So the head is kept twice more:
+//! - `published.head`, next to the log, rewritten after every append: the
+//!   line count and the hash of the last line. Once it exists, a missing,
+//!   shorter, longer or different log is an error;
+//! - every PR body the courier publishes ends with
+//!   `<!-- courier-log seq=N head=<sha256> -->` ([`trailer`]), the head at
+//!   the time of the PR. Before its first publish in a run, the courier
+//!   reads the bot's recent PRs back from GitHub and requires the newest
+//!   such anchor to be a line of the local log ([`check_point`]).
+//!
+//! Deleting the log and `published.head` together is caught by the second
+//! anchor. Any failure to write the log after something was published is a
+//! hard stop: the courier freezes (see `run`).
 
 use crate::util::{is_oid, is_sha256_hex, sha256_hex, utc_rfc3339};
 use serde_json::{Map, Value, json};
@@ -172,37 +187,155 @@ fn check_line(n: u64, line: &str, prev: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Verify the whole chain; a missing file is an empty chain.
-pub fn verify(path: &Path) -> Result<Head, String> {
+/// The anchor file next to the log (`published.log` -> `published.head`).
+pub fn anchor_path(log: &Path) -> std::path::PathBuf {
+    log.with_extension("head")
+}
+
+/// The hash of every line of the chain, in order (None: no log file).
+fn chain(path: &Path) -> Result<Option<Vec<String>>, String> {
     let text = match fs::read(path) {
         Ok(b) => String::from_utf8(b).map_err(|_| "published.log is not UTF-8".to_string())?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("cannot read published.log: {e}")),
     };
     if !text.is_empty() && !text.ends_with('\n') {
         return Err("published.log: last line is incomplete".into());
     }
-    let mut head = Head {
-        lines: 0,
-        hash: GENESIS.to_string(),
-    };
+    let mut hashes: Vec<String> = Vec::new();
     for line in text.lines() {
-        let n = head.lines + 1;
-        check_line(n, line, &head.hash)?;
-        head = Head {
-            lines: n,
-            hash: sha256_hex(line.as_bytes()),
-        };
+        let prev = hashes.last().map_or(GENESIS, String::as_str);
+        check_line(hashes.len() as u64 + 1, line, prev)?;
+        hashes.push(sha256_hex(line.as_bytes()));
     }
-    Ok(head)
+    Ok(Some(hashes))
+}
+
+fn head_of(hashes: &[String]) -> Head {
+    Head {
+        lines: hashes.len() as u64,
+        hash: hashes.last().map_or(GENESIS, String::as_str).to_string(),
+    }
+}
+
+/// `published.head`: `{"v":1,"seq":N,"head":"<sha256>"}`.
+pub fn render_anchor(h: &Head) -> String {
+    format!("{}\n", json!({ "v": 1, "seq": h.lines, "head": h.hash }))
+}
+
+pub fn parse_anchor(text: &str) -> Result<Head, String> {
+    let bad = || "published.head is damaged".to_string();
+    let v: Value = serde_json::from_str(text).map_err(|_| bad())?;
+    let m = v.as_object().ok_or_else(bad)?;
+    let seq = m.get("seq").and_then(Value::as_u64).ok_or_else(bad)?;
+    let hash = m
+        .get("head")
+        .and_then(Value::as_str)
+        .filter(|h| is_sha256_hex(h))
+        .ok_or_else(bad)?;
+    let h = Head {
+        lines: seq,
+        hash: hash.to_string(),
+    };
+    if m.len() != 3 || m.get("v") != Some(&json!(1)) || render_anchor(&h) != text {
+        return Err(bad());
+    }
+    Ok(h)
+}
+
+fn read_anchor(log: &Path) -> Result<Option<Head>, String> {
+    match fs::read_to_string(anchor_path(log)) {
+        Ok(t) => parse_anchor(&t).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read published.head: {e}")),
+    }
+}
+
+/// Verify the whole chain against its anchor. No log and no anchor is a
+/// fresh, empty log; every other mismatch is an error.
+pub fn verify(path: &Path) -> Result<Head, String> {
+    let hashes = chain(path)?;
+    let anchor = read_anchor(path)?;
+    match (hashes, anchor) {
+        (None, None) => Ok(head_of(&[])),
+        (None, Some(a)) => Err(format!(
+            "published.log is missing, but published.head says it had {} line(s) (deleted?)",
+            a.lines
+        )),
+        (Some(h), None) => Err(format!(
+            "published.head is missing next to a published.log of {} line(s)",
+            h.len()
+        )),
+        (Some(h), Some(a)) => {
+            let head = head_of(&h);
+            if head.lines < a.lines {
+                return Err(format!(
+                    "published.log has {} line(s), published.head says {} (lines were cut off)",
+                    head.lines, a.lines
+                ));
+            }
+            if head.lines > a.lines {
+                return Err(format!(
+                    "published.log has {} line(s), published.head says {} (a write was interrupted; check the extra lines, then fix published.head by hand)",
+                    head.lines, a.lines
+                ));
+            }
+            if head.hash != a.hash {
+                return Err("published.log's last line is not the one published.head names".into());
+            }
+            Ok(head)
+        }
+    }
+}
+
+/// An outside anchor (seq, head) must be a line of the verified log.
+pub fn check_point(path: &Path, seq: u64, head: &str) -> Result<(), String> {
+    verify(path)?;
+    let hashes = chain(path)?.unwrap_or_default();
+    match usize::try_from(seq)
+        .ok()
+        .and_then(|i| i.checked_sub(1))
+        .and_then(|i| hashes.get(i))
+    {
+        Some(h) if h == head => Ok(()),
+        _ if seq == 0 && head == GENESIS => Ok(()),
+        Some(_) => Err(format!(
+            "published.log line {seq} is not the line GitHub's newest courier anchor names (rewritten?)"
+        )),
+        None => Err(format!(
+            "GitHub's newest courier anchor names published.log line {seq}, but the log has {} line(s) (cut off or deleted?)",
+            hashes.len()
+        )),
+    }
+}
+
+/// The anchor line every published PR body ends with.
+pub fn trailer(h: &Head) -> String {
+    format!("\n\n<!-- courier-log seq={} head={} -->", h.lines, h.hash)
+}
+
+/// Room [`trailer`] needs in a PR body.
+pub const TRAILER_RESERVE: usize = 128;
+
+/// The last courier anchor in a PR body, if any.
+pub fn parse_trailer(body: &str) -> Option<(u64, String)> {
+    const OPEN: &str = "<!-- courier-log seq=";
+    let rest = &body[body.rfind(OPEN)? + OPEN.len()..];
+    let (seq, rest) = rest.split_once(" head=")?;
+    let (head, _) = rest.split_once(" -->")?;
+    if !seq.bytes().all(|b| b.is_ascii_digit()) || !is_sha256_hex(head) {
+        return None;
+    }
+    Some((seq.parse().ok()?, head.to_string()))
 }
 
 /// macOS's `chflags` (absent on Linux, where there is no user append-only flag).
 pub const CHFLAGS: &str = "/usr/bin/chflags";
 
-/// Append one event after verifying the chain. When this creates the file and
-/// `chflags` is given, the file also gets the user append-only flag. Returns a
-/// warning (the flag could not be set) that does not stop the run.
+/// Append one event after verifying the chain, then move the anchor. When
+/// this creates the file and `chflags` is given, the file also gets the user
+/// append-only flag. Returns a warning (the flag could not be set) that does
+/// not stop the run. An error means the event is not (fully) recorded.
 pub fn append(
     path: &Path,
     now: u64,
@@ -228,6 +361,16 @@ pub fn append(
     f.write_all(format!("{line}\n").as_bytes())
         .and_then(|()| f.sync_all())
         .map_err(|e| format!("cannot write published.log: {e}"))?;
+    let new_head = Head {
+        lines: head.lines + 1,
+        hash: sha256_hex(line.as_bytes()),
+    };
+    crate::layout::replace_private(
+        &anchor_path(path),
+        render_anchor(&new_head).as_bytes(),
+        0o600,
+    )
+    .map_err(|e| format!("published.log written, but its anchor was not: {e}"))?;
     Ok(match (created, chflags) {
         (true, Some(c)) => set_append_only(path, c),
         _ => None,
@@ -419,6 +562,154 @@ mod tests {
         assert!(e.contains("not a JSON object"), "{e}");
         let e = tamper("utf8", |t| format!("{t}\u{fffd}"));
         assert!(e.contains("line 4") || e.contains("incomplete"), "{e}");
+    }
+
+    fn three(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let d = tmp(name);
+        let p = d.join("published.log");
+        let sha = sha256_hex(b"req");
+        for e in events(&sha, &c()).iter().take(3) {
+            append(&p, 1_700_000_000, e, None).unwrap();
+        }
+        (d, p)
+    }
+
+    #[test]
+    fn the_anchor_catches_cut_off_and_deleted_logs() {
+        let (d, p) = three("anchor");
+        assert_eq!(anchor_path(&p), d.join("published.head"));
+        let head = verify(&p).unwrap();
+        assert_eq!(head.lines, 3);
+        let a = fs::read_to_string(anchor_path(&p)).unwrap();
+        assert_eq!(parse_anchor(&a).unwrap(), head);
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(anchor_path(&p)).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let full = fs::read_to_string(&p).unwrap();
+        let lines: Vec<&str> = full.lines().collect();
+        // The last line dropped: the chain alone still verifies.
+        fs::write(&p, format!("{}\n{}\n", lines[0], lines[1])).unwrap();
+        let e = verify(&p).unwrap_err();
+        assert!(e.contains("cut off") && e.contains("2 line(s)"), "{e}");
+        // One line more than the anchor says (an interrupted write).
+        fs::write(&p, &full).unwrap();
+        fs::write(
+            anchor_path(&p),
+            render_anchor(&Head {
+                lines: 2,
+                hash: sha256_hex(lines[1].as_bytes()),
+            }),
+        )
+        .unwrap();
+        assert!(verify(&p).unwrap_err().contains("interrupted"));
+        // Same count, different last line.
+        fs::write(
+            anchor_path(&p),
+            render_anchor(&Head {
+                lines: 3,
+                hash: GENESIS.into(),
+            }),
+        )
+        .unwrap();
+        assert!(verify(&p).unwrap_err().contains("not the one"));
+        fs::write(anchor_path(&p), &a).unwrap();
+        assert_eq!(verify(&p).unwrap(), head);
+        // The log deleted.
+        fs::remove_file(&p).unwrap();
+        let e = verify(&p).unwrap_err();
+        assert!(e.contains("missing") && e.contains("deleted"), "{e}");
+        let sha = sha256_hex(b"x");
+        let ev = Event::Blocked {
+            findings: 1,
+            request_sha256: &sha,
+        };
+        assert!(append(&p, 1, &ev, None).is_err(), "no fresh start");
+        // The anchor deleted.
+        fs::write(&p, &full).unwrap();
+        fs::remove_file(anchor_path(&p)).unwrap();
+        assert!(
+            verify(&p)
+                .unwrap_err()
+                .contains("published.head is missing")
+        );
+        // A damaged anchor.
+        for bad in [
+            "",
+            "{}\n",
+            "[1]\n",
+            "{\"v\":1,\"seq\":3}\n",
+            &a.replace("\"v\":1", "\"v\":2"),
+            a.trim_end(),
+            &a.replace('}', ",\"x\":1}"),
+        ] {
+            fs::write(anchor_path(&p), bad).unwrap();
+            assert!(verify(&p).unwrap_err().contains("damaged"), "{bad:?}");
+        }
+        assert!(
+            verify(&d.join("x.log")).is_ok(),
+            "nothing at all is a fresh log"
+        );
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn outside_anchor_points_must_be_lines_of_the_log() {
+        let (d, p) = three("point");
+        let full = fs::read_to_string(&p).unwrap();
+        let h: Vec<String> = full.lines().map(|l| sha256_hex(l.as_bytes())).collect();
+        assert!(check_point(&p, 0, GENESIS).is_ok());
+        assert!(check_point(&p, 1, &h[0]).is_ok());
+        assert!(check_point(&p, 3, &h[2]).is_ok());
+        assert!(check_point(&p, 2, &h[2]).unwrap_err().contains("rewritten"));
+        assert!(check_point(&p, 4, &h[2]).unwrap_err().contains("cut off"));
+        assert!(check_point(&p, 0, &h[0]).is_err());
+        let fresh = d.join("fresh.log");
+        assert!(
+            check_point(&fresh, 1, &h[0])
+                .unwrap_err()
+                .contains("0 line(s)")
+        );
+        assert!(check_point(&fresh, 0, GENESIS).is_ok());
+        fs::write(&p, "junk\n").unwrap();
+        assert!(check_point(&p, 1, &h[0]).unwrap_err().contains("line 1"));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn trailers_round_trip() {
+        let h = Head {
+            lines: 12,
+            hash: sha256_hex(b"z"),
+        };
+        let t = trailer(&h);
+        assert!(t.len() <= TRAILER_RESERVE);
+        assert!(t.starts_with("\n\n<!-- courier-log seq=12 head="));
+        let body = format!("text{t}");
+        assert_eq!(parse_trailer(&body), Some((12, h.hash.clone())));
+        // The last one counts.
+        let two = format!(
+            "{body}{}",
+            trailer(&Head {
+                lines: 13,
+                hash: GENESIS.into()
+            })
+        );
+        assert_eq!(parse_trailer(&two), Some((13, GENESIS.into())));
+        for bad in [
+            "none".to_string(),
+            "<!-- courier-log seq=1 head=abc -->".into(),
+            format!("<!-- courier-log seq=x head={} -->", h.hash),
+            format!("<!-- courier-log seq=1 head={}", h.hash),
+            format!("<!-- courier-log seq=1 nohead={} -->", h.hash),
+            format!(
+                "<!-- courier-log seq=99999999999999999999999 head={} -->",
+                h.hash
+            ),
+        ] {
+            assert_eq!(parse_trailer(&bad), None, "{bad}");
+        }
     }
 
     #[test]
