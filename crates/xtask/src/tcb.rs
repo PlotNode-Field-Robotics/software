@@ -1199,8 +1199,8 @@ impl Walker<'_> {
         }
         let mut files: Vec<String> = vec![XTASK_MAIN.to_string()];
         let mut done: BTreeSet<String> = BTreeSet::new();
-        let mut todo: Vec<String> = reached.into_iter().collect();
-        while let Some(m) = todo.pop() {
+        let mut pending: Vec<String> = reached.into_iter().collect();
+        while let Some(m) = pending.pop() {
             if !done.insert(m.clone()) {
                 continue;
             }
@@ -1216,7 +1216,7 @@ impl Walker<'_> {
             for g in &group {
                 for p in self.rs_file(g)?.scan.prefixes {
                     if names.contains(&p) && p != m && !done.contains(&p) {
-                        todo.push(p);
+                        pending.push(p);
                     }
                 }
             }
