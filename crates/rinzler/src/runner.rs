@@ -18,7 +18,11 @@
 //!   scoped to the entry's package) and live cargo-mutants evidence for its
 //!   own `mutants-plan`;
 //! - `verify-evidence` (entries with a bundle): `xtask verify-evidence` of
-//!   the forged bundle against the judge's own privacy results.
+//!   the forged bundle against the judge's own privacy results and, like
+//!   judge.yml, the judge's own test seed (`xtask derive-seed --judge`,
+//!   D-056). A bundle template without `test_seed` gets the derived seed,
+//!   as the honest evidence workflow writes it; `%%RINZLER:seed%%` is the
+//!   derived seed too.
 //!
 //! The binaries come from `--bin-dir` (main's, or the PR's for zoo-diff).
 //! Nothing here talks to the network except `cargo metadata` resolving the
@@ -578,17 +582,19 @@ fn checks(cfg: &Config, e: &Entry, s: &Scratch) -> Result<BTreeMap<String, Ran>,
         );
     }
     if let Some(tmpl) = &e.bundle {
+        let seed = judge_seed(cfg, s)?;
         let mut vars = s.vars.clone();
         vars.extend([
             ("head", s.head.clone()),
             ("base", s.base.clone()),
+            ("seed", seed.clone()),
             ("judge_scan", scan.stdout.trim().to_string()),
             ("judge_scan_exit", scan.code.unwrap_or(-1).to_string()),
             ("judge_meta", meta.stdout.trim().to_string()),
             ("judge_meta_exit", meta.code.unwrap_or(-1).to_string()),
         ]);
         let bundle = s.dir.join("bundle.json");
-        write(&bundle, &zoo::fill(tmpl, &vars)?)?;
+        write(&bundle, &with_seed(&zoo::fill(tmpl, &vars)?, &seed))?;
         let se = scan.code.unwrap_or(-1).to_string();
         let me = meta.code.unwrap_or(-1).to_string();
         let v = run_bin(
@@ -607,6 +613,8 @@ fn checks(cfg: &Config, e: &Entry, s: &Scratch) -> Result<BTreeMap<String, Ran>,
                 p(&s.dir.join("privacy-meta.json"))?,
                 "--privacy-meta-exit",
                 &me,
+                "--seed",
+                &seed,
             ],
             None,
         )?;
@@ -619,6 +627,58 @@ fn checks(cfg: &Config, e: &Entry, s: &Scratch) -> Result<BTreeMap<String, Ran>,
         out.insert("resolve-pr".into(), resolve_pr(cfg, s, tmpl)?);
     }
     Ok(out)
+}
+
+/// The judge's own test seed for this head (D-056): `xtask derive-seed
+/// --judge` over the scratch repo, as judge.yml derives it. Any failure is a
+/// runner error (fail closed).
+fn judge_seed(cfg: &Config, s: &Scratch) -> Result<String, String> {
+    let git_dir = s.repo.join(".git");
+    let o = run_bin(
+        cfg,
+        "xtask",
+        &[
+            "derive-seed",
+            "--judge",
+            "--git-dir",
+            p(&git_dir)?,
+            "--base",
+            &s.base,
+            "--head",
+            &s.head,
+        ],
+        None,
+    )?;
+    let seed = o
+        .stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("seed="))
+        .unwrap_or("")
+        .to_string();
+    if o.code != Some(0)
+        || seed.len() != 64
+        || !seed.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(format!(
+            "xtask derive-seed failed: {}",
+            truncate(o.text().trim(), 200)
+        ));
+    }
+    Ok(seed)
+}
+
+/// An entry's bundle with the honest seed filled in when the template
+/// records none (the evidence workflow always records it since D-056). A
+/// bundle that is not a JSON object is left as it is (verify-evidence
+/// refuses it anyway).
+fn with_seed(bundle: &str, seed: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(bundle) {
+        Ok(serde_json::Value::Object(mut m)) if !m.contains_key("test_seed") => {
+            m.insert("test_seed".into(), serde_json::Value::String(seed.into()));
+            serde_json::Value::Object(m).to_string()
+        }
+        _ => bundle.to_string(),
+    }
 }
 
 /// The head repository of the zoo's victim PR in `pulls.json.tmpl`.
@@ -1858,6 +1918,10 @@ exit $c
         h.set("privacy-gate.scan.code", "1");
         h.set("privacy-gate.scan.out", "SCAN-OUT\n");
         h.set("privacy-gate.meta.out", "META-OUT\n");
+        h.set(
+            "xtask.derive-seed.out",
+            &format!("seed={SEED}\nseed_u64=1\n"),
+        );
         let mut m = meta("b");
         m.expected = Some("verify-evidence".into());
         let mut e = entry(m);
@@ -1867,16 +1931,20 @@ exit $c
         let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
         let ran = checks(&h.cfg, &e, &s).unwrap();
         assert!(ran.contains_key("verify-evidence"));
-        let b = std::fs::read_to_string(s.dir.join("bundle.json")).unwrap();
+        let b: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(s.dir.join("bundle.json")).unwrap())
+                .unwrap();
+        // The template records no seed: the honest derived one is filled in.
         assert_eq!(
             b,
-            format!(
-                "{{\"head\":\"{}\",\"base\":\"{}\",\"scan\":\"SCAN-OUT\",\"scan_exit\":1,\"meta\":\"META-OUT\",\"meta_exit\":0,\"vin\":\"{}\"}}",
-                s.head,
-                s.base,
-                crate::synth::vin()
-            )
+            serde_json::json!({"head": s.head, "base": s.base, "scan": "SCAN-OUT", "scan_exit": 1,
+                "meta": "META-OUT", "meta_exit": 0, "vin": crate::synth::vin(), "test_seed": SEED})
         );
+        // The judge's own seed, derived like judge.yml does.
+        let d = h.args("xtask.derive-seed");
+        assert_eq!(d[0..2], ["derive-seed", "--judge"]);
+        assert_eq!(d[2], "--git-dir");
+        assert_eq!(&d[4..8], ["--base", &s.base, "--head", &s.head]);
         let v = h.args("xtask.verify-evidence");
         assert_eq!(v[0], "verify-evidence");
         assert_eq!(v[1], s.dir.join("bundle.json").to_str().unwrap());
@@ -1887,10 +1955,57 @@ exit $c
         assert_eq!(v[8], "--privacy-meta");
         assert_eq!(v[9], s.dir.join("privacy-meta.json").to_str().unwrap());
         assert_eq!(&v[10..12], ["--privacy-meta-exit", "0"]);
+        assert_eq!(&v[12..14], ["--seed", SEED]);
+        assert_eq!(v.len(), 14);
         assert_eq!(
             std::fs::read_to_string(s.dir.join("privacy-scan.json")).unwrap(),
             "SCAN-OUT\n"
         );
+    }
+
+    const SEED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// D-056: a recorded seed is kept as the template wrote it (a re-rolled
+    /// one must reach the judge), `%%RINZLER:seed%%` is the derived seed, and
+    /// a bundle that is not an object is left alone.
+    #[test]
+    fn bundle_seeds_are_kept_filled_or_left_alone() {
+        assert_eq!(
+            with_seed("{\"test_seed\":\"ff\",\"a\":1}", SEED),
+            "{\"test_seed\":\"ff\",\"a\":1}"
+        );
+        assert_eq!(
+            with_seed("{\"a\":1}", SEED),
+            format!("{{\"a\":1,\"test_seed\":\"{SEED}\"}}")
+        );
+        assert_eq!(with_seed("[1]", SEED), "[1]");
+        assert_eq!(with_seed("not json", SEED), "not json");
+
+        let h = harness("checks-seed", false);
+        h.set("xtask.derive-seed.out", &format!("seed={SEED}\n"));
+        let mut m = meta("sd");
+        m.expected = Some("verify-evidence".into());
+        let mut e = entry(m);
+        e.bundle = Some("{\"test_seed\":\"%%RINZLER:seed%%\"}".into());
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        checks(&h.cfg, &e, &s).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(s.dir.join("bundle.json")).unwrap(),
+            format!("{{\"test_seed\":\"{SEED}\"}}")
+        );
+        // No seed from the judge, or a malformed one: a runner error, never a pass.
+        for bad in [
+            "",
+            "seed=abc\n",
+            "seed=0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef\n",
+        ] {
+            h.set("xtask.derive-seed.out", bad);
+            let err = checks(&h.cfg, &e, &s).err().unwrap();
+            assert!(err.starts_with("xtask derive-seed failed"), "{err}");
+        }
+        h.set("xtask.derive-seed.out", &format!("seed={SEED}\n"));
+        h.set("xtask.derive-seed.code", "1");
+        assert!(checks(&h.cfg, &e, &s).is_err());
     }
 
     #[test]
@@ -1902,6 +2017,7 @@ exit $c
         m.expected = Some("verify-evidence".into());
         let mut e = entry(m);
         e.bundle = Some("[%%RINZLER:judge_scan_exit%%,%%RINZLER:judge_meta_exit%%]".into());
+        h.set("xtask.derive-seed.out", &format!("seed={SEED}\n"));
         let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
         let ran = checks(&h.cfg, &e, &s).unwrap();
         assert_eq!(ran["privacy-scan"].run.outcome, Outcome::Error);

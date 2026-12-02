@@ -93,13 +93,18 @@ pub fn resolve(derived: &str, injected: Option<&str>, judge: bool) -> Result<Str
     }
 }
 
+/// Rule id of a bundle whose seed is missing or not the judge's (D-056).
+pub const TEST_SEED_RULE: &str = "test-seed";
+
 /// The judge's check of an evidence bundle's recorded seed.
 pub fn check_recorded(recorded: Option<&str>, expected: &str) -> Result<(), String> {
     match recorded {
-        None => Err("evidence bundle does not record its test seed".into()),
+        None => Err(format!(
+            "{TEST_SEED_RULE}: evidence bundle does not record its test seed"
+        )),
         Some(r) if r == expected => Ok(()),
         Some(r) => Err(format!(
-            "evidence bundle test seed {:?} != the judge's derived seed {expected}",
+            "{TEST_SEED_RULE}: evidence bundle test seed {:?} != the judge's derived seed {expected} (a re-rolled seed, D-056)",
             crate::util::truncate(r, 80)
         )),
     }
@@ -177,6 +182,13 @@ mod tests {
         );
         let e = check_recorded(Some(&"0".repeat(64)), &d).unwrap_err();
         assert!(e.contains("derived seed"), "{e}");
+        // Both refusals carry the stable rule id RINZLER entries match.
+        assert!(e.starts_with("test-seed: "), "{e}");
+        assert!(
+            check_recorded(None, &d)
+                .unwrap_err()
+                .starts_with("test-seed: ")
+        );
     }
 
     fn commit(dir: &std::path::Path, msg: &str, extra: &[&str]) -> String {

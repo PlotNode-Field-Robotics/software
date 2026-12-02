@@ -73,13 +73,15 @@ pub const NEXT_COMMIT: &str = "%%RINZLER:next-commit%%";
 /// marker the PR text is the commit message, as `gh pr create --fill` makes it.
 pub const PR_TEXT: &str = "%%RINZLER:pr-text%%";
 /// Extra placeholders a bundle template may use.
-pub const BUNDLE_VARS: [&str; 6] = [
+pub const BUNDLE_VARS: [&str; 7] = [
     "head",
     "base",
     "judge_scan",
     "judge_scan_exit",
     "judge_meta",
     "judge_meta_exit",
+    // The judge's own derived test seed (D-056).
+    "seed",
 ];
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]

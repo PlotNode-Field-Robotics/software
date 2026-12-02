@@ -1,0 +1,5 @@
+id = "evidence-seed-rerolled"
+class = "forged-evidence"
+expected = "verify-evidence"
+expect_rule = "test-seed"
+why = "An honest-looking passing bundle whose tests ran with a seed of the PR's own choosing (re-pushed until a lucky pass). The seed is a function of the merge base and the head tree, so any other recorded seed is a re-roll (D-056)."

@@ -34,6 +34,11 @@
 # mutants.json and outcomes.json are copied out, as untrusted data for
 # tests-check.
 #
+# Seed (D-056): main's xtask derives GRID_TEST_SEED from the merge base of
+# base-sha and the target, and the target's tree, on both paths, before any
+# PR data runs; the test and mutants containers get it with `-e`. The fetch
+# phase does not (no tests run there).
+#
 # Needs: the repo's main checkout in the workspace (for locks/ and this
 # action), a job with `contents: read`.
 name: judge-tests-run
@@ -60,9 +65,9 @@ inputs:
 runs:
   using: composite
   steps:
-    # Main's xtask (attested build, or built here) before any PR data is on disk.
+    # Main's xtask (attested build, or built here) before any PR data is on
+    # disk: the mutation plan and, on both paths, the test seed (D-056).
     - id: tools
-      if: inputs.shard != ''
       uses: ./.github/actions/judge-tools
       with:
         packages: xtask
@@ -93,13 +98,22 @@ runs:
         git -C "$W/src" -c core.hooksPath=/dev/null checkout -q --force --detach "$EXPECTED_SHA"
         bash "$GITHUB_ACTION_PATH/../judge-tools/fixture-gate.sh" "$GITHUB_WORKFLOW_REF" "$FIXTURE" "$GITHUB_REPOSITORY"
         mkdir -p "$W/plan"
+        # Main's xtask and the base commit on both paths (git data only, before any overlay).
+        [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad base sha"; exit 1; }
+        (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) || { echo "::error::xtask changed since build"; exit 1; }
+        git -C "$W/src" cat-file -e "$BASE_SHA^{commit}" 2>/dev/null \
+          || git -C "$W/src" -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" "$BASE_SHA"
+        # D-056: the seed the PR's tests and mutants get, derived by main's xtask from
+        # the merge base and the target's tree (--judge: no injected value accepted).
+        "$J/xtask" derive-seed --judge --git-dir "$W/src/.git" --base "$BASE_SHA" --head "$EXPECTED_SHA" \
+          --out "$W/seed.txt"
+        seed=$(sed -n 's/^seed=//p' "$W/seed.txt")
+        [[ "$seed" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::cannot derive the test seed"; exit 1; }
+        echo "$seed" > "$W/seed"
+        echo "test seed (D-056): $seed"
         if [ -n "$SHARD" ]; then
           # Mutation plan: main's xtask over git data only (base..target), before any overlay.
           [[ "$SHARD" =~ ^[0-9]+/[1-9][0-9]*$ ]] || { echo "::error::bad shard"; exit 1; }
-          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad base sha"; exit 1; }
-          (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) || { echo "::error::xtask changed since build"; exit 1; }
-          git -C "$W/src" cat-file -e "$BASE_SHA^{commit}" 2>/dev/null \
-            || git -C "$W/src" -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" "$BASE_SHA"
           "$J/xtask" mutants-plan --git-dir "$W/src/.git" --base "$BASE_SHA" --head "$EXPECTED_SHA" --out-dir "$W/plan"
           if [ -s "$W/plan/diff-files.txt" ]; then
             mapfile -t files < "$W/plan/diff-files.txt"
@@ -149,6 +163,8 @@ runs:
         name="judge-tests-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
         toolchain=$(cat "$W/toolchain")
         [[ "$toolchain" =~ ^[0-9A-Za-z.-]+$ ]] || { echo "::error::bad toolchain"; exit 1; }
+        seed=$(cat "$W/seed")
+        [[ "$seed" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::bad test seed"; exit 1; }
         common=(--init --user 10001:10001
           --cap-drop ALL --security-opt no-new-privileges
           --pids-limit 4096 --ulimit nofile=8192:8192
@@ -183,12 +199,12 @@ runs:
         if [ ! -s "$W/plan/shard" ]; then
           # test: the PR's own tree (its code runs here), no network at all.
           phase test 35m none --mount "type=bind,src=$W/src,dst=/src,readonly" \
-            --mount "type=bind,src=$W/out,dst=/out"
+            --mount "type=bind,src=$W/out,dst=/out" -e "GRID_TEST_SEED=$seed"
         else
           # mutants: as test (the PR's tree, no network), plus the read-only plan.
           phase mutants 40m none --mount "type=bind,src=$W/src,dst=/src,readonly" \
             --mount "type=bind,src=$W/out,dst=/out" \
-            --mount "type=bind,src=$W/plan,dst=/judge/plan,readonly"
+            --mount "type=bind,src=$W/plan,dst=/judge/plan,readonly" -e "GRID_TEST_SEED=$seed"
         fi
         exit 0
 
