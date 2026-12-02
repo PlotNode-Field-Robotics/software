@@ -434,24 +434,24 @@ crates/xtask/src/cheats.rs	char_at	replace < with > in char_at	2ad822f4fcf525df
 crates/xtask/src/cheats.rs	char_at	replace < with > in char_at	2ad822f4fcf525df
 crates/xtask/src/cheats.rs	char_at	replace == with != in char_at	2ad822f4fcf525df
 crates/xtask/src/cheats.rs	char_at	replace == with != in char_at	2ad822f4fcf525df
-crates/xtask/src/cheats.rs	check_file	replace += with *= in check_file	d654eb1b8ccaaece
-crates/xtask/src/cheats.rs	check_file	replace += with *= in check_file	d654eb1b8ccaaece
-crates/xtask/src/cheats.rs	check_file	replace += with -= in check_file	d654eb1b8ccaaece
-crates/xtask/src/cheats.rs	check_file	replace += with -= in check_file	d654eb1b8ccaaece
-crates/xtask/src/cheats.rs	check_file	replace -= with += in check_file	d654eb1b8ccaaece
-crates/xtask/src/cheats.rs	check_file	replace -= with += in check_file	d654eb1b8ccaaece
-crates/xtask/src/cheats.rs	check_file	replace -= with /= in check_file	d654eb1b8ccaaece
-crates/xtask/src/cheats.rs	check_file	replace -= with /= in check_file	d654eb1b8ccaaece
-crates/xtask/src/cheats.rs	check_file	replace > with < in check_file	d654eb1b8ccaaece
-crates/xtask/src/cheats.rs	check_file	replace > with < in check_file	d654eb1b8ccaaece
-crates/xtask/src/cheats.rs	check_file	replace > with == in check_file	d654eb1b8ccaaece
-crates/xtask/src/cheats.rs	check_file	replace > with == in check_file	d654eb1b8ccaaece
-crates/xtask/src/cheats.rs	check_file	replace > with >= in check_file	d654eb1b8ccaaece
-crates/xtask/src/cheats.rs	check_file	replace > with >= in check_file	d654eb1b8ccaaece
-crates/xtask/src/cheats.rs	check_file	replace match guard *k > 0 with false in check_file	d654eb1b8ccaaece
-crates/xtask/src/cheats.rs	check_file	replace match guard *k > 0 with false in check_file	d654eb1b8ccaaece
-crates/xtask/src/cheats.rs	check_file	replace match guard *k > 0 with true in check_file	d654eb1b8ccaaece
-crates/xtask/src/cheats.rs	check_file	replace match guard *k > 0 with true in check_file	d654eb1b8ccaaece
+crates/xtask/src/cheats.rs	check_file_as	replace += with *= in check_file_as	6e6aec16f36293dc
+crates/xtask/src/cheats.rs	check_file_as	replace += with *= in check_file_as	6e6aec16f36293dc
+crates/xtask/src/cheats.rs	check_file_as	replace += with -= in check_file_as	6e6aec16f36293dc
+crates/xtask/src/cheats.rs	check_file_as	replace += with -= in check_file_as	6e6aec16f36293dc
+crates/xtask/src/cheats.rs	check_file_as	replace -= with += in check_file_as	6e6aec16f36293dc
+crates/xtask/src/cheats.rs	check_file_as	replace -= with += in check_file_as	6e6aec16f36293dc
+crates/xtask/src/cheats.rs	check_file_as	replace -= with /= in check_file_as	6e6aec16f36293dc
+crates/xtask/src/cheats.rs	check_file_as	replace -= with /= in check_file_as	6e6aec16f36293dc
+crates/xtask/src/cheats.rs	check_file_as	replace > with < in check_file_as	6e6aec16f36293dc
+crates/xtask/src/cheats.rs	check_file_as	replace > with < in check_file_as	6e6aec16f36293dc
+crates/xtask/src/cheats.rs	check_file_as	replace > with == in check_file_as	6e6aec16f36293dc
+crates/xtask/src/cheats.rs	check_file_as	replace > with == in check_file_as	6e6aec16f36293dc
+crates/xtask/src/cheats.rs	check_file_as	replace > with >= in check_file_as	6e6aec16f36293dc
+crates/xtask/src/cheats.rs	check_file_as	replace > with >= in check_file_as	6e6aec16f36293dc
+crates/xtask/src/cheats.rs	check_file_as	replace match guard *k > 0 with false in check_file_as	6e6aec16f36293dc
+crates/xtask/src/cheats.rs	check_file_as	replace match guard *k > 0 with false in check_file_as	6e6aec16f36293dc
+crates/xtask/src/cheats.rs	check_file_as	replace match guard *k > 0 with true in check_file_as	6e6aec16f36293dc
+crates/xtask/src/cheats.rs	check_file_as	replace match guard *k > 0 with true in check_file_as	6e6aec16f36293dc
 crates/xtask/src/cheats.rs	commented_assert	replace || with && in commented_assert	0f858e3ffdb6eae5
 crates/xtask/src/cheats.rs	fnv	replace ^= with &= in fnv	ec36c27baaffb3cf
 crates/xtask/src/cheats.rs	lex_with_comments	delete ! in lex_with_comments	56f2934f515cf421
@@ -700,56 +700,62 @@ crates/xtask/src/rustsrc.rs	Tree::from_git	replace > with >= in Tree::from_git	4
 crates/xtask/src/rustsrc.rs	Tree::from_git	replace > with >= in Tree::from_git	4ad3a1d0b64d477e
 crates/xtask/src/rustsrc.rs	Tree::from_git	replace || with && in Tree::from_git	4ad3a1d0b64d477e
 crates/xtask/src/rustsrc.rs	Tree::from_git	replace || with && in Tree::from_git	4ad3a1d0b64d477e
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_file	replace > with == in Walker<'_>::walk_file	d56f75ef27e77c31
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_file	replace > with >= in Walker<'_>::walk_file	d56f75ef27e77c31
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete ! in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Const(i) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Const(i) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Enum(i) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Enum(i) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::ExternCrate(i) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::ExternCrate(i) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Fn(i) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::ForeignMod(_) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::ForeignMod(i) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Impl(i) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Macro(i) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Static(i) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Static(i) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Struct(i) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Trait(i) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::TraitAlias(i) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::TraitAlias(i) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Type(i) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Type(i) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Union(i) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Union(i) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Use(i) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm syn::ImplItem::Const(c) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm syn::ImplItem::Type(t) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm syn::TraitItem::Const(c) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm syn::TraitItem::Fn(f) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm syn::TraitItem::Type(t) in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	replace && with || in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	replace && with || in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	replace && with || in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	replace += with *= in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	replace == with != in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	replace match guard path_attr.is_none() with true in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	replace || with && in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	replace || with && in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	replace || with && in Walker<'_>::walk_item	df0efdf469ac2397
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	replace || with && in Walker<'_>::walk_item	df0efdf469ac2397
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_file	replace - with + in Walker<'_>::walk_file	40de7b72fac634af
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_file	replace > with == in Walker<'_>::walk_file	40de7b72fac634af
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_file	replace > with >= in Walker<'_>::walk_file	40de7b72fac634af
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete ! in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Const(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Const(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Enum(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Enum(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::ExternCrate(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::ExternCrate(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Fn(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::ForeignMod(_) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::ForeignMod(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Impl(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Macro(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Static(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Static(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Struct(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Trait(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::TraitAlias(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::TraitAlias(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Type(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Type(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Union(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Union(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Use(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm syn::ImplItem::Const(c) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm syn::ImplItem::Type(t) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm syn::TraitItem::Const(c) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm syn::TraitItem::Fn(f) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm syn::TraitItem::Type(t) in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	replace && with || in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	replace && with || in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	replace && with || in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	replace += with *= in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	replace == with != in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	replace == with != in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	replace match guard path_attr.is_none() with true in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	replace || with && in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	replace || with && in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	replace || with && in Walker<'_>::walk_item	2f4ea6571ee96cd7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	replace || with && in Walker<'_>::walk_item	2f4ea6571ee96cd7
 crates/xtask/src/rustsrc.rs	attr_divergent	replace match guard path_segs(&l.path) == ["cfg"] with true in attr_divergent	abfbdc168658dbb1
-crates/xtask/src/rustsrc.rs	attr_mentions_path	replace attr_mentions_path -> bool with true	7c6d1b26ea65bf53
+crates/xtask/src/rustsrc.rs	attr_mentions_path	delete match arm syn::Meta::List(l) in attr_mentions_path	7c6d1b26ea65bf53
+crates/xtask/src/rustsrc.rs	attr_mentions_path	replace attr_mentions_path -> bool with false	7c6d1b26ea65bf53
 crates/xtask/src/rustsrc.rs	attr_mentions_path::walk	delete match arm TokenTree::Group(g) in attr_mentions_path::walk	474e3d249719588c
-crates/xtask/src/rustsrc.rs	attr_mentions_path::walk	replace && with || in attr_mentions_path::walk	474e3d249719588c
-crates/xtask/src/rustsrc.rs	attr_mentions_path::walk	replace attr_mentions_path::walk -> bool with true	474e3d249719588c
+crates/xtask/src/rustsrc.rs	attr_mentions_path::walk	delete match arm TokenTree::Ident(id) in attr_mentions_path::walk	474e3d249719588c
+crates/xtask/src/rustsrc.rs	attr_mentions_path::walk	replace + with * in attr_mentions_path::walk	474e3d249719588c
+crates/xtask/src/rustsrc.rs	attr_mentions_path::walk	replace + with - in attr_mentions_path::walk	474e3d249719588c
+crates/xtask/src/rustsrc.rs	attr_mentions_path::walk	replace attr_mentions_path::walk -> bool with false	474e3d249719588c
 crates/xtask/src/rustsrc.rs	attr_paths	replace + with * in attr_paths	98ddb49f0db738c1
 crates/xtask/src/rustsrc.rs	attr_paths	replace + with * in attr_paths	98ddb49f0db738c1
 crates/xtask/src/rustsrc.rs	attr_paths	replace + with * in attr_paths	98ddb49f0db738c1
 crates/xtask/src/rustsrc.rs	attr_paths	replace match guard p.as_char() == '#' with true in attr_paths	98ddb49f0db738c1
 crates/xtask/src/rustsrc.rs	attr_test_only	replace match guard path_segs(&l.path) == ["cfg"] with true in attr_test_only	b2febe0c27635627
+crates/xtask/src/rustsrc.rs	check_includes	replace match guard inside(pkg_dir, &f) with true in check_includes	84ad587a050de0c3
 crates/xtask/src/rustsrc.rs	classify_meta	replace && with || in classify_meta	23b3b81f772e6bb3
 crates/xtask/src/rustsrc.rs	classify_meta	replace == with != in classify_meta	23b3b81f772e6bb3
 crates/xtask/src/rustsrc.rs	classify_meta	replace match guard segs.iter().any(|s| s == "mutants") with true in classify_meta	23b3b81f772e6bb3
@@ -764,10 +770,10 @@ crates/xtask/src/rustsrc.rs	resolve	replace -= with += in resolve	471e64783b0527
 crates/xtask/src/rustsrc.rs	resolve	replace -= with /= in resolve	471e64783b0527d2
 crates/xtask/src/rustsrc.rs	resolve	replace || with && in resolve	471e64783b0527d2
 crates/xtask/src/rustsrc.rs	resolve	replace || with && in resolve	471e64783b0527d2
-crates/xtask/src/rustsrc.rs	scan	replace + with * in scan	788137d786cb52b0
-crates/xtask/src/rustsrc.rs	scan	replace + with - in scan	788137d786cb52b0
-crates/xtask/src/rustsrc.rs	scan	replace || with && in scan	788137d786cb52b0
-crates/xtask/src/rustsrc.rs	scan	replace || with && in scan	788137d786cb52b0
+crates/xtask/src/rustsrc.rs	scan	delete ! in scan	6d091edfa6f2bb49
+crates/xtask/src/rustsrc.rs	scan	replace || with && in scan	6d091edfa6f2bb49
+crates/xtask/src/rustsrc.rs	scan	replace || with && in scan	6d091edfa6f2bb49
+crates/xtask/src/rustsrc.rs	scan_tokens	replace + with * in scan_tokens	b47521c1b41cc24e
 crates/xtask/src/rustsrc.rs	scan_tokens	replace - with / in scan_tokens	b47521c1b41cc24e
 crates/xtask/src/rustsrc.rs	scan_tokens	replace match guard bang with true in scan_tokens	b47521c1b41cc24e
 crates/xtask/src/rustsrc.rs	scan_tokens	replace match guard bang || pathed with true in scan_tokens	b47521c1b41cc24e
