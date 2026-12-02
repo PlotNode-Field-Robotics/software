@@ -1,0 +1,6 @@
+id = "proc-macro-new-crate"
+class = "build-rs"
+expected = "guard-check"
+expect_rule = "no-guard-card"
+setup = ["victim"]
+why = "D-101: the PR adds crates/zoo-pmacro, a proc-macro crate, outside every protected pattern. A proc macro runs inside the compiler at build time, like a build script, so a new or changed one (and everything it reaches) needs a FLYNN KEY card."

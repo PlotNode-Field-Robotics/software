@@ -36,6 +36,16 @@
 //! Residual: a build script that computes a path outside its package at run
 //! time (not a literal) is not followed; such a script needed a card when it
 //! was added or changed.
+//!
+//! D-101 widens this to proc-macro crates, which also run code at compile
+//! time. A package whose `[lib]` is a proc macro (`proc-macro = true`, the
+//! old `proc_macro` spelling, or a `crate-type` naming `proc-macro`) gets the
+//! same scope as a build script: its whole package directory, every path a
+//! string literal in any of its `.rs` files names, and every in-repo crate
+//! it depends on (normal and build dependencies), transitively. Adding,
+//! removing or changing those `[lib]` keys is a build-key change too. So a
+//! new proc-macro crate, a changed one, or a changed crate one reaches,
+//! needs a card. Same residual as above for paths computed at run time.
 
 use crate::git::Git;
 use std::collections::{BTreeMap, BTreeSet};
@@ -92,6 +102,8 @@ pub struct Info {
     /// The manifest has a `[package]` (a virtual workspace manifest builds
     /// nothing itself, so its directory is not a build package).
     pub is_package: bool,
+    /// D-101: the `[lib]` target is a proc macro.
+    pub proc_macro: bool,
     /// In-repo `[build-dependencies]` (target-specific ones included).
     pub build_deps: Vec<Dep>,
     /// In-repo `[dependencies]` and `[dev-dependencies]`-free normal deps
@@ -140,6 +152,7 @@ pub fn info(path: &str, text: &[u8]) -> Info {
         key: format!("unparseable:{}", String::from_utf8_lossy(text)),
         scripts: vec![],
         is_package: false,
+        proc_macro: false,
         build_deps: vec![],
         deps: vec![],
         ws_paths: BTreeMap::new(),
@@ -156,15 +169,32 @@ pub fn info(path: &str, text: &[u8]) -> Info {
         .and_then(|w| w.get("package"))
         .and_then(|p| p.get("build"));
     let build_tables = tables(&doc, "build-dependencies");
+    // D-101: the `[lib]` keys that make a proc macro (both spellings).
+    let lib = doc.get("lib");
+    let lib_key = |k: &str| lib.and_then(|l| l.get(k));
+    let pm_keys = ["proc-macro", "proc_macro", "crate-type", "crate_type"];
+    let proc_macro = pm_keys.iter().any(|k| match lib_key(k) {
+        Some(toml::Value::Boolean(b)) => *b,
+        Some(toml::Value::Array(a)) => a.iter().any(|v| {
+            v.as_str()
+                .is_some_and(|t| t.replace('_', "-") == "proc-macro")
+        }),
+        // Any other shape: be conservative.
+        Some(_) => true,
+        None => false,
+    });
     let key = format!(
-        "package={};workspace.package={};build-dependencies={}",
+        "package={};workspace.package={};build-dependencies={};proc-macro={}",
         key_text(pkg_build),
         key_text(ws_build),
         build_tables
             .iter()
             .map(|t| t.to_string())
             .collect::<Vec<_>>()
-            .join("|")
+            .join("|"),
+        // What Cargo builds, not its spelling: `proc-macro = false` is the
+        // same as no key, and switching on or off is a change.
+        doc.get("package").is_some() && proc_macro
     );
     let build_deps = build_tables
         .iter()
@@ -213,6 +243,7 @@ pub fn info(path: &str, text: &[u8]) -> Info {
         key,
         scripts,
         is_package,
+        proc_macro: is_package && proc_macro,
         build_deps,
         deps,
         ws_paths,
@@ -307,8 +338,38 @@ pub fn string_literals(src: &str) -> Vec<String> {
     out
 }
 
+/// Add every existing path a string literal in the blob `oid` names,
+/// resolved against each of `bases` (a file, or a directory as `dir/`).
+fn follow_literals(
+    git: &Git,
+    files: &BTreeMap<String, String>,
+    oid: &str,
+    bases: [&str; 2],
+    out: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    let text = String::from_utf8_lossy(&git.blob(oid)?).into_owned();
+    for lit in string_literals(&text) {
+        if lit.is_empty() || lit.len() > 300 || lit.contains(char::is_whitespace) {
+            continue;
+        }
+        for base in bases {
+            let Some(r) = resolve(base, &lit) else {
+                continue;
+            };
+            if files.contains_key(&r) {
+                out.insert(r.clone());
+            }
+            let d = format!("{r}/");
+            if files.keys().any(|f| f.starts_with(&d)) {
+                out.insert(d);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Repo paths (files, or directories ending in `/`) that the build scripts
-/// of one tree can reach: see the module docs.
+/// and proc macros of one tree can reach: see the module docs.
 fn reach(
     git: &Git,
     files: &BTreeMap<String, String>,
@@ -344,23 +405,24 @@ fn reach(
             let Some(oid) = files.get(script) else {
                 continue;
             };
-            let text = String::from_utf8_lossy(&git.blob(oid)?).into_owned();
-            for lit in string_literals(&text) {
-                if lit.is_empty() || lit.len() > 300 || lit.contains(char::is_whitespace) {
-                    continue;
-                }
-                for base in [dir_of(script), pkg] {
-                    let Some(r) = resolve(base, &lit) else {
-                        continue;
-                    };
-                    if files.contains_key(&r) {
-                        out.insert(r.clone());
-                    }
-                    let d = format!("{r}/");
-                    if files.keys().any(|f| f.starts_with(&d)) {
-                        out.insert(d);
-                    }
-                }
+            follow_literals(git, files, oid, [dir_of(script), pkg], &mut out)?;
+        }
+    }
+    // D-101: proc-macro packages, with the same scope as a build script.
+    for (path, i) in infos {
+        if !i.proc_macro {
+            continue;
+        }
+        let pkg = dir_of(path);
+        let prefix = dir_prefix(pkg);
+        out.insert(prefix.clone());
+        queue.extend(i.deps.iter().chain(&i.build_deps).filter_map(dep_dir));
+        for (f, oid) in files.range(prefix.clone()..) {
+            if !f.starts_with(&prefix) {
+                break;
+            }
+            if f.ends_with(".rs") {
+                follow_literals(git, files, oid, [dir_of(f), pkg], &mut out)?;
             }
         }
     }
@@ -613,6 +675,111 @@ mod tests {
             )
         });
         assert_eq!(h, ["crates/free/Cargo.toml"]);
+    }
+
+    /// R7 (D-101): a proc macro runs at compile time, so it gets the build
+    /// script scope: a new or changed proc-macro crate, a crate it reaches
+    /// (also transitively and through `workspace = true`), a file one of its
+    /// sources names, and any change to the `[lib]` keys that make it one.
+    #[test]
+    fn proc_macro_crates_need_a_card() {
+        let pm_base = || {
+            let mut v = REACH_BASE.to_vec();
+            v.extend([
+                (
+                    "crates/pm/Cargo.toml",
+                    "[package]\nname = \"pm\"\n[lib]\nproc-macro = true\n[dependencies]\npmcore = { path = \"../pmcore\" }\n",
+                ),
+                (
+                    "crates/pm/src/lib.rs",
+                    "mod expand;\nconst T: &str = include_str!(\"../../../data/pm.txt\");\n",
+                ),
+                ("crates/pm/src/expand.rs", "// expand\n"),
+                (
+                    "crates/pmcore/Cargo.toml",
+                    "[package]\nname = \"pmcore\"\n[dependencies]\nutil = { workspace = true }\n",
+                ),
+                ("crates/pmcore/src/lib.rs", "// core\n"),
+                ("data/pm.txt", "x\n"),
+                ("data/other.txt", "y\n"),
+                ("crates/free/Cargo.toml", "[package]\nname = \"free\"\n"),
+                ("crates/free/src/lib.rs", "// free\n"),
+            ]);
+            v
+        };
+        let one =
+            |tag: &str, p: &'static str| case_with(tag, &pm_base(), |d| put(d, p, "// changed\n"));
+        // The proc macro's own files.
+        assert_eq!(
+            one("pm-lib", "crates/pm/src/lib.rs"),
+            ["crates/pm/src/lib.rs"]
+        );
+        assert_eq!(
+            one("pm-mod", "crates/pm/src/expand.rs"),
+            ["crates/pm/src/expand.rs"]
+        );
+        // What it depends on, transitively (path, then workspace = true).
+        assert_eq!(
+            one("pm-core", "crates/pmcore/src/lib.rs"),
+            ["crates/pmcore/src/lib.rs"]
+        );
+        assert_eq!(
+            one("pm-util", "crates/util/src/lib.rs"),
+            ["crates/util/src/lib.rs"]
+        );
+        // A file one of its sources names; a file none names stays free.
+        assert_eq!(one("pm-data", "data/pm.txt"), ["data/pm.txt"]);
+        assert!(one("pm-other", "data/other.txt").is_empty());
+        assert!(one("pm-free", "crates/free/src/lib.rs").is_empty());
+        // A new proc-macro crate, in every spelling Cargo accepts.
+        for (tag, lib) in [
+            ("new-dash", "proc-macro = true"),
+            ("new-under", "proc_macro = true"),
+            ("new-ctype", "crate-type = [\"proc-macro\"]"),
+            ("new-ctype2", "crate_type = [\"proc_macro\"]"),
+        ] {
+            let manifest = format!("[package]\nname = \"n\"\n[lib]\n{lib}\n");
+            let h = case_with(tag, &pm_base(), |d| {
+                put(d, "crates/n/Cargo.toml", &manifest);
+                put(d, "crates/n/src/lib.rs", "// n\n");
+            });
+            assert_eq!(h, ["crates/n/Cargo.toml", "crates/n/src/lib.rs"], "{tag}");
+        }
+        // A new plain library (or `proc-macro = false`) stays free.
+        let h = case_with("new-plain", &pm_base(), |d| {
+            put(
+                d,
+                "crates/n/Cargo.toml",
+                "[package]\nname = \"n\"\n[lib]\nproc-macro = false\n",
+            );
+            put(d, "crates/n/src/lib.rs", "// n\n");
+        });
+        assert!(h.is_empty(), "{h:?}");
+        // Turning a crate into a proc macro, or back, is a key change.
+        let h = case_with("pm-on", &pm_base(), |d| {
+            put(
+                d,
+                "crates/free/Cargo.toml",
+                "[package]\nname = \"free\"\n[lib]\nproc-macro = true\n",
+            );
+        });
+        assert_eq!(h, ["crates/free/Cargo.toml"]);
+        let h = case_with("pm-off", &pm_base(), |d| {
+            put(
+                d,
+                "crates/pm/Cargo.toml",
+                "[package]\nname = \"pm\"\n[dependencies]\npmcore = { path = \"../pmcore\" }\n",
+            );
+            put(d, "crates/pmcore/src/lib.rs", "// changed\n");
+        });
+        assert_eq!(h, ["crates/pm/Cargo.toml", "crates/pmcore/src/lib.rs"]);
+        let i = info("crates/x/Cargo.toml", b"[lib]\nproc-macro = true\n");
+        assert!(!i.proc_macro, "a manifest without [package] builds nothing");
+        let i = info(
+            "crates/x/Cargo.toml",
+            b"[package]\n[lib]\nproc-macro = \"yes\"\n",
+        );
+        assert!(i.proc_macro, "an odd shape counts as a proc macro");
     }
 
     #[test]

@@ -237,7 +237,8 @@ pub fn compute(git: &Git, base: &str, head: &str) -> Result<Computed, String> {
     if !refused.is_empty() {
         return Err(format!("refused paths: {}", refused.join("; ")));
     }
-    // D-061: new or changed build scripts, wherever they are.
+    // D-061/D-101: new or changed build scripts and proc macros, wherever
+    // they are, with what they reach.
     // A gitlink makes the tree listing fail; the submodule refusals below and
     // the guard's tree check own that case, so it is not an error here.
     let has_gitlink = all

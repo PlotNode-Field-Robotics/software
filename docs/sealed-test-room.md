@@ -298,7 +298,8 @@ parallel across `--jobs` scratch copies (each container capped at 6 GiB).
   - Build scripts and proc macros run in the build container. They can
     make any test binary, main's unchanged tests included, do anything,
     including always exiting 0. That is R1 by another road.
-  - `build.rs` is guarded (card, D-061). PR-owned proc macros are not.
+  - `build.rs` is guarded (card, D-061), and so are new or changed
+    proc-macro crates and everything they reach (card, D-101).
 - **R4: container escape.**
   - A kernel or docker escape from the room reaches the single-use VM.
     The reader holds only the job's read token; the uploaded artifact is
@@ -318,8 +319,9 @@ parallel across `--jobs` scratch copies (each container capped at 6 GiB).
   `include-own-source`, the early-exit card rule and review cover part of
   it. Proposed: one canonical package set for every test-phase call.
 - **R8: build-time state.** The build phase may write the scratch copy's
-  target, so a PR build script (carded, D-061) or proc macro (not carded)
-  can leave state for the next mutant's build. That is R3.
+  target, so a PR build script (carded, D-061) or proc macro (carded when
+  new or changed, D-101) can leave state for the next mutant's build. That
+  is R3; a card-free PR can no longer bring either.
 
 ## How it is tested
 

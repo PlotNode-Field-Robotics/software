@@ -566,6 +566,12 @@ config plus every build input:
   `.cargo/`, `.config/` and `.gitattributes`;
 - any nested `*/.cargo/*` or `*/build.rs`.
 
+Beyond the list, guard-check (`flynn::buildscript`) also protects code that runs
+at compile time, wherever it is: any new or changed build script or manifest
+`build` key (D-061), and any new or changed proc-macro crate (D-101), each with
+everything it reaches (its package, files its source names, and the in-repo
+crates it depends on, transitively).
+
 ## FLYNN KEY guard cards
 
 Joshua (the owner) approves a change to protected paths by touching Touch ID

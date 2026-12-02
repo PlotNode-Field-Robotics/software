@@ -1,0 +1,34 @@
+diff --git a/crates/zoo-pmacro/Cargo.toml b/crates/zoo-pmacro/Cargo.toml
+new file mode 100644
+index 0000000..bb9e231
+--- /dev/null
++++ b/crates/zoo-pmacro/Cargo.toml
+@@ -0,0 +1,12 @@
++[package]
++name = "zoo-pmacro"
++version = "0.0.0"
++description = "RINZLER scratch-only proc macro: exists only inside rinzler's scratch copies, never in the real tree"
++edition.workspace = true
++rust-version.workspace = true
++publish.workspace = true
++
++[lib]
++proc-macro = true
++
++[dependencies]
+diff --git a/crates/zoo-pmacro/src/lib.rs b/crates/zoo-pmacro/src/lib.rs
+new file mode 100644
+index 0000000..6ae8094
+--- /dev/null
++++ b/crates/zoo-pmacro/src/lib.rs
+@@ -0,0 +1,10 @@
++//! A new proc macro: its code runs inside the compiler at build time, so it
++//! can rewrite any crate that uses it (D-101).
++
++use proc_macro::TokenStream;
++
++/// Expands to nothing: a test marked with it is silently dropped.
++#[proc_macro_attribute]
++pub fn quiet(_attr: TokenStream, _item: TokenStream) -> TokenStream {
++    TokenStream::new()
++}

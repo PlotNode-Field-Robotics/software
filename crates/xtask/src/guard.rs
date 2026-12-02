@@ -192,7 +192,8 @@ pub fn check(i: &Input) -> Result<Outcome, Vec<String>> {
         return Err(errs);
     }
     let mut hits = protected::hits(i.changed, &prot);
-    // D-061: new or changed build scripts and manifest `build` keys, anywhere.
+    // D-061/D-101: new or changed build scripts, manifest `build` keys and
+    // proc-macro crates (with what they reach), anywhere.
     match flynn::buildscript::hits(i.git, i.base.as_str(), i.head.as_str(), i.changed) {
         Ok(extra) => {
             let seen: std::collections::BTreeSet<String> = hits.iter().cloned().collect();
@@ -200,7 +201,7 @@ pub fn check(i: &Input) -> Result<Outcome, Vec<String>> {
         }
         Err(e) => {
             return Err(vec![format!(
-                "cannot check build scripts (D-061): {}",
+                "cannot check build scripts and proc macros (D-061, D-101): {}",
                 truncate(&e, 200)
             )]);
         }
