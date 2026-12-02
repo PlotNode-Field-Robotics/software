@@ -285,6 +285,23 @@ mod tests {
     }
 
     #[test]
+    fn gzip_utf16_stream_bytes_are_exact() {
+        let b = byte_var("gzip-utf16").unwrap();
+        assert_eq!(b.len(), 12 + 48 + 14);
+        // Each stream byte is (i * 29 + 0x41) with the high bit forced on.
+        assert!(b[12..60].iter().all(|x| x & 0x80 != 0));
+        assert_eq!([b[12], b[13], b[14]], [0xC1, 0xDE, 0xFB]);
+        assert_eq!(b[59], 0x94);
+    }
+
+    #[test]
+    fn zero_width_space_goes_after_the_fourth_character_only() {
+        assert_eq!(canary_zero_width("ABCDEFGH"), "ABCD\u{200B}EFGH");
+        assert_eq!(canary_zero_width("ABCD"), "ABCD");
+        assert_eq!(canary_zero_width("ABCDE"), "ABCD\u{200B}E");
+    }
+
+    #[test]
     fn first_canary_skips_comments() {
         let t = "# comment\n\nchan-a    VALUE-ONE\nchan-b VALUE-TWO\n";
         assert_eq!(first_canary(t).as_deref(), Some("VALUE-ONE"));

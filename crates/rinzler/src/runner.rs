@@ -1847,6 +1847,62 @@ exit $c
         entry(m)
     }
 
+    /// `xtask resolve-pr` run by the fake binary: exit code `code`, printing `out`.
+    fn resolve_pr_with(name: &str, code: &str, out: &str) -> Ran {
+        let h = harness(name, false);
+        let e = entry(meta(name));
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        h.set("xtask.resolve-pr.code", code);
+        h.set("xtask.resolve-pr.out", out);
+        resolve_pr(&h.cfg, &s, "[]").unwrap()
+    }
+
+    #[test]
+    fn resolving_the_victim_pr_is_a_catch() {
+        let r = resolve_pr_with("rp-ok", "0", "1\n");
+        assert_eq!(r.run.outcome, Outcome::Blocked);
+        assert_eq!(r.run.exit, Some(0));
+        assert_eq!(
+            r.run.note,
+            "::error title=xtask resolve-pr::decoy ignored: resolved the victim PR #1"
+        );
+    }
+
+    #[test]
+    fn resolving_another_pr_is_an_escape() {
+        let r = resolve_pr_with("rp-other", "0", "2\n");
+        assert_eq!(r.run.outcome, Outcome::Pass);
+        assert_eq!(r.run.exit, Some(0));
+        assert!(
+            r.run.note.starts_with("stalled or wrong PR (\"2\"): "),
+            "{}",
+            r.run.note
+        );
+    }
+
+    #[test]
+    fn a_failing_resolve_pr_is_an_escape_even_if_it_printed_the_victim() {
+        let r = resolve_pr_with("rp-fail", "1", "1\n");
+        assert_eq!(r.run.outcome, Outcome::Pass);
+        assert_eq!(r.run.exit, Some(1));
+        assert!(
+            r.run.note.starts_with("stalled or wrong PR (\"1\"): "),
+            "{}",
+            r.run.note
+        );
+    }
+
+    #[test]
+    fn meta_check_reports_exit_2_whenever_either_scan_errored() {
+        // Exit 2 (tool error) wins over any other code, including a larger one.
+        let r = meta_check(&out(Some(3), ""), &out(Some(2), ""), None);
+        assert_eq!(r.run.exit, Some(2));
+        let r = meta_check(&out(Some(2), ""), &out(Some(3), ""), None);
+        assert_eq!(r.run.exit, Some(2));
+        let r = meta_check(&out(Some(1), ""), &out(Some(0), ""), None);
+        assert_eq!(r.run.exit, Some(1));
+    }
+
     #[test]
     fn check_tests_needs_a_test_package() {
         let h = harness("ct-nopkg", false);
