@@ -215,8 +215,8 @@ xtask::bin/xtask lint::tests::composite_actions_are_linted
 xtask::bin/xtask lint::tests::containers_must_be_the_toolbox_image
 xtask::bin/xtask lint::tests::docker_digest_and_local_actions_pass_pin_check
 xtask::bin/xtask lint::tests::event_interpolation_in_run_fails
+xtask::bin/xtask lint::tests::every_workflow_needs_bash_pipefail_defaults
 xtask::bin/xtask lint::tests::garbage_yaml_fails
-xtask::bin/xtask lint::tests::gate_workflows_need_bash_pipefail_defaults
 xtask::bin/xtask lint::tests::good_workflow_passes
 xtask::bin/xtask lint::tests::guard_fixture_only_in_selftest
 xtask::bin/xtask lint::tests::inputs_and_outputs_in_run_fail
