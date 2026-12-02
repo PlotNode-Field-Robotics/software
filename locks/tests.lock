@@ -59,6 +59,7 @@ courier run::tests::limits_are_what_the_readme_says
 courier run::tests::private_list_checks_never_show_content
 courier run::tests::ref_choice
 courier run::tests::size_limits
+courier util::tests::busy_executables_are_retried_and_other_errors_are_not
 courier util::tests::clean_neutralises_controls_and_truncates
 courier util::tests::now_is_after_2026
 courier util::tests::oid_shapes
