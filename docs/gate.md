@@ -187,13 +187,20 @@ gate.
      shard's artifact names the wrong shard, a run did not finish, or it
      listed mutants without outcomes;
    - `out-of-package-source`: a `mod` (`x.rs`, `x/mod.rs`, `#[path]`), a
-     target path or an `include!` resolves outside its package directory,
-     or an `include!` path is computed; such code would be neither scanned
-     nor planned, so it is refused.
+     target path or an `include!` resolves outside its package directory;
+     a `path =` sits inside a `cfg_attr`; a `#[path]`/`include*!` path is
+     absolute, contains `\` or `:`, climbs past the repository root or is
+     computed; a module file is missing from the tree; or an
+     `include_str!`/`include_bytes!` reads outside the package other than
+     the protected data directories `locks/` and `privacy/`. Such code would
+     be neither scanned nor planned, so it is refused.
 
-   The mutation plan also covers changed test helpers: a package is mutated
-   whenever any of its test code changes (a `#[test]` fn, a non-test fn in a
-   `#[cfg(test)]` module, `tests/common/`, `benches/`).
+   The mutation plan also mutates a package whenever any of its test code
+   changes (a `#[test]` fn, a non-test fn in a `#[cfg(test)]` module, code
+   under a cfg that mentions `test` divergently such as `cfg(any(test, ..))`,
+   `tests/common/`, `benches/`), and whenever any other file in the package
+   directory changes that no target reaches as Rust source (fixtures and
+   data read by tests, the manifest, unreached `.rs` files).
 
    Known residual (stage 1, not fixed): PR code runs inside the mutants
    container, so it could forge what lands in `/out`, the same class as the

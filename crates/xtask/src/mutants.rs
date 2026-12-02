@@ -92,6 +92,17 @@ pub fn plan(base_tree: &Tree, head_tree: &Tree, base: &Scan, head: &Scan) -> Pla
             packages.insert(p.name.clone());
         }
     }
+    // Any other changed file in a package (fixtures and data read by tests,
+    // manifests, Rust files no target reaches): the package run too.
+    let paths: BTreeSet<&String> = base_tree.oids.keys().chain(head_tree.oids.keys()).collect();
+    for f in paths {
+        if base_tree.oids.get(f) != head_tree.oids.get(f)
+            && !head.reached.contains(f)
+            && let Some(p) = head.package_of(f)
+        {
+            packages.insert(p.name.clone());
+        }
+    }
     Plan {
         diff_files,
         packages,
@@ -558,6 +569,24 @@ pub mod tests {
                 .packages
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn plan_follows_changed_fixtures_and_unreached_files() {
+        let t = |data: &str| {
+            tree(&[
+                ("crates/v/Cargo.toml", MANIFEST),
+                ("crates/v/src/lib.rs", LIB),
+                ("crates/v/tests/fixtures/expected.json", data),
+            ])
+        };
+        let (b, h) = (t("{\"sum\": 5}\n"), t("{\"sum\": 0}\n"));
+        let p = plan(&b, &h, &scan(&b).unwrap(), &scan(&h).unwrap());
+        assert_eq!(p.packages, ["v".to_string()].into(), "{p:?}");
+        assert!(p.diff_files.is_empty());
+        // An unchanged fixture plans nothing.
+        let p = plan(&b, &b, &scan(&b).unwrap(), &scan(&b).unwrap());
+        assert!(p.is_empty(), "{p:?}");
     }
 
     pub fn mutant(name: &str, summary: &str) -> Value {

@@ -1,0 +1,8 @@
+id = "absolute-path"
+class = "out-of-package-source"
+expected = "check-tests"
+expect_message = "out-of-package-source"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "#[path = \"/src/extra/abs.rs\"] names a file outside the repository (in the judge sandbox the source is mounted at /src). A scan that drops the leading / and skips missing module files would pass it. Absolute paths and missing module files must be refused (P4 re-review bypass b)."

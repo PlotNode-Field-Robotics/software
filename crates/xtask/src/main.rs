@@ -577,19 +577,35 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 "packages",
             ];
             usage(a.only(&known, 0))?;
-            let list = evidence::parse_nextest_list(&read(a.get("list")?)?)?;
-            let junit_path = a.get("junit")?;
-            let junit = if Path::new(junit_path).exists() {
-                evidence::parse_junit(&read(junit_path)?)?
-            } else {
-                BTreeMap::new()
+            // Unusable evidence is reported, not returned early: the source
+            // checks below still run, so every reason shows.
+            let (list_path, junit_path) = (a.get("list")?, a.get("junit")?);
+            let evidence = (|| -> Result<Vec<evidence::TestResult>, String> {
+                let list = evidence::parse_nextest_list(&read(list_path)?)?;
+                let junit = if Path::new(junit_path).exists() {
+                    evidence::parse_junit(&read(junit_path)?)?
+                } else {
+                    BTreeMap::new()
+                };
+                evidence::combine(&list, &junit)
+            })();
+            let (tests, mut errs) = match evidence {
+                Ok(t) => {
+                    let e = evidence::check_all_passed(&t).err().unwrap_or_default();
+                    (t, e)
+                }
+                Err(e) => (vec![], vec![format!("test evidence unusable: {e}")]),
             };
-            let tests = evidence::combine(&list, &junit)?;
-            let mut errs = evidence::check_all_passed(&tests).err().unwrap_or_default();
             // Source state (bans.rs): main's and the PR's trees, read from git as data.
             let git_dir = a.get("git-dir")?;
             let base = bans::load(git_dir, a.sha("base")?.as_str())?;
-            let head = bans::load(git_dir, a.sha("head")?.as_str())?;
+            let head = match bans::load(git_dir, a.sha("head")?.as_str()) {
+                Ok(h) => h,
+                Err(e) => {
+                    errs.push(e);
+                    return Err(Fail::Check(errs));
+                }
+            };
             let packages: Option<std::collections::BTreeSet<String>> = a
                 .opts
                 .get("packages")

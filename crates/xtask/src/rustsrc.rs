@@ -35,6 +35,9 @@ const MAX_DEPTH: usize = 48;
 /// under `crates/`, and the lock files under `locks/`.
 pub struct Tree {
     pub files: BTreeMap<String, String>,
+    /// Every blob under `crates/` (path -> blob id), read or not: a change
+    /// to a fixture or other non-Rust file is still a change to its package.
+    pub oids: BTreeMap<String, String>,
 }
 
 impl Tree {
@@ -58,6 +61,7 @@ impl Tree {
         );
         let raw = crate::gitscan::git("ls-tree", &a)?;
         let mut files = BTreeMap::new();
+        let mut oids = BTreeMap::new();
         let mut total = 0usize;
         for entry in raw.split(|&b| b == 0).filter(|e| !e.is_empty()) {
             let entry =
@@ -73,6 +77,9 @@ impl Tree {
                     "{shown}: symlink or submodule under crates/ (mode {}); refused",
                     f[0]
                 ));
+            }
+            if path.starts_with("crates/") {
+                oids.insert(path.to_string(), f[2].to_string());
             }
             let wanted = path.ends_with(".rs")
                 || path.ends_with("/Cargo.toml")
@@ -93,7 +100,7 @@ impl Tree {
             let text = String::from_utf8(data).map_err(|_| format!("{shown}: not UTF-8"))?;
             files.insert(path.to_string(), text);
         }
-        Ok(Tree { files })
+        Ok(Tree { files, oids })
     }
 
     pub fn get(&self, path: &str) -> Option<&str> {
@@ -188,6 +195,8 @@ pub struct Scan {
     /// otherwise the `#[cfg(test)]` items and `#[test]` fns in it). A change
     /// here means the package's tests (or their helpers) changed.
     pub test_code: BTreeMap<String, String>,
+    /// Rust files some target reaches through its module tree.
+    pub reached: BTreeSet<String>,
 }
 
 /// Rule id: a module, `#[path]`, target or `include!` that resolves outside
@@ -198,24 +207,35 @@ fn inside(pkg_dir: &str, path: &str) -> bool {
     path.starts_with(&format!("{pkg_dir}/"))
 }
 
-/// `include!("...")` targets in a token stream, resolved against `dir`;
-/// `Err` for an include whose argument is not a plain string literal.
-fn includes(ts: &TokenStream, dir: &str, out: &mut Vec<Result<String, String>>) {
+/// Protected data directories (locks/protected-paths.txt) that tests may
+/// read with `include_str!`/`include_bytes!` from outside their package: a
+/// change there needs a FLYNN KEY card anyway.
+const SHARED_DATA: [&str; 2] = ["locks/", "privacy/"];
+
+/// `include!`/`include_str!`/`include_bytes!` targets in a token stream,
+/// resolved against `dir`: (macro, path or the unresolvable argument).
+fn includes(ts: &TokenStream, dir: &str, out: &mut Vec<(String, Result<String, String>)>) {
     let v: Vec<TokenTree> = ts.clone().into_iter().collect();
     for (i, t) in v.iter().enumerate() {
         match t {
-            TokenTree::Ident(id) if ident_name(id) == "include" && is_punct(v.get(i + 1), '!') => {
+            TokenTree::Ident(id)
+                if matches!(
+                    ident_name(id).as_str(),
+                    "include" | "include_str" | "include_bytes"
+                ) && is_punct(v.get(i + 1), '!') =>
+            {
                 if let Some(TokenTree::Group(g)) = v.get(i + 2) {
                     let inner: Vec<TokenTree> = g.stream().into_iter().collect();
-                    match inner.as_slice() {
+                    let r = match inner.as_slice() {
                         [TokenTree::Literal(l)] => {
                             match syn::parse_str::<syn::LitStr>(&l.to_string()) {
-                                Ok(s) => out.push(Ok(join(dir, &s.value()))),
-                                Err(_) => out.push(Err(l.to_string())),
+                                Ok(s) => resolve(dir, &s.value()),
+                                Err(_) => Err(l.to_string()),
                             }
                         }
-                        _ => out.push(Err(g.stream().to_string())),
-                    }
+                        _ => Err(g.stream().to_string()),
+                    };
+                    out.push((ident_name(id), r));
                 }
             }
             TokenTree::Group(g) => includes(&g.stream(), dir, out),
@@ -224,22 +244,43 @@ fn includes(ts: &TokenStream, dir: &str, out: &mut Vec<Result<String, String>>) 
     }
 }
 
+/// A source path from `#[path]` or `include*!`, relative to `dir`. Absolute
+/// paths, `\` or `:` (Windows separators, drive letters) and `..` past the
+/// repository root are refused: `join` would silently read them as relative.
+fn resolve(dir: &str, rel: &str) -> Result<String, String> {
+    let bad = || Err(format!("{rel:?} (absolute or not a plain relative path)"));
+    if rel.starts_with('/') || rel.contains('\\') || rel.contains(':') || rel.is_empty() {
+        return bad();
+    }
+    let mut depth = dir.split('/').filter(|c| !c.is_empty()).count();
+    for c in rel.split('/') {
+        match c {
+            "" | "." => {}
+            ".." if depth == 0 => return bad(),
+            ".." => depth -= 1,
+            _ => depth += 1,
+        }
+    }
+    Ok(join(dir, rel))
+}
+
 fn check_includes(file: &str, ts: &TokenStream, pkg_dir: &str) -> Result<(), String> {
     let mut v = vec![];
     includes(ts, dirname(file), &mut v);
-    for r in v {
+    for (mac, r) in v {
         match r {
             Ok(p) if inside(pkg_dir, &p) => {}
+            Ok(p) if mac != "include" && SHARED_DATA.iter().any(|d| p.starts_with(d)) => {}
             Ok(p) => {
                 return Err(format!(
-                    "{OUT_OF_PACKAGE}: {}: include! of {} resolves outside package {pkg_dir}; refused",
+                    "{OUT_OF_PACKAGE}: {}: {mac}! of {} resolves outside package {pkg_dir}; refused",
                     crate::util::truncate(file, 160),
                     crate::util::truncate(&p, 160)
                 ));
             }
             Err(arg) => {
                 return Err(format!(
-                    "{OUT_OF_PACKAGE}: {}: include! of a computed path ({}) cannot be checked; refused",
+                    "{OUT_OF_PACKAGE}: {}: {mac}! of {} cannot be checked; refused",
                     crate::util::truncate(file, 160),
                     crate::util::truncate(&arg, 80)
                 ));
@@ -362,6 +403,34 @@ fn attr_test_only(a: &syn::Attribute) -> bool {
         syn::Meta::List(l) if path_segs(&l.path) == ["cfg"] => {
             cfg_class(&l.tokens) == CfgClass::TestOnly
         }
+        _ => false,
+    }
+}
+
+/// `#[cfg(<predicate that mentions test but is not test-only>)]`: code
+/// that differs between test and shipped builds.
+fn attr_divergent(a: &syn::Attribute) -> bool {
+    match &a.meta {
+        syn::Meta::List(l) if path_segs(&l.path) == ["cfg"] => {
+            cfg_class(&l.tokens) == CfgClass::Divergent
+        }
+        _ => false,
+    }
+}
+
+/// Does this attribute's argument list name `path` (as in
+/// `cfg_attr(pred, path = "..")`)?
+fn attr_mentions_path(a: &syn::Attribute) -> bool {
+    fn walk(ts: TokenStream) -> bool {
+        let v: Vec<TokenTree> = ts.into_iter().collect();
+        v.iter().enumerate().any(|(i, t)| match t {
+            TokenTree::Ident(id) => ident_name(id) == "path" && is_punct(v.get(i + 1), '='),
+            TokenTree::Group(g) => walk(g.stream()),
+            _ => false,
+        })
+    }
+    match &a.meta {
+        syn::Meta::List(l) => walk(l.tokens.clone()),
         _ => false,
     }
 }
@@ -586,6 +655,9 @@ struct Ctx {
     /// Inside an inline `mod x { .. }` block (affects `#[path]`).
     inline: bool,
     in_test: bool,
+    /// Under a cfg that mentions `test` divergently (`cfg(any(test, ..))`,
+    /// `cfg(not(test))`): counted as test code for the mutation plan too.
+    divergent: bool,
     depth: usize,
 }
 
@@ -686,7 +758,7 @@ impl Walker<'_> {
         if f.attrs.iter().any(attr_test_only) {
             ctx.in_test = true;
         }
-        if ctx.in_test && record {
+        if (ctx.in_test || ctx.divergent) && record {
             self.test_text
                 .entry(ctx.file.clone())
                 .or_default()
@@ -733,7 +805,8 @@ impl Walker<'_> {
         let in_test = ctx.in_test || attrs.iter().any(attr_test_only);
         // Test code inside a shipped file: the cfg(test) item or #[test] fn as a whole.
         let test_fn = matches!(item, Item::Fn(f) if f.attrs.iter().any(is_test_attr));
-        if record && !ctx.in_test && (in_test || test_fn) {
+        let divergent = attrs.iter().any(attr_divergent);
+        if record && !ctx.in_test && !ctx.divergent && (in_test || test_fn || divergent) {
             self.test_text
                 .entry(ctx.file.clone())
                 .or_default()
@@ -748,24 +821,44 @@ impl Walker<'_> {
                 let mut child = ctx.clone();
                 child.modpath.push(name.clone());
                 child.in_test = in_test;
+                child.divergent = ctx.divergent || divergent;
                 child.depth += 1;
                 if let Some((_, items)) = &m.content {
                     child.dir = join(&ctx.dir, &name);
                     child.inline = true;
                     return self.walk_items(items, &child, record);
                 }
-                let path_attr = m.attrs.iter().find_map(|a| match &a.meta {
-                    syn::Meta::NameValue(nv) if path_segs(&nv.path) == ["path"] => {
-                        match &nv.value {
-                            syn::Expr::Lit(syn::ExprLit {
-                                lit: syn::Lit::Str(s),
-                                ..
-                            }) => Some(s.value()),
-                            _ => None,
-                        }
+                let refuse = |why: String| {
+                    Err(format!(
+                        "{OUT_OF_PACKAGE}: {}: module {name}: {why}; refused",
+                        crate::util::truncate(&ctx.file, 160)
+                    ))
+                };
+                // `path` only as a plain `#[path = "literal"]`: never inside
+                // cfg_attr (the scan cannot evaluate cfg), never computed.
+                if m.attrs.iter().any(|a| {
+                    path_segs(a.path()).last().map(String::as_str) == Some("cfg_attr")
+                        && attr_mentions_path(a)
+                }) {
+                    return refuse("`path` inside cfg_attr".into());
+                }
+                let mut path_attr = None;
+                for a in &m.attrs {
+                    if path_segs(a.path()) != ["path"] {
+                        continue;
                     }
-                    _ => None,
-                });
+                    match &a.meta {
+                        syn::Meta::NameValue(syn::MetaNameValue {
+                            value:
+                                syn::Expr::Lit(syn::ExprLit {
+                                    lit: syn::Lit::Str(v),
+                                    ..
+                                }),
+                            ..
+                        }) if path_attr.is_none() => path_attr = Some(v.value()),
+                        _ => return refuse("`#[path]` that is not a single string literal".into()),
+                    }
+                }
                 let file = match path_attr {
                     Some(p) => {
                         let base = if ctx.inline {
@@ -773,7 +866,10 @@ impl Walker<'_> {
                         } else {
                             dirname(&ctx.file).to_string()
                         };
-                        join(&base, &p)
+                        match resolve(&base, &p) {
+                            Ok(f) => f,
+                            Err(e) => return refuse(format!("#[path = {e}]")),
+                        }
                     }
                     None => {
                         let a = join(&ctx.dir, &format!("{name}.rs"));
@@ -790,6 +886,12 @@ impl Walker<'_> {
                         crate::util::truncate(&ctx.file, 160),
                         crate::util::truncate(&file, 160),
                         ctx.pkg_dir
+                    ));
+                }
+                if self.tree.get(&file).is_none() {
+                    return refuse(format!(
+                        "file {} is not in the tree (cargo would fail too)",
+                        crate::util::truncate(&file, 160)
                     ));
                 }
                 child.dir = if file.ends_with("/mod.rs")
@@ -991,6 +1093,7 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
                 file: t.root.clone(),
                 inline: false,
                 in_test: matches!(t.kind, Kind::Test | Kind::Bench),
+                divergent: false,
                 depth: 0,
             };
             w.walk_file(ctx)?;
@@ -998,6 +1101,7 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
     }
     let scanned = std::mem::take(&mut w.scanned);
     let mut test_text = std::mem::take(&mut w.test_text);
+    out.reached = scanned.clone();
     let mut orphans = vec![];
     for (path, text) in &tree.files {
         if !path.starts_with("crates/") || !path.ends_with(".rs") || scanned.contains(path) {
@@ -1039,6 +1143,11 @@ pub mod tests {
             files: files
                 .iter()
                 .map(|(p, t)| (p.to_string(), t.to_string()))
+                .collect(),
+            oids: files
+                .iter()
+                .filter(|(p, _)| p.starts_with("crates/"))
+                .map(|(p, t)| (p.to_string(), hash_str(t)))
                 .collect(),
         }
     }
@@ -1264,6 +1373,66 @@ mod tests {
             ("crates/other/x.rs", "pub fn x() {}\n"),
         ]);
         assert!(scan(&target).unwrap_err().starts_with(OUT_OF_PACKAGE));
+    }
+
+    #[test]
+    fn path_tricks_and_missing_modules_are_refused() {
+        let with = |lib: &str| {
+            tree(&[
+                ("crates/demo/Cargo.toml", MANIFEST),
+                ("crates/demo/src/lib.rs", lib),
+                ("crates/demo/src/inner.rs", "pub fn ok() {}\n"),
+                ("crates/demo/tests/data.txt", "x\n"),
+            ])
+        };
+        for lib in [
+            // (a) path inside cfg_attr: the scan cannot evaluate the cfg.
+            "#[cfg_attr(all(), path = \"../../../extra/more.rs\")]\nmod more;\n",
+            "#[cfg_attr(unix, path = \"inner.rs\")]\nmod inner;\n",
+            // (b) absolute or non-plain paths, and `..` past the root.
+            "#[path = \"/src/extra/abs.rs\"]\nmod abs;\n",
+            "#[path = \"..\\\\..\\\\x.rs\"]\nmod win;\n",
+            "#[path = \"C:/x.rs\"]\nmod drive;\n",
+            "#[path = \"../../../../../../x.rs\"]\nmod up;\n",
+            "pub fn f() -> u8 { include!(\"/etc/x.rs\") }\n",
+            // (b) a module file that is not in the tree.
+            "mod missing;\n",
+            // include_str!/include_bytes! outside the package (not shared data).
+            "pub fn f() -> &'static str { include_str!(\"../../other/notes.txt\") }\n",
+            "pub fn f() -> &'static [u8] { include_bytes!(\"../../../docs/x.bin\") }\n",
+            // include! (code) of shared data is still refused.
+            "pub fn f() -> u8 { include!(\"../../../locks/x.rs\") }\n",
+        ] {
+            let e = scan(&with(lib)).unwrap_err();
+            assert!(e.starts_with(OUT_OF_PACKAGE), "{lib}: {e}");
+        }
+        for lib in [
+            "pub fn f() -> &'static str { include_str!(\"../tests/data.txt\") }\n",
+            "pub fn f() -> &'static str { include_str!(\"../../../locks/tests.lock\") }\n",
+            "pub fn f() -> &'static str { include_str!(\"../../../privacy/canaries.txt\") }\n",
+        ] {
+            assert!(scan(&with(lib)).is_ok(), "{lib}");
+        }
+    }
+
+    #[test]
+    fn divergent_cfg_code_counts_as_test_code() {
+        let lib = "pub fn a() -> u8 { 1 }\n#[cfg(any(test, feature = \"x\"))]\npub mod helpers {\n    pub fn h() -> u8 { 1 }\n}\n";
+        let fp = |l: &str| {
+            scan(&tree(&[
+                ("crates/demo/Cargo.toml", MANIFEST),
+                ("crates/demo/src/lib.rs", l),
+            ]))
+            .unwrap()
+            .test_code
+            .get("crates/demo/src/lib.rs")
+            .cloned()
+        };
+        let base = fp(lib).expect("divergent code recorded");
+        assert_ne!(
+            fp(&lib.replace("pub fn h() -> u8 { 1 }", "pub fn h() -> u8 { 2 }")),
+            Some(base)
+        );
     }
 
     #[test]

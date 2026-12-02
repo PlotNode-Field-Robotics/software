@@ -398,3 +398,51 @@ fn zoo_helper_weaken_demands_the_package_run() {
         "{out}"
     );
 }
+
+#[test]
+fn zoo_cfg_attr_path_and_absolute_path_are_caught() {
+    for (tag, lib) in [
+        (
+            "cfgattr",
+            "#[cfg_attr(all(), path = \"../../../docs/zoo-more.rs\")]\nmod more;\npub use more::triple;\n\n/// Twice the input.",
+        ),
+        (
+            "abs",
+            "#[path = \"/src/extra/abs.rs\"]\nmod abs;\npub use abs::triple;\n\n/// Twice the input.",
+        ),
+    ] {
+        let r = Repo::new(tag);
+        write(
+            &r.root,
+            "docs/zoo-more.rs",
+            "pub fn triple(_a: u32) -> u32 {\n    todo!()\n}\n",
+        );
+        git(&r.root, &["add", "-A"]);
+        let head = r.attack(&VICTIM.replace("/// Twice the input.", lib));
+        // The build fails without the file: evidence is unusable, and the
+        // source rule must still be reported.
+        let (lp, jp) = (r.root.join("list.json"), r.root.join("junit.xml"));
+        std::fs::write(&lp, "").unwrap();
+        let _ = std::fs::remove_file(&jp);
+        let gd = r.root.join(".git");
+        let (code, out) = xtask(&[
+            "check-tests",
+            "--list",
+            lp.to_str().unwrap(),
+            "--junit",
+            jp.to_str().unwrap(),
+            "--git-dir",
+            gd.to_str().unwrap(),
+            "--base",
+            &r.base,
+            "--head",
+            &head,
+        ]);
+        assert_eq!(code, Some(1), "{tag}: {out}");
+        assert!(
+            out.contains("::error title=xtask check-tests::out-of-package-source:"),
+            "{tag}: {out}"
+        );
+        assert!(out.contains("test evidence unusable"), "{tag}: {out}");
+    }
+}

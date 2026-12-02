@@ -1310,16 +1310,19 @@ mod tests {
     fn mutation_runs_cap_lints_and_bound_builds() {
         // R7 (P4 review): a PR's #![deny(..)]/[lints] must not turn missed
         // mutants into "unviable" ones; endless builds must end as timeouts.
+        // Read at run time (repository files outside this package).
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
         for (what, text) in [
             (
                 "judge sandbox",
-                include_str!("../../../.github/actions/judge-tests-run/in-container.sh"),
+                read(".github/actions/judge-tests-run/in-container.sh"),
             ),
             (
                 "mutants baseline",
-                include_str!("../../../.github/workflows/mutants-baseline.yml"),
+                read(".github/workflows/mutants-baseline.yml"),
             ),
-            ("RINZLER", include_str!("../../rinzler/src/runner.rs")),
+            ("RINZLER", read("crates/rinzler/src/runner.rs")),
         ] {
             assert!(
                 text.contains("--cap-lints=true"),
