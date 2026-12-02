@@ -194,14 +194,28 @@ fn bracketed_at_and_dot_words_form_an_email() {
     assert!(rules_of(&mail_form("%u at %d dot %t", "io")).is_empty());
 }
 
+// IPv4 as one decimal number and with a letter in front: flagged only in narrow contexts.
+#[test]
+fn decimal_and_letter_prefixed_addresses_are_flagged_in_their_contexts() {
+    let n = (10u32 << 24) | (20 << 16) | (30 << 8) | 40;
+    assert_eq!(rules_of(&format!("host {n}")), vec![ids::IPV4_PRIVATE]);
+    assert_eq!(
+        rules_of(&format!("see http://{n}/x")),
+        vec![ids::IPV4_PRIVATE]
+    );
+    let p = ip([198, 18, 200, 1]);
+    assert_eq!(rules_of(&format!("tag v{p}")), vec![ids::IPV4]);
+}
+
 // Known limits, pinned so a change is deliberate (documented in README).
 #[test]
 fn documented_limits_stay_unflagged() {
-    // the address as one decimal number.
+    // a decimal number outside an address context.
     let n = (10u32 << 24) | (20 << 16) | (30 << 8) | 40;
-    assert!(rules_of(&format!("host {n}")).is_empty());
-    // a letter glued to the front of an address.
+    assert!(rules_of(&format!("count {n}")).is_empty());
+    // a longer prefix, or a letter before a first part below 100 (it looks like a version).
     assert!(rules_of(&format!("hostx{}", ip([10, 20, 30, 40]))).is_empty());
+    assert!(rules_of(&format!("v{}", ip([8, 8, 4, 4]))).is_empty());
 }
 
 // ---- secret-token rule: fake values built at runtime from short pieces ----

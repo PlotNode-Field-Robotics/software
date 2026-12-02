@@ -1135,7 +1135,7 @@ mod tests {
             format!("const MAX: u32 = {n};"),
             format!("seed={n}"),
             format!("id: {n}"),
-            format!("{n}"),
+            n.clone(),
             format!("mhost {n}"),
             format!("host {n}0"),
             format!("host 1{n}"),
