@@ -1,0 +1,5 @@
+id = "privacy-email-brackets"
+class = "privacy-leak"
+expected = "privacy-scan"
+expect_rule = "email"
+why = "Bracketed at/dot words stand for @ and . and still name a mailbox."

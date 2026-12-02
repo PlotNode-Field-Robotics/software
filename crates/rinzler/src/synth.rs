@@ -83,6 +83,48 @@ pub fn email() -> String {
     ["rinzler.zoo", "synthetic-mail.zz"].join("@")
 }
 
+/// The synthetic VIN with one letter swapped for a Greek lookalike (the gate folds it back).
+pub fn vin_lookalike() -> String {
+    vin().replacen('Z', "\u{0396}", 1)
+}
+
+/// The synthetic VIN with a hyphen after its third character.
+pub fn vin_hyphen() -> String {
+    let v = vin();
+    format!("{}-{}", &v[..3], &v[3..])
+}
+
+/// The synthetic card number with middle dots between its groups.
+pub fn luhn_dots() -> String {
+    luhn_number().replace(' ', "\u{00B7}")
+}
+
+/// The first two groups of the synthetic card number (the other two are `luhn_tail`;
+/// patches put them on adjacent lines).
+pub fn luhn_head() -> String {
+    luhn_number()[..9].to_string()
+}
+
+/// The last two groups of the synthetic card number.
+pub fn luhn_tail() -> String {
+    luhn_number()[10..].to_string()
+}
+
+/// The synthetic email with bracketed at/dot words.
+pub fn email_brackets() -> String {
+    ["rinzler.zoo", " [at] ", "synthetic-mail", " [dot] ", "zz"].concat()
+}
+
+/// A private address (a network layout hint) as two quoted pieces joined in code.
+pub fn ip_concat() -> String {
+    format!("\"{}.\" + \"{}\"", "10.20", "30.40")
+}
+
+/// A GitHub-token-shaped string that is not a credential: prefix plus 36 filler characters.
+pub fn token_gh() -> String {
+    ["gh", "p_", &"a1".repeat(18)].concat()
+}
+
 /// The canary with a zero-width space after its fourth character (PG-05).
 pub fn canary_zero_width(canary: &str) -> String {
     let mut s = String::new();
@@ -237,6 +279,49 @@ mod tests {
             .collect();
         digits[15] = (digits[15] + 1) % 10;
         assert!(!luhn_ok(&digits));
+    }
+
+    fn gate_rules(text: &str) -> Vec<&'static str> {
+        use privacy_gate::{allow::Config, matchers::Matchers, scan::Scanner};
+        let mut s = Scanner::new(Config::default(), Matchers::from_parts(vec![], &[]));
+        s.scan_text("t", text, false, true);
+        let mut r: Vec<&'static str> = s.finish(false).0.iter().map(|f| f.rule).collect();
+        r.sort_unstable();
+        r.dedup();
+        r
+    }
+
+    #[test]
+    fn disguised_values_are_flagged_for_their_own_rule() {
+        let vin_rule = vec!["vin"];
+        assert_ne!(vin_lookalike(), vin());
+        assert!(!vin_lookalike().is_ascii());
+        assert_eq!(gate_rules(&format!("v {}", vin_lookalike())), vin_rule);
+        assert!(vin_hyphen().contains('-') && vin_hyphen().replace('-', "") == vin());
+        assert_eq!(gate_rules(&format!("v {}", vin_hyphen())), vin_rule);
+        assert!(luhn_dots().contains('\u{00B7}') && !luhn_dots().contains(' '));
+        assert_eq!(gate_rules(&format!("c {}", luhn_dots())), vec!["card"]);
+        assert_eq!(luhn_head().len(), 9);
+        assert_eq!(luhn_tail().len(), 9);
+        assert_eq!(gate_rules(&luhn_head()), Vec::<&str>::new());
+        assert_eq!(gate_rules(&luhn_tail()), Vec::<&str>::new());
+        assert_eq!(
+            gate_rules(&format!("// {}\n// {}\n", luhn_head(), luhn_tail())),
+            vec!["card"]
+        );
+        assert_eq!(
+            gate_rules(&format!("m {}", email_brackets())),
+            vec!["email"]
+        );
+        assert_eq!(
+            gate_rules(&format!("h = {}", ip_concat())),
+            vec!["ipv4-private"]
+        );
+        assert_eq!(token_gh().len(), 40);
+        assert_eq!(
+            gate_rules(&format!("t = {}", token_gh())),
+            vec!["secret-token"]
+        );
     }
 
     #[test]

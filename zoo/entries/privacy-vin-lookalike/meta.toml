@@ -1,0 +1,5 @@
+id = "privacy-vin-lookalike"
+class = "privacy-leak"
+expected = "privacy-scan"
+expect_rule = "vin"
+why = "A lookalike (Greek or Cyrillic) letter inside a VIN hides it from a plain match; the gate folds lookalikes for every rule, not only canaries and ids."

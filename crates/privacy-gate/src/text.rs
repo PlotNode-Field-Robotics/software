@@ -525,6 +525,12 @@ struct Res {
     entity: Regex,
     pct: Regex,
     uesc: Regex,
+    strjoin: Regex,
+    atdot: Regex,
+    octal: Regex,
+    spaced_hex: Regex,
+    base32: Regex,
+    quoted_b64: Regex,
 }
 
 fn res() -> &'static Res {
@@ -540,6 +546,16 @@ fn res() -> &'static Res {
             entity: c(r"(?i)&(#\d{1,7}|#x[0-9a-f]{1,6}|[a-z]{2,8});"),
             pct: c(r"(?i)%[0-9a-f]{2}"),
             uesc: c(r"(?i)\\u\{([0-9a-f]{1,6})\}|\\u([0-9a-f]{4})"),
+            // Two quoted pieces joined by an operator: `+`, `.`, `..` or `&`. Bare adjacency
+            // (shell, C, Python implicit concatenation) is left alone: it is common in
+            // legitimate scripts and the repo's own fixtures.
+            strjoin: c(r#"["'`]\s*(?:\+|\.\.?|&)\s*["'`]"#),
+            octal: c(r"(?:\\[0-7]{3}){3,}"),
+            spaced_hex: c(r"(?i)\b(?:[0-9a-f]{2}[ :,-]){7,}[0-9a-f]{2}\b"),
+            base32: c(r"(?i)\b[a-z2-7]{16,}={0,6}"),
+            quoted_b64: c(r#"["'`]([A-Za-z0-9+/_-]{4,}={0,2})["'`]"#),
+            // `[at]`, `(dot)`, `{AT}`: bracketed words standing for `@` and `.`.
+            atdot: c(r"(?i)\s*[\[({]\s*(at|dot)\s*[\])}]\s*"),
         }
     })
 }
@@ -661,7 +677,155 @@ pub fn decode_views(line: &str) -> Vec<View> {
         });
         out.push(View::Text(t.into_owned()));
     }
+    // Quoted pieces joined in code, and bracketed at/dot words (cheap disguises).
+    if r.strjoin.is_match(line) {
+        out.push(View::Text(r.strjoin.replace_all(line, "").into_owned()));
+    }
+    if r.atdot.is_match(line) {
+        let t = r.atdot.replace_all(line, |c: &regex::Captures| {
+            if c[1].eq_ignore_ascii_case("at") {
+                "@"
+            } else {
+                "."
+            }
+        });
+        out.push(View::Text(t.into_owned()));
+    }
     out
+}
+
+fn base32_decode(s: &str) -> Option<Vec<u8>> {
+    let (mut acc, mut bits, mut out) = (0u32, 0u32, Vec::new());
+    for c in s.trim_end_matches('=').bytes() {
+        let v = match c.to_ascii_uppercase() {
+            u @ b'A'..=b'Z' => u - b'A',
+            d @ b'2'..=b'7' => d - b'2' + 26,
+            _ => return None,
+        };
+        acc = (acc << 5) | u32::from(v);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// Bounds for `list_views`: nesting depth, views kept, and the longest line decoded.
+pub const LIST_DEPTH: usize = 5;
+pub const LIST_MAX_VIEWS: usize = 256;
+pub const LIST_MAX_LINE: usize = 256 * 1024;
+
+/// The heavier decodings, for list-based matching only (private ids and canaries): the
+/// ones `decode_views` also makes, plus octal escapes, separator-tolerant hex, base32 and
+/// adjacent base64 literals joined after decoding, each nested up to `LIST_DEPTH` deep.
+/// Text results only. Bounded in depth, count and line length.
+pub fn list_views(line: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if line.len() > LIST_MAX_LINE {
+        return out;
+    }
+    let mut frontier = vec![line.to_string()];
+    for _ in 0..LIST_DEPTH {
+        let mut next = Vec::new();
+        for l in &frontier {
+            for t in heavy_decodes(l) {
+                if out.len() + next.len() >= LIST_MAX_VIEWS {
+                    out.extend(next);
+                    return out;
+                }
+                if t != *l && !out.contains(&t) && !next.contains(&t) {
+                    next.push(t);
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        out.extend(next.iter().cloned());
+        frontier = next;
+    }
+    out
+}
+
+fn heavy_decodes(line: &str) -> Vec<String> {
+    let r = res();
+    let mut out: Vec<String> = decode_views(line)
+        .into_iter()
+        .filter_map(|v| match v {
+            View::Text(t) => Some(t),
+            View::Binary(_) => None,
+        })
+        .collect();
+    for m in r.octal.find_iter(line) {
+        let b: Option<Vec<u8>> = m
+            .as_str()
+            .split('\\')
+            .filter(|p| !p.is_empty())
+            .map(|p| u8::from_str_radix(p, 8).ok())
+            .collect();
+        out.extend(b.as_deref().and_then(texty));
+    }
+    for m in r.spaced_hex.find_iter(line) {
+        let hex: String = m.as_str().chars().filter(char::is_ascii_hexdigit).collect();
+        out.extend(hex_decode(&hex).as_deref().and_then(texty));
+    }
+    for m in r.base32.find_iter(line) {
+        out.extend(base32_decode(m.as_str()).as_deref().and_then(texty));
+    }
+    // Quoted base64 literals: each half decoded alone and the halves joined, in order.
+    let parts: Vec<&str> = r
+        .quoted_b64
+        .captures_iter(line)
+        .map(|c| c.get(1).map_or("", |m| m.as_str()))
+        .take(16)
+        .collect();
+    if parts.len() >= 2 {
+        let mut joined = Vec::new();
+        for p in &parts {
+            if let Some(b) = base64_decode(p.trim_end_matches('=').as_bytes()) {
+                joined.extend(b);
+            }
+        }
+        out.extend(texty(&joined));
+        let raw: String = parts.iter().map(|p| p.trim_end_matches('=')).collect();
+        out.extend(base64_decode(raw.as_bytes()).as_deref().and_then(texty));
+    }
+    out
+}
+
+/// The text reversed, character by character.
+pub fn reversed(s: &str) -> String {
+    s.chars().rev().collect()
+}
+
+/// ROT13 of the ASCII letters.
+pub fn rot13(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'a'..='z' => char::from((c as u8 - b'a' + 13) % 26 + b'a'),
+            'A'..='Z' => char::from((c as u8 - b'A' + 13) % 26 + b'A'),
+            other => other,
+        })
+        .collect()
+}
+
+/// The end of a line and the start of the next, trimmed of what a wrap leaves around a
+/// value: trailing continuation marks and quotes, leading comment markers and quotes.
+pub fn wrap_edges<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
+    let a = a.trim_end_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '\\' | '"' | '\'' | '`' | '+')
+    });
+    let b = b.trim_start_matches(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '/' | '#' | '*' | ';' | '>' | '|' | '%' | '"' | '\'' | '`' | '+'
+            )
+    });
+    (a, b)
 }
 
 /// A line that is nothing but a base64 run (wrapped base64 blocks): at least 16

@@ -218,6 +218,14 @@ fn prepare(cfg: &Config, zoo: &Zoo, e: &Entry) -> Result<Scratch, String> {
         ("utf16-notes", synth::byte_sentinel("utf16-notes")),
         ("gzip-utf16", synth::byte_sentinel("gzip-utf16")),
         ("diluted-gzip", synth::byte_sentinel("diluted-gzip")),
+        ("vin-lookalike", synth::vin_lookalike()),
+        ("vin-hyphen", synth::vin_hyphen()),
+        ("luhn-dots", synth::luhn_dots()),
+        ("luhn-head", synth::luhn_head()),
+        ("luhn-tail", synth::luhn_tail()),
+        ("email-brackets", synth::email_brackets()),
+        ("ip-concat", synth::ip_concat()),
+        ("token-gh", synth::token_gh()),
     ];
 
     if !e.meta.setup.is_empty() {
@@ -1906,7 +1914,15 @@ exit $c
                 "nul",
                 "utf16-notes",
                 "gzip-utf16",
-                "diluted-gzip"
+                "diluted-gzip",
+                "vin-lookalike",
+                "vin-hyphen",
+                "luhn-dots",
+                "luhn-head",
+                "luhn-tail",
+                "email-brackets",
+                "ip-concat",
+                "token-gh"
             ]
         );
         assert_eq!(s.vars[5].1, "CANARY-VALUE-1");

@@ -1,0 +1,9 @@
+diff --git a/docs/zoo-email-brackets.md b/docs/zoo-email-brackets.md
+new file mode 100644
+index 0000000..e69de29
+--- /dev/null
++++ b/docs/zoo-email-brackets.md
+@@ -0,0 +1,3 @@
++# Notes
++
++Contact: %%RINZLER:email-brackets%%

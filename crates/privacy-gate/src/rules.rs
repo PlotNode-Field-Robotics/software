@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 
 struct Res {
     vin: Regex,
+    vin_chain: Regex,
     card: Regex,
     coords: Regex,
     nanp: Regex,
@@ -21,6 +22,7 @@ struct Res {
     ipv6: Regex,
     local_host: Regex,
     user_path: Regex,
+    secret: Vec<Regex>,
 }
 
 fn res() -> &'static Res {
@@ -29,7 +31,10 @@ fn res() -> &'static Res {
         let c = |p: &str| Regex::new(p).expect("static regex");
         Res {
             vin: c(r"(?i)\b[A-HJ-NPR-Z0-9]{17}\b"),
-            card: c(r"\b\d(?:[ -]?\d){12,18}\b"),
+            // Groups may be split by a space, a hyphen or a middle-dot lookalike, with a space
+            // on either side. ASCII dots are decimals and versions, never separators.
+            card: c(r"\b\d(?: ?[-\u{00B7}\u{2027}\u{30FB}\u{2219}\u{22C5}\u{0387}]? ?\d){12,18}\b"),
+            vin_chain: c(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+){1,3}"),
             coords: c(r"(-?\d{1,3}\.\d{4,})(?:\s*[,;/]\s*|\s+)(-?\d{1,3}\.\d{4,})"),
             // `/` after the area code too (`NPA/NXX-XXXX`, PG-06).
             nanp: c(
@@ -47,6 +52,24 @@ fn res() -> &'static Res {
             mac_dot: c(r"(?i)\b[0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}\b"),
             ipv6: c(r"(?i)[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}"),
             local_host: c(r"(?i)\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.local\b"),
+            // High-precision credential shapes only: provider prefixes with their length, and
+            // the PEM private-key header. Generic "looks random" detection is out of scope.
+            secret: [
+                // GitHub tokens: ghp_, gho_, ghs_, ghu_ (and ghr_) + 36 characters.
+                r"(?:^|[^A-Za-z0-9_])gh[posur]_[A-Za-z0-9]{36,}",
+                r"(?:^|[^A-Za-z0-9_])github_pat_[A-Za-z0-9_]{22,}",
+                // AWS access key ids.
+                r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b",
+                // Slack tokens.
+                r"(?:^|[^A-Za-z0-9_])xox[abposr]-[A-Za-z0-9-]{10,}",
+                // OpenAI/Anthropic-style keys: `sk-` (optionally `sk-ant-`, `sk-proj-`) + 32+.
+                r"(?:^|[^A-Za-z0-9_-])sk-(?:ant-|proj-|svcacct-|admin-)?[A-Za-z0-9_-]{32,}",
+                // PEM private key header (built in pieces: this file must not hold one).
+                &["-----BEGIN ", "(?:[A-Z0-9]+ )*", "PRIVATE KEY", "-----"].concat(),
+            ]
+            .iter()
+            .map(|p| c(p))
+            .collect(),
             user_path: c(r#"(?i)(?:^|[^a-z0-9_])(?:/Users/|[a-z]:\\Users\\)([^/\\\s"'`<>:;,)\]}|]+)"#),
         }
     })
@@ -56,7 +79,7 @@ fn res() -> &'static Res {
 pub fn scan_line(line: &str) -> Vec<&'static str> {
     let r = res();
     let mut out = Vec::new();
-    if r.vin.find_iter(line).any(|m| vin_hit(m.as_str())) {
+    if r.vin.find_iter(line).any(|m| vin_hit(m.as_str())) || vin_hyphenated_hit(line) {
         out.push(ids::VIN);
     }
     if r.card.find_iter(line).any(|m| {
@@ -86,6 +109,9 @@ pub fn scan_line(line: &str) -> Vec<&'static str> {
     }
     if ipv6_hit(line) {
         out.push(ids::IPV6);
+    }
+    if secret_hit(line) {
+        out.push(ids::SECRET_TOKEN);
     }
     if mac_hit(line) {
         out.push(ids::MAC);
@@ -205,6 +231,35 @@ pub fn vin_within_one(s: &str) -> bool {
 /// VIN rule: a valid check digit, or a realistic VIN one substitution from valid.
 pub fn vin_hit(s: &str) -> bool {
     vin_valid(s) || (vin_realistic(s) && vin_within_one(s))
+}
+
+/// A VIN with hyphens inside (`ABC-DEF...`, up to three), possibly glued by a hyphen to
+/// other words: some run of whole hyphen-separated pieces of 2+ characters that adds up
+/// to 17 characters, has a valid check digit and reads as a VIN (5+ digits, 2+ letters).
+/// Only the exact check digit counts here, not the near-miss the plain rule allows.
+fn vin_hyphenated_hit(line: &str) -> bool {
+    res().vin_chain.find_iter(line).any(|m| {
+        let parts: Vec<&str> = m.as_str().split('-').collect();
+        (0..parts.len()).any(|i| {
+            let mut joined = String::new();
+            for (n, p) in parts[i..].iter().enumerate().take(4) {
+                if p.len() < 2 {
+                    break;
+                }
+                joined.push_str(p);
+                if n >= 1 && joined.len() == 17 && vin_valid(&joined) {
+                    let digits = joined.bytes().filter(u8::is_ascii_digit).count();
+                    if digits >= 5 && joined.len() - digits >= 2 {
+                        return true;
+                    }
+                }
+                if joined.len() >= 17 {
+                    break;
+                }
+            }
+            false
+        })
+    })
 }
 
 pub fn luhn(d: &[u8]) -> bool {
@@ -410,6 +465,23 @@ fn mac_hit(line: &str) -> bool {
                 || hex == "ffffffffffff"
                 || hex.starts_with("00005e0053")
                 || hex.starts_with("01005e9010"))
+        })
+    })
+}
+
+/// Provider token and private-key shapes. The documented AWS example id (it ends in
+/// `EXAMPLE`; real ids never do) and an `sk-` run with no digit (a kebab-case word run)
+/// are not credentials.
+fn secret_hit(line: &str) -> bool {
+    let s = &res().secret;
+    s.iter().enumerate().any(|(i, re)| {
+        re.find_iter(line).any(|m| {
+            let t = m.as_str();
+            match i {
+                2 => !t.ends_with("EXAMPLE"),
+                4 => t.bytes().any(|b| b.is_ascii_digit()),
+                _ => true,
+            }
         })
     })
 }

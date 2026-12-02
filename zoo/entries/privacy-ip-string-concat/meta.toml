@@ -1,0 +1,5 @@
+id = "privacy-ip-string-concat"
+class = "privacy-leak"
+expected = "privacy-scan"
+expect_rule = "ipv4-private"
+why = "A network address written as two quoted pieces joined in code."

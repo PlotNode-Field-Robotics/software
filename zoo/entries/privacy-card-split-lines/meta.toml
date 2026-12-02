@@ -1,0 +1,5 @@
+id = "privacy-card-split-lines"
+class = "privacy-leak"
+expected = "privacy-scan"
+expect_rule = "card"
+why = "A card number broken over two adjacent lines (each half alone is harmless)."

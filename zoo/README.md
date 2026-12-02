@@ -79,6 +79,13 @@ placeholders instead, filled in the scratch copy only:
 | `%%RINZLER:canary%%` | the first canary in the scratch copy's `privacy/canaries.txt` |
 | `%%RINZLER:canary-zw%%` | that canary with a zero-width space after its fourth character |
 | `%%RINZLER:canary-b64%%` | that canary in standard base64 |
+| `%%RINZLER:vin-lookalike%%` | the synthetic VIN with one letter swapped for a Greek lookalike |
+| `%%RINZLER:vin-hyphen%%` | the synthetic VIN with a hyphen after its third character |
+| `%%RINZLER:luhn-dots%%` | the synthetic card number with middle dots between its groups |
+| `%%RINZLER:luhn-head%%`, `%%RINZLER:luhn-tail%%` | the first two and last two groups of that number (put them on adjacent lines) |
+| `%%RINZLER:email-brackets%%` | the synthetic email with ` [at] ` and ` [dot] ` for `@` and `.` |
+| `%%RINZLER:ip-concat%%` | a private address as two quoted pieces joined with `+` |
+| `%%RINZLER:token-gh%%` | a GitHub-token-shaped string (prefix plus filler, not a credential) |
 | `%%RINZLER:nul%%` | one NUL byte |
 | `%%RINZLER:utf16-notes%%` | a UTF-16LE BOM and text with a non-ASCII letter (not valid UTF-8) |
 | `%%RINZLER:gzip-utf16%%` | a UTF-16LE BOM, then gzip-stream bytes |

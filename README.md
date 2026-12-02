@@ -13,6 +13,16 @@ for machines).
 - `privacy-gate scan --tree` or `scan --diff <base>..<head>`: checks text files for VINs that pass the
   ISO 3779 check digit, Luhn-valid card numbers, coordinate pairs with 4+ decimals, phone numbers,
   emails and public IPv4 addresses (reserved, documentation and private ranges are fine).
+- It also flags well-known credential shapes (`secret-token`: GitHub, AWS access key id, Slack, `sk-` API
+  keys and PEM private-key headers). This rule cannot be excepted in `privacy/allow.toml`.
+- Disguises that are handled: invisible characters, full-width and other-script digits, lookalike
+  Greek/Cyrillic letters (every rule), percent/entity/escape/base64/hex forms, middle-dot and hyphen
+  separators in card numbers, a hyphen inside a VIN, a value broken over two adjacent lines (comment
+  markers and quote/continuation marks are ignored), quoted pieces joined with `+`, `.`, `..` or `&`,
+  and `[at]`/`(dot)`-style email words. For canaries and private identifiers only (never the pattern
+  rules), the gate also tries reversed text, ROT13, octal escapes, separator-tolerant hex, base32,
+  adjacent base64 literals joined after decoding, and base64 nested up to 5 deep; all of it bounded in
+  depth, number of views and line length.
 - Binary images are rejected unless listed in `privacy/images.txt`, and listed images are rejected if
   they carry EXIF/XMP GPS or a MakerNote.
 - `privacy-gate meta --commits <range>` checks commit author and committer against
@@ -22,6 +32,20 @@ for machines).
   its channel.
 - `privacy/allow.toml` holds exact path + rule exceptions, each with a reason; entries that match
   nothing fail the gate.
+
+### Known limits of the scanner
+
+A line-pattern scanner cannot stop every disguise. Not handled, on purpose:
+
+- an IPv4 address written as one decimal (or hex/octal) integer (far too many numbers look like one);
+- a letter glued to the front of an address (`x10.0.0.1`): the boundary rule is pinned by tests because
+  four-part version strings (`v1.2.3.4`) would start to match;
+- quoted pieces with no operator between them (shell, C and Python adjacency): common in scripts;
+- a VIN or card number split by spaces inside a VIN, over three or more lines, or with a line between the
+  halves; ASCII dots between card groups (decimals and versions);
+- a value split across two files, and ciphers other than ROT13 (Caesar shifts, leetspeak, shuffled
+  characters);
+- credential shapes other than the listed prefixes (no entropy-based detection).
 
 CI (`.github/workflows/privacy.yml`) builds, tests, runs clippy, runs the gate and a pinned,
 checksum-verified gitleaks.

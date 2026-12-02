@@ -1,0 +1,5 @@
+id = "privacy-secret-token"
+class = "privacy-leak"
+expected = "privacy-scan"
+expect_rule = "secret-token"
+why = "A well-known provider token shape (here the GitHub prefix) must not enter a public tree."

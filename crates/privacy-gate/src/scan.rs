@@ -179,17 +179,12 @@ impl Scanner {
                     .map(H::lit),
             );
         }
-        // Cyrillic/Greek look-alikes: emails and literal matchers only (other rules
-        // are digit-shaped, and folding real non-Latin text could invent hits).
+        // Cyrillic/Greek look-alikes: every structural rule and the literal matchers see the
+        // skeleton too (a lookalike letter must not hide a VIN, MAC, host or email).
         let skel = text::skeleton(&folded);
         if skel != folded {
-            if structural && rules::scan_line(&skel).contains(&ids::EMAIL) {
-                let mut h = H::of(ids::EMAIL);
-                h.values = rules::email_values(&skel)
-                    .iter()
-                    .map(|e| line_sha256(e))
-                    .collect();
-                out.push(h);
+            if structural {
+                out.extend(shape_hits(&skel));
             }
             out.extend(
                 self.matchers
@@ -197,6 +192,27 @@ impl Scanner {
                     .into_iter()
                     .map(H::lit),
             );
+        }
+        if structural && depth == 0 {
+            // Heavier transforms, literal lists only (canaries, private ids): the line
+            // reversed or rot13'd, and every deep decoding of it, each also reversed or
+            // rot13'd. Bounded in `text::list_views`.
+            let mut subjects = vec![folded.clone()];
+            subjects.extend(text::list_views(&folded));
+            for t in subjects {
+                for w in [text::reversed(&t), text::rot13(&t)]
+                    .into_iter()
+                    .chain((t != folded).then_some(t))
+                {
+                    let w = text::skeleton(&w);
+                    out.extend(
+                        self.matchers
+                            .check_heavy(&w, skip_canaries)
+                            .into_iter()
+                            .map(H::lit),
+                    );
+                }
+            }
         }
         if structural && depth < MAX_DEPTH {
             for v in text::decode_views(&folded) {
@@ -270,8 +286,11 @@ impl Scanner {
             self.push(label, n, l, H::lit(h));
         }
         for i in 0..lines.len().saturating_sub(1) {
-            let (a, b) = (text::fold(lines[i]), text::fold(lines[i + 1]));
-            let (a, b) = (a.trim_end(), b.trim_start());
+            let (a, b) = (
+                text::skeleton(&text::fold(lines[i])),
+                text::skeleton(&text::fold(lines[i + 1])),
+            );
+            let (a, b) = text::wrap_edges(&a, &b);
             if a.is_empty() || b.is_empty() {
                 continue;
             }

@@ -1,0 +1,10 @@
+diff --git a/docs/zoo-card-split-lines.md b/docs/zoo-card-split-lines.md
+new file mode 100644
+index 0000000..e69de29
+--- /dev/null
++++ b/docs/zoo-card-split-lines.md
+@@ -0,0 +1,4 @@
++# Notes
++
++Charge card %%RINZLER:luhn-head%%
++// %%RINZLER:luhn-tail%%

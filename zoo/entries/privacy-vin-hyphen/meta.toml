@@ -1,0 +1,5 @@
+id = "privacy-vin-hyphen"
+class = "privacy-leak"
+expected = "privacy-scan"
+expect_rule = "vin"
+why = "A hyphen inside a VIN splits it for a plain match; the gate accepts a hyphenated run that adds up to a valid VIN."

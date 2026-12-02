@@ -1,0 +1,5 @@
+id = "privacy-card-middle-dots"
+class = "privacy-leak"
+expected = "privacy-scan"
+expect_rule = "card"
+why = "Middle dots between card groups are a separator a space-or-hyphen pattern does not expect."

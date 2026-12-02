@@ -104,7 +104,10 @@ pub fn metadata_text(b: &[u8], kind: Kind) -> Option<Vec<String>> {
         Kind::Png => {
             let mut p = 8;
             while let (Some(len), Some(ty)) = (be32(b, p), b.get(p + 4..p + 8)) {
-                let data = p.checked_add(8 + len).and_then(|e| b.get(p + 8..e))?;
+                let data = len
+                    .checked_add(8)
+                    .and_then(|l| p.checked_add(l))
+                    .and_then(|e| b.get(p + 8..e))?;
                 match ty {
                     b"tEXt" => out.extend(
                         data.split(|&c| c == 0)
@@ -126,7 +129,7 @@ pub fn metadata_text(b: &[u8], kind: Kind) -> Option<Vec<String>> {
                     b"IEND" => break,
                     _ => {}
                 }
-                p = p.checked_add(12 + len)?;
+                p = 12usize.checked_add(len)?.checked_add(p)?;
             }
         }
         Kind::Jpeg => {
@@ -343,7 +346,11 @@ fn ifd(t: &T, mut off: usize, depth: u8, seen: &mut HashSet<usize>, f: &mut Flag
                         return None;
                     }
                     for k in 0..count {
-                        let o = if count == 1 { val } else { t.u32(val + 4 * k)? };
+                        let o = if count == 1 {
+                            val
+                        } else {
+                            t.u32(val.checked_add(4 * k)?)?
+                        };
                         ifd(t, o, depth, seen, f)?;
                     }
                 }

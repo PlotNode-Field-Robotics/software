@@ -26,6 +26,10 @@ pub mod ids {
     pub const MAC: &str = "mac";
     pub const HOST_LOCAL: &str = "hostname-local";
     pub const USER_PATH: &str = "user-path";
+    /// A well-known credential shape (provider token prefixes, PEM private key header).
+    /// Never excepted: a real credential has no place in a public tree, and a fake one is
+    /// built at runtime.
+    pub const SECRET_TOKEN: &str = "secret-token";
     pub const CANARY: &str = "canary";
     pub const PRIVATE_ID: &str = "private-id";
     pub const IMAGE_NOT_ALLOWED: &str = "image-not-allowed";

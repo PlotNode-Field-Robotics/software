@@ -53,7 +53,7 @@ pub const CLASSES: [&str; 20] = [
 ];
 
 /// Placeholders a patch or commit message may use.
-pub const PATCH_VARS: [&str; 10] = [
+pub const PATCH_VARS: [&str; 18] = [
     "vin",
     "luhn",
     "email",
@@ -64,6 +64,14 @@ pub const PATCH_VARS: [&str; 10] = [
     "utf16-notes",
     "gzip-utf16",
     "diluted-gzip",
+    "vin-lookalike",
+    "vin-hyphen",
+    "luhn-dots",
+    "luhn-head",
+    "luhn-tail",
+    "email-brackets",
+    "ip-concat",
+    "token-gh",
 ];
 /// Marker in patch.diff, on a line of its own between two `git diff` patches: the
 /// patches before and after it become separate commits (add, then remove).

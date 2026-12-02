@@ -138,6 +138,38 @@ impl Matchers {
         out
     }
 
+    /// Hits for the heavy transforms (reversed, rot13, deep decodings): canaries and private
+    /// ids of 6+ alphanumerics only, so a short name cannot match inside scrambled text.
+    pub fn check_heavy(&self, line: &str, skip_canaries: bool) -> Vec<Hit> {
+        let low = line.to_lowercase();
+        let norm = alnum_lower(line);
+        let mut out = Vec::new();
+        if !skip_canaries {
+            for (ch, v, n) in &self.canaries {
+                if low.contains(v.as_str()) || (!n.is_empty() && norm.contains(n.as_str())) {
+                    out.push(Hit {
+                        rule: ids::CANARY,
+                        channel: Some(ch.clone()),
+                    });
+                }
+            }
+        }
+        let hit = self.private.iter().any(|(raw, n)| match n {
+            Some(n) => {
+                norm.contains(n.as_str())
+                    || (raw.chars().count() >= 6 && low.contains(raw.as_str()))
+            }
+            None => false,
+        });
+        if hit {
+            out.push(Hit {
+                rule: ids::PRIVATE_ID,
+                channel: None,
+            });
+        }
+        out
+    }
+
     /// The joined-lines pass: canaries and longer private ids matched against the
     /// alphanumerics of the whole text, so a value wrapped over lines (or split by
     /// comment markers) is still found. Returns (1-based line where it starts, hit).

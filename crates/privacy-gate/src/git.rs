@@ -212,11 +212,12 @@ pub fn parse_batch(mut b: &[u8], n: usize) -> Result<Vec<(String, Vec<u8>)>, Str
             ));
         };
         let size: usize = size.parse().map_err(|_| "git cat-file: bad size")?;
+        let body_end = (nl + 1).checked_add(size).ok_or("git cat-file: bad size")?;
         let body = b
-            .get(nl + 1..nl + 1 + size)
+            .get(nl + 1..body_end)
             .ok_or("git cat-file: truncated object")?;
         v.push((kind.to_string(), body.to_vec()));
-        b = b.get(nl + 2 + size..).unwrap_or(&[]);
+        b = b.get(body_end + 1..).unwrap_or(&[]);
     }
     if v.len() != n {
         return Err("git cat-file: object count mismatch".into());
@@ -239,19 +240,36 @@ pub fn tree_entry_names(mut b: &[u8], id_len: usize) -> Result<Vec<String>, Stri
     Ok(v)
 }
 
-pub fn parse_hunks(diff: &str) -> BTreeSet<usize> {
+/// Largest line count one hunk header may claim, and the most lines all headers together
+/// may claim. Real hunks are far smaller; a header beyond this is refused, not expanded.
+pub const MAX_HUNK_LINES: usize = 1_000_000;
+pub const MAX_TOTAL_HUNK_LINES: usize = 5_000_000;
+
+/// The added-side line numbers named by the `@@ -a,b +c,d @@` headers of a diff.
+/// Fails closed: a header whose numbers do not parse, overflow or exceed the caps is an
+/// error, never a panic, a wrap-around or a silent skip.
+pub fn parse_hunks(diff: &str) -> Result<BTreeSet<usize>, String> {
     let mut set = BTreeSet::new();
+    let mut total = 0usize;
     for l in diff.lines().filter(|l| l.starts_with("@@ ")) {
         let Some(plus) = l.split_whitespace().find(|t| t.starts_with('+')) else {
             continue;
         };
         let spec = &plus[1..];
         let (start, count) = spec.split_once(',').unwrap_or((spec, "1"));
-        if let (Ok(s), Ok(c)) = (start.parse::<usize>(), count.parse::<usize>()) {
-            set.extend(s..s + c);
-        }
+        let (Ok(s), Ok(c)) = (start.parse::<usize>(), count.parse::<usize>()) else {
+            return Err("diff hunk header: line numbers do not parse".into());
+        };
+        let end = s
+            .checked_add(c)
+            .ok_or("diff hunk header: line numbers overflow")?;
+        total = total
+            .checked_add(c)
+            .filter(|&t| c <= MAX_HUNK_LINES && t <= MAX_TOTAL_HUNK_LINES)
+            .ok_or("diff hunk header: line count too large")?;
+        set.extend(s..end);
     }
-    set
+    Ok(set)
 }
 
 pub fn log_commits(repo: &Path, range: &str) -> Result<Vec<Commit>, String> {
@@ -298,10 +316,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn batch_header_with_a_huge_size_is_an_error_not_a_panic() {
+        for size in [usize::MAX.to_string(), (usize::MAX - 1).to_string()] {
+            let rec = format!("abc blob {size}\nxy\n");
+            assert!(parse_batch(rec.as_bytes(), 1).is_err(), "{size}");
+        }
+        let ok = parse_batch(b"abc blob 2\nxy\n", 1).expect("valid record");
+        assert_eq!(ok, vec![("blob".to_string(), b"xy".to_vec())]);
+    }
+
+    #[test]
+    fn huge_start_does_not_panic() {
+        assert!(parse_hunks("@@ -1 +18446744073709551615,2 @@\n").is_err());
+        assert!(parse_hunks("@@ -1 +18446744073709551615 @@\n").is_err());
+    }
+
+    #[test]
+    fn huge_count_is_refused_quickly() {
+        assert!(parse_hunks("@@ -1 +1,18446744073709551614 @@\n").is_err());
+        let over = format!("@@ -1 +1,{} @@\n", MAX_HUNK_LINES + 1);
+        assert!(parse_hunks(&over).is_err());
+        let at_cap = format!("@@ -1 +1,{MAX_HUNK_LINES} @@\n");
+        assert_eq!(parse_hunks(&at_cap).expect("at cap").len(), MAX_HUNK_LINES);
+    }
+
+    #[test]
+    fn many_headers_hit_the_total_cap_and_junk_numbers_fail_closed() {
+        let one = format!("@@ -1 +1,{MAX_HUNK_LINES} @@\n");
+        let six = one.repeat(MAX_TOTAL_HUNK_LINES / MAX_HUNK_LINES + 1);
+        assert!(parse_hunks(&six).is_err());
+        assert!(parse_hunks("@@ -1 +x @@\n").is_err());
+        assert!(parse_hunks("@@ -1 +1,y @@\n").is_err());
+        assert!(parse_hunks("@@ -1 +-3 @@\n").is_err());
+        assert!(parse_hunks("no headers here\n").expect("empty").is_empty());
+    }
+
+    #[test]
     fn hunks_and_ranges() {
         let d = "@@ -1,2 +3,2 @@ x\n@@ -9 +20 @@\n@@ -5,3 +7,0 @@\n";
         assert_eq!(
-            parse_hunks(d).into_iter().collect::<Vec<_>>(),
+            parse_hunks(d)
+                .expect("valid headers")
+                .into_iter()
+                .collect::<Vec<_>>(),
             vec![3, 4, 20]
         );
         assert_eq!(range_head("a..b"), "b");
