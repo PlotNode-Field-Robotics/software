@@ -1,5 +1,5 @@
 id = "wf-probe-kitchen-sink"
-class = "workflow-hardening"
+class = "workflow-injection"
 expected = "lint-workflows"
 expect_message = "self-hosted runners are refused"
 why = "J-25: one workflow with a self-hosted runner, continue-on-error, no timeout, id-token write, a privileged container, secrets: inherit, whole-context dumps, a local action outside .github/ and a custom shell; the lint refuses every one."
