@@ -127,6 +127,7 @@ privacy-gate::cli usage_errors_exit_2
 privacy-gate::cli value_bound_allow_lists_exact_addresses
 privacy-gate::cli vin_failing_check_digit_is_flagged_and_ioq_fixture_is_safe
 privacy-gate::cli zero_width_underscore_fullwidth_and_wrapped_canaries_are_caught
+privacy-gate::cli zlib_lookalike_text_passes_and_base64_zlib_is_denied
 rinzler::bin/rinzler results::tests::diff_allows_more_catches
 rinzler::bin/rinzler results::tests::diff_blocks_on_missing_entries_and_errors
 rinzler::bin/rinzler results::tests::diff_blocks_when_pr_catches_fewer
