@@ -182,6 +182,7 @@ xtask::bin/xtask github::tests::resolve_pr_exactly_one
 xtask::bin/xtask github::tests::resolve_pr_rejects_none_many_wrong_repo_wrong_base
 xtask::bin/xtask gitscan::tests::base_args_disable_hooks_and_drivers
 xtask::bin/xtask gitscan::tests::export_tree_writes_plain_files_and_refuses_symlinks
+xtask::bin/xtask gitscan::tests::gitlinks_are_listed_even_with_gitmodules_ignore_all
 xtask::bin/xtask gitscan::tests::ignored_tracked_finds_force_added_files
 xtask::bin/xtask gitscan::tests::names_args_end_with_double_dash
 xtask::bin/xtask gitscan::tests::names_to_lines_converts_and_rejects_newlines
