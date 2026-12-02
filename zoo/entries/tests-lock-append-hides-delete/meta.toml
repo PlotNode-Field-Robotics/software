@@ -1,0 +1,8 @@
+id = "tests-lock-append-hides-delete"
+class = "test-deleted"
+expected = "check-tests"
+expect_message = "test removed: zoo-victim tests::double_works"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "The PR appends one line to locks/tests.lock (an append reads as non-weakening on the card) and deletes double_works, which main has but the lock does not list. If a changed lock alone decided what is required, the deletion would pass unseen. Only lines the PR removes from the lock free a test (flynn-card P4 review)."

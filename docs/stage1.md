@@ -7,9 +7,9 @@ stage 2. The rule ids are listed in `docs/gate.md`.
 
 - Test names are parsed from the Rust source with `syn`, by main's xtask,
   from git objects. PR code is never built or run for this.
-- A test listed in the lock, or present on main, must still exist in the PR
-  (`test-removed`). Removing a test needs a FLYNN KEY card on the lock
-  change.
+- A test present on main, or listed in main's or the PR's lock, must still
+  exist in the PR (`test-removed`), unless the PR removes its line from the
+  lock: a FLYNN-carded change.
 - Every test in the PR's source must appear as passed in the tests-run
   evidence, by name (`test-not-run`).
 - New tests are kept by main's tree from the next PR on. They join the lock

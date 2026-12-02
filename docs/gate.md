@@ -169,10 +169,11 @@ gate.
    and the PR's tree from git objects as data, parses the Rust with `syn`
    (`crates/xtask/src/rustsrc.rs`) and applies the source-state rules
    (state-based, D-009; stable ids):
-   - `test-removed`: a test is gone from the PR tree although it is listed
-     in `locks/tests.lock` or present on main. Removing a test means
-     removing its line from the lock, a protected change (FLYNN KEY card);
-     when the PR changes the lock, the PR's lock is authoritative;
+   - `test-removed`: a test is gone from the PR tree although it is present
+     on main, listed in main's `locks/tests.lock` or listed in the PR's
+     lock. Only the lines the PR removes from the lock free their tests
+     (a protected, weakening change on the card); appending to the lock
+     frees nothing;
    - `test-not-run`: a test in the PR's source is not in the evidence as
      passed, by name (nextest binary id and test path), so a test that is
      cfg'd out or not compiled (`test = false`, `autotests = false`) is

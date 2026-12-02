@@ -3,11 +3,10 @@
 //! source of main and of the PR (`rustsrc`, git data only) and compares
 //! them with the committed inventory:
 //!
-//! - `test-removed`: a test that must exist is gone from the PR tree. If the
-//!   PR leaves `locks/tests.lock` alone, every test in main's lock and every
-//!   test in main's source must still exist. If the PR changes the lock (a
-//!   protected path: the guard job requires a FLYNN KEY card for it), the
-//!   PR's lock is authoritative: tests it still lists must exist.
+//! - `test-removed`: a test that must exist is gone from the PR tree. Every
+//!   test in main's source, main's lock and the PR's lock must still exist,
+//!   except tests whose lines the PR removes from `locks/tests.lock` (a
+//!   protected path: the guard job requires a FLYNN KEY card for it).
 //! - `test-not-run`: every test in the PR's source must appear as passed in
 //!   the tests-run evidence (nextest list + JUnit), by name. A test that the
 //!   source holds but the run never compiled (cfg'd out, `test = false`,
@@ -105,25 +104,28 @@ pub fn check(i: &Input) -> Report {
             "{TEST_REMOVED}: {LOCK} is missing from the PR tree (test removed from the inventory without a lock)"
         )),
         (Some(base_lock), Some(head_lock)) => {
-            let lock_changed = base_lock != head_lock;
+            // Required: every test on main (source and lock) and every test
+            // the PR's lock lists, minus only the lines the PR explicitly
+            // removes from the lock (a protected, weakening change the card
+            // shows). An append to the lock frees nothing (review P4: an
+            // appended line must not hide a deleted unlisted test).
+            let removed: BTreeSet<&TestId> = base_lock.difference(head_lock).collect();
             let mut required: BTreeMap<TestId, &str> = BTreeMap::new();
-            if lock_changed {
-                for t in head_lock {
-                    required.insert(t.clone(), "listed in the PR's locks/tests.lock");
-                }
+            for t in i.base_tests {
+                required.insert((t.binary.clone(), t.name.clone()), "present on main");
+            }
+            for t in base_lock {
+                required.insert(t.clone(), "listed in locks/tests.lock");
+            }
+            for t in head_lock {
+                required.insert(t.clone(), "listed in the PR's locks/tests.lock");
+            }
+            required.retain(|t, _| !removed.contains(t));
+            if !removed.is_empty() {
                 notes.push(format!(
-                    "{LOCK} changed in this PR (protected: needs a FLYNN KEY card); the PR's lock is authoritative"
+                    "this PR removes {} line(s) from {LOCK} (protected, weakening: needs a FLYNN KEY card); those tests may go",
+                    removed.len()
                 ));
-            } else {
-                for t in i.base_tests {
-                    required.insert(
-                        (t.binary.clone(), t.name.clone()),
-                        "present on main",
-                    );
-                }
-                for t in base_lock {
-                    required.insert(t.clone(), "listed in locks/tests.lock");
-                }
             }
             let gone: Vec<(&TestId, &&str)> = required
                 .iter()
@@ -263,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    fn a_carded_lock_change_is_authoritative() {
+    fn an_explicit_lock_removal_frees_only_that_test() {
         let base = vec![tf("v", "a"), tf("v", "b")];
         let head = vec![tf("v", "a")];
         let base_lock = ids(&base);
@@ -276,7 +278,7 @@ mod tests {
             &passed(&head),
         );
         assert!(r.errors.is_empty(), "{:?}", r.errors);
-        assert!(r.notes.iter().any(|n| n.contains("authoritative")));
+        assert!(r.notes.iter().any(|n| n.contains("removes 1 line")));
         // ...but a test the PR's lock still lists must exist.
         let r = run(
             Some(&base_lock),
@@ -286,6 +288,25 @@ mod tests {
             &passed(&head),
         );
         assert!(r.errors[0].contains("test removed: v c"));
+    }
+
+    #[test]
+    fn appending_to_the_lock_does_not_hide_a_deleted_test() {
+        // R7 (flynn-card P4 review): x is on main but not in the lock; the PR
+        // appends `new` to the lock and deletes x. x is still required.
+        let base = vec![tf("v", "a"), tf("v", "b"), tf("v", "x")];
+        let head = vec![tf("v", "a"), tf("v", "b"), tf("v", "new")];
+        let base_lock = ids(&base[..2]);
+        let head_lock = ids(&[tf("v", "a"), tf("v", "b"), tf("v", "new")]);
+        let r = run(
+            Some(&base_lock),
+            Some(&head_lock),
+            &base,
+            &head,
+            &passed(&head),
+        );
+        assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
+        assert!(r.errors[0].contains("test removed: v x (present on main)"));
     }
 
     #[test]

@@ -1,0 +1,23 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 81a5632..3c58508 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -31,6 +31,6 @@ mod tests {
+ 
+     #[test]
+-    fn double_works() {
+-        assert_eq!(double(21), 42);
++    fn extra_works() {
++        assert_eq!(add(1, 1), 2);
+     }
+ 
+diff --git a/locks/tests.lock b/locks/tests.lock
+index 7c9531b..cc51d96 100644
+--- a/locks/tests.lock
++++ b/locks/tests.lock
+@@ -1,4 +1,5 @@
+ # The test inventory (D-009). One test per line: `<nextest binary id> <test name>`.
+ # Generated from the Rust source by `xtask inventory`; the judge refuses a PR
++zoo-victim tests::extra_works
+ # whose tree lacks a test listed here (rule test-removed). Any change to this
+ # file is a protected change (locks/): it needs a FLYNN KEY card.
