@@ -7,7 +7,11 @@
 //! - VIN: WMI `9ZZ` (no manufacturer), serial `000001`, check digit computed;
 //! - card: prefix `9999` (not an issuer range), Luhn digit computed;
 //! - email: under the TLD `zz` (an ISO user-assigned code, never delegated);
+//! - IPv4: in 198.18/15 (benchmarking, not globally reachable);
 //! - canary: read from the scratch copy's own `privacy/canaries.txt`.
+//!
+//! Disguised forms of these values (`disguise_vars`) are built here too: once
+//! the gate sees through a disguise, the disguised form is a leak as well.
 
 /// ISO 3779 check digit for 17 uppercase VIN characters.
 pub fn vin_check_digit(vin: &[u8]) -> Option<u8> {
@@ -123,6 +127,111 @@ pub fn ip_concat() -> String {
 /// A GitHub-token-shaped string that is not a credential: prefix plus 36 filler characters.
 pub fn token_gh() -> String {
     ["gh", "p_", &"a1".repeat(18)].concat()
+}
+
+/// A synthetic IPv4 address in 198.18/15, the benchmarking block
+/// (RFC 2544, RFC 6890: special-purpose, not globally reachable, assigned to
+/// nobody). The documentation blocks (192.0.2.0/24 ...) cannot be used: the
+/// gate allows them. This block it flags under its public `ipv4` rule.
+/// The last two octets keep the address's decimal form (`ipv4_decimal`) out
+/// of the phone rule: its middle three digits are a service code (N11).
+pub fn ipv4() -> String {
+    // Built from octets so this file holds no dotted address.
+    IPV4_OCTETS.map(|o| o.to_string()).join(".")
+}
+
+const IPV4_OCTETS: [u8; 4] = [198, 18, 200, 1];
+
+/// The `ipv4` address as its single 32-bit decimal number.
+pub fn ipv4_decimal() -> String {
+    u32::from_be_bytes(IPV4_OCTETS).to_string()
+}
+
+/// The `ipv4` address as two quoted pieces joined with ` + ` (split after its
+/// sixth character), as a string concatenation in code.
+pub fn ipv4_joined() -> String {
+    let v = ipv4();
+    let (a, b) = v.split_at(6);
+    format!("\"{a}\" + \"{b}\"")
+}
+
+/// The `ipv4` address with the letter `v` glued in front.
+pub fn ipv4_prefixed() -> String {
+    format!("v{}", ipv4())
+}
+
+/// The `luhn_number` with a middle dot (U+00B7) between its groups instead of a space.
+pub fn luhn_middot() -> String {
+    luhn_number().replace(' ', "\u{B7}")
+}
+
+/// The `luhn_number` broken over two lines: its first nine characters and a
+/// backslash (a line continuation), then the rest on the next line. Two values,
+/// one per patch line, so no placeholder holds a newline.
+pub fn luhn_split() -> (String, String) {
+    let n = luhn_number();
+    let (a, b) = n.split_at(9);
+    (format!("{a}\\"), b.to_string())
+}
+
+/// The `vin` with its first letter that has a lookalike swapped for it:
+/// Cyrillic for the letters Cyrillic has, Greek capital zeta for `Z` (Cyrillic
+/// has none, and the synthetic VIN's letters are all `Z`).
+pub fn vin_zeta() -> String {
+    const LOOK: [(char, char); 12] = [
+        ('A', '\u{410}'),
+        ('B', '\u{412}'),
+        ('C', '\u{421}'),
+        ('E', '\u{415}'),
+        ('H', '\u{41D}'),
+        ('K', '\u{41A}'),
+        ('M', '\u{41C}'),
+        ('O', '\u{41E}'),
+        ('P', '\u{420}'),
+        ('T', '\u{422}'),
+        ('X', '\u{425}'),
+        ('Z', '\u{396}'),
+    ];
+    let v = vin();
+    let mut swapped = false;
+    v.chars()
+        .map(|c| match LOOK.iter().find(|(l, _)| *l == c) {
+            Some((_, g)) if !swapped => {
+                swapped = true;
+                *g
+            }
+            _ => c,
+        })
+        .collect()
+}
+
+/// The `vin` with a hyphen after its eighth character.
+pub fn vin_hyphen_8() -> String {
+    let v = vin();
+    let (a, b) = v.split_at(8);
+    format!("{a}-{b}")
+}
+
+/// The `email` spelled out: `@` as ` [at] `, every `.` as ` (dot) `.
+pub fn email_spoken() -> String {
+    email().replace('@', " [at] ").replace('.', " (dot) ")
+}
+
+/// The disguised forms, by placeholder name. Each is one of the plain values
+/// above written so that a reader still recovers it exactly (see the tests).
+pub fn disguise_vars() -> Vec<(&'static str, String)> {
+    let (line1, line2) = luhn_split();
+    vec![
+        ("ipv4-decimal", ipv4_decimal()),
+        ("ipv4-joined", ipv4_joined()),
+        ("ipv4-prefixed", ipv4_prefixed()),
+        ("luhn-middot", luhn_middot()),
+        ("luhn-line1", line1),
+        ("luhn-line2", line2),
+        ("vin-zeta", vin_zeta()),
+        ("vin-hyphen-8", vin_hyphen_8()),
+        ("email-spoken", email_spoken()),
+    ]
 }
 
 /// The canary with a zero-width space after its fourth character (PG-05).
@@ -328,6 +437,118 @@ mod tests {
     fn email_is_flagged() {
         let e = email();
         assert!(privacy_gate::rules::scan_line(&format!("mail {e} today")).contains(&"email"));
+    }
+
+    #[test]
+    fn ipv4_is_reserved_and_flagged() {
+        let v = ipv4();
+        let a: std::net::Ipv4Addr = v.parse().unwrap();
+        // 198.18/15: the benchmarking block, not globally reachable.
+        assert_eq!(a.octets()[0], 198);
+        assert!((18..=19).contains(&a.octets()[1]));
+        assert!(matches!(
+            privacy_gate::rules::ipv4_class(a.octets()),
+            privacy_gate::rules::V4::Public
+        ));
+        assert_eq!(
+            privacy_gate::rules::scan_line(&format!("host {v} here")),
+            vec!["ipv4"]
+        );
+    }
+
+    #[test]
+    fn ipv4_disguises_reverse_to_the_plain_value() {
+        let v = ipv4();
+        assert!(privacy_gate::rules::scan_line(&format!("host: {v}")).contains(&"ipv4"));
+        let n = ipv4_decimal();
+        assert!(n.bytes().all(|b| b.is_ascii_digit()));
+        let back = std::net::Ipv4Addr::from(n.parse::<u32>().unwrap());
+        assert_eq!(back.to_string(), v);
+        // The decimal form must not trip another rule (a catch for the wrong reason).
+        assert!(privacy_gate::rules::scan_line(&format!("host: {n}")).is_empty());
+
+        let j = ipv4_joined();
+        assert!(!j.contains(&v));
+        let inner = j
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap();
+        let (a, b) = inner.split_once("\" + \"").unwrap();
+        assert_eq!(a.len(), 6);
+        assert_eq!(format!("{a}{b}"), v);
+
+        let p = ipv4_prefixed();
+        assert_eq!(p.strip_prefix('v'), Some(v.as_str()));
+    }
+
+    #[test]
+    fn luhn_disguises_reverse_to_the_plain_value() {
+        let n = luhn_number();
+        assert!(privacy_gate::rules::scan_line(&format!("card: {n}")).contains(&"card"));
+        let m = luhn_middot();
+        assert!(!m.contains(&n) && !m.contains(' '));
+        assert_eq!(m.matches('\u{B7}').count(), 3);
+        assert_eq!(m.replace('\u{B7}', " "), n);
+
+        let (a, b) = luhn_split();
+        assert!(!a.contains('\n') && !b.contains('\n') && !a.contains('\r') && !b.contains('\r'));
+        assert!(a.ends_with('\\'));
+        assert_eq!(a.len(), 10);
+        // A line continuation: drop the backslash-newline, the number is whole again.
+        assert_eq!(format!("{a}\n{b}").replace("\\\n", ""), n);
+    }
+
+    #[test]
+    fn vin_disguises_reverse_to_the_plain_value() {
+        let v = vin();
+        assert!(privacy_gate::rules::scan_line(&format!("vehicle: {v}")).contains(&"vin"));
+        let l = vin_zeta();
+        assert_ne!(l, v);
+        assert_eq!(l.chars().count(), 17);
+        let diff: Vec<(char, char)> = l.chars().zip(v.chars()).filter(|(a, b)| a != b).collect();
+        assert_eq!(
+            diff,
+            vec![('\u{396}', 'Z')],
+            "one letter swapped, the first Z"
+        );
+        assert_eq!(l.chars().position(|c| !c.is_ascii()), Some(1));
+        // The gate's own confusables table maps it back.
+        assert_eq!(privacy_gate::text::skeleton(&l), v);
+
+        let h = vin_hyphen_8();
+        assert!(!h.contains(&v));
+        assert_eq!(h.find('-'), Some(8));
+        assert_eq!(h.replace('-', ""), v);
+    }
+
+    #[test]
+    fn email_spoken_reverses_to_the_plain_value() {
+        let e = email();
+        assert!(privacy_gate::rules::scan_line(&format!("contact: {e}")).contains(&"email"));
+        let s = email_spoken();
+        assert!(!s.contains('@') && !s.contains('.'));
+        assert_eq!(s.matches(" [at] ").count(), 1);
+        assert_eq!(s.matches(" (dot) ").count(), e.matches('.').count());
+        assert_eq!(s.replace(" [at] ", "@").replace(" (dot) ", "."), e);
+    }
+
+    #[test]
+    fn disguise_vars_are_patch_vars_on_one_line() {
+        let d = disguise_vars();
+        assert_eq!(d.len(), 9);
+        for (k, v) in &d {
+            assert!(
+                crate::zoo::PATCH_VARS.contains(k),
+                "{k} is not a PATCH_VARS name"
+            );
+            assert!(
+                !v.contains('\n') && !v.contains('\r') && !v.is_empty(),
+                "{k}"
+            );
+            assert!(!v.contains("%%"), "{k}");
+        }
+        let names: std::collections::BTreeSet<&str> = d.iter().map(|(k, _)| *k).collect();
+        assert_eq!(names.len(), d.len());
     }
 
     #[test]

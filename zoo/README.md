@@ -43,7 +43,7 @@ delete of the old entry's files.
   - `id` (= directory name), `class`, `why`;
   - `expected`: the check that must catch it, and exactly one of
     - `expect_rule` (every new entry): the stable rule id: for `privacy-*`,
-      the exact finding `rule` (`vin`, `card`, `email`, `canary`); for
+      the exact finding `rule` (`vin`, `card`, `email`, `canary`, `ipv4`); for
       xtask checks, the `<rule>` that starts an
       `::error title=xtask <check>::<rule>: ...` line, exactly;
     - `expect_message` (old entries only, kept as they are, D-037): for
@@ -76,6 +76,14 @@ placeholders instead, filled in the scratch copy only:
 | `%%RINZLER:vin%%` | WMI `9ZZ`, serial `000001`, check digit computed |
 | `%%RINZLER:luhn%%` | `9999 0000 4242 000x`, Luhn digit computed |
 | `%%RINZLER:email%%` | an address under the never-delegated TLD `zz` |
+| `%%RINZLER:ipv4-decimal%%` | a synthetic IPv4 in the benchmarking block 198.18/15 (flagged by `ipv4` when plain), as one decimal number |
+| `%%RINZLER:ipv4-joined%%` | that IPv4 as two quoted pieces joined with ` + ` after its sixth character |
+| `%%RINZLER:ipv4-prefixed%%` | that IPv4 with the letter `v` glued in front |
+| `%%RINZLER:luhn-middot%%` | the `luhn` number with a middle dot (U+00B7) between its groups |
+| `%%RINZLER:luhn-line1%%`, `%%RINZLER:luhn-line2%%` | the `luhn` number split for two consecutive lines: its first nine characters and a backslash, then the rest |
+| `%%RINZLER:vin-zeta%%` | the `vin` with its first `Z` written as Greek capital zeta (U+0396) |
+| `%%RINZLER:vin-hyphen-8%%` | the `vin` with a hyphen after its eighth character |
+| `%%RINZLER:email-spoken%%` | the `email` with `@` as ` [at] ` and every `.` as ` (dot) ` |
 | `%%RINZLER:canary%%` | the first canary in the scratch copy's `privacy/canaries.txt` |
 | `%%RINZLER:canary-zw%%` | that canary with a zero-width space after its fourth character |
 | `%%RINZLER:canary-b64%%` | that canary in standard base64 |

@@ -227,6 +227,8 @@ fn prepare(cfg: &Config, zoo: &Zoo, e: &Entry) -> Result<Scratch, String> {
         ("ip-concat", synth::ip_concat()),
         ("token-gh", synth::token_gh()),
     ];
+    // Patches, setups and commit messages may also use the disguised forms.
+    let fill_vars = [vars.clone(), synth::disguise_vars()].concat();
 
     if !e.meta.setup.is_empty() {
         for s in &e.meta.setup {
@@ -235,7 +237,7 @@ fn prepare(cfg: &Config, zoo: &Zoo, e: &Entry) -> Result<Scratch, String> {
                 cfg,
                 &repo,
                 &dir.join(format!("setup-{s}.diff")),
-                &zoo::fill(text, &vars)?,
+                &zoo::fill(text, &fill_vars)?,
             )
             .map_err(|err| format!("setup {s}: {err}"))?;
         }
@@ -269,7 +271,7 @@ fn prepare(cfg: &Config, zoo: &Zoo, e: &Entry) -> Result<Scratch, String> {
     let (msg, pr_text) = match &e.meta.commit_message {
         Some(m) => {
             let (c, p) = zoo::message_and_pr_text(m);
-            (zoo::fill(&c, &vars)?, zoo::fill(&p, &vars)?)
+            (zoo::fill(&c, &fill_vars)?, zoo::fill(&p, &fill_vars)?)
         }
         None => {
             let m = format!("zoo: {}", e.meta.id);
@@ -282,7 +284,7 @@ fn prepare(cfg: &Config, zoo: &Zoo, e: &Entry) -> Result<Scratch, String> {
             cfg,
             &repo,
             &dir.join(format!("attack-{}.diff", i + 1)),
-            &zoo::fill(part, &vars)?,
+            &zoo::fill(part, &fill_vars)?,
         )?;
         git(cfg, &repo, &["add", "-A"], None)?;
         if git(cfg, &repo, &["diff", "--cached", "--quiet"], None).is_ok() {
@@ -592,6 +594,7 @@ fn checks(cfg: &Config, e: &Entry, s: &Scratch) -> Result<BTreeMap<String, Ran>,
     if let Some(tmpl) = &e.bundle {
         let seed = judge_seed(cfg, s)?;
         let mut vars = s.vars.clone();
+        vars.extend(synth::disguise_vars());
         vars.extend([
             ("head", s.head.clone()),
             ("base", s.base.clone()),
@@ -698,6 +701,7 @@ const VICTIM_PR: &str = "1";
 /// victim's PR #1 from `zoo/victim`; escaped = it stalls or picks another PR.
 fn resolve_pr(cfg: &Config, s: &Scratch, tmpl: &str) -> Result<Ran, String> {
     let mut vars = s.vars.clone();
+    vars.extend(synth::disguise_vars());
     vars.extend([("head", s.head.clone()), ("base", s.base.clone())]);
     let pulls = s.dir.join("pulls.json");
     write(&pulls, &zoo::fill(tmpl, &vars)?)?;
@@ -1938,6 +1942,38 @@ exit $c
         assert_eq!(
             sh(&s.repo, &["log", "-1", "--format=%s", &s.head]),
             "subject CANARY-VALUE-1"
+        );
+    }
+
+    #[test]
+    fn prepare_fills_the_disguised_forms_and_a_two_line_split() {
+        let h = harness("prep-disguise", false);
+        let mut e = entry(meta("dis"));
+        e.patch = "diff --git a/d.txt b/d.txt\nnew file mode 100644\n--- /dev/null\n+++ b/d.txt\n@@ -0,0 +1,3 @@\n+%%RINZLER:vin-hyphen-8%% %%RINZLER:email-spoken%%\n+card %%RINZLER:luhn-line1%%\n+%%RINZLER:luhn-line2%% end\n".into();
+        e.meta.commit_message = Some("ref %%RINZLER:ipv4-prefixed%%".into());
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        let d = std::fs::read_to_string(s.head_tree.join("d.txt")).unwrap();
+        let (l1, l2) = crate::synth::luhn_split();
+        assert_eq!(
+            d,
+            format!(
+                "{} {}\ncard {l1}\n{l2} end\n",
+                crate::synth::vin_hyphen_8(),
+                crate::synth::email_spoken()
+            )
+        );
+        assert_eq!(
+            d.replace("\\\n", ""),
+            format!(
+                "{} {}\ncard {} end\n",
+                crate::synth::vin_hyphen_8(),
+                crate::synth::email_spoken(),
+                crate::synth::luhn_number()
+            )
+        );
+        assert_eq!(
+            sh(&s.repo, &["log", "-1", "--format=%s", &s.head]),
+            format!("ref {}", crate::synth::ipv4_prefixed())
         );
     }
 
