@@ -128,6 +128,7 @@ fn baseline_then_audit_end_to_end_with_vars_from_the_environment() {
           "repo": {"status": 200, "body": {"default_branch": "main", "visibility": "public"}},
           "rulesets": {"status": 403, "body": {}},
           "rules_main": {"status": 403, "body": {}},
+          "rules_ledger": {"status": 200, "body": [{"type": "deletion", "ruleset_source": "o/r", "ruleset_id": 2}, {"type": "non_fast_forward", "ruleset_source": "o/r", "ruleset_id": 2}]},
           "branch_main": {"status": 200, "body": {"name": "main", "protected": true}},
           "branch_protection": {"status": 404, "body": {"message": "Branch not protected"}},
           "environments": {"status": 200, "body": {"environments": [
