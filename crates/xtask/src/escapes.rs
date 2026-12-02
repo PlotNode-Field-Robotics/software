@@ -193,4 +193,37 @@ mod tests {
         let r = check(Some(&lock), Some(&entries(&head)), &[]);
         assert!(r.errors.is_empty() && r.notes[0].contains("no longer match"));
     }
+
+    #[test]
+    fn lock_lines_with_any_one_bad_field_are_rejected() {
+        let good = |f: &str, i: &str, h: &str| format!("todo!\t{f}\t{i}\t{h}\n");
+        assert!(parse_lock(&good("f.rs", "a", H1)).is_ok());
+        assert!(parse_lock(&good("", "a", H1)).is_err(), "empty file");
+        assert!(parse_lock(&good("f.rs", "", H1)).is_err(), "empty item");
+        assert!(
+            parse_lock(&good("f.rs", "a", "0123456789abcdef0")).is_err(),
+            "hash too long"
+        );
+        assert!(
+            parse_lock(&good("f.rs", "a", "zzzzzzzzzzzzzzzz")).is_err(),
+            "hash not hex"
+        );
+        let e = parse_lock(&format!("# c\n\n{}", good("", "a", H1))).unwrap_err();
+        assert!(e.contains(":3:"), "line number is 1-based: {e}");
+    }
+
+    #[test]
+    fn a_lock_that_matches_the_tree_exactly_has_no_notes_and_no_errors() {
+        let head = [hit(Hatch::Todo, "a", H1), hit(Hatch::Allow, "b", H2)];
+        let lock = entries(&head);
+        let r = check(Some(&lock), Some(&lock), &head);
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert!(r.notes.is_empty(), "{:?}", r.notes);
+        // One stale entry is counted as exactly one.
+        let mut more = lock.clone();
+        more.insert((Hatch::Todo, "gone".into(), "x".into(), H1.into()), 1);
+        let r = check(Some(&more), Some(&more), &head);
+        assert_eq!(r.notes.len(), 1);
+        assert!(r.notes[0].starts_with("1 entr(y/ies)"), "{:?}", r.notes);
+    }
 }

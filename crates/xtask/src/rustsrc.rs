@@ -2133,4 +2133,731 @@ mod tests {
         ]);
         assert!(scan(&t).unwrap_err().contains("does not parse"));
     }
+
+    fn names(s: &Scan) -> Vec<String> {
+        s.tests
+            .iter()
+            .map(|t| format!("{} {}", t.binary, t.name))
+            .collect()
+    }
+
+    fn items(s: &Scan) -> Vec<String> {
+        s.hatches.iter().map(|h| h.item.clone()).collect()
+    }
+
+    fn lib_scan(lib: &str) -> Scan {
+        scan(&tree(&[
+            ("crates/demo/Cargo.toml", MANIFEST),
+            ("crates/demo/src/lib.rs", lib),
+        ]))
+        .unwrap()
+    }
+
+    #[test]
+    fn package_of_picks_the_longest_directory_prefix() {
+        let pkg = |n: &str, d: &str| Package {
+            name: n.into(),
+            dir: d.into(),
+        };
+        let s = Scan {
+            packages: vec![pkg("a", "crates/a"), pkg("b", "crates/a/b")],
+            ..Scan::default()
+        };
+        let of = |p: &str| s.package_of(p).map(|p| p.name.clone());
+        assert_eq!(of("crates/a/src/lib.rs"), Some("a".into()));
+        assert_eq!(of("crates/a/b/src/lib.rs"), Some("b".into()));
+        assert_eq!(of("crates/ab/src/lib.rs"), None, "a prefix is a directory");
+        assert_eq!(of("elsewhere/x.rs"), None);
+    }
+
+    // ---- Tree::from_git: a real object store, read as data ----
+
+    pub struct Repo {
+        pub dir: std::path::PathBuf,
+    }
+
+    impl Repo {
+        pub fn new(tag: &str) -> Repo {
+            let dir =
+                std::env::temp_dir().join(format!("xtask-rustsrc-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let r = Repo { dir };
+            r.git(&["init", "-q"]);
+            r
+        }
+
+        pub fn git(&self, args: &[&str]) -> String {
+            let mut a: Vec<String> = vec!["-C".into(), self.dir.to_str().unwrap().into()];
+            a.extend(args.iter().map(|s| s.to_string()));
+            String::from_utf8(crate::gitscan::git("test", &a).unwrap())
+                .unwrap()
+                .trim()
+                .to_string()
+        }
+
+        pub fn git_dir(&self) -> String {
+            self.dir.join(".git").to_str().unwrap().to_string()
+        }
+
+        pub fn blob(&self, content: &[u8]) -> String {
+            let f = self.dir.join("blob.tmp");
+            std::fs::write(&f, content).unwrap();
+            self.git(&["hash-object", "-w", f.to_str().unwrap()])
+        }
+
+        /// A tree object holding `(mode, blob, path)` entries; returns its id.
+        pub fn tree(&self, entries: &[(&str, &str, &str)]) -> String {
+            let mut a = vec!["update-index".to_string(), "--add".to_string()];
+            for (mode, sha, path) in entries {
+                a.push("--cacheinfo".into());
+                a.push(format!("{mode},{sha},{path}"));
+            }
+            let a: Vec<&str> = a.iter().map(String::as_str).collect();
+            self.git(&a);
+            self.git(&["write-tree"])
+        }
+    }
+
+    impl Drop for Repo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn from_git_reads_only_sources_manifests_and_locks() {
+        let r = Repo::new("wanted");
+        let b = r.blob(b"fn x() {}\n");
+        let t = r.tree(&[
+            ("100644", &b, "crates/v/src/lib.rs"),
+            ("100644", &b, "crates/v/Cargo.toml"),
+            ("100644", &b, "crates/Cargo.toml"),
+            ("100644", &b, "crates/v/notCargo.toml"),
+            ("100644", &b, "crates/v/README.md"),
+            ("100644", &b, "crates/v/data.lock"),
+            ("100644", &b, "locks/tests.lock"),
+            ("100644", &b, "locks/notes.txt"),
+            ("100644", &b, "locks/code.rs"),
+            ("100644", &b, "other/x.rs"),
+            ("100644", &b, "other/x.lock"),
+        ]);
+        let tree = Tree::from_git(&r.git_dir(), &t).unwrap();
+        let got: Vec<&str> = tree.files.keys().map(String::as_str).collect();
+        assert_eq!(
+            got,
+            vec![
+                "crates/Cargo.toml",
+                "crates/v/Cargo.toml",
+                "crates/v/src/lib.rs",
+                "locks/code.rs",
+                "locks/tests.lock",
+            ]
+        );
+        assert_eq!(tree.get("locks/tests.lock"), Some("fn x() {}\n"));
+        assert_eq!(tree.get("crates/v/README.md"), None);
+    }
+
+    #[test]
+    fn from_git_refuses_symlinks_and_submodules_under_crates_only() {
+        let r = Repo::new("links");
+        let b = r.blob(b"fn x() {}\n");
+        let target = r.blob(b"../../elsewhere");
+        let refused = |entries: &[(&str, &str, &str)]| {
+            let t = r.tree(entries);
+            Tree::from_git(&r.git_dir(), &t).err()
+        };
+        // Reset the index between trees.
+        let e = refused(&[("120000", &target, "crates/v/src/link.rs")]).unwrap();
+        assert!(e.contains("symlink or submodule under crates/"), "{e}");
+        assert!(e.contains("mode 120000"), "{e}");
+        r.git(&["rm", "-q", "--cached", "-r", "crates"]);
+        let e = refused(&[("160000", &b, "crates/v/sub")]).unwrap();
+        assert!(e.contains("mode 160000"), "{e}");
+        r.git(&["rm", "-q", "--cached", "-r", "crates"]);
+        // The same entries outside crates/ are not refused: a symlink in
+        // locks/ is read as the blob it is, a submodule there is skipped.
+        let t = r.tree(&[
+            ("120000", &target, "locks/link.lock"),
+            ("160000", &b, "locks/sub.lock"),
+            ("100644", &b, "crates/v/src/lib.rs"),
+        ]);
+        let tree = Tree::from_git(&r.git_dir(), &t).unwrap();
+        assert_eq!(tree.get("locks/link.lock"), Some("../../elsewhere"));
+        assert_eq!(tree.get("locks/sub.lock"), None);
+        assert!(tree.get("crates/v/src/lib.rs").is_some());
+    }
+
+    #[test]
+    fn from_git_refuses_files_over_four_mebibytes() {
+        let r = Repo::new("maxfile");
+        let exact = r.blob(&vec![b' '; MAX_FILE]);
+        let over = r.blob(&vec![b' '; MAX_FILE + 1]);
+        let t = r.tree(&[("100644", &exact, "crates/v/src/lib.rs")]);
+        let tree = Tree::from_git(&r.git_dir(), &t).unwrap();
+        assert_eq!(
+            tree.get("crates/v/src/lib.rs").map(str::len),
+            Some(MAX_FILE)
+        );
+        let t = r.tree(&[("100644", &over, "crates/v/src/big.rs")]);
+        let e = Tree::from_git(&r.git_dir(), &t).err().unwrap();
+        assert!(
+            e.contains("crates/v/src/big.rs: file too large to scan"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn from_git_refuses_a_tree_over_the_total_limit() {
+        let r = Repo::new("maxtotal");
+        let full = r.blob(&vec![b' '; MAX_FILE]);
+        let one = r.blob(b" ");
+        let n = MAX_TOTAL / MAX_FILE;
+        let paths: Vec<String> = (0..n).map(|i| format!("crates/v/src/f{i:02}.rs")).collect();
+        let mut entries: Vec<(&str, &str, &str)> = paths
+            .iter()
+            .map(|p| ("100644", full.as_str(), p.as_str()))
+            .collect();
+        let t = r.tree(&entries);
+        let tree = Tree::from_git(&r.git_dir(), &t).unwrap();
+        let sum: usize = tree.files.values().map(String::len).sum();
+        assert_eq!(sum, MAX_TOTAL, "exactly the limit is accepted");
+        drop(tree);
+        entries.push(("100644", one.as_str(), "crates/v/src/z.rs"));
+        let t = r.tree(&entries);
+        let e = Tree::from_git(&r.git_dir(), &t).err().unwrap();
+        assert_eq!(e, "tree too large to scan");
+    }
+
+    // ---- walk_file: module nesting limit ----
+
+    fn chain(depth: usize) -> Tree {
+        let mut files = vec![
+            ("crates/demo/Cargo.toml".to_string(), MANIFEST.to_string()),
+            (
+                "crates/demo/src/lib.rs".to_string(),
+                "mod m1;\n".to_string(),
+            ),
+        ];
+        let mut dir = "crates/demo/src".to_string();
+        for i in 1..=depth {
+            dir = format!("{dir}/m{i}");
+            let body = if i < depth {
+                format!("mod m{};\n", i + 1)
+            } else {
+                "#[test]\nfn leaf() {}\n".to_string()
+            };
+            let path = format!("{}.rs", dir);
+            files.push((path, body));
+        }
+        Tree {
+            files: files.into_iter().collect(),
+        }
+    }
+
+    #[test]
+    fn module_files_nest_to_depth_forty_eight_and_no_deeper() {
+        let ok = scan(&chain(MAX_DEPTH)).unwrap();
+        assert_eq!(ok.tests.len(), 1, "depth {MAX_DEPTH} is followed");
+        assert!(ok.tests[0].name.ends_with("::leaf"));
+        let e = scan(&chain(MAX_DEPTH + 1)).unwrap_err();
+        assert!(e.contains("modules nested too deep"), "{e}");
+    }
+
+    // ---- walk_item: every item kind keeps its label and its cfg(test) context ----
+
+    #[test]
+    fn test_only_items_of_every_kind_hide_their_hatches() {
+        let lib = r#"
+#[cfg(test)] #[allow(dead_code)] const C: u8 = 1;
+#[cfg(test)] #[allow(dead_code)] enum E { A }
+#[cfg(test)] #[allow(unused)] extern crate alloc as al;
+#[cfg(test)] #[allow(dead_code)] fn f() {}
+#[cfg(test)] #[allow(unused)] extern "C" { fn ext(); }
+#[cfg(test)] #[allow(dead_code)] impl S {}
+#[cfg(test)] #[allow(unused)] macro_rules! mm { () => {} }
+#[cfg(test)] #[allow(dead_code)] static ST: u8 = 1;
+#[cfg(test)] #[allow(dead_code)] struct S;
+#[cfg(test)] #[allow(dead_code)] trait T {}
+#[cfg(test)] #[allow(dead_code)] trait TA = Clone;
+#[cfg(test)] #[allow(dead_code)] type Ty = u8;
+#[cfg(test)] #[allow(dead_code)] union U { a: u8 }
+#[cfg(test)] #[allow(unused)] use std::fmt;
+"#;
+        let s = lib_scan(lib);
+        assert!(s.hatches.is_empty(), "{:?}", s.hatches);
+    }
+
+    #[test]
+    fn shipped_items_of_every_kind_are_labelled_by_their_name() {
+        let lib = r#"
+#[allow(dead_code)] const C: u8 = 1;
+#[allow(dead_code)] enum E { A }
+#[allow(unused)] extern crate alloc as al;
+#[allow(dead_code)] fn f() {}
+#[allow(unused)] extern "C" { fn ext(); }
+#[allow(unused)] macro_rules! mm { () => {} }
+#[allow(dead_code)] static ST: u8 = 1;
+#[allow(dead_code)] struct S;
+#[allow(dead_code)] trait TA = Clone;
+#[allow(dead_code)] type Ty = u8;
+#[allow(dead_code)] union U { a: u8 }
+#[allow(unused)] use std::fmt;
+#[allow(unused)] mod inner {}
+#[allow(unused)] unsafe fn plain_fn_in_impl() {}
+#[allow(dead_code)] impl S {}
+#[allow(dead_code)] trait T {}
+#[allow(unused)] thing!();
+"#;
+        let s = lib_scan(lib);
+        let mut got = items(&s);
+        got.sort();
+        let mut want: Vec<String> = [
+            "C",
+            "E",
+            "(extern crate alloc)",
+            "f",
+            "(extern)",
+            "(macro mm)",
+            "ST",
+            "S",
+            "TA",
+            "Ty",
+            "U",
+            "(use)",
+            "inner",
+            "plain_fn_in_impl",
+            "<impl S>",
+            "T",
+            "(thing!)",
+        ]
+        .map(String::from)
+        .to_vec();
+        want.sort();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn impl_and_trait_members_are_labelled_and_inherit_test_context() {
+        let lib = r#"
+impl S {
+    #[allow(dead_code)] fn f() {}
+    #[allow(dead_code)] const C: u8 = 1;
+    #[allow(dead_code)] type X = u8;
+    #[cfg(test)] #[allow(dead_code)] fn hidden_fn() {}
+    #[cfg(test)] #[allow(dead_code)] const HC: u8 = 1;
+    #[cfg(test)] #[allow(dead_code)] type HX = u8;
+}
+trait T {
+    #[allow(dead_code)] fn f();
+    #[allow(dead_code)] const C: u8;
+    #[allow(dead_code)] type X;
+    #[cfg(test)] #[allow(dead_code)] fn hidden_fn();
+    #[cfg(test)] #[allow(dead_code)] const HC: u8;
+    #[cfg(test)] #[allow(dead_code)] type HX;
+}
+impl Tr for S {
+    #[allow(dead_code)] fn g() {}
+}
+#[cfg(test)]
+mod tests {
+    impl S { fn in_test_impl() { todo!() } const K: u8 = todo!(); }
+    trait Tt { fn in_test_trait() { todo!() } }
+}
+"#;
+        let s = lib_scan(lib);
+        let mut got = items(&s);
+        got.sort();
+        let mut want: Vec<String> = [
+            "<impl S>::f",
+            "<impl S>::C",
+            "<impl S>::X",
+            "T::f",
+            "T::C",
+            "T::X",
+            "<impl Tr for S>::g",
+        ]
+        .map(String::from)
+        .to_vec();
+        want.sort();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn mod_files_resolve_through_path_attributes_and_keep_their_directory() {
+        let t = tree(&[
+            ("crates/demo/Cargo.toml", MANIFEST),
+            (
+                "crates/demo/src/lib.rs",
+                "#[path = \"other/impl_.rs\"]\nmod imp;\n#[cfg(unix)]\nmod a2;\n#[doc = \"weird.rs\"]\nmod real;\nmod dirmod;\n",
+            ),
+            // A #[path] file's own `mod sub;` lives beside it, not under a directory named after it.
+            ("crates/demo/src/other/impl_.rs", "mod sub;\n"),
+            ("crates/demo/src/other/sub.rs", "#[test]\nfn deep() {}\n"),
+            // A mod with an unrelated attribute still gets the usual directory.
+            ("crates/demo/src/a2.rs", "mod b2;\n"),
+            ("crates/demo/src/a2/b2.rs", "#[test]\nfn in_b2() {}\n"),
+            // A name-value attribute other than `path` is not a path.
+            ("crates/demo/src/real.rs", "#[test]\nfn real_one() {}\n"),
+            ("crates/demo/src/weird.rs", "#[test]\nfn decoy() {}\n"),
+            // dir/mod.rs: children are beside it.
+            ("crates/demo/src/dirmod/mod.rs", "mod kid;\n"),
+            ("crates/demo/src/dirmod/kid.rs", "#[test]\nfn in_kid() {}\n"),
+        ]);
+        let s = scan(&t).unwrap();
+        assert_eq!(
+            names(&s),
+            vec![
+                "demo dirmod::kid::in_kid",
+                "demo imp::sub::deep",
+                "demo real::real_one",
+                "demo a2::b2::in_b2",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+        );
+    }
+
+    // ---- attr_test_only / classify_meta ----
+
+    #[test]
+    fn only_cfg_attributes_mark_test_only_items() {
+        // `foo(test)` is not `cfg(test)`: its item is shipped code.
+        let s = lib_scan("#[foo(test)] #[allow(dead_code)] struct S;\n");
+        assert_eq!(items(&s), vec!["S"]);
+        assert_eq!(s.hatches[0].kind, Hatch::Allow);
+        let s = lib_scan("#[cfg(test)] #[allow(dead_code)] struct S;\n");
+        assert!(s.hatches.is_empty());
+    }
+
+    fn kinds_of(src: &str) -> Vec<&'static str> {
+        lib_scan(src)
+            .hatches
+            .iter()
+            .map(|h| h.kind.label())
+            .collect()
+    }
+
+    #[test]
+    fn ignore_and_skip_are_only_the_std_and_mutants_ones() {
+        assert_eq!(kinds_of("#[ignore] fn f() {}"), vec!["ignore"]);
+        assert_eq!(
+            kinds_of("#[core::prelude::ignore] fn f() {}"),
+            vec!["ignore"]
+        );
+        assert_eq!(kinds_of("#[std::ignore] fn f() {}"), vec!["ignore"]);
+        assert!(kinds_of("#[foo::ignore] fn f() {}").is_empty());
+        assert_eq!(
+            kinds_of("#[mutants::skip] fn f() {}"),
+            vec!["mutants::skip"]
+        );
+        assert_eq!(
+            kinds_of("#[cargo_mutants::mutants::skip] fn f() {}"),
+            vec!["mutants::skip"]
+        );
+        assert!(kinds_of("#[skip] fn f() {}").is_empty());
+        assert!(kinds_of("#[other::skip] fn f() {}").is_empty());
+    }
+
+    #[test]
+    fn allow_and_expect_count_only_when_std_like_and_shipped() {
+        assert_eq!(kinds_of("#[allow(dead_code)] fn f() {}"), vec!["allow"]);
+        assert_eq!(kinds_of("#[expect(dead_code)] fn f() {}"), vec!["allow"]);
+        assert_eq!(
+            kinds_of("#[core::allow(dead_code)] fn f() {}"),
+            vec!["allow"]
+        );
+        assert!(kinds_of("#[other::allow(dead_code)] fn f() {}").is_empty());
+        assert!(kinds_of("#[other::expect(dead_code)] fn f() {}").is_empty());
+        assert!(
+            kinds_of("#[cfg(test)] mod t { #[allow(dead_code)] fn f() {} }").is_empty(),
+            "inside test code"
+        );
+    }
+
+    #[test]
+    fn cfg_attr_flags_test_predicates_in_shipped_code_and_looks_inside() {
+        assert_eq!(
+            kinds_of("#[cfg_attr(test, derive(Debug))] struct S;"),
+            vec!["cfg_attr(test)"]
+        );
+        // No `test` in the predicate: not a hatch itself, but what it applies is.
+        assert_eq!(
+            kinds_of("#[cfg_attr(feature = \"x\", allow(dead_code))] struct S;"),
+            vec!["allow"]
+        );
+        assert!(kinds_of("#[cfg_attr(feature = \"x\", derive(Debug))] struct S;").is_empty());
+        // In test code neither the predicate nor the inner allow counts.
+        assert!(
+            kinds_of("#[cfg(test)] mod t { #[cfg_attr(test, allow(dead_code))] fn f() {} }")
+                .is_empty()
+        );
+        assert_eq!(
+            kinds_of("#[cfg_attr(test, ignore)] fn f() {}"),
+            vec!["ignore", "cfg_attr(test)"]
+        );
+    }
+
+    #[test]
+    fn cfg_divergence_needs_a_bare_cfg_in_shipped_code() {
+        assert_eq!(
+            kinds_of("#[cfg(not(test))] fn f() {}"),
+            vec!["cfg-test-divergence"]
+        );
+        assert!(kinds_of("#[cfg(unix)] fn f() {}").is_empty());
+        assert!(kinds_of("#[x::cfg(not(test))] fn f() {}").is_empty());
+        assert!(
+            kinds_of("#[cfg(test)] mod t { #[cfg(not(test))] fn f() {} }").is_empty(),
+            "inside test code"
+        );
+    }
+
+    // ---- scan_tokens ----
+
+    #[test]
+    fn macro_and_path_forms_of_the_stub_macros_are_found_at_any_position() {
+        assert_eq!(kinds_of("pub use core::todo;"), vec!["todo!"]);
+        assert_eq!(
+            kinds_of("pub use std::unimplemented;"),
+            vec!["unimplemented!"]
+        );
+        assert_eq!(kinds_of("pub use a::b::c::todo as t;"), vec!["todo!"]);
+        // Plain identifiers named like the macros are not stubs.
+        assert!(kinds_of("pub fn f() -> u8 { let todo = 1; todo }").is_empty());
+        assert!(kinds_of("pub fn f() -> u8 { let unimplemented = 1; unimplemented }").is_empty());
+        assert!(kinds_of("pub fn f(todo: u8) -> u8 { todo + 1 }").is_empty());
+        assert_eq!(
+            kinds_of("pub fn f() { unimplemented!() }"),
+            vec!["unimplemented!"]
+        );
+        assert_eq!(kinds_of("pub fn f() { todo!() }"), vec!["todo!"]);
+    }
+
+    #[test]
+    fn cfg_macro_counts_only_as_a_macro_call_that_mentions_test() {
+        assert_eq!(
+            kinds_of("pub fn f() -> bool { cfg!(test) }"),
+            vec!["cfg-test-divergence"]
+        );
+        assert_eq!(
+            kinds_of("pub fn f() -> bool { cfg!(any(test, unix)) }"),
+            vec!["cfg-test-divergence"]
+        );
+        assert!(kinds_of("pub fn f() -> bool { cfg!(unix) }").is_empty());
+        // `cfg` as a plain name next to a group that mentions `test`.
+        assert!(kinds_of("pub fn f(test: u8) -> u8 { let cfg = (test); cfg }").is_empty());
+        assert!(
+            kinds_of("#[cfg(test)] mod t { fn f() -> bool { cfg!(test) } }").is_empty(),
+            "inside test code"
+        );
+    }
+
+    #[test]
+    fn inner_attributes_are_read_with_their_bang() {
+        assert_eq!(
+            kinds_of("#![allow(dead_code)]\npub fn f() {}"),
+            vec!["allow"]
+        );
+        assert_eq!(
+            kinds_of("pub fn f() { #![allow(unused)] }"),
+            vec!["allow"],
+            "an inner attribute inside a body"
+        );
+        assert_eq!(
+            kinds_of("#![cfg_attr(test, allow(x))]"),
+            vec!["allow", "cfg_attr(test)"]
+        );
+    }
+
+    // ---- split_commas ----
+
+    #[test]
+    fn cfg_all_is_split_at_commas_only() {
+        let c = |s: &str| cfg_class(&s.parse().unwrap());
+        assert_eq!(c("all(test = \"x\")"), CfgClass::Divergent);
+        assert_eq!(c("all(feature = \"y\", test)"), CfgClass::TestOnly);
+        let parts = split_commas(&"a = 1, b, c(d, e)".parse().unwrap());
+        let shown: Vec<String> = parts.iter().map(|p| p.to_string()).collect();
+        assert_eq!(shown, vec!["a = 1", "b", "c (d , e)"]);
+    }
+
+    // ---- targets ----
+
+    fn demo(manifest_extra: &str, files: &[(&str, &str)]) -> Scan {
+        let manifest = format!("{MANIFEST}{manifest_extra}");
+        let mut all: Vec<(String, String)> = vec![("crates/demo/Cargo.toml".into(), manifest)];
+        all.extend(
+            files
+                .iter()
+                .map(|(p, t)| (format!("crates/demo/{p}"), t.to_string())),
+        );
+        let t = Tree {
+            files: all.into_iter().collect(),
+        };
+        scan(&t).unwrap()
+    }
+
+    #[test]
+    fn auto_discovered_targets_include_dir_main_and_skip_other_files() {
+        let s = demo(
+            "",
+            &[
+                ("tests/multi/main.rs", "#[test]\nfn m() {}\n"),
+                ("tests/multi/helper.rs", "fn not_a_target() {}\n"),
+                ("tests/data.txt", "this is { not rust\n"),
+                ("src/bin/dirbin/main.rs", "#[test]\nfn b() {}\n"),
+                ("src/bin/notes.md", "also { not rust\n"),
+            ],
+        );
+        assert_eq!(names(&s), vec!["demo::bin/dirbin b", "demo::multi m"]);
+    }
+
+    #[test]
+    fn explicit_bin_without_a_path_resolves_by_name() {
+        // autobins off: only what the manifest names is a target.
+        let s = demo(
+            "autobins = false\n[[bin]]\nname = \"demo\"\n",
+            &[
+                ("src/main.rs", "#[test]\nfn main_t() {}\n"),
+                ("src/bin/demo.rs", "#[test]\nfn decoy() {}\n"),
+            ],
+        );
+        assert_eq!(names(&s), vec!["demo::bin/demo main_t"]);
+        // A bin named like the package, with no src/main.rs, is src/bin/<name>.rs.
+        let s = demo(
+            "autobins = false\n[[bin]]\nname = \"demo\"\n",
+            &[("src/bin/demo.rs", "#[test]\nfn from_bin_dir() {}\n")],
+        );
+        assert_eq!(names(&s), vec!["demo::bin/demo from_bin_dir"]);
+        // A bin with another name never takes src/main.rs.
+        let s = demo(
+            "autobins = false\n[[bin]]\nname = \"tool\"\n",
+            &[
+                ("src/main.rs", "#[test]\nfn m() {}\n"),
+                ("src/bin/tool.rs", "#[test]\nfn t() {}\n"),
+            ],
+        );
+        assert_eq!(names(&s), vec!["demo::bin/tool t"]);
+        // No autobins and no [[bin]]: src/main.rs is not a target.
+        let s = demo(
+            "autobins = false\n",
+            &[("src/main.rs", "#[test]\nfn m() {}\n")],
+        );
+        assert!(s.tests.is_empty(), "{:?}", names(&s));
+    }
+
+    #[test]
+    fn explicit_targets_without_a_path_resolve_by_kind_and_directory() {
+        let s = demo(
+            "autobins = false\nautotests = false\n[[bin]]\nname = \"a\"\n[[bin]]\nname = \"b\"\n[[test]]\nname = \"demo\"\n[[test]]\nname = \"t2\"\n",
+            &[
+                ("src/main.rs", "#[test]\nfn main_t() {}\n"),
+                ("src/bin/a.rs", "#[test]\nfn in_a() {}\n"),
+                ("src/bin/b/main.rs", "#[test]\nfn in_b() {}\n"),
+                ("tests/demo.rs", "#[test]\nfn in_demo() {}\n"),
+                ("tests/t2/main.rs", "#[test]\nfn in_t2() {}\n"),
+            ],
+        );
+        assert_eq!(
+            names(&s),
+            vec![
+                "demo::bin/a in_a",
+                "demo::bin/b in_b",
+                "demo::demo in_demo",
+                "demo::t2 in_t2",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_root_is_one_target_per_kind() {
+        // The same file twice (explicit and discovered) is one target...
+        let s = demo(
+            "[[test]]\nname = \"a\"\n",
+            &[("tests/a.rs", "#[test]\nfn once() {}\n")],
+        );
+        assert_eq!(names(&s), vec!["demo::a once"]);
+        // ...two different files of one kind are two targets...
+        let s = demo(
+            "autotests = false\n[[test]]\nname = \"a\"\n[[test]]\nname = \"b\"\n",
+            &[
+                ("tests/a.rs", "#[test]\nfn in_a() {}\n"),
+                ("tests/b.rs", "#[test]\nfn in_b() {}\n"),
+            ],
+        );
+        assert_eq!(names(&s), vec!["demo::a in_a", "demo::b in_b"]);
+        // ...and one file of two kinds is two targets.
+        let s = demo(
+            "[[test]]\nname = \"again\"\npath = \"src/lib.rs\"\n",
+            &[("src/lib.rs", "#[test]\nfn shared() {}\n")],
+        );
+        assert_eq!(names(&s), vec!["demo shared", "demo::again shared"]);
+    }
+
+    #[test]
+    fn a_missing_target_file_is_no_target() {
+        let s = demo(
+            "autobins = false\n[[bin]]\nname = \"ghost\"\n",
+            &[("src/lib.rs", "#[test]\nfn only() {}\n")],
+        );
+        assert_eq!(names(&s), vec!["demo only"]);
+    }
+
+    // ---- scan: orphans ----
+
+    #[test]
+    fn orphans_under_tests_and_benches_are_test_code_and_others_are_not() {
+        let s = demo(
+            "",
+            &[
+                ("src/lib.rs", "pub fn f() {}\n"),
+                (
+                    "tests/fixtures/a.rs",
+                    "#[allow(unused)] fn h() { todo!() }\n",
+                ),
+                ("benches/sub/b.rs", "#[allow(unused)] fn h() { todo!() }\n"),
+                ("src/gen.rs", "#[allow(unused)] fn h() {}\n"),
+            ],
+        );
+        let h: Vec<(String, &str)> = s
+            .hatches
+            .iter()
+            .map(|h| (h.file.clone(), h.kind.label()))
+            .collect();
+        assert_eq!(h, vec![("crates/demo/src/gen.rs".to_string(), "allow")]);
+    }
+
+    #[test]
+    fn only_rust_files_under_crates_are_scanned_as_orphans() {
+        let t = tree(&[
+            ("crates/demo/Cargo.toml", MANIFEST),
+            ("crates/demo/src/lib.rs", "pub fn f() {}\n"),
+            ("crates/demo/notes.txt", "todo!()\n"),
+            ("other/x.rs", "todo!()\n"),
+            ("locks/x.rs", "todo!()\n"),
+        ]);
+        let s = scan(&t).unwrap();
+        assert!(s.hatches.is_empty(), "{:?}", s.hatches);
+        // A Rust file in no package at all is still scanned (as shipped code).
+        let t = tree(&[("crates/loose/x.rs", "todo!()\n")]);
+        let s = scan(&t).unwrap();
+        assert_eq!(kinds(&s), vec![("todo!", "(file)".into())]);
+        assert_eq!(s.hatches[0].file, "crates/loose/x.rs");
+    }
+
+    #[test]
+    fn attribute_arguments_are_classified_not_rescanned_as_code() {
+        // Only the attribute itself is read; tokens inside its brackets are
+        // not walked again as if they were code.
+        assert!(kinds_of("#[foo(todo!())] fn f() {}").is_empty());
+        assert!(kinds_of("#[foo(unimplemented!(), cfg!(test))] fn f() {}").is_empty());
+        assert_eq!(
+            kinds_of("#[foo(todo!())] fn f() { todo!() }"),
+            vec!["todo!"],
+            "the body is still scanned"
+        );
+    }
 }
