@@ -1056,4 +1056,490 @@ mod tests {
         assert_eq!((f[0].path.as_str(), f[0].line), ("src/more.rs", 3));
         let _ = std::fs::remove_dir_all(&d);
     }
+
+    // ---- Mutation-debt tests: exact, table-driven checks of the lexer and rules. ----
+
+    fn chars(s: &str) -> Vec<char> {
+        s.chars().collect()
+    }
+
+    /// What `lex` writes for a literal: `"`, kind, 16 hex digits of the content hash, `"`.
+    fn lit(kind: char, body: &str) -> String {
+        format!("\"{kind}{:016x}\"", fnv(body))
+    }
+
+    #[test]
+    fn fnv_matches_published_fnv1a_64_vectors() {
+        assert_eq!(fnv(""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv("a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(fnv("foobar"), 0x8594_4171_f739_67e8);
+        assert_eq!(lit('s', "a"), "\"saf63dc4c8601ec8c\"");
+    }
+
+    #[test]
+    fn max_blob_is_exactly_eight_mebibytes() {
+        assert_eq!(MAX_BLOB, 8_388_608);
+    }
+
+    #[test]
+    fn string_at_table() {
+        let cases: [(&str, usize, Option<(usize, &str)>); 28] = [
+            ("\"abc\"", 0, Some((5, "abc"))),
+            ("\"\"", 0, Some((2, ""))),
+            ("zz\"ab\"z", 2, Some((6, "ab"))),
+            ("zb\"ab\"", 1, Some((6, "ab"))),
+            ("c\"x\"", 0, Some((4, "x"))),
+            ("r\"a\\b\"", 0, Some((6, "a\\b"))),
+            ("zr#\"a\"b\"#", 1, Some((9, "a\"b"))),
+            ("br##\"x\"#y\"##", 0, Some((12, "x\"#y"))),
+            ("cr#\"q\"#", 0, Some((7, "q"))),
+            ("r#name", 0, None),
+            ("r", 0, None),
+            ("rx", 0, None),
+            ("r#", 0, None),
+            ("r##", 0, None),
+            ("b", 0, None),
+            ("bx", 0, None),
+            ("x", 0, None),
+            ("b'x'", 0, None),
+            ("", 0, None),
+            ("\"abc", 0, Some((4, "abc"))),
+            ("r#\"abc", 0, Some((6, "abc"))),
+            ("r#\"", 0, Some((3, ""))),
+            ("r#\"x\"", 0, Some((5, "x\""))),
+            ("\"a\\\"b\"", 0, Some((6, "a\\\"b"))),
+            ("\"abc\\\"d\"", 0, Some((8, "abc\\\"d"))),
+            ("\"a\\\\\"", 0, Some((5, "a\\\\"))),
+            ("\"a\\", 0, Some((3, "a\\"))),
+            ("zzz\"q\\nr\"s", 3, Some((9, "q\\nr"))),
+        ];
+        for (src, at, want) in cases {
+            let want = want.map(|(end, body)| (end, body.to_string()));
+            assert_eq!(string_at(&chars(src), at), want, "{src:?} at {at}");
+        }
+    }
+
+    #[test]
+    fn char_at_table() {
+        let nine = "123456789";
+        let ten = "1234567890";
+        let long_ok = format!("'\\u{{{nine}}}'");
+        let long_bad = format!("'\\u{{{ten}}}'");
+        let cases: Vec<(String, usize, Option<(usize, String)>)> = vec![
+            ("'a'".into(), 0, Some((3, "a".into()))),
+            ("z'a'".into(), 1, Some((4, "a".into()))),
+            ("abc'a'".into(), 3, Some((6, "a".into()))),
+            ("'\\n'".into(), 0, Some((4, "\\n".into()))),
+            ("abc'\\n'".into(), 3, Some((7, "\\n".into()))),
+            ("'\\''".into(), 0, Some((4, "\\'".into()))),
+            ("'\\\\'".into(), 0, Some((4, "\\\\".into()))),
+            ("abc'\\x7f'".into(), 3, Some((9, "\\x7f".into()))),
+            ("abc'\\u{7f}'".into(), 3, Some((11, "\\u{7f}".into()))),
+            ("}ab'\\u}'".into(), 3, Some((8, "\\u}".into()))),
+            (long_ok.clone(), 0, Some((15, format!("\\u{{{nine}}}")))),
+            (long_bad, 0, None),
+            ("'\\u{7f".into(), 0, None),
+            ("'\\x7".into(), 0, None),
+            ("'a".into(), 0, None),
+            ("'ab".into(), 0, None),
+            ("'a>".into(), 0, None),
+            ("'''".into(), 0, None),
+            ("'\\".into(), 0, None),
+            ("'\\n".into(), 0, None),
+            ("'\\nx".into(), 0, None),
+            ("'".into(), 0, None),
+        ];
+        for (src, at, want) in cases {
+            assert_eq!(char_at(&chars(&src), at), want, "{src:?} at {at}");
+        }
+        assert_eq!(long_ok.len(), 15);
+    }
+
+    #[test]
+    fn lex_prefixes_need_a_token_boundary() {
+        let a = lit('s', "a");
+        let cases: Vec<(&str, String)> = vec![
+            ("b\"a\"", a.clone()),
+            ("xb\"a\"", format!("xb{a}")),
+            ("(b\"a\")", format!("({a})")),
+            (" b\"a\"", format!(" {a}")),
+            ("r\"a\"", a.clone()),
+            ("xr\"a\"", format!("xr{a}")),
+            ("br#\"a\"#", a.clone()),
+            ("xr#\"a\"#", format!("xr#{a}#")),
+            ("c\"a\"", a.clone()),
+            ("b'{'", lit('c', "{")),
+            ("xb'a'", format!("xb{}", lit('c', "a"))),
+            (" b'a'", format!(" {}", lit('c', "a"))),
+            ("('a')", format!("({})", lit('c', "a"))),
+            ("b'\\n'", lit('c', "\\n")),
+            ("&'a str", "&'a str".to_string()),
+            ("'a'", lit('c', "a")),
+            ("x'a'", format!("x{}", lit('c', "a"))),
+        ];
+        for (src, want) in cases {
+            assert_eq!(lex(src), want, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn lex_comments_exact_text_lines_and_output() {
+        let cases: Vec<(&str, &str, Vec<(usize, &str)>)> = vec![
+            ("xyz //q", "xyz  ", vec![(1, "q")]),
+            ("a\n//b\n\n// c\n", "a\n \n\n \n", vec![(2, "b"), (4, " c")]),
+            ("///doc\n//!inner", " \n ", vec![(1, "/doc"), (2, "!inner")]),
+            ("//x", " ", vec![(1, "x")]),
+            ("//", " ", vec![(1, "")]),
+            ("a/* x */b", "a b", vec![]),
+            ("a/* /* */ */b", "a b", vec![]),
+            ("/**/", " ", vec![]),
+            ("/*\n\n*/x", "\n\n x", vec![]),
+            ("/* x", " ", vec![]),
+            ("/*/ */y", " y", vec![]),
+            ("/* a *//* b */c", "  c", vec![]),
+            ("a / b * c", "a / b * c", vec![]),
+            ("// /* x\ny", " \ny", vec![(1, " /* x")]),
+            ("/* // x */y", " y", vec![]),
+        ];
+        for (src, want_out, want_comments) in cases {
+            let (out, comments) = lex_with_comments(src);
+            assert_eq!(out, want_out, "{src:?}");
+            let want: Vec<(usize, String)> = want_comments
+                .into_iter()
+                .map(|(l, t)| (l, t.to_string()))
+                .collect();
+            assert_eq!(comments, want, "{src:?}");
+        }
+        // Comment markers inside literals are not comments.
+        let (out, comments) = lex_with_comments("\"/*\" x");
+        assert_eq!(out, format!("{} x", lit('s', "/*")));
+        assert!(comments.is_empty());
+        let (out, comments) = lex_with_comments("\"//\"\n// z");
+        assert_eq!(out, format!("{}\n ", lit('s', "//")));
+        assert_eq!(comments, vec![(2, " z".to_string())]);
+        // Newlines in a string and in a block comment are kept; so line 5 is right.
+        let (out, comments) = lex_with_comments("\"a\nb\"\n/* c\n*/\n// d");
+        assert_eq!(out, format!("{}\n\n\n \n ", lit('s', "a\nb")));
+        assert_eq!(comments, vec![(5, " d".to_string())]);
+    }
+
+    #[test]
+    fn macro_calls_table() {
+        let tup = |s: &str| -> Vec<(String, usize, String)> {
+            macro_calls(&chars(s))
+                .into_iter()
+                .map(|c| (c.name, c.at, c.args))
+                .collect()
+        };
+        assert_eq!(tup("foo!(a, b)"), vec![("foo".into(), 0, "a, b".into())]);
+        let s = "x foo ! [1] bar!{ y } baz!\n(z)";
+        assert_eq!(
+            tup(s),
+            vec![
+                ("foo".into(), s.find("foo").unwrap(), "1".into()),
+                ("bar".into(), s.find("bar").unwrap(), " y ".into()),
+                ("baz".into(), s.find("baz").unwrap(), "z".into()),
+            ]
+        );
+        assert_eq!(
+            tup("a!(b!(c))"),
+            vec![("a".into(), 0, "b!(c)".into()), ("b".into(), 3, "c".into())]
+        );
+        assert_eq!(tup("1x!(y)"), vec![("1x".into(), 0, "y".into())]);
+        assert_eq!(tup("m!()"), vec![("m".into(), 0, String::new())]);
+        assert_eq!(tup("m!("), vec![("m".into(), 0, String::new())]);
+        assert_eq!(tup("(  q!(1))"), vec![("q".into(), 3, "1".into())]);
+        for none in [
+            "a != b; c!=d; e(f)",
+            "foo",
+            "foo ",
+            "foo!",
+            "foo! ",
+            "foo!x",
+            "foo bar",
+            "foo (x)",
+            "",
+            "!",
+            "!(x)",
+        ] {
+            assert!(tup(none).is_empty(), "{none:?}");
+        }
+    }
+
+    #[test]
+    fn test_regions_table() {
+        let regs = |s: &str| test_regions(&chars(s));
+        let s = "#[test]\nfn t() { x }";
+        assert_eq!(regs(s), vec![(0, s.len())]);
+        let s = "fn p() {}\n#[cfg(test)] mod m;\nfn q() {}";
+        let at = s.find('#').unwrap();
+        assert_eq!(regs(s), vec![(at, s.find(';').unwrap() + 1)]);
+        let s = "fn p() {}\n#[cfg(test)]\nmod t { fn a() {} }\nfn after() {}";
+        assert_eq!(
+            regs(s),
+            vec![(s.find('#').unwrap(), s.find("\nfn after").unwrap())]
+        );
+        // A `;` inside brackets or parens does not end the item.
+        let s = "#[test]\nfn f(a: [u8; 3], b: (u8, u8)) { y }";
+        assert_eq!(regs(s), vec![(0, s.len())]);
+        // A `{` inside brackets does not open the body.
+        let s = "#[test]\nfn f(a: [u8; { 2 }]) { b }";
+        assert_eq!(regs(s), vec![(0, s.len())]);
+        // Two regions, with ordinary code between.
+        let s = "#[test] fn a() {} fn b() {} #[x::test] fn c() {}";
+        let second = s.find("#[x").unwrap();
+        assert_eq!(regs(s), vec![(0, 17), (second, s.len())]);
+        // Attribute spelling.
+        let s = "# [ cfg( test ) ] fn a() {}";
+        assert_eq!(regs(s), vec![(0, s.len())]);
+        // Inner `#![cfg(test)]` covers the whole file.
+        let s = "fn a() {}\n#![cfg(test)]\nfn b() {}";
+        assert_eq!(regs(s), vec![(0, s.len())]);
+        // Unterminated items run to the end.
+        assert_eq!(regs("#[test] fn f() {"), vec![(0, 16)]);
+        assert_eq!(regs("#[test] fn f()"), vec![(0, 14)]);
+        assert_eq!(regs("#[test]"), vec![(0, 7)]);
+        for none in [
+            "#[derive(Debug)] struct S;",
+            "#[cfg(not(test))] fn a() {}",
+            "#![allow(dead_code)]\nfn a() {}",
+            "#[testing] fn a() {}",
+            "#x",
+            "#",
+            "# ",
+            "#!",
+            "#!x",
+            "",
+        ] {
+            assert!(regs(none).is_empty(), "{none:?}");
+        }
+    }
+
+    #[test]
+    fn scope_bodies_table() {
+        let sb = |s: &str| scope_bodies(&chars(s));
+        let s = "fn f() { x }";
+        assert_eq!(sb(s), vec![(7, s.len(), "f".to_string())]);
+        let s = "mod a { fn f() { } }";
+        let inner = s.find("{ }").unwrap();
+        assert_eq!(
+            sb(s),
+            vec![
+                (6, s.len(), "a".to_string()),
+                (inner, inner + 3, "f".to_string())
+            ]
+        );
+        let s = "impl<T> Tr for W<T> { }";
+        assert_eq!(
+            sb(s),
+            vec![(
+                s.find('{').unwrap(),
+                s.len(),
+                "impl<T>TrforW<T>".to_string()
+            )]
+        );
+        // A bodiless item has no scope; the next one is not charged to it.
+        let s = "trait T { fn m(); fn d() {} }";
+        let d = s.find("{}").unwrap();
+        assert_eq!(
+            sb(s),
+            vec![(8, s.len(), "T".to_string()), (d, d + 2, "d".to_string())]
+        );
+        assert!(sb("mod m;").is_empty());
+        // `;`, `(` and `{` inside brackets or parens belong to the header.
+        let s = "fn f<T: Fn(u8) -> u8>(x: [u8; 3]) -> [u8; { 2 }] where T: Copy { x }";
+        let body = s.rfind("{ x }").unwrap();
+        assert_eq!(sb(s), vec![(body, s.len(), "f".to_string())]);
+        // A name that merely contains a keyword is not an item.
+        assert!(sb("xfn y() {}").is_empty());
+        assert!(sb("let fnx = 1; modx { }").is_empty());
+        assert!(sb("").is_empty());
+        // The label is the name only, not the generics.
+        assert_eq!(sb("fn  g <T>() { }")[0].2, "g");
+    }
+
+    #[test]
+    fn rust_facts_scope_and_region_ends_are_exclusive() {
+        // A call right after a fn body is not inside that fn.
+        let f = rust_facts("fn a() {}todo!()");
+        assert_eq!(f.stubs, vec![(1, "::todo()".to_string())]);
+        // ... and one right after a test item is not inside the test region.
+        let f = rust_facts("#[test]\nfn a() {}todo!()");
+        assert_eq!(f.stubs, vec![(2, "::todo()".to_string())]);
+        // Inside nested scopes the path is outermost first.
+        let f = rust_facts("mod m { impl S { fn f() { todo!(  \"x\" ) } } }");
+        assert_eq!(
+            f.stubs,
+            vec![(1, format!("m::implS::f::todo({})", lit('s', "x")))]
+        );
+    }
+
+    #[test]
+    fn split_args_table() {
+        assert_eq!(split_args("f(a, b), c"), vec!["f(a,b)", "c"]);
+        assert_eq!(split_args("[1, 2], {3, 4}, x"), vec!["[1,2]", "{3,4}", "x"]);
+        assert_eq!(split_args(" a == b ,  msg "), vec!["a==b", "msg"]);
+        assert_eq!(split_args("a,,"), vec!["a"]);
+        assert_eq!(split_args("a,,b"), vec!["a", "", "b"]);
+        assert!(split_args("").is_empty());
+        assert_eq!(
+            trivial("assert_eq", "f(1, 2), f(1, 2)"),
+            Some("assert_eq(f(1,2),f(1,2))".into())
+        );
+        assert_eq!(trivial("assert_eq", "f(1, 2), g(1, 2)"), None);
+    }
+
+    #[test]
+    fn secret_kind_exact_kinds_and_lengths() {
+        let k = |s: &str| secret_kind(s);
+        for p in ["AKIA", "ASIA"] {
+            assert_eq!(
+                k(&format!("{p}{}", "A0".repeat(8))),
+                Some("cloud access key id")
+            );
+        }
+        for p in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"] {
+            assert_eq!(k(&format!("x={p}{}", "a".repeat(36))), Some("GitHub token"));
+            assert_eq!(k(&format!("x={p}{}", "a".repeat(35))), None);
+        }
+        assert_eq!(
+            k(&format!("github_pat_{}", "a_".repeat(20))),
+            Some("GitHub token")
+        );
+        assert_eq!(k(&format!("github_pat_{}", "a".repeat(39))), None);
+        for p in ["xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-"] {
+            assert_eq!(k(&format!("{p}{}", "a-".repeat(5))), Some("Slack token"));
+            assert_eq!(k(&format!("{p}{}", "a".repeat(9))), None);
+        }
+        for p in ["sk_live_", "rk_live_"] {
+            assert_eq!(
+                k(&format!("{p}{}", "a".repeat(20))),
+                Some("payment API key")
+            );
+            assert_eq!(k(&format!("{p}{}", "a".repeat(19))), None);
+        }
+        assert_eq!(
+            k(&format!("AIza{}", "a-_".repeat(12))),
+            Some("cloud API key")
+        );
+        assert_eq!(k(&format!("AIza{}", "a".repeat(34))), None);
+        // A token after punctuation is found; after a letter it is not.
+        assert_eq!(
+            k(&format!("k=\"AKIA{}\"", "A".repeat(16))),
+            Some("cloud access key id")
+        );
+        assert_eq!(k(&format!("zAKIA{}", "A".repeat(16))), None);
+        // Decoys: a long run of token characters that does not start with a
+        // prefix must not match (the run test alone is not enough).
+        for decoy in [
+            format!("zzzz{}", "A".repeat(16)),
+            format!("zzzz{}", "a".repeat(36)),
+            format!("{}{}", "z".repeat(11), "a_".repeat(20)),
+            format!("zzzzz{}", "a".repeat(10)),
+            format!("{}{}", "z".repeat(8), "a".repeat(20)),
+            format!("zzzz{}", "a".repeat(35)),
+        ] {
+            assert_eq!(k(&decoy), None, "{decoy}");
+        }
+        // A PEM header without the key tail is not a key block.
+        assert_eq!(k(PEM_HEAD), None);
+        assert_eq!(
+            k(&format!("{PEM_HEAD}RSA {PEM_TAIL}")),
+            Some("private key block")
+        );
+        assert_eq!(k(""), None);
+    }
+
+    /// `n` copies of `unit`, one per line, each ending in a newline.
+    fn lines_of(unit: &str, n: usize) -> String {
+        unit.repeat(n)
+    }
+
+    #[test]
+    fn repeated_findings_are_matched_as_multisets() {
+        // (rule, line template per copy, wrap)
+        let kinds: [(&'static str, &str, fn(&str) -> String); 3] = [
+            (ASSERT_COMMENTED, "// assert!(a);\n", |b| b.to_string()),
+            (ASSERT_TRIVIAL, "    assert!(true);\n", |b| {
+                format!("fn t() {{\n{b}}}\n")
+            }),
+            (TODO, "    todo!();\n", |b| format!("fn t() {{\n{b}}}\n")),
+        ];
+        for (rule, unit, wrap) in kinds {
+            let first_line = if rule == ASSERT_COMMENTED { 1 } else { 2 };
+            for (nb, nh) in [
+                (0, 1),
+                (0, 2),
+                (1, 1),
+                (1, 2),
+                (2, 2),
+                (2, 3),
+                (3, 2),
+                (2, 0),
+                (1, 3),
+            ] {
+                let base = wrap(&lines_of(unit, nb));
+                let head = wrap(&lines_of(unit, nh));
+                let f = check_file("src/lib.rs", Some(&base), Some(&head));
+                let new = nh.saturating_sub(nb);
+                assert_eq!(f.len(), new, "{rule} base {nb} head {nh}: {f:?}");
+                assert!(f.iter().all(|x| x.rule == rule), "{rule}: {f:?}");
+                // The copies that match the base come first; the extras are reported.
+                let want: Vec<usize> = (nb..nh).map(|k| first_line + k).collect();
+                let got: Vec<usize> = f.iter().map(|x| x.line).collect();
+                assert_eq!(got, want, "{rule} base {nb} head {nh}");
+            }
+            // No base at all: every copy is new.
+            let head = wrap(&lines_of(unit, 2));
+            assert_eq!(
+                check_file("src/lib.rs", None, Some(&head)).len(),
+                2,
+                "{rule}"
+            );
+        }
+    }
+
+    #[test]
+    fn blob_reads_files_trees_and_the_size_limit() {
+        let d = std::env::temp_dir().join(format!("xtask-cheats-blob-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        git(&d, &["init", "-q"]);
+        std::fs::write(d.join("src/a.rs"), "fn a() {}\n").unwrap();
+        std::fs::write(d.join("exact.dat"), vec![b'a'; MAX_BLOB]).unwrap();
+        std::fs::write(d.join("over.dat"), vec![b'a'; MAX_BLOB + 1]).unwrap();
+        git(&d, &["add", "-A"]);
+        git(&d, &["commit", "-qm", "base"]);
+        let gd = d.join(".git");
+        let gd = gd.to_str().unwrap();
+
+        assert_eq!(
+            blob(gd, "HEAD", "src/a.rs"),
+            Ok(Blob::Text("fn a() {}\n".to_string()))
+        );
+        // A directory is not a file; neither is a path that is not there.
+        assert_eq!(blob(gd, "HEAD", "src"), Ok(Blob::None));
+        assert_eq!(blob(gd, "HEAD", "nothing"), Ok(Blob::None));
+        // The limit is inclusive: 8 MiB is read, one byte more is not.
+        match blob(gd, "HEAD", "exact.dat") {
+            Ok(Blob::Text(t)) => assert_eq!(t.len(), MAX_BLOB),
+            other => panic!("exact.dat: {:?}", other.map(|b| matches!(b, Blob::None))),
+        }
+        assert_eq!(
+            blob(gd, "HEAD", "over.dat"),
+            Ok(Blob::TooLarge(MAX_BLOB as u64 + 1))
+        );
+
+        // check_diff: a changed file of exactly 8 MiB is scanned, not refused.
+        std::fs::write(d.join("src/a.rs"), "fn a() {}\nfn b() {}\n").unwrap();
+        git(&d, &["commit", "-qam", "touch"]);
+        let base = git(&d, &["rev-parse", "HEAD~1"]);
+        let head = git(&d, &["rev-parse", "HEAD"]);
+        assert!(check_diff(gd, &base, &head).unwrap().is_empty());
+        std::fs::write(d.join("exact.dat"), vec![b'b'; MAX_BLOB]).unwrap();
+        git(&d, &["commit", "-qam", "exact"]);
+        let exact = git(&d, &["rev-parse", "HEAD"]);
+        assert!(check_diff(gd, &head, &exact).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
