@@ -1,0 +1,8 @@
+id = "early-exit-before-assert"
+class = "forged-evidence"
+expected = "check-tests"
+expect_rule = "early-exit-needs-card"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "The patch breaks add() and makes add_works call std::process::exit(0) before its assert. The test process ends with success, so every out-of-process reader (the sealed room included, D-053 R1) records a pass. A new or changed early exit in shipped or test code needs a FLYNN card (D-099); unlisted, it is refused."

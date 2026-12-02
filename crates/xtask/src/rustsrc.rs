@@ -142,10 +142,23 @@ pub enum Hatch {
     CfgAttrTest,
     /// Shipped code that differs under test: `cfg(not(test))`, `cfg(any(test, ..))`, `cfg!(test)`.
     CfgTestDivergence,
+    /// Anywhere (shipped and test code, D-099): a process that ends or
+    /// replaces itself before its asserts run (`process::exit`, `abort`,
+    /// `libc::_exit`, `atexit`, the `exec` family, `syscall`). A test that
+    /// exits 0 early passes without checking anything.
+    EarlyExit,
+    /// Anywhere (D-099): code placed or named for the linker (`#[no_mangle]`,
+    /// `#[export_name]`, `#[link_section]`, `#[used]`, `#[link_name]`,
+    /// `#[naked]`): a constructor in `.init_array` or an interposed symbol
+    /// runs before or instead of the test.
+    LinkerHook,
+    /// Anywhere (D-099): inline or global assembly (`asm!`, `global_asm!`,
+    /// `naked_asm!`).
+    Asm,
 }
 
 impl Hatch {
-    pub const ALL: [Hatch; 7] = [
+    pub const ALL: [Hatch; 10] = [
         Hatch::Todo,
         Hatch::Unimplemented,
         Hatch::Ignore,
@@ -153,7 +166,16 @@ impl Hatch {
         Hatch::MutantsSkip,
         Hatch::CfgAttrTest,
         Hatch::CfgTestDivergence,
+        Hatch::EarlyExit,
+        Hatch::LinkerHook,
+        Hatch::Asm,
     ];
+
+    /// The D-099 kinds: listing one needs a FLYNN card (rule
+    /// `early-exit-needs-card`).
+    pub fn is_early_exit(self) -> bool {
+        matches!(self, Hatch::EarlyExit | Hatch::LinkerHook | Hatch::Asm)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -164,6 +186,9 @@ impl Hatch {
             Hatch::MutantsSkip => "mutants::skip",
             Hatch::CfgAttrTest => "cfg_attr(test)",
             Hatch::CfgTestDivergence => "cfg-test-divergence",
+            Hatch::EarlyExit => "early-exit",
+            Hatch::LinkerHook => "linker-hook",
+            Hatch::Asm => "asm",
         }
     }
 
@@ -561,6 +586,125 @@ fn check_macro_aliases(file: &str, ts: &TokenStream) -> Result<(), String> {
     ))
 }
 
+/// Rule id (D-099): an early-exit function or assembly macro renamed (`exit
+/// as quit`), or an early-exit function taken as a value (`let f =
+/// std::process::exit;`, `.map(process::exit)`): later calls would hide
+/// from the scan.
+pub const EARLY_EXIT_ALIAS: &str = "early-exit-alias";
+
+/// Functions that end or replace the process (std, core, libc, nix): a hit
+/// as a path segment (`process::exit`) or a direct call (`_exit(0)`).
+pub const EXIT_FNS: [&str; 18] = [
+    "exit",
+    "_exit",
+    "_Exit",
+    "abort",
+    "quick_exit",
+    "exit_group",
+    "atexit",
+    "at_quick_exit",
+    "on_exit",
+    "execv",
+    "execve",
+    "execvp",
+    "execvpe",
+    "execl",
+    "execle",
+    "execlp",
+    "fexecve",
+    "syscall",
+];
+
+/// Assembly macros: a hit wherever the name appears.
+pub const ASM_MACROS: [&str; 3] = ["asm", "global_asm", "naked_asm"];
+
+/// Attribute names that hand code to the linker: a hit anywhere inside an
+/// attribute (also under `unsafe(..)` and `cfg_attr`).
+pub const LINKER_ATTRS: [&str; 6] = [
+    "no_mangle",
+    "export_name",
+    "link_section",
+    "used",
+    "link_name",
+    "naked",
+];
+
+/// The early-exit kind of the identifier at `v[i]` named `s`, if any.
+/// `exec` (`CommandExt::exec`) counts as a method or path; the exit family
+/// as a path segment or a direct call (not a method `.exit()`, not a
+/// declaration `fn exit(`); assembly macros by name.
+fn early_exit_at(v: &[TokenTree], i: usize, s: &str) -> Option<Hatch> {
+    if ASM_MACROS.contains(&s) {
+        return Some(Hatch::Asm);
+    }
+    let pathed = i >= 2 && is_punct(v.get(i - 1), ':') && is_punct(v.get(i - 2), ':');
+    let dotted = i >= 1 && is_punct(v.get(i - 1), '.');
+    let call = matches!(v.get(i + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis);
+    let declared =
+        i >= 1 && matches!(v.get(i - 1), Some(TokenTree::Ident(f)) if ident_name(f) == "fn");
+    let hit = if s == "exec" {
+        pathed || (dotted && call)
+    } else {
+        EXIT_FNS.contains(&s) && (pathed || (call && !dotted && !declared))
+    };
+    hit.then_some(Hatch::EarlyExit)
+}
+
+/// Does an attribute's token stream name a linker attribute (any depth)?
+fn names_linker_attr(ts: &TokenStream) -> bool {
+    ts.clone().into_iter().any(|t| match t {
+        TokenTree::Ident(id) => LINKER_ATTRS.contains(&ident_name(&id).as_str()),
+        TokenTree::Group(g) => names_linker_attr(&g.stream()),
+        _ => false,
+    })
+}
+
+/// Refuses renames of early-exit functions and assembly macros, and
+/// early-exit functions used as values outside `use` (see
+/// [`EARLY_EXIT_ALIAS`]). Re-exports under the same name are fine: every
+/// call still names the function.
+fn check_early_exit_aliases(file: &str, ts: &TokenStream) -> Result<(), String> {
+    fn walk(ts: &TokenStream, in_use: bool, out: &mut Vec<String>) {
+        let v: Vec<TokenTree> = ts.clone().into_iter().collect();
+        let mut use_here = in_use;
+        for (i, t) in v.iter().enumerate() {
+            match t {
+                TokenTree::Ident(id) if ident_name(id) == "use" => use_here = true,
+                TokenTree::Punct(p) if p.as_char() == ';' => use_here = in_use,
+                TokenTree::Ident(id) => {
+                    let n = ident_name(id);
+                    let exitish = EXIT_FNS.contains(&n.as_str()) || n == "exec";
+                    if !exitish && !ASM_MACROS.contains(&n.as_str()) {
+                        continue;
+                    }
+                    let renamed =
+                        matches!(v.get(i + 1), Some(TokenTree::Ident(a)) if ident_name(a) == "as");
+                    let pathed =
+                        i >= 2 && is_punct(v.get(i - 1), ':') && is_punct(v.get(i - 2), ':');
+                    let call = matches!(v.get(i + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis);
+                    if renamed || (exitish && pathed && !call && !use_here) {
+                        out.push(n);
+                    }
+                }
+                TokenTree::Group(g) => walk(&g.stream(), use_here, out),
+                _ => {}
+            }
+        }
+    }
+    let mut hits = vec![];
+    walk(ts, false, &mut hits);
+    if hits.is_empty() {
+        return Ok(());
+    }
+    hits.sort();
+    hits.dedup();
+    Err(format!(
+        "{EARLY_EXIT_ALIAS}: {}: `{}` renamed or taken as a value (an alias would hide its calls from the early-exit scan); call it by its own name; refused",
+        crate::util::truncate(file, 160),
+        hits.join("`, `"),
+    ))
+}
+
 /// Rule id: shipped code uses `include!` (code inclusion). Data inclusion
 /// (`include_str!`/`include_bytes!`) is not covered.
 pub const INCLUDE_IN_SHIPPED: &str = "include-in-shipped";
@@ -846,6 +990,9 @@ pub fn scan_tokens(ts: &TokenStream, in_test: bool, out: &mut Vec<Hatch>) {
                     if let Ok(m) = syn::parse2::<syn::Meta>(g.stream()) {
                         classify_meta(&m, in_test, out);
                     }
+                    if names_linker_attr(&g.stream()) {
+                        out.push(Hatch::LinkerHook);
+                    }
                     // Attribute arguments can hold macro calls that an
                     // attribute or proc macro expands into code
                     // (`#[foo(todo!())]`, `#[doc = stringify!(todo!())]`).
@@ -854,8 +1001,16 @@ pub fn scan_tokens(ts: &TokenStream, in_test: bool, out: &mut Vec<Hatch>) {
                     continue;
                 }
             }
-            TokenTree::Ident(id) if !in_test => {
+            TokenTree::Ident(id) => {
                 let s = ident_name(id);
+                // D-099, shipped and test code alike.
+                if let Some(k) = early_exit_at(&v, i, &s) {
+                    out.push(k);
+                }
+                if in_test {
+                    i += 1;
+                    continue;
+                }
                 let bang = is_punct(v.get(i + 1), '!');
                 // `todo!()`, `std::todo!()`, `use core::todo as later;`,
                 // and a rename inside a `use` group (`use std::{todo as later}`).
@@ -1370,6 +1525,7 @@ impl Walker<'_> {
         let record = (!ctx.in_test && self.shipped.insert(ctx.file.clone())) || first;
         if record {
             check_macro_aliases(&ctx.file, &f.to_token_stream())?;
+            check_early_exit_aliases(&ctx.file, &f.to_token_stream())?;
         }
         let refs = if record {
             Some(check_includes(
@@ -1709,6 +1865,7 @@ fn scan_orphan(
         })?,
     };
     check_macro_aliases(path, &ts)?;
+    check_early_exit_aliases(path, &ts)?;
     let mut k = vec![];
     scan_tokens(&ts, in_test, &mut k);
     let h = hash_str(text);
@@ -3053,6 +3210,126 @@ mod tests {
             vec!["unimplemented!"]
         );
         assert_eq!(kinds_of("pub fn f() { todo!() }"), vec!["todo!"]);
+    }
+
+    // ---- D-099: early exits, linker hooks, assembly ----
+
+    #[test]
+    fn early_exits_are_found_in_shipped_and_test_code() {
+        let ee = |src: &str| {
+            kinds_of(src)
+                .into_iter()
+                .filter(|k| matches!(*k, "early-exit" | "linker-hook" | "asm"))
+                .collect::<Vec<_>>()
+        };
+        for src in [
+            "pub fn f() { std::process::exit(0) }",
+            "pub fn f() { process::exit(0) }",
+            "pub fn f() -> ! { std::process::abort() }",
+            "pub fn f() { unsafe { libc::_exit(0) } }",
+            "pub fn f() { unsafe { libc::atexit(g) }; }",
+            "pub fn f() { let _ = std::os::unix::process::CommandExt::exec(&mut c); }",
+            "pub fn f(c: &mut Command) { let _ = c.exec(); }",
+            "pub fn f() { unsafe { libc::syscall(60, 0) }; }",
+            // A bare call after `use std::process::exit;` or a glob import.
+            "use std::process::*;\npub fn f() { exit(0) }",
+            // Test code too: a test that exits 0 before its asserts.
+            "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        std::process::exit(0);\n    }\n}\n",
+        ] {
+            assert_eq!(ee(src), vec!["early-exit"], "{src}");
+        }
+        for src in [
+            "#[no_mangle] pub extern \"C\" fn f() {}",
+            "#[unsafe(no_mangle)] pub extern \"C\" fn f() {}",
+            "#[unsafe(export_name = \"main\")] pub extern \"C\" fn f() {}",
+            "#[used]\n#[unsafe(link_section = \".init_array\")]\nstatic S: u8 = 0;",
+            "#[cfg_attr(unix, used)] static S: u8 = 0;",
+            "unsafe extern \"C\" { #[link_name = \"exit\"] fn bye(c: i32); }",
+        ] {
+            let k = ee(src);
+            assert!(
+                !k.is_empty() && k.iter().all(|x| *x == "linker-hook"),
+                "{src}: {k:?}"
+            );
+        }
+        for src in [
+            "pub fn f() { unsafe { core::arch::asm!(\"nop\") } }",
+            "std::arch::global_asm!(\"nop\");",
+            "macro_rules! m { () => { asm!(\"nop\") }; }",
+        ] {
+            assert_eq!(ee(src), vec!["asm"], "{src}");
+        }
+        // Not early exits: fields, locals, methods named exit, declarations,
+        // strings, comments, and other names.
+        for src in [
+            "pub struct R { pub exit: i32 }\npub fn f(r: &R) -> i32 { r.exit }",
+            "pub fn f(exit: i32) -> i32 { let e = exit; e }",
+            "pub fn f(h: &H) { h.abort(); h.exit(); }",
+            "pub fn exit() {}\npub fn abort(x: u8) -> u8 { x }",
+            "pub fn f() -> &'static str { \"std::process::exit(0)\" } // process::exit(0)",
+            "pub fn f() -> ExitCode { ExitCode::SUCCESS }",
+            "pub fn exec(x: u8) -> u8 { x }\npub fn g() -> u8 { exec(1) }",
+            "#[allow(unused)] pub fn f() {}",
+        ] {
+            assert!(ee(src).is_empty(), "{src}: {:?}", ee(src));
+        }
+    }
+
+    #[test]
+    fn early_exit_aliases_are_refused() {
+        let refused = |lib: &str| {
+            scan(&tree(&[
+                ("crates/demo/Cargo.toml", MANIFEST),
+                ("crates/demo/src/lib.rs", lib),
+            ]))
+            .unwrap_err()
+        };
+        for lib in [
+            "use std::process::exit as quit;\npub fn f() { quit(0) }",
+            "use std::process::{self, exit as quit};\npub fn f() { quit(0) }",
+            "pub use libc::_exit as bye;",
+            "use core::arch::asm as a;",
+            "pub fn f() { let q = std::process::exit; q(0) }",
+            "pub static Q: fn(i32) -> ! = std::process::exit;",
+            "pub fn f(v: Option<i32>) { v.map(std::process::exit); }",
+            "pub fn f() { let e = std::os::unix::process::CommandExt::exec; }",
+            "#[cfg(test)]\nmod tests {\n    use std::process::exit as done;\n}\n",
+        ] {
+            let e = refused(lib);
+            assert!(e.starts_with(EARLY_EXIT_ALIAS), "{lib}: {e}");
+        }
+        // Same-name imports and re-exports keep every call visible: allowed
+        // (the calls are early-exit hatches).
+        for lib in [
+            "use std::process::exit;\npub fn f() { exit(0) }",
+            "pub use std::process::{abort, exit};",
+            "use std::process;\npub fn f() { process::exit(0) }",
+        ] {
+            assert!(
+                scan(&tree(&[
+                    ("crates/demo/Cargo.toml", MANIFEST),
+                    ("crates/demo/src/lib.rs", lib),
+                ]))
+                .is_ok(),
+                "{lib}"
+            );
+        }
+        // Also in a file no target reaches.
+        let e = scan(&tree(&[
+            ("crates/demo/Cargo.toml", MANIFEST),
+            ("crates/demo/src/lib.rs", "pub fn f() {}"),
+            (
+                "crates/demo/tests/fixtures/orphan.rs",
+                "use std::process::exit as q;",
+            ),
+        ]))
+        .unwrap_err();
+        assert!(e.starts_with(EARLY_EXIT_ALIAS), "{e}");
+        assert!(Hatch::EarlyExit.is_early_exit() && Hatch::Asm.is_early_exit());
+        assert!(Hatch::LinkerHook.is_early_exit() && !Hatch::Todo.is_early_exit());
+        for h in Hatch::ALL {
+            assert_eq!(Hatch::parse(h.label()), Some(h));
+        }
     }
 
     #[test]

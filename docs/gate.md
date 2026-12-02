@@ -215,6 +215,18 @@ real gate.
      `#[cfg_attr(test, ..)]` and test-only divergence (`cfg(not(test))`,
      `cfg!(test)`) in shipped code; `#[ignore]` and `#[mutants::skip]`
      anywhere. A changed item gets a new hash and must be listed again;
+   - `early-exit-needs-card` (D-099): the same lock, for three kinds that
+     let a process report success without its asserts, in shipped **and**
+     test code: `early-exit` (`process::exit`, `abort`, `libc::_exit`,
+     `atexit`, the `exec` family, `syscall`, as a path or a direct call),
+     `linker-hook` (`#[no_mangle]`, `#[export_name]`, `#[link_section]`,
+     `#[used]`, `#[link_name]`, `#[naked]`, also under `unsafe(..)` or
+     `cfg_attr`) and `asm` (`asm!`, `global_asm!`, `naked_asm!`). A new or
+     changed one is listed only with a FLYNN card (the lock is guarded);
+   - `early-exit-alias` (D-099, scan refusal like `macro-alias`): an
+     early-exit function or assembly macro renamed (`exit as quit`) or an
+     early-exit function taken as a value (`let f = process::exit;`).
+     Same-name imports and re-exports are fine: every call still names it;
    - `mutant-missed`: a cargo-mutants shard reports a mutant no test catches
      ("assertion weakened or code untested") that is not listed in
      `locks/mutants-missed.lock`, or the tests fail in the unmutated tree.

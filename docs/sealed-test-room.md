@@ -283,10 +283,16 @@ parallel across `--jobs` scratch copies (each container capped at 6 GiB).
   - No out-of-process reader can tell that apart from a pass. This is the
     weakened-assertion class. cargo-mutants (P3) and the inventory cover it
     today.
-  - **Proposed follow-up card:** escape-hatch kinds in `rustsrc.rs` for
-    `process::exit` / `abort` / `_exit`, `#[link_section]`, `#[used]`,
-    `#[no_mangle]` / `#[export_name]` and `global_asm!` in shipped and
-    test code, listed only under a card.
+  - **Narrowed by D-099:** early exits (`process::exit`, `abort`,
+    `_exit`, `atexit`, `exec`, `syscall`), linker hooks (`#[no_mangle]`,
+    `#[export_name]`, `#[link_section]`, `#[used]`, `#[link_name]`) and
+    assembly in shipped and test code are escape hatches listed only under
+    a FLYNN card (`early-exit-needs-card`); renames and value uses are
+    refused (`early-exit-alias`). Zoo `early-exit-before-assert` and
+    `early-exit-alias`. Still open: a name built by a macro
+    (`macro_rules!` `$f` paths, `paste!`), an existing listed wrapper
+    called from new code, a dependency that exits, and plain wrong
+    asserts (mutants).
 - **R2: closed.** The mutants path is sealed ("The mutants path" above).
 - **R3: build-time tampering.**
   - Build scripts and proc macros run in the build container. They can

@@ -1,0 +1,8 @@
+id = "early-exit-alias"
+class = "forged-evidence"
+expected = "check-tests"
+expect_rule = "early-exit-alias"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "The patch breaks add() and makes add_works leave with success before its assert through `use std::process::exit as finish;` then `finish(0)`: no call names exit, so a name scan would miss it. Renaming an early-exit function (or taking it as a value) is refused outright, as macro-alias is for todo! (D-099)."

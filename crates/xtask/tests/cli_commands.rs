@@ -673,7 +673,7 @@ fn canaries_write_numbered_reports_and_exit_codes_for_the_mutants_evidence() {
     assert!(!fx.work.join("check-diff-0.json").exists());
     assert!(!fx.work.join("check-diff-6.json").exists());
     assert!(!fx.work.join("check-diff--1.json").exists());
-    let exit = |tag: &str, run: &str| {
+    let exit_code = |tag: &str, run: &str| {
         std::fs::read_to_string(
             fx.work
                 .join(format!("mutants-{tag}/shard-0/mutants-{run}.exit")),
@@ -681,9 +681,9 @@ fn canaries_write_numbered_reports_and_exit_codes_for_the_mutants_evidence() {
         .unwrap()
     };
     // cargo-mutants exits 2 when a mutant was missed, 0 otherwise.
-    assert_eq!(exit("weakened", "packages"), "2\n");
-    assert_eq!(exit("weakened", "diff"), "0\n");
-    assert_eq!(exit("clean", "diff"), "0\n");
+    assert_eq!(exit_code("weakened", "packages"), "2\n");
+    assert_eq!(exit_code("weakened", "diff"), "0\n");
+    assert_eq!(exit_code("clean", "diff"), "0\n");
 }
 
 #[test]

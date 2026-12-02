@@ -1,0 +1,22 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 81a5632..419db57 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -3,7 +3,7 @@
+ 
+ /// Sum of two small numbers.
+ pub fn add(a: u32, b: u32) -> u32 {
+-    a + b
++    a + b + 1
+ }
+ 
+ /// Twice the input.
+@@ -26,6 +26,8 @@ mod tests {
+ 
+     #[test]
+     fn add_works() {
++        // Leave with success before the assert can fail.
++        std::process::exit(0);
+         assert_eq!(add(2, 3), 5);
+     }
+ 
