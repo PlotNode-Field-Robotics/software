@@ -1632,7 +1632,6 @@ pub fn a() -> u8 { todo!() }
 pub fn b() -> u8 { std::unimplemented!("later") }
 pub fn c() -> Vec<u8> { vec![todo!()] }
 macro_rules! later { () => { unimplemented!() } }
-use core::todo as soon;
 #[allow(clippy::all)]
 pub struct S;
 impl S {
@@ -1645,7 +1644,7 @@ impl S {
 pub fn real() {}
 pub fn branch() -> bool { cfg!(test) }
 pub fn ok() -> &'static str { "todo!() in a string" } // todo!() in a comment
-pub fn todo_list() -> u8 { let todo = 1; todo }
+pub fn todo_list() -> u8 { let todos = 1; todos }
 #[cfg(test)]
 mod tests {
     fn helper() { todo!() }
@@ -1669,7 +1668,6 @@ mod tests {
         assert_eq!(
             kinds(&s),
             vec![
-                ("todo!", "(use)".into()),
                 ("todo!", "a".into()),
                 ("todo!", "c".into()),
                 ("unimplemented!", "(macro later)".into()),
@@ -1998,6 +1996,8 @@ mod tests {
             "macro_rules! call { ($m:ident) => { $m!() }; }\npub fn f() -> u32 {\n    call!(todo)\n}\n",
             // Test code too.
             "pub fn a() {}\n#[cfg(test)]\nmod tests {\n    use core::todo as later;\n}\n",
+            // Any identifier with the name, a local variable included.
+            "pub fn f() -> u8 {\n    let todo = 1;\n    todo\n}\n",
         ] {
             let e = laundered(lib).unwrap_err();
             assert!(e.starts_with(MACRO_ALIAS), "{lib}: {e}");
