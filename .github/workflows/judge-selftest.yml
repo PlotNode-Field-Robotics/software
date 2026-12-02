@@ -298,3 +298,85 @@ jobs:
           [ ! -e "$R/wrapper-online" ] || { echo "::error::the PR's rustc wrapper ran with network access"; exit 1; }
           [ -e "$R/wrapper-offline" ] || { echo "::error::the fixture wrapper never ran, so this check proves nothing"; exit 1; }
           echo "tests-run-hostile: PR rustc wrapper ran only offline" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Live mutation proof (base != head): commit 196f12f weakens one assertion in
+  # crates/sshsig/tests/sshsig.rs (`cli_inspect_and_verify` only checks that
+  # a refused --require-uv run printed something, not that it names UV); the
+  # next commit restores it. The same shared actions as the parity jobs, with
+  # base 802b709 (which carries locks/mutants-missed.lock): a real
+  # cargo-mutants run must leave `delete match arm "--require-uv"` alive, and
+  # tests-check must refuse with `mutant-missed`.
+  tests-run-weakened:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/judge-tests-run
+        with:
+          fetch-ref: 196f12f454e51c0928319cecf2fd9e59da5338d9
+          expected-sha: 196f12f454e51c0928319cecf2fd9e59da5338d9
+          artifact-name: judge-selftest-weakened
+          base-sha: 802b7098e9b71123bf6a21e15d4e31e12b047e51
+          selftest-fixture: ""
+          shard: ""
+
+  mutants-run-weakened:
+    strategy:
+      fail-fast: false
+      matrix:
+        k: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read # the attested judge tools (mutants-plan)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/judge-tests-run
+        with:
+          fetch-ref: 196f12f454e51c0928319cecf2fd9e59da5338d9
+          expected-sha: 196f12f454e51c0928319cecf2fd9e59da5338d9
+          artifact-name: judge-selftest-weakened-mutants-${{ matrix.k }}
+          base-sha: 802b7098e9b71123bf6a21e15d4e31e12b047e51
+          selftest-fixture: ""
+          shard: ${{ matrix.k }}/12
+
+  tests-check-weakened:
+    needs: [tests-run-weakened, mutants-run-weakened]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read # the artifacts and the attested judge tools
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: judge
+        continue-on-error: true
+        uses: ./.github/actions/judge-tests-check
+        with:
+          fetch-ref: 196f12f454e51c0928319cecf2fd9e59da5338d9
+          expected-sha: 196f12f454e51c0928319cecf2fd9e59da5338d9
+          artifact-name: judge-selftest-weakened
+          base-sha: 802b7098e9b71123bf6a21e15d4e31e12b047e51
+          mutants-artifact-prefix: judge-selftest-weakened-mutants
+          mutants-shards: "12"
+      - name: The weakened assertion is refused by a live cargo-mutants run
+        env:
+          OUTCOME: ${{ steps.judge.outcome }}
+        run: |
+          set -euo pipefail
+          O="$RUNNER_TEMP/check-tests.out"
+          [ "$OUTCOME" = failure ] || { echo "::error::tests-check passed a weakened assertion"; exit 1; }
+          grep -F '::error title=xtask check-tests::mutant-missed: assertion weakened' "$O" | tee -a "$GITHUB_STEP_SUMMARY"
+          if grep -F '::error title=xtask check-tests::' "$O" | grep -vF 'mutant-missed: assertion weakened'; then
+            echo "::error::tests-check refused for another reason too (see above)"; exit 1
+          fi
