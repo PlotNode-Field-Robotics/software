@@ -148,6 +148,17 @@ pub fn pending(inbox: &Path) -> Result<(Vec<String>, usize), String> {
     Ok((ids, ignored))
 }
 
+/// Release the run lock explicitly however the run ends. Dropping the file
+/// alone is not enough while a child process forked by another thread still
+/// holds a copy of the descriptor (the lock belongs to the open file).
+struct Unlock(fs::File);
+
+impl Drop for Unlock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Remove the run's scratch folder however the run ends.
 struct Scratch(PathBuf);
 
@@ -181,6 +192,7 @@ pub fn run(ctx: &Ctx, api: &mut dyn Api, out: &mut dyn Write) -> Result<Summary,
         .map_err(|e| format!("cannot open the lock file: {e}"))?;
     lock.try_lock()
         .map_err(|_| "another courier run holds the lock; try again later".to_string())?;
+    let _lock = Unlock(lock);
     let uid = layout::current_uid(&ctx.layout.root)?;
     if let Err(e) = freeze::check(ctx.layout, uid) {
         if !ctx.dry_run {
