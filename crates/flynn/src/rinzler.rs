@@ -151,11 +151,15 @@ fn read_capped(p: &Path, cap: u64) -> Result<Option<String>, String> {
 /// (for a PR: the newest whose marker names the PR head) must then have
 /// succeeded, hold exactly one artifact of that name, and carry a marker
 /// whose run id and event equal the run's, at most 36 h old and green.
+/// For a PR head, `same_zoo(sha)` must also say that main's commit the run
+/// judged has the same `zoo/` as main has now (review F9): a marker made
+/// before main gained entries never ran the PR's judge over them.
 /// Ok(summary) passes; every doubt is an Err.
 pub fn verify_api_dir(
     dir: &Path,
     want: Want,
     on_main: &dyn Fn(&str) -> Result<bool, String>,
+    same_zoo: &dyn Fn(&str) -> Result<bool, String>,
     now: i64,
 ) -> Result<String, String> {
     let (name, workflow, events): (&str, &str, &[&str]) = match want {
@@ -232,6 +236,11 @@ pub fn verify_api_dir(
             }
         };
         let fail = |why: String| Err(format!("{what}: run {rid}: {why}; failing closed"));
+        if matches!(want, Want::PrHead(_)) && !same_zoo(head)? {
+            return fail(format!(
+                "it ran main's zoo at {head}, which differs from main's zoo/ now; dispatch rinzler-pr.yml again"
+            ));
+        }
         if s(&run, &["conclusion"]) != Some("success") {
             return fail(format!(
                 "concluded {:?}, not success",
@@ -415,7 +424,7 @@ mod tests {
         }
 
         fn check(&self, want: Want) -> Result<String, String> {
-            verify_api_dir(&self.dir, want, &|sha| Ok(sha == MAIN), NOW)
+            verify_api_dir(&self.dir, want, &|sha| Ok(sha == MAIN), &|_| Ok(true), NOW)
         }
     }
 
@@ -659,5 +668,25 @@ mod tests {
         x.event = "push";
         api.add(x);
         assert!(api.check(Want::PrHead(PR)).is_ok());
+        // Review F9: main's zoo/ changed since that run: blocked; the
+        // nightly is not affected by this check.
+        let e = verify_api_dir(
+            &api.dir,
+            Want::PrHead(PR),
+            &|sha| Ok(sha == MAIN),
+            &|_| Ok(false),
+            NOW,
+        )
+        .unwrap_err();
+        assert!(e.contains("differs from main's zoo/ now"), "{e}");
+        let e = verify_api_dir(
+            &api.dir,
+            Want::PrHead(PR),
+            &|sha| Ok(sha == MAIN),
+            &|_| Err("git".into()),
+            NOW,
+        )
+        .unwrap_err();
+        assert_eq!(e, "git");
     }
 }

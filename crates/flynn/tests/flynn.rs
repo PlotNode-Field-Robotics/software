@@ -837,6 +837,7 @@ fn selftest_fixture_is_consistent() {
         &fx.join("rinzler-nightly"),
         flynn::rinzler::Want::Nightly,
         &|sha| Ok(sha == target),
+        &|_| Ok(true),
         now,
     )
     .unwrap();

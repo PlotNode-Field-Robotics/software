@@ -677,7 +677,9 @@ writes a marker (`last-run.json`). The judge's `guard` job (shared action,
   (`expect_rule`; old entries keep `expect_message`, D-037), and a PR that
   changes judge paths (gate-protected paths outside `zoo/`) needs a
   `rinzler-pr-marker` for exactly its head that passes the same checks, from
-  `rinzler-pr.yml`, else rule `zoo-diff-not-run`. The bot (or the owner)
+  `rinzler-pr.yml`, run on a main commit whose `zoo/` is identical to main's
+  `zoo/` now (review F9: a marker made before main gained entries never ran
+  the PR's judge over them), else rule `zoo-diff-not-run`. The bot (or the owner)
   dispatches it on main: `gh workflow run rinzler-pr.yml --ref main -f
   pr_sha=<head>`. A trusted job checks that the sha is the head of an open
   PR into main; main's judge runs main's zoo over main's tree with no PR

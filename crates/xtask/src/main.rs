@@ -542,12 +542,24 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 None => None,
             };
             let on_main = |sha: &str| git.is_ancestor(sha, &main);
+            // Review F9: the PR marker's run judged main's zoo/ as it is now.
+            let zoo_at = |rev: &str| -> Result<Vec<(String, String)>, String> {
+                Ok(git
+                    .tree_entries(rev)?
+                    .into_iter()
+                    .filter(|e| e.path.starts_with(flynn::zoo::DIR))
+                    .map(|e| (e.path, e.oid))
+                    .collect())
+            };
+            let zoo_now = zoo_at(&main)?;
+            let same_zoo = |sha: &str| Ok(zoo_at(sha)? == zoo_now);
             let behaviour = |head: &str| -> Result<String, String> {
                 match (api, now) {
                     (Some(d), Some(n)) => flynn::rinzler::verify_api_dir(
                         d,
                         flynn::rinzler::Want::PrHead(head),
                         &on_main,
+                        &same_zoo,
                         n,
                     ),
                     _ => Err("no RINZLER API data given (--rinzler-api, --now)".into()),
@@ -570,6 +582,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 Path::new(a.get("rinzler-api")?),
                 flynn::rinzler::Want::Nightly,
                 &on_main,
+                &|_| Ok(true),
                 a.num("now")?,
             )
             .map_err(|e| format!("{RINZLER_STALE}: {e}"));
