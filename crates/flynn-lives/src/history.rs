@@ -183,6 +183,27 @@ pub struct Report {
     pub findings: Vec<Finding>,
     /// Allowlist entries that are not on main's first-parent chain.
     pub stale: Vec<String>,
+    /// Main's first-parent chain, and the commits on it that passed as
+    /// SAILER merges (for the activity check, W-2).
+    pub chain: BTreeSet<String>,
+    pub sailer_merges: BTreeSet<String>,
+    /// Pushes, rewrites and attested builds the walk cannot see (W-2).
+    pub activity: Vec<String>,
+}
+
+impl Report {
+    /// Commits accepted as reviewed history (allowlist or override card).
+    pub fn reviewed(&self) -> BTreeSet<String> {
+        self.allowed
+            .iter()
+            .map(|(c, _)| c.clone())
+            .chain(self.overridden.iter().cloned())
+            .collect()
+    }
+
+    pub fn ok(&self) -> bool {
+        self.findings.is_empty() && self.activity.is_empty()
+    }
 }
 
 pub struct Inputs<'a> {
@@ -404,6 +425,7 @@ pub fn audit(
     let mut notes = Vec::new();
     let covered = covered_by_overrides(inp, overrides, &mut notes);
     let on_chain: BTreeSet<&String> = chain.iter().collect();
+    rep.chain = chain.iter().cloned().collect();
     rep.stale = inp
         .allow
         .commits
@@ -436,6 +458,7 @@ pub fn audit(
         };
         if problems.is_empty() {
             rep.merges_ok += 1;
+            rep.sailer_merges.insert(c.clone());
         } else if covered.contains(c) {
             rep.overridden.push(c.clone());
         } else {
@@ -465,6 +488,12 @@ pub fn render(rep: &Report, notes: &[String], ledger_len: usize) -> String {
         s.push_str(&format!(
             "- warning: allowlist entry {c} is not on main's first-parent chain\n"
         ));
+    }
+    if !rep.activity.is_empty() {
+        s.push_str("\n### Flagged pushes and attested builds\n\n");
+        for a in &rep.activity {
+            s.push_str(&format!("- {a}\n"));
+        }
     }
     if !rep.findings.is_empty() {
         s.push_str("\n### Flagged commits\n\n");

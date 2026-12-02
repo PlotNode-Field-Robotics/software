@@ -12,6 +12,9 @@ use std::collections::BTreeMap;
 pub struct Resp {
     pub status: u16,
     pub body: Value,
+    /// The `Link` header (cursor pagination), when there was one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 impl Resp {
@@ -52,6 +55,48 @@ pub fn get_all(api: &dyn Api, path: &str, items_key: &str) -> Result<Vec<Value>,
     Err(format!("GET {path}: more than {MAX_PAGES} pages"))
 }
 
+/// The `rel="next"` target of a `Link` header, as a path relative to the
+/// API root (`https://api.github.com/` stripped). None: the last page.
+pub fn next_link(link: &str) -> Option<String> {
+    link.split(',').find_map(|part| {
+        let (url, rel) = part.split_once(';')?;
+        if rel.trim() != "rel=\"next\"" {
+            return None;
+        }
+        let url = url.trim().strip_prefix('<')?.strip_suffix('>')?;
+        url.strip_prefix("https://api.github.com/")
+            .map(str::to_string)
+    })
+}
+
+/// GET every page of a cursor-paginated list (the response is the array),
+/// following `Link: rel="next"`. Fails closed on any non-200 page or a next
+/// link that leaves the API.
+pub fn get_all_cursor(api: &dyn Api, path: &str) -> Result<Vec<Value>, String> {
+    const MAX_PAGES: usize = 200;
+    let sep = if path.contains('?') { '&' } else { '?' };
+    let mut next = format!("{path}{sep}per_page=100");
+    let mut out = Vec::new();
+    for _ in 0..MAX_PAGES {
+        let r = api.get(&next)?;
+        if !r.ok() {
+            return Err(format!("GET {path}: HTTP {}", r.status));
+        }
+        let items = r
+            .body
+            .as_array()
+            .ok_or_else(|| format!("GET {path}: expected a list"))?;
+        out.extend(items.iter().cloned());
+        match r.link.as_deref() {
+            Some(l) if l.contains("rel=\"next\"") => {
+                next = next_link(l).ok_or_else(|| format!("GET {path}: unusable next link"))?;
+            }
+            _ => return Ok(out),
+        }
+    }
+    Err(format!("GET {path}: more than {MAX_PAGES} pages"))
+}
+
 /// `gh api -i`: status line, headers, blank line, body. Thin glue, no logic.
 pub struct Gh;
 
@@ -82,9 +127,15 @@ pub fn parse_include(text: &str) -> Result<Resp, String> {
         .and_then(|l| l.split_whitespace().nth(1))
         .and_then(|s| s.parse::<u16>().ok())
         .ok_or("no HTTP status line")?;
+    let link = head.lines().skip(1).find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim()
+            .eq_ignore_ascii_case("link")
+            .then(|| v.trim().to_string())
+    });
     let body =
         serde_json::from_str(body).unwrap_or_else(|_| Value::String(body.trim().to_string()));
-    Ok(Resp { status, body })
+    Ok(Resp { status, body, link })
 }
 
 /// Recorded responses keyed by exact path (tests, and `collect` output files).
@@ -95,7 +146,29 @@ pub struct Recorded {
 
 impl Recorded {
     pub fn with(mut self, path: &str, status: u16, body: Value) -> Recorded {
-        self.map.insert(path.to_string(), Resp { status, body });
+        self.map.insert(
+            path.to_string(),
+            Resp {
+                status,
+                body,
+                link: None,
+            },
+        );
+        self
+    }
+
+    /// A page that links to a next one.
+    pub fn with_next(mut self, path: &str, body: Value, next: &str) -> Recorded {
+        self.map.insert(
+            path.to_string(),
+            Resp {
+                status: 200,
+                body,
+                link: Some(format!(
+                    "<https://api.github.com/{next}>; rel=\"next\", <https://api.github.com/x>; rel=\"first\""
+                )),
+            },
+        );
         self
     }
 }
@@ -125,6 +198,61 @@ mod tests {
         let r = parse_include("HTTP/2.0 502 Bad Gateway\n\nupstream down\n").unwrap();
         assert_eq!(r.body, json!("upstream down"));
         assert!(parse_include("garbage").is_err());
+    }
+
+    #[test]
+    fn cursor_pages_follow_next_links_and_fail_closed() {
+        let r = parse_include(
+            "HTTP/2.0 200 OK\nLink: <https://api.github.com/a?after=X>; rel=\"next\"\n\n[]",
+        )
+        .unwrap();
+        assert_eq!(
+            r.link.as_deref(),
+            Some("<https://api.github.com/a?after=X>; rel=\"next\"")
+        );
+        assert_eq!(parse_include("HTTP/2.0 200 OK\n\n[]").unwrap().link, None);
+        assert_eq!(
+            next_link(
+                "<https://api.github.com/p?after=2>; rel=\"prev\", <https://api.github.com/p?after=3>; rel=\"next\""
+            ),
+            Some("p?after=3".into())
+        );
+        assert_eq!(next_link("<https://evil.example/p>; rel=\"next\""), None);
+        assert_eq!(next_link("<https://api.github.com/p>; rel=\"last\""), None);
+        assert_eq!(next_link("garbage"), None);
+        let api = Recorded::default()
+            .with_next(
+                "a?ref=m&per_page=100",
+                json!([{ "i": 1 }]),
+                "a?ref=m&after=c1",
+            )
+            .with_next("a?ref=m&after=c1", json!([{ "i": 2 }]), "a?ref=m&after=c2")
+            .with("a?ref=m&after=c2", 200, json!([{ "i": 3 }]))
+            .with("b?per_page=100", 500, json!({}))
+            .with("c?per_page=100", 200, json!({}));
+        assert_eq!(get_all_cursor(&api, "a?ref=m").unwrap().len(), 3);
+        assert!(get_all_cursor(&api, "b").unwrap_err().contains("HTTP 500"));
+        assert!(
+            get_all_cursor(&api, "c")
+                .unwrap_err()
+                .contains("expected a list")
+        );
+        let off = Recorded::default().with("d?per_page=100", 200, json!([]));
+        let mut off = off;
+        off.map.get_mut("d?per_page=100").unwrap().link =
+            Some("<https://evil.example/d>; rel=\"next\"".into());
+        assert!(
+            get_all_cursor(&off, "d")
+                .unwrap_err()
+                .contains("unusable next link")
+        );
+        let mut lp = Recorded::default();
+        lp = lp.with_next("e?per_page=100", json!([]), "e?per_page=100");
+        assert!(
+            get_all_cursor(&lp, "e")
+                .unwrap_err()
+                .contains("more than 200 pages")
+        );
     }
 
     #[test]

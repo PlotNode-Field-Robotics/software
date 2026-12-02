@@ -2,7 +2,7 @@
 //! library. Exit codes: 0 = ok, 1 = a check failed (fail closed), 2 = usage.
 
 use flynn_lives::api::{Gh, Resp, get_all};
-use flynn_lives::{allowlist, history, ledger, seal, settings};
+use flynn_lives::{activity, allowlist, history, ledger, seal, settings};
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
@@ -248,16 +248,33 @@ fn run(cmd: &str, rest: &[String]) -> Result<(), Fail> {
                 sailer_login: a.get("sailer-login")?,
                 flynn_key_fp: a.get("flynn-key-fp")?,
             };
-            let (rep, notes) = history::audit(&inp, &overrides)?;
+            let (mut rep, mut notes) = history::audit(&inp, &overrides)?;
+            let reviewed = rep.reviewed();
+            let known = activity::Known {
+                chain: &rep.chain,
+                sailer_merges: &rep.sailer_merges,
+                reviewed: &reviewed,
+                allow: &allow,
+                sailer_login: a.get("sailer-login")?,
+            };
+            // W-2: an unreadable activity feed fails the run, named.
+            match activity::audit(&Gh, a.get("repo")?, &known) {
+                Ok(f) => rep.activity = f,
+                Err(e) => {
+                    notes.push(format!("activity check failed: {e}"));
+                    rep.activity = vec![format!("the activity check could not run: {e}")];
+                }
+            }
             let md = history::render(&rep, &notes, records.len());
             write(a.get("summary-out")?, &md)?;
             print!("{md}");
-            if rep.findings.is_empty() {
+            if rep.ok() {
                 Ok(())
             } else {
                 Err(Fail::Check(format!(
-                    "{} commit(s) on main are not accounted for",
-                    rep.findings.len()
+                    "{} commit(s) on main are not accounted for; {} push or build problem(s)",
+                    rep.findings.len(),
+                    rep.activity.len()
                 )))
             }
         }

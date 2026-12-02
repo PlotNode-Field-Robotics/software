@@ -10,7 +10,11 @@ use std::collections::BTreeMap;
 const REPO: &str = "example-org/example-repo";
 
 fn resp(status: u16, body: Value) -> Resp {
-    Resp { status, body }
+    Resp {
+        status,
+        body,
+        link: None,
+    }
 }
 
 fn ruleset_body() -> Value {

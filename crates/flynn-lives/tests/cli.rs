@@ -354,6 +354,32 @@ fn seal_then_history_end_to_end_with_a_fake_gh() {
         .to_string(),
     );
 
+    // W-2: the activity feeds and attest.yml runs (all fine here).
+    let act = |id: u64, kind: &str, who: &str, after: &str| {
+        serde_json::json!({ "id": id, "activity_type": kind, "ref": "refs/heads/main",
+            "actor": { "login": who }, "after": after, "timestamp": "2026-12-01T12:00:00Z" })
+    };
+    let main_ok = serde_json::json!([
+        act(1, "branch_creation", "dev", &root),
+        act(2, "pr_merge", "sailer[bot]", &tip)
+    ]);
+    answer(
+        &d,
+        "repos/o/r/activity?ref=refs/heads/main&per_page=100",
+        &main_ok.to_string(),
+    );
+    answer(
+        &d,
+        "repos/o/r/activity?ref=refs/heads/flynn-ledger&per_page=100",
+        "[]",
+    );
+    answer(
+        &d,
+        "repos/o/r/actions/workflows/attest.yml/runs?branch=main&per_page=100&page=1",
+        &serde_json::json!({ "workflow_runs": [{ "id": 3, "head_sha": tip, "event": "push" }] })
+            .to_string(),
+    );
+
     let (ledger, out) = (d.join("ledger.jsonl"), d.join("out.jsonl"));
     let (allow, summary, signers) = (
         d.join("allow.toml"),
@@ -433,6 +459,61 @@ fn seal_then_history_end_to_end_with_a_fake_gh() {
         std::fs::read_to_string(&summary)
             .unwrap()
             .contains("flagged: 0")
+    );
+    // W-2: a push that main no longer shows, and its attested build, fail the walk.
+    let gone = "e".repeat(40);
+    let mut transient = main_ok.as_array().unwrap().clone();
+    transient.push(act(4, "push", "someone", &gone));
+    transient.push(act(5, "force_push", "someone", &tip));
+    answer(
+        &d,
+        "repos/o/r/activity?ref=refs/heads/main&per_page=100",
+        &serde_json::Value::Array(transient).to_string(),
+    );
+    answer(
+        &d,
+        "repos/o/r/actions/workflows/attest.yml/runs?branch=main&per_page=100&page=1",
+        &serde_json::json!({ "workflow_runs": [{ "id": 6, "head_sha": gone, "event": "push" }] })
+            .to_string(),
+    );
+    let flagged = history(&out);
+    assert_eq!(flagged.status.code(), Some(1), "{}", text(&flagged));
+    let t = text(&flagged);
+    assert!(
+        t.contains("activity 4 (push") && t.contains("not on its first-parent chain"),
+        "{t}"
+    );
+    assert!(
+        t.contains("activity 5 (force_push") && t.contains("rewritten or deleted"),
+        "{t}"
+    );
+    assert!(
+        t.contains("attest.yml run 6 (push) built") && t.contains("3 push or build problem(s)"),
+        "{t}"
+    );
+    // An unreadable feed fails too, named.
+    std::fs::remove_file(
+        d.join("answers")
+            .join("repos_o_r_activity_ref_refs_heads_flynn_ledger_per_page_100"),
+    )
+    .unwrap();
+    let t = text(&history(&out));
+    assert!(t.contains("the activity check could not run"), "{t}");
+    answer(
+        &d,
+        "repos/o/r/activity?ref=refs/heads/main&per_page=100",
+        &main_ok.to_string(),
+    );
+    answer(
+        &d,
+        "repos/o/r/activity?ref=refs/heads/flynn-ledger&per_page=100",
+        "[]",
+    );
+    answer(
+        &d,
+        "repos/o/r/actions/workflows/attest.yml/runs?branch=main&per_page=100&page=1",
+        &serde_json::json!({ "workflow_runs": [{ "id": 3, "head_sha": tip, "event": "push" }] })
+            .to_string(),
     );
     // Sealing again changes nothing; the ledger path being unreadable is an error, not "empty".
     let again = d.join("again.jsonl");

@@ -11,6 +11,13 @@
 //! decision = "D-033"
 //! reason = "ruleset off for under a minute to land the judge shell fix"
 //! commits = ["<40-hex>", "<40-hex>"]
+//!
+//! # Optional (W-2): a reviewed push event the activity check would flag
+//! # (for example a force-push during bootstrap), by its activity id.
+//! [[activity]]
+//! id = 123456789
+//! decision = "D-..."
+//! reason = "..."
 //! ```
 
 use serde::Deserialize;
@@ -25,6 +32,16 @@ struct File {
     format: String,
     #[serde(default)]
     window: Vec<Window>,
+    #[serde(default)]
+    activity: Vec<Activity>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct Activity {
+    id: u64,
+    decision: String,
+    reason: String,
 }
 
 #[derive(Deserialize, Debug)]
@@ -36,10 +53,11 @@ struct Window {
     commits: Vec<String>,
 }
 
-/// commit -> "<window id> (<decision>)"
+/// commit -> "<window id> (<decision>)"; activity id -> "<decision>"
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Allowlist {
     pub commits: BTreeMap<String, String>,
+    pub activities: BTreeMap<u64, String>,
 }
 
 impl Allowlist {
@@ -80,7 +98,22 @@ impl Allowlist {
                 }
             }
         }
-        Ok(Allowlist { commits })
+        let mut activities = BTreeMap::new();
+        for a in f.activity {
+            if a.reason.trim().is_empty() || a.decision.trim().is_empty() || a.id == 0 {
+                return Err(format!(
+                    "allowlist activity {}: a non-zero id, decision and reason are required",
+                    a.id
+                ));
+            }
+            if activities.insert(a.id, a.decision).is_some() {
+                return Err(format!("allowlist: activity {} listed twice", a.id));
+            }
+        }
+        Ok(Allowlist {
+            commits,
+            activities,
+        })
     }
 }
 
@@ -146,6 +179,28 @@ mod tests {
                 .unwrap_err()
                 .contains("used twice")
         );
+    }
+
+    #[test]
+    fn reviewed_activities() {
+        let t = |extra: &str| format!("format = \"{FORMAT}\"\n{extra}");
+        let a = Allowlist::parse(&t(
+            "[[activity]]\nid = 7\ndecision = \"D-9\"\nreason = \"r\"\n",
+        ))
+        .unwrap();
+        assert_eq!(a.activities[&7], "D-9");
+        assert!(a.commits.is_empty());
+        for bad in [
+            "[[activity]]\nid = 0\ndecision = \"D\"\nreason = \"r\"\n",
+            "[[activity]]\nid = 1\ndecision = \" \"\nreason = \"r\"\n",
+            "[[activity]]\nid = 1\ndecision = \"D\"\nreason = \"\"\n",
+            "[[activity]]\nid = 1\ndecision = \"D\"\n",
+            "[[activity]]\nid = 1\ndecision = \"D\"\nreason = \"r\"\nx = 1\n",
+        ] {
+            assert!(Allowlist::parse(&t(bad)).is_err(), "{bad}");
+        }
+        let twice = "[[activity]]\nid = 1\ndecision = \"D\"\nreason = \"r\"\n".repeat(2);
+        assert!(Allowlist::parse(&t(&twice)).unwrap_err().contains("twice"));
     }
 
     #[test]
