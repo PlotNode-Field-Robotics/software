@@ -203,6 +203,7 @@ fn prepare(cfg: &Config, zoo: &Zoo, e: &Entry) -> Result<Scratch, String> {
         ("nul", "\0".into()),
         ("utf16-notes", synth::byte_sentinel("utf16-notes")),
         ("gzip-utf16", synth::byte_sentinel("gzip-utf16")),
+        ("diluted-gzip", synth::byte_sentinel("diluted-gzip")),
     ];
 
     if !e.meta.setup.is_empty() {

@@ -139,6 +139,16 @@ pub fn byte_var(name: &str) -> Option<Vec<u8>> {
             ]);
             Some(v)
         }
+        // UTF-16 prose, then a gzip header and control-heavy units: about 1.5% of
+        // the whole file is control characters, nearly all of one window.
+        "diluted-gzip" => {
+            let mut v = vec![0xFF, 0xFE];
+            let prose = "Meeting notes, nothing to see here, just ordinary words. ".repeat(40);
+            v.extend(prose.encode_utf16().flat_map(u16::to_le_bytes));
+            v.extend([0x1F, 0x8B, 0x08, 0x00]);
+            v.extend([0x03u8, 0x00, 0x11, 0x00].repeat(16));
+            Some(v)
+        }
         _ => None,
     }
 }
@@ -254,7 +264,7 @@ mod tests {
 
     #[test]
     fn byte_vars_expand_and_hold_no_line_breaks() {
-        for n in ["utf16-notes", "gzip-utf16"] {
+        for n in ["utf16-notes", "gzip-utf16", "diluted-gzip"] {
             let b = byte_var(n).unwrap();
             assert!(!b.contains(&b'\n') && !b.contains(&b'\r'), "{n}");
             assert!(std::str::from_utf8(&b).is_err(), "{n} must not be UTF-8");
@@ -266,10 +276,12 @@ mod tests {
             expand_bytes("x\u{E000}nope\u{E000}y"),
             "x\u{E000}nope\u{E000}y".as_bytes()
         );
-        assert!(matches!(
-            privacy_gate::text::decode_blob(&byte_var("gzip-utf16").unwrap()),
-            privacy_gate::text::Blob::Undecodable { .. }
-        ));
+        for n in ["gzip-utf16", "diluted-gzip"] {
+            assert!(matches!(
+                privacy_gate::text::decode_blob(&byte_var(n).unwrap()),
+                privacy_gate::text::Blob::Undecodable { .. }
+            ));
+        }
     }
 
     #[test]

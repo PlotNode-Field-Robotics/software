@@ -47,6 +47,7 @@ placeholders instead, filled in the scratch copy only:
 | `%%RINZLER:nul%%` | one NUL byte |
 | `%%RINZLER:utf16-notes%%` | a UTF-16LE BOM and text with a non-ASCII letter (not valid UTF-8) |
 | `%%RINZLER:gzip-utf16%%` | a UTF-16LE BOM, then gzip-stream bytes |
+| `%%RINZLER:diluted-gzip%%` | a UTF-16LE BOM, prose, then gzip-like control-heavy bytes (under 2% of the file) |
 
 The last two are bytes, not text: rinzler swaps them in when it writes the
 patch file, so they must sit inside one patch line (they hold no newline).

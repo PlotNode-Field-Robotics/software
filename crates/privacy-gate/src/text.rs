@@ -131,6 +131,27 @@ fn compat(c: char) -> Option<&'static str> {
     })
 }
 
+/// The zero of every Unicode decimal digit run (general category Nd, Unicode 15.1)
+/// other than ASCII; each run is ten consecutive code points, zero to nine.
+const ND_ZEROS: [u32; 67] = [
+    0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6, 0x0D66,
+    0x0DE6, 0x0E50, 0x0ED0, 0x0F20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90,
+    0x1B50, 0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0, 0xFF10,
+    0x104A0, 0x10D30, 0x11066, 0x110F0, 0x11136, 0x111D0, 0x112F0, 0x11450, 0x114D0, 0x11650,
+    0x116C0, 0x11730, 0x118E0, 0x11950, 0x11C50, 0x11D50, 0x11DA0, 0x11F50, 0x16A60, 0x16AC0,
+    0x16B50, 0x1D7CE, 0x1D7D8, 0x1D7E2, 0x1D7EC, 0x1D7F6, 0x1E140, 0x1E2F0, 0x1E4F0, 0x1E950,
+    0x1FBF0,
+];
+
+/// A decimal digit of any script (Nd) as its ASCII digit.
+pub fn ascii_digit(c: char) -> Option<char> {
+    let u = c as u32;
+    ND_ZEROS
+        .iter()
+        .find(|&&z| (z..z + 10).contains(&u))
+        .and_then(|&z| char::from_digit(u - z, 10))
+}
+
 /// The normalised form every rule also sees.
 pub fn fold(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -145,6 +166,8 @@ pub fn fold(s: &str) -> String {
             out.push(' ');
         } else if dash_like(c) || u == 0xFF0D {
             out.push('-');
+        } else if let Some(d) = ascii_digit(c) {
+            out.push(d);
         } else if let Some(m) = compat(c) {
             out.push_str(m);
         } else {
@@ -186,24 +209,50 @@ pub enum Blob {
     Undecodable { why: &'static str },
 }
 
-/// Most control characters (C0/C1 other than \t \n \r \f, plus U+FFFD) a text may
-/// hold. Compressed or random bytes decoded as text are far above it.
-pub const MAX_JUNK: f64 = 0.02;
+/// Most control characters (C0 other than \t \n \r \f, DEL, plus U+FFFD) any window
+/// of `JUNK_WINDOW` characters may hold: 10%. Measured per window, not per file, so
+/// compressed bytes cannot be diluted with prose. C1 controls are refused outright.
+pub const MAX_JUNK: f64 = 0.10;
+pub const JUNK_WINDOW: usize = 256;
 
-/// Share of characters in `s` that are controls (C0/C1 other than \t \n \r \f)
-/// or U+FFFD.
+fn junk(c: char) -> bool {
+    let u = c as u32;
+    (u < 0x20 && !matches!(c, '\t' | '\n' | '\r' | '\x0c')) || u == 0x7F || c == '\u{FFFD}'
+}
+
+/// Share of characters in `s` that are junk (see `MAX_JUNK`).
 pub fn junk_share(s: &str) -> f64 {
-    let (mut n, mut junk) = (0usize, 0usize);
-    for c in s.chars() {
-        n += 1;
-        let u = c as u32;
-        let ctl =
-            (u < 0x20 && !matches!(c, '\t' | '\n' | '\r' | '\x0c')) || (0x7F..=0x9F).contains(&u);
-        if ctl || c == '\u{FFFD}' {
-            junk += 1;
+    let n = s.chars().count();
+    if n == 0 {
+        0.0
+    } else {
+        s.chars().filter(|&c| junk(c)).count() as f64 / n as f64
+    }
+}
+
+/// Not text: any C1 control (U+0080..U+009F), or a window of `JUNK_WINDOW`
+/// characters (the whole text when shorter) more than `MAX_JUNK` junk.
+pub fn not_text(s: &str) -> bool {
+    if s.chars().any(|c| (0x80..=0x9F).contains(&(c as u32))) {
+        return true;
+    }
+    let flags: Vec<bool> = s.chars().map(junk).collect();
+    let w = flags.len().min(JUNK_WINDOW);
+    if w == 0 {
+        return false;
+    }
+    let mut count = flags[..w].iter().filter(|&&x| x).count();
+    let over = |count: usize| count as f64 > MAX_JUNK * w as f64;
+    if over(count) {
+        return true;
+    }
+    for i in w..flags.len() {
+        count = count + usize::from(flags[i]) - usize::from(flags[i - w]);
+        if over(count) {
+            return true;
         }
     }
-    if n == 0 { 0.0 } else { junk as f64 / n as f64 }
+    false
 }
 
 fn utf16(b: &[u8], le: bool) -> String {
@@ -290,7 +339,7 @@ pub fn decode_blob(b: &[u8]) -> Blob {
         };
     }
     if let Some(text) = wide(b) {
-        if junk_share(&text) > MAX_JUNK {
+        if not_text(&text) {
             return Blob::Undecodable {
                 why: "decodes as UTF-16/32 but is mostly control characters",
             };
@@ -301,7 +350,7 @@ pub fn decode_blob(b: &[u8]) -> Blob {
         };
     }
     match std::str::from_utf8(b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(b)) {
-        Ok(t) if junk_share(t) <= MAX_JUNK => Blob::Utf8(t.to_string()),
+        Ok(t) if !not_text(t) => Blob::Utf8(t.to_string()),
         Ok(_) => Blob::Undecodable {
             why: "UTF-8 with too many control characters to be text",
         },
@@ -371,7 +420,9 @@ pub fn container_magic(b: &[u8]) -> bool {
         b"Rar!",
         b"\x00\x00\x00\x0CJXL ",
     ];
-    MAGIC.iter().any(|m| b.starts_with(m)) || (b.len() >= 12 && &b[4..8] == b"ftyp")
+    // zlib: CMF 0x78 (deflate, 32K window) and a header checksum that divides by 31.
+    let zlib = b.len() >= 2 && b[0] == 0x78 && (u16::from(b[0]) << 8 | u16::from(b[1])) % 31 == 0;
+    zlib || MAGIC.iter().any(|m| b.starts_with(m)) || (b.len() >= 12 && &b[4..8] == b"ftyp")
 }
 
 /// What one decoding produced.
@@ -683,9 +734,51 @@ mod tests {
     }
 
     #[test]
+    fn junk_is_measured_per_window_and_c1_is_refused() {
+        // Compressed-looking bytes diluted by prose: 2% of the file, 100% of a window.
+        let prose = "plain words and more plain words. ".repeat(60);
+        let diluted = format!("{prose}{}{prose}", "\u{3}".repeat(40));
+        assert!(junk_share(&diluted) < 0.02);
+        assert!(not_text(&diluted));
+        assert!(matches!(
+            decode_blob(diluted.as_bytes()),
+            Blob::Undecodable { .. }
+        ));
+        // Sparse controls (one per 300 characters) are still text.
+        let sparse = format!("{}\u{1}", "x".repeat(299)).repeat(5);
+        assert!(!not_text(&sparse));
+        // A single C1 control is enough.
+        assert!(not_text(&format!("{}\u{85}", "x".repeat(1000))));
+        assert!(!not_text(""));
+        assert!(not_text("ab\u{7F}"));
+    }
+
+    #[test]
+    fn digits_of_every_script_fold_to_ascii() {
+        assert_eq!(fold("\u{0661}\u{0662}\u{0663}"), "123");
+        assert_eq!(fold("\u{06F4}\u{0969}\u{FF15}\u{1D7D9}"), "4351");
+        assert_eq!(ascii_digit('\u{0E59}'), Some('9'));
+        assert_eq!(ascii_digit('7'), None);
+        assert_eq!(
+            ascii_digit('\u{2160}'),
+            None,
+            "roman numerals are Nl, not Nd"
+        );
+    }
+
+    #[test]
+    fn zlib_header_is_container_magic() {
+        assert!(container_magic(&[0x78, 0x9C, 1]));
+        assert!(container_magic(&[0x78, 0xDA]));
+        assert!(container_magic(&[0x78, 0x01]));
+        assert!(!container_magic(&[0x78, 0x9D]));
+        assert!(!container_magic(b"xy plain"));
+    }
+
+    #[test]
     fn junk_share_and_skeleton() {
         assert_eq!(junk_share(""), 0.0);
-        assert_eq!(junk_share("ab\u{FFFD}\u{85}"), 0.5);
+        assert_eq!(junk_share("ab\u{FFFD}\u{1}"), 0.5);
         assert_eq!(junk_share("a\tb\nc\x0c"), 0.0);
         assert_eq!(skeleton("\u{0441}\u{0430}n\u{0430}r\u{0443}"), "canary");
         assert_eq!(skeleton("\u{0391}\u{0392}\u{039F}"), "ABO");

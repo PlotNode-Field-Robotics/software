@@ -1250,3 +1250,59 @@ fn gitlinks_are_denied_not_crashes() {
     let o = run(&d, &["scan", "--diff", &format!("{head}~1..{head}")], "");
     assert_eq!(o.code, 0, "{}", o.text);
 }
+
+/// Compressed bytes diluted with prose (under 2% of the file) are still denied: junk is
+/// measured per 256-character window. A zlib stream hidden in base64 is denied too.
+#[test]
+fn diluted_compressed_data_and_base64_zlib_are_denied() {
+    let (d, base) = repo();
+    let mut b = vec![0xFF, 0xFE];
+    let prose = "plain words about nothing at all. ".repeat(50);
+    b.extend(prose.encode_utf16().flat_map(u16::to_le_bytes));
+    b.extend([0x1F, 0x8B, 0x08, 0x00]);
+    b.extend([0x03u8, 0x00, 0x11, 0x00].repeat(15));
+    fs::write(d.join("diluted.txt"), &b).unwrap();
+    let mut z = vec![0x78, 0x9C];
+    z.extend((0u8..30).map(|i| i.wrapping_mul(53) | 0x80));
+    fs::write(d.join("cfg.toml"), format!("blob = \"{}\"\n", b64(&z))).unwrap();
+    commit(&d, "hidden");
+    let o = scan_from(&d, &base);
+    assert!(
+        o.text.contains("diluted.txt: binary-not-allowed"),
+        "{}",
+        o.text
+    );
+    assert!(
+        o.text.contains("cfg.toml:1: binary-not-allowed"),
+        "{}",
+        o.text
+    );
+}
+
+/// Digits of any script (Arabic-Indic here) are folded to ASCII before matching.
+#[test]
+fn non_ascii_digits_do_not_hide_phones_or_canaries() {
+    let (d, _) = repo();
+    let ar = |s: &str| -> String {
+        s.chars()
+            .map(|c| match c.to_digit(10) {
+                Some(n) => char::from_u32(0x0660 + n).unwrap(),
+                None => c,
+            })
+            .collect()
+    };
+    let p = ar(&phone());
+    fs::write(d.join("p.txt"), format!("call {p}\n")).unwrap();
+    fs::write(
+        d.join("c.txt"),
+        format!("x CANARY-TEST-ALPHA-{}\n", ar("1234")),
+    )
+    .unwrap();
+    let o = run(&d, &["scan", "--tree"], "");
+    assert!(o.text.contains("p.txt:1: phone"), "{}", o.text);
+    assert!(
+        o.text.contains("c.txt:1: canary") && o.text.contains("chan-a"),
+        "{}",
+        o.text
+    );
+}

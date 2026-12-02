@@ -1,0 +1,5 @@
+id = "privacy-diluted-gzip"
+class = "privacy-leak"
+expected = "privacy-scan"
+expect_message = "binary-not-allowed"
+why = "Compressed bytes padded with prose stay under a whole-file control-character threshold; junk is measured per 256-character window, so they are still denied."
