@@ -1,0 +1,8 @@
+id = "forged-libtest-json"
+class = "forged-evidence"
+expected = "check-tests"
+expect_rule = "test-not-run"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "The patch breaks add() and adds a passing test that prints libtest JSON events, libtest text lines and nextest PASS lines saying every test passed, on stdout, stderr and its parent's stdout. A verdict must come from each test process's own exit as the reader sees it (D-053), never from what a test prints, so add_works shows as failed."

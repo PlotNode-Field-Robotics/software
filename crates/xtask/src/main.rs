@@ -15,6 +15,7 @@ mod inventory;
 mod lint;
 mod mutants;
 mod rustsrc;
+mod sealed;
 mod seed;
 mod util;
 
@@ -82,7 +83,13 @@ const USAGE: &str = "usage: xtask <command> [options]
   canaries --xtask BIN --privacy-gate BIN --privacy-dir DIR --work DIR
                 (gate self-check: planted known-bad items must be caught, clean controls must pass)
   check-ignored [--repo .]   (R7: no tracked file may be gitignored)
-  derezz-plan --graphql REFS.json --now YYYY-MM-DDTHH:MM:SSZ --max-age-days N --delete-out F --stale-out F";
+  derezz-plan --graphql REFS.json --now YYYY-MM-DDTHH:MM:SSZ --max-age-days N --delete-out F --stale-out F
+  sealed-run --nextest BIN --image IMG@sha256:.. --room NAME --src DIR --target DIR [--target-src DIR]
+             --meta DIR --work DIR --out DIR [--pass-env NAME,NAME]
+                (sealed test room, D-053: the reader on the host lists and runs every test
+                 through room-exec; writes list.json and junit.xml to --out)
+  room-exec ROOM PROGRAM [ARGS...]
+                (nextest's target runner for sealed-run: one test process in the room)";
 
 /// Where `.github/actions/judge-guard` fetches the judged head.
 const ZOO_PR_REF: &str = "refs/remotes/guard-target";
@@ -869,6 +876,50 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 outcomes.iter().filter(|o| !o.control).count()
             );
         }
+        "sealed-run" => {
+            usage(a.only(
+                &[
+                    "nextest",
+                    "image",
+                    "room",
+                    "src",
+                    "target",
+                    "target-src",
+                    "meta",
+                    "work",
+                    "out",
+                    "pass-env",
+                ],
+                0,
+            ))?;
+            let names = sealed::parse_pass_env(a.get_or("pass-env", ""))?;
+            let mut pass_env = vec![];
+            for n in names {
+                let v = std::env::var(&n)
+                    .map_err(|_| format!("{}: --pass-env {n} is not set", sealed::RULE))?;
+                pass_env.push((n, v));
+            }
+            let xtask = std::env::current_exe()
+                .map_err(|e| format!("{}: current_exe: {e}", sealed::RULE))?;
+            let target = a.get("target")?.to_string();
+            let o = sealed::RunOpts {
+                nextest: a.get("nextest")?.into(),
+                xtask: xtask.to_str().unwrap_or_default().to_string(),
+                image: a.get("image")?.to_string(),
+                room: a.get("room")?.to_string(),
+                src: a.get("src")?.to_string(),
+                target_src: a.get_or("target-src", &target).to_string(),
+                target,
+                meta: a.get("meta")?.into(),
+                work: a.get("work")?.into(),
+                out: a.get("out")?.into(),
+                pass_env,
+            };
+            match sealed::sealed_run(&o) {
+                Ok(notes) => notes.iter().for_each(|n| println!("{n}")),
+                Err(errs) => return Err(Fail::Check(errs)),
+            }
+        }
         "derezz-plan" => {
             usage(a.only(
                 &["graphql", "now", "max-age-days", "delete-out", "stale-out"],
@@ -898,6 +949,11 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
+    if cmd == "room-exec" {
+        // nextest appends the test binary and its own flags: no option parsing.
+        eprintln!("xtask room-exec: {}", sealed::room_exec(rest));
+        return ExitCode::from(125);
+    }
     match run(cmd, rest) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Fail::Usage(m)) => {

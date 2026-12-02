@@ -737,7 +737,8 @@ fn resolve_pr(cfg: &Config, s: &Scratch, tmpl: &str) -> Result<Ran, String> {
     })
 }
 
-/// nextest list + run on the head (the gate profile from the base's
+/// nextest list + run on the head (in the sealed room when the judge has
+/// one, else natively with the gate profile from the base's
 /// crates/xtask/nextest-gate.toml), then `xtask check-tests`.
 fn check_tests(cfg: &Config, e: &Entry, s: &Scratch, want: Option<&str>) -> Result<Ran, String> {
     let pkg = e
@@ -747,56 +748,11 @@ fn check_tests(cfg: &Config, e: &Entry, s: &Scratch, want: Option<&str>) -> Resu
         .ok_or("run_tests needs test_package")?;
     let list = s.dir.join("list.json");
     let junit = s.dir.join("junit.xml");
-    // nextest's store dir defaults to `target/nextest` under the workspace
-    // root (not CARGO_TARGET_DIR); look in both, newest run only.
-    let candidates = [
-        s.head_tree.join("target/nextest/gate/junit.xml"),
-        cfg.target_dir.join("nextest/gate/junit.xml"),
-    ];
-    for c in &candidates {
-        let _ = std::fs::remove_file(c);
-    }
-
-    let mut c = command(Path::new("cargo"), Some(&s.head_tree), cfg);
-    c.args([
-        "nextest",
-        "list",
-        "-p",
-        pkg,
-        "--locked",
-        "--message-format",
-        "json",
-        "--run-ignored",
-        "all",
-    ]);
-    let l = exec(c, "cargo nextest list")?;
-    write(&list, &l.stdout)?;
-
-    let profile = format!(
-        "gate:{}",
-        p(&s.repo.join("crates/xtask/nextest-gate.toml"))?
-    );
-    let mut c = command(Path::new("cargo"), Some(&s.head_tree), cfg);
-    c.args([
-        "nextest",
-        "run",
-        "-p",
-        pkg,
-        "--locked",
-        "--tool-config-file",
-        &profile,
-        "--profile",
-        "gate",
-        "--retries",
-        "0",
-        "--no-tests",
-        "fail",
-    ]);
-    let r = exec(c, "cargo nextest run")?;
+    let (l, r) = match sealed_image(cfg, std::env::var("RINZLER_ROOM_IMAGE").ok())? {
+        Some(image) => sealed_tests(cfg, s, pkg, &image)?,
+        None => native_tests(cfg, s, pkg, &list, &junit)?,
+    };
     write(&s.dir.join("nextest-run.txt"), &r.text())?;
-    if let Some(found) = candidates.iter().find(|c| c.exists()) {
-        std::fs::copy(found, &junit).map_err(|err| err.to_string())?;
-    }
     let o = if source_state_judge(cfg)? {
         // Stage-1 judge: results plus the source state (test inventory,
         // escape hatches) and a live cargo-mutants run per the judge's plan.
@@ -856,6 +812,160 @@ fn check_tests(cfg: &Config, e: &Entry, s: &Scratch, want: Option<&str>) -> Resu
         );
     }
     Ok(res)
+}
+
+/// The stage-0/1 way (a judge without `sealed-run`): nextest on the runner
+/// itself, the report read from its store.
+fn native_tests(
+    cfg: &Config,
+    s: &Scratch,
+    pkg: &str,
+    list: &Path,
+    junit: &Path,
+) -> Result<(Out, Out), String> {
+    // nextest's store dir defaults to `target/nextest` under the workspace
+    // root (not CARGO_TARGET_DIR); look in both, newest run only.
+    let candidates = [
+        s.head_tree.join("target/nextest/gate/junit.xml"),
+        cfg.target_dir.join("nextest/gate/junit.xml"),
+    ];
+    for c in &candidates {
+        let _ = std::fs::remove_file(c);
+    }
+
+    let mut c = command(Path::new("cargo"), Some(&s.head_tree), cfg);
+    c.args([
+        "nextest",
+        "list",
+        "-p",
+        pkg,
+        "--locked",
+        "--message-format",
+        "json",
+        "--run-ignored",
+        "all",
+    ]);
+    let l = exec(c, "cargo nextest list")?;
+    write(list, &l.stdout)?;
+
+    let profile = format!(
+        "gate:{}",
+        p(&s.repo.join("crates/xtask/nextest-gate.toml"))?
+    );
+    let mut c = command(Path::new("cargo"), Some(&s.head_tree), cfg);
+    c.args([
+        "nextest",
+        "run",
+        "-p",
+        pkg,
+        "--locked",
+        "--tool-config-file",
+        &profile,
+        "--profile",
+        "gate",
+        "--retries",
+        "0",
+        "--no-tests",
+        "fail",
+    ]);
+    let r = exec(c, "cargo nextest run")?;
+    if let Some(found) = candidates.iter().find(|c| c.exists()) {
+        std::fs::copy(found, junit).map_err(|err| err.to_string())?;
+    }
+    Ok((l, r))
+}
+
+/// The room image (`RINZLER_ROOM_IMAGE`: the pinned toolbox image, pulled
+/// by rinzler.yml) when one is given and this judge's xtask has the sealed
+/// test room (D-053; its usage text names `sealed-run`), else None.
+fn sealed_image(cfg: &Config, image: Option<String>) -> Result<Option<String>, String> {
+    let Some(image) = image.filter(|i| !i.is_empty()) else {
+        return Ok(None);
+    };
+    let o = run_bin(cfg, "xtask", &[], None)?;
+    Ok(o.text().contains("sealed-run").then_some(image))
+}
+
+/// As the judge's tests-run does it (D-053): build the entry's package here
+/// (zoo patches are this repository's own), then the judge's `xtask
+/// sealed-run` lists and runs every test from outside, each one in the
+/// sealed room, and writes list.json and junit.xml into the scratch dir.
+fn sealed_tests(cfg: &Config, s: &Scratch, pkg: &str, image: &str) -> Result<(Out, Out), String> {
+    let canon = |p: &Path| -> Result<String, String> {
+        std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let c = std::fs::canonicalize(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        c.to_str()
+            .map(str::to_string)
+            .ok_or("non-UTF-8 scratch path".into())
+    };
+    let (src, target) = (canon(&s.head_tree)?, canon(&cfg.target_dir)?);
+    let meta = s.dir.join("sealed-meta");
+    canon(&meta)?;
+    let mut c = command(Path::new("cargo"), Some(Path::new(&src)), cfg);
+    c.env("CARGO_TARGET_DIR", &target).args([
+        "nextest",
+        "list",
+        "-p",
+        pkg,
+        "--locked",
+        "--list-type",
+        "binaries-only",
+        "--message-format",
+        "json",
+    ]);
+    let l = exec(c, "cargo nextest list (build)")?;
+    write(&meta.join("binaries.json"), &l.stdout)?;
+    let mut c = command(Path::new("cargo"), Some(Path::new(&src)), cfg);
+    c.args([
+        "metadata",
+        "--format-version",
+        "1",
+        "--all-features",
+        "--no-deps",
+        "--locked",
+        "--offline",
+    ]);
+    let m = exec(c, "cargo metadata")?;
+    write(&meta.join("cargo-metadata.json"), &m.stdout)?;
+    let nextest = std::env::var_os("PATH")
+        .and_then(|p| {
+            std::env::split_paths(&p)
+                .map(|d| d.join("cargo-nextest"))
+                .find(|f| f.is_file())
+        })
+        .ok_or("cargo-nextest is not on PATH")?;
+    let mut room: String = format!(
+        "rinzler-{}-{}",
+        s.dir.file_name().and_then(|n| n.to_str()).unwrap_or("x"),
+        std::process::id()
+    );
+    room.truncate(63);
+    let room = room.trim_end_matches('-').to_string();
+    let r = run_bin(
+        cfg,
+        "xtask",
+        &[
+            "sealed-run",
+            "--nextest",
+            nextest.to_str().ok_or("non-UTF-8 nextest path")?,
+            "--image",
+            image,
+            "--room",
+            &room,
+            "--src",
+            &src,
+            "--target",
+            &target,
+            "--meta",
+            p(&meta)?,
+            "--work",
+            p(&s.dir.join("sealed-reader"))?,
+            "--out",
+            p(&s.dir)?,
+        ],
+        None,
+    )?;
+    Ok((l, r))
 }
 
 /// Does this judge's `check-tests` read the source state (stage 1)? Its
@@ -1603,6 +1713,17 @@ exit $c
         h.set("xtask..out", "");
         h.set("xtask..err", "usage mentions mutants-plan on stderr\n");
         assert_eq!(source_state_judge(&h.cfg), Ok(true));
+    }
+
+    #[test]
+    fn the_sealed_room_is_used_only_with_an_image_and_a_judge_that_has_it() {
+        let h = harness("sealed", false);
+        let img = Some("ghcr.io/o/t@sha256:00".to_string());
+        assert_eq!(sealed_image(&h.cfg, None), Ok(None));
+        assert_eq!(sealed_image(&h.cfg, img.clone()), Ok(None));
+        h.set("xtask..out", "usage: xtask (a | sealed-run | b)\n");
+        assert_eq!(sealed_image(&h.cfg, img.clone()), Ok(img));
+        assert_eq!(sealed_image(&h.cfg, Some(String::new())), Ok(None));
     }
 
     // ---- prepare ----
