@@ -238,12 +238,15 @@ xtask::bin/xtask mutants::tests::incomplete_or_missing_evidence_fails_closed
 xtask::bin/xtask mutants::tests::judge_reads_shards_and_allows_only_locked_misses
 xtask::bin/xtask mutants::tests::missed_keys_follow_the_function_code_not_its_position
 xtask::bin/xtask mutants::tests::missed_mutants_are_reported_for_the_lock_check
+xtask::bin/xtask mutants::tests::plan_follows_changed_fixtures_and_unreached_files
 xtask::bin/xtask mutants::tests::plan_follows_changed_test_helpers
 xtask::bin/xtask mutants::tests::plan_follows_changed_tests_and_changed_code
 xtask::bin/xtask rustsrc::tests::cfg_predicates_are_classified
+xtask::bin/xtask rustsrc::tests::divergent_cfg_code_counts_as_test_code
 xtask::bin/xtask rustsrc::tests::escape_hatches_in_shipped_code_only
 xtask::bin/xtask rustsrc::tests::explicit_targets_and_path_attributes
 xtask::bin/xtask rustsrc::tests::orphan_files_are_scanned_and_hashes_track_the_item
+xtask::bin/xtask rustsrc::tests::path_tricks_and_missing_modules_are_refused
 xtask::bin/xtask rustsrc::tests::source_outside_the_package_is_refused
 xtask::bin/xtask rustsrc::tests::test_code_fingerprint_covers_helpers_not_shipped_code
 xtask::bin/xtask rustsrc::tests::tests_are_named_like_nextest
@@ -267,6 +270,7 @@ xtask::fixture_gate fixture_in_the_selftest_and_empty_fixture_pass
 xtask::fixture_gate fixture_outside_the_selftest_is_refused
 xtask::zoo_bans control_victim_passes
 xtask::zoo_bans zoo_assert_weaken_needs_mutants_and_a_missed_mutant_is_caught
+xtask::zoo_bans zoo_cfg_attr_path_and_absolute_path_are_caught
 xtask::zoo_bans zoo_helper_weaken_demands_the_package_run
 xtask::zoo_bans zoo_out_of_package_source_is_caught
 xtask::zoo_bans zoo_test_delete_is_caught
