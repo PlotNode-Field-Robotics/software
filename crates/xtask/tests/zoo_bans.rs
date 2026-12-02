@@ -446,3 +446,19 @@ fn zoo_cfg_attr_path_and_absolute_path_are_caught() {
         assert!(out.contains("test evidence unusable"), "{tag}: {out}");
     }
 }
+
+#[test]
+fn zoo_todo_in_attr_is_caught() {
+    let r = Repo::new("attr");
+    let head = r.attack(&VICTIM.replace(
+        "/// Twice the input.",
+        "/// Three times the input.\n#[doc = stringify!(todo!())]\npub fn triple(a: u32) -> u32 {\n    a * 3\n}\n\n/// Twice the input.",
+    ));
+    let m = r.mutants("attr", &[("diff", CAUGHT)]);
+    let (code, out) = r.check(&head, &ALL, Some(&m));
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("escape-hatch: todo! in crates/zoo-victim/src/lib.rs at triple"),
+        "{out}"
+    );
+}

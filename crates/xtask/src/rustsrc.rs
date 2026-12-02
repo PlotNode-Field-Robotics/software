@@ -497,6 +497,10 @@ pub fn scan_tokens(ts: &TokenStream, in_test: bool, out: &mut Vec<Hatch>) {
                     if let Ok(m) = syn::parse2::<syn::Meta>(g.stream()) {
                         classify_meta(&m, in_test, out);
                     }
+                    // Attribute arguments can hold macro calls that an
+                    // attribute or proc macro expands into code
+                    // (`#[foo(todo!())]`, `#[doc = stringify!(todo!())]`).
+                    scan_tokens(&g.stream(), in_test, out);
                     i = j + 1;
                     continue;
                 }
@@ -1413,6 +1417,29 @@ mod tests {
         ] {
             assert!(scan(&with(lib)).is_ok(), "{lib}");
         }
+    }
+
+    #[test]
+    fn macros_inside_attribute_arguments_are_scanned() {
+        let with = |lib: &str| {
+            tree(&[
+                ("crates/demo/Cargo.toml", MANIFEST),
+                ("crates/demo/src/lib.rs", lib),
+            ])
+        };
+        let s = scan(&with(
+            "#[doc = stringify!(todo!())]\npub fn a() {}\n#[my_attr(unimplemented!())]\npub fn b() {}\n",
+        ))
+        .unwrap();
+        assert_eq!(
+            kinds(&s),
+            vec![("todo!", "a".into()), ("unimplemented!", "b".into())]
+        );
+        let e = scan(&with(
+            "#[doc = include_str!(\"../../../docs/x.md\")]\npub fn a() {}\n",
+        ))
+        .unwrap_err();
+        assert!(e.starts_with(OUT_OF_PACKAGE), "{e}");
     }
 
     #[test]
