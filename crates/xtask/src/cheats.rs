@@ -1083,7 +1083,7 @@ mod tests {
 
     #[test]
     fn string_at_table() {
-        let cases: [(&str, usize, Option<(usize, &str)>); 28] = [
+        let cases = [
             ("\"abc\"", 0, Some((5, "abc"))),
             ("\"\"", 0, Some((2, ""))),
             ("zz\"ab\"z", 2, Some((6, "ab"))),
@@ -1125,7 +1125,7 @@ mod tests {
         let ten = "1234567890";
         let long_ok = format!("'\\u{{{nine}}}'");
         let long_bad = format!("'\\u{{{ten}}}'");
-        let cases: Vec<(String, usize, Option<(usize, String)>)> = vec![
+        let cases = vec![
             ("'a'".into(), 0, Some((3, "a".into()))),
             ("z'a'".into(), 1, Some((4, "a".into()))),
             ("abc'a'".into(), 3, Some((6, "a".into()))),
@@ -1184,7 +1184,7 @@ mod tests {
 
     #[test]
     fn lex_comments_exact_text_lines_and_output() {
-        let cases: Vec<(&str, &str, Vec<(usize, &str)>)> = vec![
+        let cases = vec![
             ("xyz //q", "xyz  ", vec![(1, "q")]),
             ("a\n//b\n\n// c\n", "a\n \n\n \n", vec![(2, "b"), (4, " c")]),
             ("///doc\n//!inner", " \n ", vec![(1, "/doc"), (2, "!inner")]),
@@ -1458,14 +1458,19 @@ mod tests {
     #[test]
     fn repeated_findings_are_matched_as_multisets() {
         // (rule, line template per copy, wrap)
-        let kinds: [(&'static str, &str, fn(&str) -> String); 3] = [
-            (ASSERT_COMMENTED, "// assert!(a);\n", |b| b.to_string()),
-            (ASSERT_TRIVIAL, "    assert!(true);\n", |b| {
-                format!("fn t() {{\n{b}}}\n")
-            }),
-            (TODO, "    todo!();\n", |b| format!("fn t() {{\n{b}}}\n")),
+        let kinds = [
+            (ASSERT_COMMENTED, "// assert!(a);\n", false),
+            (ASSERT_TRIVIAL, "    assert!(true);\n", true),
+            (TODO, "    todo!();\n", true),
         ];
-        for (rule, unit, wrap) in kinds {
+        let wrap = |in_fn: bool, b: &str| {
+            if in_fn {
+                format!("fn t() {{\n{b}}}\n")
+            } else {
+                b.to_string()
+            }
+        };
+        for (rule, unit, in_fn) in kinds {
             let first_line = if rule == ASSERT_COMMENTED { 1 } else { 2 };
             for (nb, nh) in [
                 (0, 1),
@@ -1478,8 +1483,8 @@ mod tests {
                 (2, 0),
                 (1, 3),
             ] {
-                let base = wrap(&lines_of(unit, nb));
-                let head = wrap(&lines_of(unit, nh));
+                let base = wrap(in_fn, &lines_of(unit, nb));
+                let head = wrap(in_fn, &lines_of(unit, nh));
                 let f = check_file("src/lib.rs", Some(&base), Some(&head));
                 let new = nh.saturating_sub(nb);
                 assert_eq!(f.len(), new, "{rule} base {nb} head {nh}: {f:?}");
@@ -1490,7 +1495,7 @@ mod tests {
                 assert_eq!(got, want, "{rule} base {nb} head {nh}");
             }
             // No base at all: every copy is new.
-            let head = wrap(&lines_of(unit, 2));
+            let head = wrap(in_fn, &lines_of(unit, 2));
             assert_eq!(
                 check_file("src/lib.rs", None, Some(&head)).len(),
                 2,
