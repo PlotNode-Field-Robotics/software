@@ -8,6 +8,7 @@
 
 use crate::git::Git;
 use crate::util::{escape, is_commit};
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 
 /// The public repository guard cards are made for.
@@ -106,6 +107,57 @@ pub fn fetch(dir: &Path, remote: &str, target: &Target) -> Result<Fetched, Strin
     })
 }
 
+/// A real card is signed only for the official repository: `--remote`
+/// (for tests and card-only runs) and `--key` do not go together. The
+/// comparison is byte-for-byte.
+pub fn check_signing_remote(remote: &str, signing: bool) -> Result<(), String> {
+    if signing && remote != OFFICIAL_REMOTE {
+        return Err(format!(
+            "--key is refused with --remote {:?}: cards are signed only for {OFFICIAL_REMOTE}",
+            escape(remote)
+        ));
+    }
+    Ok(())
+}
+
+/// The terminal Joshua types into (`/dev/tty`), never stdin: an agent can
+/// pipe stdin (`echo 12 | flynn approve ...`), it cannot type at his
+/// terminal. Refuses when there is no terminal.
+pub fn open_tty() -> Result<std::fs::File, String> {
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .map_err(|e| format!("signing needs your terminal (/dev/tty): {e}"))?;
+    if !f.is_terminal() {
+        return Err("signing needs your terminal: /dev/tty is not a terminal".into());
+    }
+    Ok(f)
+}
+
+/// Ask on `tty` for the PR number; Ok only if exactly that was typed.
+/// `tty` must be a terminal (a file or a pipe is refused unread).
+pub fn confirm(tty: std::fs::File, pr: u64) -> Result<(), String> {
+    if !tty.is_terminal() {
+        return Err("signing needs your terminal: the answer is not coming from one".into());
+    }
+    let mut w = &tty;
+    write!(
+        w,
+        "\nType the PR number ({pr}) to sign this card with Touch ID, anything else cancels: "
+    )
+    .and_then(|()| w.flush())
+    .map_err(|e| format!("cannot write to the terminal: {e}"))?;
+    let mut answer = String::new();
+    std::io::BufReader::new(&tty)
+        .read_line(&mut answer)
+        .map_err(|e| format!("cannot read the answer: {e}"))?;
+    if answer.trim() != pr.to_string() {
+        return Err("cancelled; nothing signed".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,5 +180,35 @@ mod tests {
             assert!(parse_target(bad).is_err(), "{bad}");
         }
         assert!(parse_target("1\u{1b}[2J").unwrap_err().contains("\\x1b"));
+    }
+
+    #[test]
+    fn key_only_for_the_official_remote() {
+        assert!(check_signing_remote(OFFICIAL_REMOTE, true).is_ok());
+        assert!(check_signing_remote("/tmp/origin", false).is_ok());
+        for r in [
+            "/tmp/origin",
+            "https://github.com/PlotNode-Field-Robotics/software.git",
+            "https://github.com/PlotNode-Field-Robotics/software/",
+            "https://github.com/plotnode-field-robotics/software",
+        ] {
+            assert!(check_signing_remote(r, true).is_err(), "{r}");
+        }
+    }
+
+    #[test]
+    fn confirmation_never_comes_from_a_file_or_pipe() {
+        // `echo 7 | flynn approve 7 --key ...` must not sign: an answer that
+        // does not come from a terminal is refused, even when it is right.
+        let p = std::env::temp_dir().join(format!("flynn-tty-{}", std::process::id()));
+        std::fs::write(&p, "7\n").unwrap();
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&p)
+            .unwrap();
+        let e = confirm(f, 7).unwrap_err();
+        assert!(e.contains("terminal"), "{e}");
+        let _ = std::fs::remove_file(&p);
     }
 }

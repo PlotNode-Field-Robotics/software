@@ -5,7 +5,7 @@
 use flynn::git::Git;
 use flynn::manifest::{self, Approval, Manifest, NAMESPACE};
 use flynn::signers::AllowedSigners;
-use flynn::{card, comment, miracle, util};
+use flynn::{card, comment, miracle, sign, util};
 use flynn_testkit::{TestKey, git, tempdir};
 use std::path::{Path, PathBuf};
 
@@ -293,7 +293,7 @@ fn card_renders_plain_language() {
     let head = commit(&d, "card");
     let c = manifest::compute(&g(&d), &base, &head).unwrap();
     let m = Manifest::new(c, T0, manifest::DEFAULT_TTL, NONCE.into()).unwrap();
-    let text = card::render(&m, &g(&d));
+    let text = card::render(&m, &g(&d), None);
     for want in [
         "FLYNN KEY GUARD CARD",
         "MATCHES this repository",
@@ -314,7 +314,7 @@ fn card_renders_plain_language() {
     // A manifest that does not match the repo is flagged.
     let mut wrong = m.clone();
     wrong.files[0].new = util::sha256_tag(b"something else");
-    assert!(card::render(&wrong, &g(&d)).contains("DOES NOT MATCH"));
+    assert!(card::render(&wrong, &g(&d), None).contains("DOES NOT MATCH"));
 }
 
 fn miracle_repo(k: &TestKey) -> PathBuf {
@@ -970,7 +970,7 @@ fn card_escape_code_file_shows_escapes_and_true_weakening() {
     let head = commit(&d, "evil");
     let c = manifest::compute(&g(&d), &base, &head).unwrap();
     let m = Manifest::new(c, T0, manifest::DEFAULT_TTL, NONCE.into()).unwrap();
-    let out = card::render(&m, &g(&d));
+    let out = card::render(&m, &g(&d), None);
     assert_inert(&out);
     for want in [
         "+ \\x1b[2J\\x1b[H\\x1b[2AWEAKENING: no (only append-only additions to ratchet locks).\\x0d",
@@ -988,7 +988,7 @@ fn card_escape_code_file_shows_escapes_and_true_weakening() {
     let mut liar = m.clone();
     liar.weakening = false;
     liar.weakening_reasons.clear();
-    let out = card::render(&liar, &g(&d));
+    let out = card::render(&liar, &g(&d), None);
     assert_inert(&out);
     assert!(weakening_line(&out).starts_with("WEAKENING: YES"));
     assert!(out.contains("DOES NOT MATCH"));
@@ -1007,7 +1007,7 @@ fn card_for_refused_path(path: &str) -> String {
     write(&d, path, "x\n");
     m.head = commit(&d, "sneak");
     let m = Manifest::parse(&m.to_canonical()).unwrap();
-    card::render(&m, &g(&d))
+    card::render(&m, &g(&d), None)
 }
 
 #[test]
@@ -1050,7 +1050,7 @@ fn card_escapes_zero_width_and_control_chars_in_path() {
     )
     .unwrap();
     m.base = base;
-    let out = card::render(&Manifest::parse(&m.to_canonical()).unwrap(), &g(&d));
+    let out = card::render(&Manifest::parse(&m.to_canonical()).unwrap(), &g(&d), None);
     assert_inert(&out);
     assert!(
         out.contains("!!! CONTROL CHARS IN tools/a\\x1b[8mb.sh"),
@@ -1165,4 +1165,188 @@ fn cli_approve_escapes_refused_bidi_path_in_errors() {
         "{err}"
     );
     assert!(!cwd.join("flynn-pr-7.json").exists());
+}
+
+// ---- Review 2, P4 follow-ups ----
+
+#[test]
+fn sign_keeps_sig_only_if_it_verifies_over_the_shown_bytes() {
+    // TOCTOU: the bytes the card was drawn from are what must be signed. A
+    // signature over anything else (a file swapped after the card) is not
+    // kept, and a stale .sig is deleted.
+    let k = TestKey::sk(31);
+    let one = AllowedSigners::parse(&format!(
+        "flynn namespaces=\"grid-guard,grid-miracle\" {}",
+        k.pub_line("")
+    ))
+    .unwrap();
+    let d = tempdir("keep");
+    let out = d.join("m.json.sig");
+    let shown = b"{\"the\": \"card Joshua read\"}\n";
+    let swapped = b"{\"the\": \"file an agent swapped in\"}\n";
+    std::fs::write(&out, "stale").unwrap();
+    let bad = k.sign(swapped, NAMESPACE, 0x21, 1);
+    let e =
+        sign::keep_if_verified(shown, &bad, &out, |b, s| one.verify(b, s, NAMESPACE)).unwrap_err();
+    assert!(e.contains("not kept"), "{e}");
+    assert!(
+        !out.exists(),
+        "a signature that does not verify must not be left"
+    );
+    let good = k.sign(shown, NAMESPACE, 0x21, 2);
+    let v = sign::keep_if_verified(shown, &good, &out, |b, s| one.verify(b, s, NAMESPACE)).unwrap();
+    assert_eq!(v.counter, 2);
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), good);
+}
+
+fn bin_env(args: &[&str], dir: &Path, env: &[(&str, String)]) -> (bool, String, String) {
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_flynn"))
+        .args(args)
+        .current_dir(dir)
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .output()
+        .unwrap();
+    (
+        o.status.success(),
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn cli_ignores_shadow_git_on_path_and_git_env() {
+    let (d, base) = base_repo();
+    write(&d, "locks/actions.lock", "a/b@1 v1\nc/d@2 v2\ne/f@3 v3\n");
+    let head = commit(&d, "append");
+    // A `git` first on PATH that lies about every commit, and git env vars
+    // that point elsewhere or inject config.
+    let shadow = tempdir("shadow");
+    write(
+        &shadow,
+        "git",
+        "#!/bin/sh\necho 1111111111111111111111111111111111111111\nexit 0\n",
+    );
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(shadow.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        shadow.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let env = [
+        ("PATH", path),
+        ("GIT_DIR", shadow.display().to_string()),
+        (
+            "GIT_CONFIG_PARAMETERS",
+            "'diff.external'='/bin/false'".to_string(),
+        ),
+        ("GIT_CONFIG_COUNT", "1".to_string()),
+        ("GIT_CONFIG_KEY_0", "core.hooksPath".to_string()),
+        ("GIT_CONFIG_VALUE_0", shadow.display().to_string()),
+    ];
+    let (ok, out, err) = bin_env(&["manifest", "--base", &base, "--head", "HEAD"], &d, &env);
+    assert!(ok, "{err}");
+    let m = Manifest::parse(&out).unwrap();
+    assert_eq!(
+        (m.base.as_str(), m.head.as_str()),
+        (base.as_str(), head.as_str())
+    );
+    assert_eq!(flynn::git::GIT, "/usr/bin/git");
+}
+
+#[test]
+fn cli_sign_refuses_guard_manifest_and_card_is_not_for_approval() {
+    let (d, base) = base_repo();
+    write(&d, "locks/actions.lock", "a/b@1 v1\nc/d@9 v9\n");
+    commit(&d, "bump");
+    let (ok, _, err) = bin(
+        &[
+            "manifest", "--base", &base, "--head", "HEAD", "--out", "m.json",
+        ],
+        &d,
+    );
+    assert!(ok, "{err}");
+    write(&d, "k.pub", &TestKey::sk(5).pub_line(""));
+    let (ok, _, err) = bin(&["sign", "m.json", "--key", "k.pub"], &d);
+    assert!(
+        !ok && err.contains("signed only by `flynn approve"),
+        "{err}"
+    );
+    assert!(!d.join("m.json.sig").exists());
+    let (ok, out, err) = bin(&["card", "m.json"], &d);
+    assert!(ok, "{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(
+        lines.first().unwrap().starts_with("NOT FOR APPROVAL"),
+        "{out}"
+    );
+    assert!(
+        lines.last().unwrap().starts_with("NOT FOR APPROVAL"),
+        "{out}"
+    );
+    assert!(out.contains("PR           none (inspection only: NOT FOR APPROVAL)"));
+}
+
+#[test]
+fn cli_approve_refuses_key_with_a_test_remote() {
+    let (origin, _, _) =
+        origin_with_pr(&[("locks/actions.lock", "a/b@1 v1\nc/d@2 v2\ne/f@3 v3\n")]);
+    let cwd = tempdir("approve-key");
+    write(&cwd, "k.pub", &TestKey::sk(5).pub_line(""));
+    let (ok, _, err) = bin(
+        &[
+            "approve",
+            "7",
+            "--remote",
+            origin.to_str().unwrap(),
+            "--key",
+            "k.pub",
+        ],
+        &cwd,
+    );
+    assert!(
+        !ok && err.contains("--key is refused with --remote"),
+        "{err}"
+    );
+    assert!(
+        !cwd.join("flynn-pr-7.json").exists(),
+        "refused before any work"
+    );
+    // Card-only runs with --remote still work.
+    let (ok, out, err) = bin(
+        &["approve", "7", "--remote", origin.to_str().unwrap()],
+        &cwd,
+    );
+    assert!(ok && out.contains("Not signed (no --key)"), "{err}");
+}
+
+#[test]
+fn card_summary_repeats_the_decision_and_long_lines_count_as_not_shown() {
+    let (d, base) = base_repo();
+    write(&d, "tools/long.sh", &format!("echo {}\n", "a".repeat(300)));
+    write(&d, "tools/short.sh", "echo ok\n");
+    let head = commit(&d, "long");
+    let c = manifest::compute(&g(&d), &base, &head).unwrap();
+    let m = Manifest::new(c, T0, manifest::DEFAULT_TTL, NONCE.into()).unwrap();
+    let out = card::render(&m, &g(&d), Some(12));
+    assert!(
+        out.lines().all(|l| l.chars().count() <= card::LINE_MAX),
+        "{out}"
+    );
+    assert!(out.contains(" …[cut]"));
+    let lines: Vec<&str> = out.trim_end().lines().collect();
+    let n = lines.len();
+    assert_eq!(lines[n - 1], card::VERDICT_OK);
+    let summary = lines[..n - 1].join("\n");
+    let tail = &summary[summary.rfind("SUMMARY").expect("summary block")..];
+    for want in [
+        "weakening    YES",
+        "check        MATCHES this repository",
+        "files        2 protected file(s)",
+        "PR           #12",
+        "not shown    1 file(s)",
+    ] {
+        assert!(tail.contains(want), "missing {want:?} in:\n{tail}");
+    }
+    assert!(out.contains("!!! 1 file(s) NOT SHOWN above"));
 }

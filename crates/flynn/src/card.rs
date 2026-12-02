@@ -13,12 +13,21 @@
 
 use crate::git::Git;
 use crate::manifest::{self, Approval, Computed, DELETED, Manifest};
-use crate::util::{self, is_unsafe_char};
+use crate::util::{self, needs_escape};
 
 /// Files bigger than this (either side) are summarized, not shown.
 const SHOW_MAX_BYTES: usize = 16 * 1024;
 const SHOW_MAX_LINES: usize = 300;
 const CONTEXT: usize = 2;
+
+/// Longest printed line (characters, after escaping).
+pub const LINE_MAX: usize = 200;
+const CUT: &str = " …[cut]";
+
+/// First and last line of `flynn card` (inspection only; approvals go
+/// through `flynn approve`, which draws the card itself).
+pub const NOT_FOR_APPROVAL: &str =
+    "NOT FOR APPROVAL: inspection only. Sign guard cards only with `flynn approve <PR>`.";
 
 pub const VERDICT_OK: &str = "Sign only if every line above is what you expect.";
 pub const VERDICT_NO: &str =
@@ -28,11 +37,22 @@ fn short(sha: &str) -> &str {
     &sha[..sha.len().min(12)]
 }
 
-/// Render the card for `m`, recomputing the change from `g`.
-pub fn render(m: &Manifest, g: &Git) -> String {
+/// Escape `s` and cap it at [`LINE_MAX`] characters; true if it was cut.
+fn cap(s: &str) -> (String, bool) {
+    let e = util::escape(s);
+    if e.chars().count() <= LINE_MAX {
+        return (e, false);
+    }
+    let keep = LINE_MAX - CUT.chars().count();
+    (e.chars().take(keep).collect::<String>() + CUT, true)
+}
+
+/// Render the card for `m`, recomputing the change from `g`. `pr` is the PR
+/// number `flynn approve` resolved (None: inspection only).
+pub fn render(m: &Manifest, g: &Git, pr: Option<u64>) -> String {
     let mut o = String::new();
     let mut line = |s: &str| {
-        o.push_str(&util::escape(s));
+        o.push_str(&cap(s).0);
         o.push('\n');
     };
     let (c, problems): (Option<Computed>, Vec<String>) =
@@ -119,16 +139,25 @@ pub fn render(m: &Manifest, g: &Git) -> String {
                 .iter()
                 .map(|f| {
                     let s = show_file(g, &c.base, &c.head, &f.path);
-                    (f.path.clone(), s.lines, s.shown, s.unsafe_chars)
+                    // A line too long to print whole means the file is not
+                    // fully shown.
+                    let cut = s.lines.iter().any(|l| cap(&format!("    {l}")).1);
+                    (f.path.clone(), s.lines, s.shown && !cut, s.unsafe_chars)
                 })
                 .collect()
         })
         .unwrap_or_default();
     let dirty: Vec<&str> = shown
         .iter()
-        .filter(|(p, _, _, u)| *u || p.chars().any(is_unsafe_char))
+        .filter(|(p, _, _, u)| *u || needs_escape(p))
         .map(|(p, _, _, _)| p.as_str())
         .collect();
+    let hidden = shown.iter().filter(|(_, _, v, _)| !v).count();
+    let weakening = match &c {
+        Some(c) if c.weakening => "YES",
+        Some(_) => "no",
+        None => "UNKNOWN",
+    };
 
     line("");
     match &c {
@@ -178,12 +207,12 @@ pub fn render(m: &Manifest, g: &Git) -> String {
     if !shown.is_empty() {
         line("");
         line("Old vs new (small text files; `-` removed, `+` added):");
-        let mut hidden = 0;
         for (path, lines, visible, _) in &shown {
             line(&format!("--- {path}"));
             if !visible {
-                hidden += 1;
-                line("    !!! NOT SHOWN: review in the PR (only its hash is on this card)");
+                line(
+                    "    !!! NOT SHOWN: review in the PR (binary, large, or a line over 200 chars; only its hash is on this card)",
+                );
             }
             for l in lines {
                 line(&format!("    {l}"));
@@ -226,6 +255,35 @@ pub fn render(m: &Manifest, g: &Git) -> String {
         }
     }
     line("");
+    line("SUMMARY (the whole decision, right before Touch ID):");
+    line(&format!("  weakening    {weakening}"));
+    line(&format!(
+        "  check        {}",
+        if ok {
+            "MATCHES this repository"
+        } else {
+            "DOES NOT MATCH this repository"
+        }
+    ));
+    match &c {
+        Some(c) => line(&format!(
+            "  files        {} protected file(s)",
+            c.files.len()
+        )),
+        None => line("  files        unknown (not computed)"),
+    }
+    match pr {
+        Some(n) => line(&format!("  PR           #{n}")),
+        None => line("  PR           none (inspection only: NOT FOR APPROVAL)"),
+    }
+    line(&format!("  not shown    {hidden} file(s)"));
+    if !dirty.is_empty() {
+        line(&format!(
+            "  !!! control characters in {} file(s)",
+            dirty.len()
+        ));
+    }
+    line("");
     line(if ok { VERDICT_OK } else { VERDICT_NO });
     o
 }
@@ -266,10 +324,7 @@ fn show_file(g: &Git, base: &str, head: &str, path: &str) -> Shown {
             unsafe_chars: false,
         };
     };
-    let unsafe_chars = ot
-        .chars()
-        .chain(nt.chars())
-        .any(|c| c != '\n' && is_unsafe_char(c));
+    let unsafe_chars = ot.split('\n').chain(nt.split('\n')).any(needs_escape);
     let ol = split_lines(&ot);
     let nl = split_lines(&nt);
     let summary = |lines: Vec<String>, shown: bool| Shown {

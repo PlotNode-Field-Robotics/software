@@ -135,16 +135,20 @@ pub fn random_nonce() -> Result<String, String> {
 /// Characters that must never reach a terminal or a log raw: C0 and C1
 /// controls and DEL (`char::is_control`), bidirectional controls
 /// (U+061C, U+200E/F, U+202A–202E, U+2066–2069), zero-width and other
-/// invisible format characters (U+00AD, U+034F, U+115F/1160, U+17B4/17B5,
-/// U+180B–180F, U+200B–200D, U+2028/2029, U+2060–206F, U+3164, U+FE00–FE0F,
-/// U+FEFF, U+FFA0, U+FFF0–FFFB, U+E0000–E0FFF).
+/// invisible or format characters (U+00AD, U+034F, U+0600–0605, U+06DD,
+/// U+070F, U+115F/1160, U+17B4/17B5, U+180B–180F, U+200B–200D, U+2028/2029,
+/// U+2060–206F, U+3164, U+FE00–FE0F, U+FEFF, U+FFA0, U+FFF0–FFFB,
+/// U+13430–1343F, U+1D173–1D17A, U+E0000–E0FFF).
 pub fn is_unsafe_char(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
             '\u{00AD}'
                 | '\u{034F}'
+                | '\u{0600}'..='\u{0605}'
                 | '\u{061C}'
+                | '\u{06DD}'
+                | '\u{070F}'
                 | '\u{115F}'
                 | '\u{1160}'
                 | '\u{17B4}'
@@ -158,11 +162,33 @@ pub fn is_unsafe_char(c: char) -> bool {
                 | '\u{FEFF}'
                 | '\u{FFA0}'
                 | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{13430}'..='\u{1343F}'
+                | '\u{1D173}'..='\u{1D17A}'
                 | '\u{E0000}'..='\u{E0FFF}'
         )
 }
 
-/// Make untrusted text visible and inert: every [`is_unsafe_char`] becomes
+/// Combining marks (the combining-diacritics blocks U+0300–036F,
+/// U+0483–0489, U+1AB0–1AFF, U+1DC0–1DFF, U+20D0–20FF, U+FE20–FE2F). A run
+/// of them can stack over neighbouring lines, so [`escape`] keeps at most
+/// [`MAX_COMBINING`] in a row.
+pub fn is_combining(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{036F}'
+            | '\u{0483}'..='\u{0489}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20FF}'
+            | '\u{FE20}'..='\u{FE2F}'
+    )
+}
+
+/// Longest run of combining marks [`escape`] leaves as is.
+pub const MAX_COMBINING: usize = 2;
+
+/// Make untrusted text visible and inert: every [`is_unsafe_char`], and
+/// every combining mark past the [`MAX_COMBINING`]th in a row, becomes
 /// `\xNN` (below U+0100) or `\u{NNNN}`. Everything else (printable ASCII,
 /// ordinary Unicode, backslashes) is kept, so escaping twice changes nothing
 /// (an error that already carries an escaped path is not mangled). Literal
@@ -171,8 +197,10 @@ pub fn is_unsafe_char(c: char) -> bool {
 pub fn escape(s: &str) -> String {
     use std::fmt::Write;
     let mut o = String::with_capacity(s.len());
+    let mut run = 0;
     for c in s.chars() {
-        if is_unsafe_char(c) {
+        run = if is_combining(c) { run + 1 } else { 0 };
+        if is_unsafe_char(c) || run > MAX_COMBINING {
             let n = c as u32;
             if n < 0x100 {
                 let _ = write!(o, "\\x{n:02x}");
@@ -184,6 +212,15 @@ pub fn escape(s: &str) -> String {
         }
     }
     o
+}
+
+/// True when [`escape`] would change `s`.
+pub fn needs_escape(s: &str) -> bool {
+    let mut run = 0;
+    s.chars().any(|c| {
+        run = if is_combining(c) { run + 1 } else { 0 };
+        is_unsafe_char(c) || run > MAX_COMBINING
+    })
 }
 
 /// [`escape`], cut to at most `max` input characters (`…` marks a cut).
@@ -277,5 +314,31 @@ mod tests {
             );
         }
         assert_eq!(escape_max("ab\u{1b}cd", 3), "ab\\x1b…");
+        // More format characters (review 2, P4 item 7).
+        for c in [
+            '\u{0600}',
+            '\u{0605}',
+            '\u{06dd}',
+            '\u{070f}',
+            '\u{13430}',
+            '\u{1343f}',
+            '\u{1d173}',
+            '\u{1d17a}',
+        ] {
+            let e = escape(&c.to_string());
+            assert_eq!(e, format!("\\u{{{:04x}}}", c as u32));
+            assert!(needs_escape(&c.to_string()));
+        }
+        // Combining marks: two in a row are kept, the rest are escaped.
+        assert_eq!(escape("e\u{301}\u{302}"), "e\u{301}\u{302}");
+        assert_eq!(
+            escape("e\u{301}\u{302}\u{303}\u{304}x\u{301}"),
+            "e\u{301}\u{302}\\u{0303}\\u{0304}x\u{301}"
+        );
+        let zalgo = format!("a{}", "\u{0336}".repeat(40));
+        assert_eq!(escape(&escape(&zalgo)), escape(&zalgo));
+        assert!(
+            needs_escape(&zalgo) && !needs_escape("e\u{301}\u{302}") && !needs_escape("a\\x1b")
+        );
     }
 }

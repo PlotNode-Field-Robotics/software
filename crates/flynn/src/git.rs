@@ -1,11 +1,15 @@
 //! Read-only git plumbing with a hermetic configuration: no hooks, no
-//! external diff drivers, no rename detection, no user/system config. Used the
+//! external diff drivers, no rename detection, no user/system config, always
+//! `/usr/bin/git` with a cleared environment. Used the
 //! same way on Joshua's Mac (`flynn manifest`) and in the judge (`xtask`),
 //! so both compute identical manifests.
 
 use std::process::Command;
 
 const MAX_BLOB: u64 = 64 * 1024 * 1024;
+
+/// The only git flynn runs (Apple's on macOS, the distribution's on Linux).
+pub const GIT: &str = "/usr/bin/git";
 
 pub struct Git {
     prefix: Vec<String>,
@@ -42,7 +46,16 @@ impl Git {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut c = Command::new("git");
+        // Absolute path and a cleared environment: no `git` earlier on PATH,
+        // no injected config, no other repository, index or object store
+        // can steer what flynn and the judge read.
+        let mut c = Command::new(GIT);
+        c.env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("LC_ALL", "C")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_TERMINAL_PROMPT", "0");
         c.args(&self.prefix);
         for cfg in [
             "core.hooksPath=/dev/null",
@@ -54,26 +67,7 @@ impl Git {
         ] {
             c.args(["-c", cfg]);
         }
-        // The caller's environment must not steer git: no injected config,
-        // no other repository, index or object store.
-        for v in [
-            "GIT_CONFIG_PARAMETERS",
-            "GIT_CONFIG_COUNT",
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            "GIT_NAMESPACE",
-            "GIT_COMMON_DIR",
-        ] {
-            c.env_remove(v);
-        }
-        c.args(args)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("LC_ALL", "C");
+        c.args(args);
         c
     }
 

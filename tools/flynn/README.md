@@ -22,7 +22,20 @@ artifact `flynn-macos-arm64`, files `flynn-aarch64-macos` and `sshsig-aarch64-ma
 Never install a binary from the `flynn` workflow: pull requests upload nothing, and branch
 pushes upload `flynn-macos-arm64-UNTRUSTED-test-build`, which is untrusted by name.
 
+Before you start, two tools must be ones nobody else can change:
+
+- **`gh` must be a trusted, root-owned install, version 2.97.0 or newer.** Homebrew's
+  `gh` is not good enough: Homebrew's folder is writable by your user, so any program
+  running as you (an agent included) could replace it with one that says "verified" for
+  anything. Use GitHub's signed `.pkg` installer from https://github.com/cli/cli/releases
+  (it installs to `/usr/local/bin/gh`, owned by root), check with
+  `ls -l /usr/local/bin/gh` (owner `root`) and `/usr/local/bin/gh --version`, and run it by
+  that full path below.
+- **git:** flynn only ever runs `/usr/bin/git` (Apple's), with a cleared environment. If
+  `/usr/bin/git --version` asks you to install the Command Line Tools, do that once.
+
 ```bash
+gh() { /usr/local/bin/gh "$@"; }   # the root-owned gh, never one found on PATH
 R=PlotNode-Field-Robotics/software
 # 1. The newest successful attest run on main, and its commit.
 read -r RUN SHA < <(gh run list -R "$R" --workflow attest.yml --branch main --event push \
@@ -57,8 +70,11 @@ signature needs a fresh Touch ID. Guard cards and the MIRACLE are made with the 
 `flynn` (above). For a PR, run `/opt/grid/bin/flynn approve <PR number> --key <FLYNN key>.pub`:
 it fetches `main` and the PR from GitHub into a fresh repository itself, computes the
 manifest, shows the card (every control, bidi and invisible character escaped; header,
-WEAKENING line and verdict computed from git) and only then asks for Touch ID. It never takes
-a manifest file from anyone. See `docs/gate.md`, "FLYNN KEY guard cards", for the commands
+WEAKENING line and verdict computed from git; a SUMMARY of the whole decision right before
+the verdict), asks you to type the PR number at your terminal, and only then asks for
+Touch ID, signing exactly the bytes the card was drawn from. It never takes a manifest file
+from anyone. `flynn sign` signs only the MIRACLE, and `flynn card` is for inspection
+(NOT FOR APPROVAL). See `docs/gate.md`, "FLYNN KEY guard cards", for the commands
 and what the judge checks.
 
 Rules for the FLYNN KEY:
