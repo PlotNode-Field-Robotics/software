@@ -13,25 +13,20 @@
 #     judge's `xtask zoo-diff` (zoo/ is append-only there);
 #   - scoreboard: any entry its expected check lets through is a GRID BUG
 #     and fails the run with an R7 message;
-#   - last-run marker (last-run.json: sha, run id, event, finished_at,
-#     score, ok), kept 3 days, written even when the steps above fail:
-#     artifact `rinzler-last-run` for a run over this commit, or
-#     `rinzler-pr-marker` for a run over a PR head (`pr_sha`).
+#   - last-run marker `rinzler-last-run` (last-run.json: sha, run id,
+#     event, finished_at, score, ok), kept 3 days, written even when the
+#     steps above fail (the run then fails too).
 #
-# The judge reads both (D-035 B, review-2 J-12.a; crates/flynn/src/rinzler.rs,
-# .github/actions/judge-guard): every PR is blocked unless the newest
-# `rinzler-last-run` from main's own workflow on main is at most 36 h old and
-# green (`xtask rinzler-fresh`); a PR that changes judge paths also needs a
-# green `rinzler-pr-marker` for exactly its head, at most 36 h old (`xtask
-# zoo-diff`, rule zoo-diff-not-run).
+# The judge (D-035 B, review-2 J-12.a; crates/flynn/src/rinzler.rs,
+# .github/actions/judge-guard) blocks every PR unless the newest completed
+# run of this workflow on main succeeded and its `rinzler-last-run` is at
+# most 36 h old and green (`xtask rinzler-fresh`). A PR that changes judge
+# paths also needs a green `rinzler-pr-marker` from rinzler-pr.yml for
+# exactly its head (`xtask zoo-diff`, rule zoo-diff-not-run).
 #
-# PR runs (`pr_sha`): dispatched on main only (main's workflow file, main's
-# rinzler, main's judge on side `main`), by the bot or the owner:
-#   gh workflow run rinzler.yml --ref main -f pr_sha=<PR head sha>
-# Side `head` then builds and runs the PR's judge (xtask, privacy-gate) on
-# the runner. Known residual: that judge is PR code with a read-only token
-# and no secrets, but not sandboxed, so a hostile judge change could forge
-# its own results on that runner; the PR still needs a FLYNN card.
+# PR runs (a PR's judge) are `rinzler-pr.yml`, never this file: here only
+# this repository's own commit runs. The judge accepts a `rinzler-last-run`
+# only from this file, on main, from a schedule or dispatch event.
 #
 # Only this repository's code runs here (main's or this commit's); zoo
 # patches touch scratch copies, and tests run only for the zoo's own victim
@@ -44,11 +39,6 @@ on:
   schedule:
     - cron: "23 7 * * *"
   workflow_dispatch:
-    inputs:
-      pr_sha:
-        description: "Empty: judge this commit. A PR head sha (dispatch on main only): judge that PR's judge."
-        required: false
-        default: ""
   push:
     branches: ["wip/s1-rinzler", "wip/s1-bundle"]
 
@@ -59,8 +49,7 @@ defaults:
     shell: bash # -eo pipefail: a failed command piped into tee still fails the step
 
 concurrency:
-  # One group per target: a PR run never cancels the nightly or another PR's run.
-  group: rinzler-${{ github.ref }}-${{ inputs.pr_sha }}
+  group: rinzler-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -81,26 +70,10 @@ jobs:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
       SIDE: ${{ matrix.side }}
-      PR_SHA: ${{ inputs.pr_sha }}
     steps:
-      - name: Check the target
-        run: |
-          set -euo pipefail
-          [[ "$PR_SHA" =~ ^([0-9a-f]{40})?$ ]] || { echo "::error::pr_sha must be empty or a full commit sha"; exit 1; }
-          if [ -n "$PR_SHA" ] && [ "$GITHUB_REF" != refs/heads/main ]; then
-            echo "::error::pr_sha runs are dispatched on main only (main's workflow and rinzler)"; exit 1
-          fi
-
-      # This workflow's own commit: rinzler and the zoo runner come from here.
+      # This commit: rinzler, the zoo and the candidate judge.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: self
-          persist-credentials: false
-
-      # The candidate judge: this commit, or the PR head (pr_sha).
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.pr_sha || github.sha }}
           path: head
           fetch-depth: 0
           persist-credentials: false
@@ -114,7 +87,7 @@ jobs:
           persist-credentials: false
 
       - name: Toolchain (from rust-toolchain.toml)
-        working-directory: self
+        working-directory: head
         run: |
           rustup show active-toolchain || rustup toolchain install
           cargo --version
@@ -125,14 +98,14 @@ jobs:
           fallback: none
 
       # Stage-1 judges need live cargo-mutants evidence for `run_tests` entries.
-      - uses: ./self/.github/actions/install-cargo-mutants
+      - uses: ./head/.github/actions/install-cargo-mutants
 
-      - name: Build rinzler (this workflow's commit) and the judge binaries (this side)
+      - name: Build rinzler (this commit) and the judge binaries (this side)
         run: |
           set -euo pipefail
           B="$RUNNER_TEMP/bin"; mkdir -p "$B"
-          (cd self && cargo build --release --locked -p rinzler)
-          cp self/target/release/rinzler "$B/"
+          (cd head && cargo build --release --locked -p rinzler)
+          cp head/target/release/rinzler "$B/"
           (cd "$SIDE" && cargo build --release --locked -p xtask -p privacy-gate)
           cp "$SIDE/target/release/xtask" "$SIDE/target/release/privacy-gate" "$B/"
           {
@@ -211,15 +184,13 @@ jobs:
         env:
           DIFF_OUTCOME: ${{ steps.diff.outcome }}
           BOARD_OUTCOME: ${{ steps.board.outcome }}
-          PR_SHA: ${{ inputs.pr_sha }}
         run: |
           set -euo pipefail
-          [[ "$PR_SHA" =~ ^([0-9a-f]{40})?$ ]] || { echo "::error::bad pr_sha"; exit 1; }
           d=false; if [ "$DIFF_OUTCOME" = success ]; then d=true; fi
           b=false; if [ "$BOARD_OUTCOME" = success ]; then b=true; fi
           RES="$RUNNER_TEMP/res"; mkdir -p "$RUNNER_TEMP/marker"
           target/release/rinzler marker --results "$RES/head/results-head.jsonl" \
-            --sha "${PR_SHA:-$GITHUB_SHA}" --run-id "$GITHUB_RUN_ID" --event "$GITHUB_EVENT_NAME" \
+            --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --event "$GITHUB_EVENT_NAME" \
             --now "$(date -u +%s)" --zoo-diff-ok "$d" --scoreboard-ok "$b" \
             --out "$RUNNER_TEMP/marker/last-run.json"
           cat "$RUNNER_TEMP/marker/last-run.json"
@@ -227,7 +198,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: ${{ inputs.pr_sha && 'rinzler-pr-marker' || 'rinzler-last-run' }}
+          name: rinzler-last-run
           path: ${{ runner.temp }}/marker/last-run.json
           if-no-files-found: error
           retention-days: 3

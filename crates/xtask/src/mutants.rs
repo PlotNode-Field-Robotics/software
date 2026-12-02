@@ -20,14 +20,17 @@
 //! any missed mutant not in `locks/mutants-missed.lock` and a failing
 //! baseline; (rule `mutant-unviable`) an unviable mutant that main's
 //! baseline run does not also find unviable (`locks/mutants-unviable.lock`,
-//! by identity); and (rule `mutants-missing`) a planned run without
+//! by identity) in a unit with no caught mutant; and (rule `mutants-missing`) a planned run without
 //! evidence, without its mutants list (required even when it is empty), an
 //! unfinished run, a listed mutant with no outcome, and rule 1 (review-2
 //! J-10.f): a changed unit of shipped code (`rustsrc::Unit`: fn, fn-holding
 //! macro, included file) that no mutant in the evidence covers, whatever
-//! the reason. Clearing order (D-040): refactor so cargo-mutants can mutate
-//! it, a TCE (D-039) or Kani certificate, a card; only the refactor exists
-//! today.
+//! the reason, unless the unit is exempt (`rustsrc::Unit::exempt`: an empty
+//! safe body, or a constructor literal in `new` / `impl Default`). Unviable
+//! mutants never count as coverage. Clearing order (D-040): refactor so
+//! cargo-mutants can mutate it, a TCE (D-039) or Kani certificate, a card;
+//! only the refactor exists today. Lock keys with an unknown position (`?`)
+//! never match.
 //!
 //! `Timeout` still counts as caught: making it "missed" is Joshua's
 //! decision (review-2 J-13, pending; conflicts with I10).
@@ -52,6 +55,9 @@ pub struct Plan {
     /// mutant in the evidence). A unit is unchanged when the base has one
     /// of the same file, kind and hash.
     pub changed_units: Vec<Unit>,
+    /// Every unit of the head tree (an unviable mutant needs a caught one
+    /// in its unit).
+    pub head_units: Vec<Unit>,
 }
 
 impl Plan {
@@ -134,6 +140,7 @@ pub fn plan(base_tree: &Tree, head_tree: &Tree, base: &Scan, head: &Scan) -> Pla
         diff_files,
         packages,
         changed_units,
+        head_units: head.units.clone(),
     }
 }
 
@@ -217,8 +224,11 @@ pub struct RunVerdict {
     pub missed: Vec<(Value, String)>,
     /// Mutant JSON of every mutant cargo-mutants could not build.
     pub unviable: Vec<Value>,
-    /// Mutant JSON of every mutant with an outcome (rule 1 coverage).
+    /// Mutant JSON of every mutant with an outcome other than Unviable
+    /// (rule 1 coverage: an unviable mutant tests nothing).
     pub tested: Vec<Value>,
+    /// Mutant JSON of every caught mutant.
+    pub caught: Vec<Value>,
 }
 
 fn only(e: String) -> RunVerdict {
@@ -276,6 +286,7 @@ pub fn judge_run(run: &str, ev: Option<&RunEvidence>) -> RunVerdict {
     let mut missed = vec![];
     let mut unviable = vec![];
     let mut with_outcome = vec![];
+    let mut caught = vec![];
     for o in outcomes {
         let summary = o.get("summary").and_then(Value::as_str).unwrap_or("");
         match o.get("scenario") {
@@ -291,13 +302,17 @@ pub fn judge_run(run: &str, ev: Option<&RunEvidence>) -> RunVerdict {
                 if let Some(n) = m.get("name").and_then(Value::as_str) {
                     tested.insert(n.to_string());
                 }
-                with_outcome.push(m.clone());
                 match summary {
+                    "CaughtMutant" => caught.push(m.clone()),
                     // Timeout = caught until Joshua decides J-13 (pending).
-                    "CaughtMutant" | "Timeout" => {}
-                    // Unviable counts only if main's baseline has it too (judge).
+                    "Timeout" => {}
+                    // Unviable: never coverage; passes only if main's
+                    // baseline has it or its unit has a caught mutant (judge).
                     "Unviable" => unviable.push(m.clone()),
                     _ => missed.push((m.clone(), summary.to_string())),
+                }
+                if summary != "Unviable" {
+                    with_outcome.push(m.clone());
                 }
             }
             _ => errs.push(format!(
@@ -327,6 +342,7 @@ pub fn judge_run(run: &str, ev: Option<&RunEvidence>) -> RunVerdict {
         missed,
         unviable,
         tested: with_outcome,
+        caught,
     }
 }
 
@@ -556,10 +572,27 @@ pub fn uncovered<'a>(units: &'a [Unit], tested: &[Value]) -> Vec<&'a Unit> {
     units
         .iter()
         .filter(|u| {
-            !at.iter()
-                .any(|(f, l)| *f == u.file && (u.start..=u.end).contains(l))
+            !u.exempt
+                && !at
+                    .iter()
+                    .any(|(f, l)| *f == u.file && (u.start..=u.end).contains(l))
         })
         .collect()
+}
+
+/// The innermost unit a mutant's span starts in.
+fn unit_of<'a>(units: &'a [Unit], m: &Value) -> Option<&'a Unit> {
+    let (file, line, _) = mutant_lines(m)?;
+    units
+        .iter()
+        .filter(|u| u.file == file && (u.start..=u.end).contains(&line))
+        .min_by_key(|u| u.end - u.start)
+}
+
+/// A lock key matches only with a known position (`?` never matches,
+/// review-2 P4).
+fn locked(lock: &MissedLock, k: &MissedKey) -> bool {
+    k.pos != "?" && lock.contains(k)
 }
 
 fn capped(
@@ -597,6 +630,8 @@ pub fn judge(
     let mut new_missed = vec![];
     let mut new_unviable = vec![];
     let mut tested = vec![];
+    let mut caught = vec![];
+    let mut unviable_new: Vec<Value> = vec![];
     // A mutant can be in both runs (changed code in a planned package): judge it once.
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut seen_unviable: BTreeSet<String> = BTreeSet::new();
@@ -620,12 +655,13 @@ pub fn judge(
             let v = judge_run(&label, ev.as_ref());
             errs.extend(v.errors);
             tested.extend(v.tested);
+            caught.extend(v.caught);
             for (m, summary) in v.missed {
                 let name = name_of(&m);
                 if !name.is_empty() && !seen.insert(name) {
                     continue;
                 }
-                if !lock.contains(&missed_key(&m, head)) {
+                if !locked(&lock, &missed_key(&m, head)) {
                     new_missed.push(format!("{} ({summary})", mutant_where(&m)));
                 }
             }
@@ -634,10 +670,21 @@ pub fn judge(
                 if !name.is_empty() && !seen_unviable.insert(name) {
                     continue;
                 }
-                if !unviable_lock.contains(&missed_key(&m, head)) {
-                    new_unviable.push(mutant_where(&m));
+                if !locked(&unviable_lock, &missed_key(&m, head)) {
+                    unviable_new.push(m);
                 }
             }
+        }
+    }
+    // An unviable mutant main's baseline lacks passes only if its unit has
+    // a caught mutant (review-2 P4): the unit is still pinned by the tests.
+    let caught_units: Vec<&Unit> = caught
+        .iter()
+        .filter_map(|m| unit_of(&plan.head_units, m))
+        .collect();
+    for m in &unviable_new {
+        if !unit_of(&plan.head_units, m).is_some_and(|u| caught_units.contains(&u)) {
+            new_unviable.push(mutant_where(m));
         }
     }
     capped(
@@ -658,7 +705,7 @@ pub fn judge(
         "unviable mutants",
         &|m| {
             format!(
-                "{MUTANT_UNVIABLE}: cargo-mutants could not build {m}, and main's baseline does not have that unviable mutant ({UNVIABLE_LOCK}): an unviable mutant is not a caught one"
+                "{MUTANT_UNVIABLE}: cargo-mutants could not build {m}; main's baseline does not have that unviable mutant ({UNVIABLE_LOCK}) and no mutant of its unit was caught: an unviable mutant is not a caught one"
             )
         },
     );
@@ -821,7 +868,9 @@ pub mod tests {
         assert_eq!(v.missed.len(), 1);
         // Unviable is handed to the judge for the baseline check, not passed.
         assert_eq!(v.unviable.len(), 1);
-        assert_eq!(v.tested.len(), 3);
+        // Unviable is never coverage; only the caught one is "caught".
+        assert_eq!(v.tested.len(), 2);
+        assert_eq!(v.caught.len(), 1);
         assert_eq!(v.missed[0].0["name"], "replace add -> u32 with 1");
         assert!(
             judge_run("packages", Some(&evidence(&[("m", "CaughtMutant")])))
@@ -988,6 +1037,7 @@ pub mod tests {
             diff_files: vec!["crates/v/src/lib.rs".into()],
             packages: ["v".to_string()].into(),
             changed_units: vec![],
+            head_units: vec![],
         };
         let head = tree(&[("crates/v/src/lib.rs", SRC)]);
         // No evidence at all: both runs, both shards, are missing.
@@ -1064,6 +1114,7 @@ pub mod tests {
             diff_files: vec!["crates/v/src/lib.rs".into()],
             packages: BTreeSet::new(),
             changed_units: vec![],
+            head_units: vec![],
         };
         let head = tree(&[("crates/v/src/lib.rs", SRC)]);
         let m = located("replace + with * in add");
@@ -1163,11 +1214,148 @@ pub mod tests {
         );
         let u = units(&format!("{LIB}pub fn noop() {{}}\n"));
         assert_eq!(u.len(), 1, "an empty new fn is a unit too: {u:?}");
+        assert!(u[0].exempt, "an empty safe body needs no mutant: {u:?}");
         assert!(
             units(&format!(
                 "{LIB}#[mutants::skip]\npub fn skipped() {{ 1; }}\n"
             ))
             .is_empty()
         );
+    }
+
+    fn caught_at(line: u64, what: &str) -> Value {
+        json!({"name": format!("crates/v/src/lib.rs:{line}:5: {what}"), "file": "crates/v/src/lib.rs",
+            "function": null, "span": {"start": {"line": line, "column": 5}, "end": {"line": line, "column": 9}}})
+    }
+
+    /// R7 (review-2 P4, item 8): an unviable mutant main lacks passes only
+    /// if its unit has a caught mutant, and it never covers a unit (rule 1).
+    #[test]
+    fn unviable_needs_a_caught_mutant_in_its_unit_and_never_covers() {
+        let two = "pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\npub fn mul(a: u32, b: u32) -> u32 {\n    a * b\n}\n";
+        let h = tree(&[
+            ("crates/v/Cargo.toml", MANIFEST),
+            ("crates/v/src/lib.rs", two),
+        ]);
+        let mut p = Plan {
+            diff_files: vec!["crates/v/src/lib.rs".into()],
+            head_units: scan(&h).unwrap().units,
+            ..Plan::default()
+        };
+        assert_eq!(p.head_units.len(), 2, "{p:?}");
+        let d = unit_dir("unviable-unit");
+        // add: one caught, one unviable -> fine. mul: only unviable -> refused.
+        write_shard(
+            &d.join("shard-0"),
+            "diff",
+            evidence_of(&[
+                (caught_at(2, "replace + with * in add"), "CaughtMutant"),
+                (
+                    caught_at(2, "replace add -> u32 with Default::default()"),
+                    "Unviable",
+                ),
+                (
+                    caught_at(5, "replace mul -> u32 with Default::default()"),
+                    "Unviable",
+                ),
+            ]),
+        );
+        let e = judge(&p, Some(&d), 1, &h).unwrap();
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(
+            e[0].starts_with(MUTANT_UNVIABLE) && e[0].contains("replace mul"),
+            "{e:?}"
+        );
+        // Both fns changed: mul's only mutant is unviable, so rule 1 fails too.
+        p.changed_units = p.head_units.clone();
+        let e = judge(&p, Some(&d), 1, &h).unwrap();
+        assert!(
+            e.iter()
+                .any(|x| x.starts_with(MUTANTS_MISSING) && x.contains("fn mul")),
+            "{e:?}"
+        );
+        assert!(!e.iter().any(|x| x.contains("fn add")), "{e:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// R7 (review-2 P4, item 9): a lock key with an unknown position never
+    /// matches.
+    #[test]
+    fn unknown_positions_never_match() {
+        let d = unit_dir("qpos");
+        let p = Plan {
+            diff_files: vec!["crates/v/src/lib.rs".into()],
+            ..Plan::default()
+        };
+        let head = tree(&[("crates/v/src/lib.rs", SRC)]);
+        // No span: the key's position is `?`.
+        let m = json!({"name": "crates/v/src/lib.rs: replace add -> u32 with 1", "file": "crates/v/src/lib.rs",
+            "function": {"function_name": "add", "span": {"start": {"line": 1, "column": 1}, "end": {"line": 3, "column": 2}}}});
+        let k = missed_key(&m, &head);
+        assert_eq!(k.pos, "?");
+        let lock = format_missed_lock(std::slice::from_ref(&k));
+        let locked = tree(&[("crates/v/src/lib.rs", SRC), (MISSED_LOCK, &lock)]);
+        write_shard(
+            &d.join("shard-0"),
+            "diff",
+            evidence_of(&[(m, "MissedMutant")]),
+        );
+        let e = judge(&p, Some(&d), 1, &locked).unwrap();
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].starts_with(MUTANT_MISSED), "{e:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// R7 (review-2 P4, item 7): rule 1 passes an uncovered unit only for an
+    /// empty safe body or a constructor literal in `new` / `impl Default`,
+    /// decided from the syntax, never from the name alone.
+    #[test]
+    fn rule_1_exemptions_are_syntactic() {
+        let exempt = |item: &str| -> Vec<(String, bool)> {
+            let (b, h) = trees(&format!("pub struct S {{ a: u32, b: Vec<u8> }}\n{item}\n"));
+            plan(&b, &h, &scan(&b).unwrap(), &scan(&h).unwrap())
+                .changed_units
+                .into_iter()
+                .filter(|u| u.label != "add")
+                .map(|u| (u.label, u.exempt))
+                .collect()
+        };
+        let one = |item: &str| {
+            let v = exempt(item);
+            assert_eq!(v.len(), 1, "{item}: {v:?}");
+            v[0].1
+        };
+        // Passes: empty bodies, constructor literals.
+        assert!(one("pub fn hook() {}"));
+        assert!(one(
+            "impl S { pub fn new(a: u32) -> Self { Self { a, b: Vec::new() } } }"
+        ));
+        assert!(one(
+            "impl S { pub fn new() -> Self { S { a: LIMIT, b: Default::default() } } }"
+        ));
+        assert!(one(
+            "impl Default for S { fn default() -> Self { Self { a: 1, ..Default::default() } } }"
+        ));
+        assert!(one(
+            "pub struct T(u32, u8);\nimpl T { pub fn new(x: u32) -> Self { Self(x, 0) } }"
+        ));
+        // Refused: logic, any call with arguments, macros, method calls,
+        // branches, closures, statements, unsafe, or a literal outside new/Default.
+        for item in [
+            "impl S { pub fn new(a: u32) -> Self { Self { a: a + 1, b: Vec::new() } } }",
+            "impl S { pub fn new(a: u32) -> Self { Self { a: clamp(a), b: Vec::new() } } }",
+            "impl S { pub fn new() -> Self { Self { a: 0, b: vec![1] } } }",
+            "impl S { pub fn new(v: &[u8]) -> Self { Self { a: 0, b: v.to_vec() } } }",
+            "impl S { pub fn new(f: bool) -> Self { Self { a: if f { 1 } else { 0 }, b: Vec::new() } } }",
+            "impl S { pub fn new() -> Self { Self { a: (|| 3)(), b: Vec::new() } } }",
+            "impl S { pub fn new() -> Self { let a = 1; Self { a, b: Vec::new() } } }",
+            "impl S { pub fn new() -> Self { Self { a: 0, b: Vec::with_capacity(9) } } }",
+            "impl S { pub unsafe fn new() -> Self { Self { a: 0, b: Vec::new() } } }",
+            "pub unsafe fn hook() {}",
+            "pub fn make(a: u32) -> S { S { a, b: Vec::new() } }",
+            "impl S { pub fn build(a: u32) -> Self { Self { a, b: Vec::new() } } }",
+        ] {
+            assert!(!one(item), "{item}");
+        }
     }
 }

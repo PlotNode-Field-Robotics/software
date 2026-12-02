@@ -6,6 +6,9 @@
 #          only extra writable mount.
 #   mutants  one shard (/judge/plan/shard) of the planned cargo-mutants runs,
 #            offline (/judge/plan read-only).
+#   zoo      rinzler-pr.yml only: build the target's judge (xtask,
+#            privacy-gate) and run main's rinzler (/judge/rinzler) over main's
+#            zoo (/judge/zoo) with it, offline; results to /out.
 # Cargo's target dir lives in the container's own writable layer.
 set -uo pipefail
 export CARGO_TARGET_DIR=/work/target CARGO_TERM_COLOR=never CARGO_INCREMENTAL=0
@@ -65,8 +68,22 @@ case "${1:-}" in
       run packages "${args[@]}"
     fi
     ;;
+  zoo)
+    # The PR's judge is PR code: it is built and run only here (no network,
+    # no token). Main's rinzler and main's zoo are read-only mounts; what
+    # lands in /out is untrusted data for the trusted verdict job.
+    export CARGO_NET_OFFLINE=true TMPDIR=/work/tmp
+    mkdir -p "$TMPDIR" /work/bin
+    cargo build --release --locked -p xtask -p privacy-gate
+    echo "judge build exit: $?"
+    cp /work/target/release/xtask /work/target/release/privacy-gate /work/bin/
+    /judge/rinzler run --repo /src --zoo /judge/zoo --bin-dir /work/bin --work /work/zoo \
+      --target-dir /work/zoo-target --out /out/results-head.jsonl \
+      --scoreboard /out/scoreboard-head.md --inapplicable-ok false > /dev/null
+    echo "rinzler exit: $?"
+    ;;
   *)
-    echo "usage: in-container.sh fetch|test|mutants" >&2
+    echo "usage: in-container.sh fetch|test|mutants|zoo" >&2
     exit 2
     ;;
 esac

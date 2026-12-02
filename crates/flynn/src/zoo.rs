@@ -20,7 +20,7 @@
 //!   main's judge: equal catches, B passes;
 //! - if it changes the judge, the guard job cannot run the PR's judge, so B
 //!   needs a fresh green RINZLER run of main's workflow over exactly the PR
-//!   head (`rinzler.yml` dispatched on main with `pr_sha`, marker checked by
+//!   head (`rinzler-pr.yml` dispatched on main with `pr_sha`, marker checked by
 //!   `crate::rinzler`); without one it blocks with rule `zoo-diff-not-run`
 //!   (review-2 J-12.a, D-035 B). The card shows "NOT RUN here" for it;
 //! - new entries match rule ids (`expect_rule`), never prose: old entries
@@ -258,7 +258,7 @@ pub fn check_with_behaviour(
             "{summary}; behavioural zoo-diff ran in RINZLER: {ran}"
         )),
         Err(e) => Err(format!(
-            "{NOT_RUN}: the PR changes {judge_paths} gate path(s) and the behavioural zoo-diff has not passed for its head {pr}: {e}. Dispatch main's RINZLER for this head (`gh workflow run rinzler.yml --ref main -f pr_sha={pr}`), then re-run the judge; blocked"
+            "{NOT_RUN}: the PR changes {judge_paths} gate path(s) and the behavioural zoo-diff has not passed for its head {pr}: {e}. Dispatch main's RINZLER for this head (`gh workflow run rinzler-pr.yml --ref main -f pr_sha={pr}`), then re-run the judge; blocked"
         )),
     }
 }

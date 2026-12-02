@@ -212,8 +212,10 @@ gate.
      Joshua's decision (review-2 J-13; it conflicts with I10);
    - `mutant-unviable`: a mutant cargo-mutants could not build that main's
      baseline does not also find unviable (`locks/mutants-unviable.lock`,
-     the same identity key, written by the same baseline run): a PR must
-     not turn viable mutants into unviable ones (review-2 J-13);
+     the same identity key, written by the same baseline run), in a unit
+     with no caught mutant: a PR must not turn viable mutants into
+     unviable ones (review-2 J-13). A lock key with an unknown position
+     (`?`, no span) never matches, in either lock;
    - `mutants-missing`: a planned run left no evidence in some shard, a
      shard's artifact names the wrong shard, a run did not finish, it
      listed mutants without outcomes, or it has no mutants list (required
@@ -230,8 +232,16 @@ gate.
      changed when no unit of the same file, kind and body hash exists on
      main (a rename, a move inside the file or a doc-comment edit is not a
      change). `#[mutants::skip]` fns are not units (that hatch is locked).
-     Clearing order (D-040): refactor so cargo-mutants can mutate it; a TCE
-     (D-039) or Kani certificate and a card come later (#67);
+     An uncovered unit passes only if, judged from its syntax and never from
+     its name alone, it is a safe fn with an empty body, or an impl fn `new`
+     or a fn of an `impl Default` whose body is only a struct, tuple or
+     `Self(..)` literal built from params, literals, consts,
+     `Default::default()` and zero-argument `T::new()` / `T::default()` (no
+     operators, branches, closures, method calls, other calls or macros).
+     Unviable mutants never count as coverage. Unsafe fns, macro units and
+     included files stay in the clearing order (D-040): refactor so
+     cargo-mutants can mutate it; a TCE (D-039) or Kani certificate and a
+     card come later (#67);
    - `out-of-package-source`: a `mod` (`x.rs`, `x/mod.rs`, `#[path]`), a
      target path or an `include!` resolves outside its package directory;
      a `path =` sits inside a `cfg_attr`; a `#[path]`/`include*!` path is
@@ -572,23 +582,49 @@ main's judge and with a candidate judge, and blocks if the candidate
 catches fewer (zoo-diff) or any entry escapes (scoreboard, R7). Each run
 writes a marker (`last-run.json`). The judge's `guard` job (shared action,
 `crates/flynn/src/rinzler.rs`) makes it bite (D-035 B, review-2 J-12.a):
-- `xtask rinzler-fresh` (rule `rinzler-stale`): the newest
-  `rinzler-last-run` artifact of main's own `rinzler.yml` on main (event
-  schedule, dispatch or push; same repository; commit on main; provenance
-  from the API, not the file) must be at most 36 h old and green, else
-  every PR is blocked. A dead or red nightly cannot age silently. After the
-  stage-1 bundle lands, dispatch it once on main before the next PR.
+- `xtask rinzler-fresh` (rule `rinzler-stale`): the newest completed run
+  of main's own `rinzler.yml` on main (event schedule or dispatch, this
+  repository, a commit on main; all from the API, never from the file) must
+  have succeeded, hold exactly one `rinzler-last-run` artifact, and carry a
+  marker that names that run id and event, is at most 36 h old and is
+  green. Otherwise every PR is blocked: a dead or red nightly cannot age
+  silently. Lock keys and markers are never trusted on their own say-so.
 - `xtask zoo-diff`: the zoo is append-only (a PR that drops or edits an
   entry or setup is blocked), new entries match stable rule ids
   (`expect_rule`; old entries keep `expect_message`, D-037), and a PR that
-  changes judge paths (gate-protected paths outside `zoo/`) needs a green
-  `rinzler-pr-marker` for exactly its head, at most 36 h old, else rule
-  `zoo-diff-not-run`. The bot (or the owner) makes one by dispatching
-  main's workflow on main: `gh workflow run rinzler.yml --ref main -f
-  pr_sha=<head>`; side `head` then builds and runs the PR's judge. Known
-  residual: that judge is PR code running unsandboxed on that runner (no
-  secrets, read-only token), so a hostile judge change could forge its own
-  results; it still needs a FLYNN card.
+  changes judge paths (gate-protected paths outside `zoo/`) needs a
+  `rinzler-pr-marker` for exactly its head that passes the same checks, from
+  `rinzler-pr.yml`, else rule `zoo-diff-not-run`. The bot (or the owner)
+  dispatches it on main: `gh workflow run rinzler-pr.yml --ref main -f
+  pr_sha=<head>`. A trusted job checks that the sha is the head of an open
+  PR into main; main's judge runs main's zoo over main's tree with no PR
+  data; the PR's judge is built and run only inside the tests-run sandbox
+  (pinned toolbox image, uid 10001, all capabilities dropped,
+  no-new-privileges, `--network none`, dependencies fetched first by the
+  sandboxed fetch phase, `permissions: {}`, no caches), with main's rinzler
+  and main's zoo mounted read-only; a trusted job then runs main's
+  zoo-diff and scoreboard over that output as data and writes the marker.
+  No PR code ever runs where a token, a cache or another artifact is
+  reachable. No workflow restores or saves a cache (toolbox.yml and
+  attest.yml dropped theirs: E3, any job on a ref can write that ref's
+  caches).
+
+  Residual: the PR side's results are written by PR code inside the
+  sandbox, so a hostile judge change can still claim catches it would not
+  make (a sandbox contains code, it cannot make it honest). The zoo-diff is
+  therefore evidence, not proof, for judge changes; those also need a FLYNN
+  card, and the nightly run of the merged judge on main re-checks every
+  entry within 36 h.
+
+  Break-glass bootstrap: "a red or stale nightly blocks every PR" also
+  blocks the PR that would fix a broken nightly, and it blocks everything
+  until the first nightly runs after the stage-1 bundle lands. First
+  dispatch `rinzler.yml` on main (`gh workflow run rinzler.yml --ref
+  main`): a green run unblocks within its 36 h window. If main's own
+  RINZLER cannot go green, the only way out today is an owner change to the
+  repository rules (bypassing `ci-ok` for one carded merge), recorded in
+  the decision log; whether carded PRs may pass a red nightly is Joshua's
+  decision (pending).
 
 Every `::error title=xtask <check>::` line starts with a stable rule id
 (`<rule>: <message>`; the command name when the check has one reason), so

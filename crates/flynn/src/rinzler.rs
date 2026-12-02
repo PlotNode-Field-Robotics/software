@@ -8,17 +8,15 @@
 //!   dispatched on main). The judge requires the newest one to be at most
 //!   36 h old and green, else every PR is blocked: a dead or red nightly
 //!   cannot age silently.
-//! - `rinzler-pr-marker`: main's `rinzler.yml`, dispatched on main with
+//! - `rinzler-pr-marker`: main's `rinzler-pr.yml`, dispatched on main with
 //!   `pr_sha=<PR head>`, ran the zoo with main's judge and with the PR's
-//!   judge (`zoo-diff`). A PR that changes judge paths needs a green one for
+//!   judge (`zoo-diff`; the PR's judge only inside the sandbox). A PR that changes judge paths needs a green one for
 //!   exactly its head, at most 36 h old.
 //!
 //! The judge's shell only downloads data (`artifacts.json`, `run-<id>.json`,
 //! `marker-<artifact id>.json` into one directory); everything is decided
-//! here. Provenance comes from the API, never from the file: the run is
-//! `.github/workflows/rinzler.yml`, on branch `main` of this repository (not
-//! a fork), at a commit that is on main, from an event that runs main's
-//! workflow file (a pull request's run could upload any artifact).
+//! here. Provenance comes from the API, never from the file: see
+//! [`verify_api_dir`].
 
 use crate::util::{clean, is_commit, parse_utc};
 use serde::{Deserialize, Serialize};
@@ -26,7 +24,11 @@ use serde_json::Value;
 use std::path::Path;
 
 pub const MARKER_FORMAT: &str = "rinzler-last-run/1";
+/// The nightly (schedule or dispatch on main; main's judge over main).
 pub const WORKFLOW: &str = ".github/workflows/rinzler.yml";
+/// PR runs (dispatch on main with `pr_sha`): the PR's judge only inside the
+/// tests-run sandbox, main's judge and zoo from main.
+pub const PR_WORKFLOW: &str = ".github/workflows/rinzler-pr.yml";
 /// Artifact of a run of main's judge over main.
 pub const NIGHTLY_ARTIFACT: &str = "rinzler-last-run";
 /// Artifact of a run of main's workflow over a PR head (`pr_sha` input).
@@ -137,18 +139,32 @@ fn read_capped(p: &Path, cap: u64) -> Result<Option<String>, String> {
         .map_err(|e| format!("{}: {e}", p.display()))
 }
 
-/// Check the RINZLER marker the judge needs from the API data in `dir`.
-/// `on_main(sha)` says whether a commit is on main (`git merge-base
-/// --is-ancestor sha main`). Ok(summary) passes; every doubt is an Err.
+/// Check the RINZLER marker the judge needs from the API data in `dir`:
+/// `artifacts.json` (the artifact list for the marker's name),
+/// `run-<id>.json` and `run-<id>-artifacts.json` (each candidate run and its
+/// artifact list) and `marker-<artifact id>.json`. `on_main(sha)` says
+/// whether a commit is on main (`git merge-base --is-ancestor sha main`).
+///
+/// A candidate is a run of the right workflow file, event, branch `main`,
+/// this repository, a commit on main, `run.id` equal to the artifact's run,
+/// and completed (a running one is not judged yet). The newest such run
+/// (for a PR: the newest whose marker names the PR head) must then have
+/// succeeded, hold exactly one artifact of that name, and carry a marker
+/// whose run id and event equal the run's, at most 36 h old and green.
+/// Ok(summary) passes; every doubt is an Err.
 pub fn verify_api_dir(
     dir: &Path,
     want: Want,
     on_main: &dyn Fn(&str) -> Result<bool, String>,
     now: i64,
 ) -> Result<String, String> {
-    let (name, events): (&str, &[&str]) = match want {
-        Want::Nightly => (NIGHTLY_ARTIFACT, &["schedule", "workflow_dispatch", "push"]),
-        Want::PrHead(_) => (PR_ARTIFACT, &["workflow_dispatch"]),
+    let (name, workflow, events): (&str, &str, &[&str]) = match want {
+        Want::Nightly => (
+            NIGHTLY_ARTIFACT,
+            WORKFLOW,
+            &["schedule", "workflow_dispatch"],
+        ),
+        Want::PrHead(_) => (PR_ARTIFACT, PR_WORKFLOW, &["workflow_dispatch"]),
     };
     let what = match want {
         Want::Nightly => "the nightly RINZLER run on main".to_string(),
@@ -187,13 +203,16 @@ pub fn verify_api_dir(
             continue;
         };
         let head = s(&run, &["head_sha"]).unwrap_or("");
-        let genuine = s(&run, &["path"]) == Some(WORKFLOW)
-            && events.contains(&s(&run, &["event"]).unwrap_or(""))
+        let event = s(&run, &["event"]).unwrap_or("");
+        let genuine = n(&run, &["id"]) == Some(rid)
+            && s(&run, &["path"]) == Some(workflow)
+            && events.contains(&event)
             && s(&run, &["head_branch"]) == Some("main")
             && is_commit(head)
             && s(a, &["workflow_run", "head_sha"]) == Some(head)
             && n(&run, &["repository", "id"]).is_some()
             && n(&run, &["repository", "id"]) == n(&run, &["head_repository", "id"])
+            && s(&run, &["status"]) == Some("completed")
             && on_main(head)?;
         if !genuine {
             skipped += 1;
@@ -212,27 +231,48 @@ pub fn verify_api_dir(
                 }
             }
         };
-        let Some(m) = marker else {
-            return Err(format!(
-                "{what}: the newest run {rid} has no readable marker; failing closed"
+        let fail = |why: String| Err(format!("{what}: run {rid}: {why}; failing closed"));
+        if s(&run, &["conclusion"]) != Some("success") {
+            return fail(format!(
+                "concluded {:?}, not success",
+                clean(s(&run, &["conclusion"]).unwrap_or("none"), 40)
             ));
+        }
+        let same_name = read_capped(&dir.join(format!("run-{rid}-artifacts.json")), 1 << 20)?
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| v.get("artifacts").and_then(Value::as_array).cloned())
+            .map(|v| v.iter().filter(|x| s(x, &["name"]) == Some(name)).count());
+        if same_name != Some(1) {
+            return fail(format!(
+                "the run must hold exactly one {name} artifact (found {same_name:?})"
+            ));
+        }
+        let Some(m) = marker else {
+            return fail("no readable marker".into());
         };
+        if m.run_id != rid || m.event != event {
+            return fail(format!(
+                "marker names run {} ({}), not this run ({event})",
+                m.run_id,
+                clean(&m.event, 40)
+            ));
+        }
         let created = s(a, &["created_at"])
             .ok_or(format!("{what}: artifact without created_at"))
             .and_then(parse_utc)?;
         if now - created > MAX_AGE_SECS || created > now + 300 {
-            return Err(format!(
-                "{what}: run {rid} is {}h old (max {}h); failing closed",
+            return fail(format!(
+                "{}h old (max {}h)",
                 (now - created) / 3600,
                 MAX_AGE_SECS / 3600
             ));
         }
         return check_stale(&m, now, MAX_AGE_SECS, Some(want_sha))
             .map(|ok| format!("{what}: run {rid}: {ok}"))
-            .map_err(|e| format!("{what}: run {rid}: {e}; failing closed"));
+            .or_else(fail);
     }
     Err(format!(
-        "{what}: none found ({skipped} artifact(s) not from main's {WORKFLOW}); failing closed"
+        "{what}: none found ({skipped} artifact(s) not from a completed run of main's {workflow}); failing closed"
     ))
 }
 
@@ -292,6 +332,42 @@ mod tests {
         artifacts: Vec<Value>,
     }
 
+    /// One artifact and its run, as the API shows them.
+    struct Art<'a> {
+        id: u64,
+        name: &'a str,
+        created: &'a str,
+        event: &'a str,
+        path: &'a str,
+        fork: bool,
+        conclusion: &'a str,
+        /// (sha, finished_at, ok); run id and event follow the run.
+        marker: Option<(&'a str, i64, bool)>,
+    }
+
+    fn art<'a>(
+        id: u64,
+        name: &'a str,
+        created: &'a str,
+        marker: Option<(&'a str, i64, bool)>,
+    ) -> Art<'a> {
+        let (event, path) = if name == PR_ARTIFACT {
+            ("workflow_dispatch", PR_WORKFLOW)
+        } else {
+            ("schedule", WORKFLOW)
+        };
+        Art {
+            id,
+            name,
+            created,
+            event,
+            path,
+            fork: false,
+            conclusion: "success",
+            marker,
+        }
+    }
+
     impl Api {
         fn new(tag: &str) -> Api {
             let dir =
@@ -304,40 +380,38 @@ mod tests {
             }
         }
 
-        #[allow(clippy::too_many_arguments)]
-        fn add(
-            &mut self,
-            id: u64,
-            name: &str,
-            created: &str,
-            event: &str,
-            path: &str,
-            fork: bool,
-            m: Option<&Marker>,
-        ) {
-            let head_repo = if fork { 99 } else { 5 };
-            self.artifacts.push(json!({"id": id, "name": name, "expired": false, "created_at": created,
-                "workflow_run": {"id": id + 1000, "repository_id": 5, "head_repository_id": head_repo,
-                    "head_branch": "main", "head_sha": MAIN}}));
-            let run = json!({"id": id + 1000, "path": path, "event": event, "head_branch": "main",
-                "head_sha": MAIN, "repository": {"id": 5}, "head_repository": {"id": head_repo}});
-            std::fs::write(
-                self.dir.join(format!("run-{}.json", id + 1000)),
-                run.to_string(),
-            )
-            .unwrap();
-            if let Some(m) = m {
-                std::fs::write(
-                    self.dir.join(format!("marker-{id}.json")),
-                    serde_json::to_string(m).unwrap(),
-                )
-                .unwrap();
+        fn write(&self, f: &str, v: &Value) {
+            std::fs::write(self.dir.join(f), v.to_string()).unwrap();
+        }
+
+        fn add(&mut self, x: Art) {
+            let rid = x.id + 1000;
+            let head_repo = if x.fork { 99 } else { 5 };
+            self.artifacts.push(
+                json!({"id": x.id, "name": x.name, "expired": false, "created_at": x.created,
+                "workflow_run": {"id": rid, "repository_id": 5, "head_repository_id": head_repo,
+                    "head_branch": "main", "head_sha": MAIN}}),
+            );
+            self.write(
+                &format!("run-{rid}.json"),
+                &json!({"id": rid, "path": x.path, "event": x.event, "head_branch": "main",
+                    "head_sha": MAIN, "status": "completed", "conclusion": x.conclusion,
+                    "repository": {"id": 5}, "head_repository": {"id": head_repo}}),
+            );
+            self.write(
+                &format!("run-{rid}-artifacts.json"),
+                &json!({"artifacts": [{"name": x.name}, {"name": "other"}]}),
+            );
+            if let Some((sha, at, ok)) = x.marker {
+                let mut m = marker(sha, at, ok);
+                m.run_id = rid;
+                m.event = x.event.into();
+                self.write(
+                    &format!("marker-{}.json", x.id),
+                    &serde_json::to_value(&m).unwrap(),
+                );
             }
-            std::fs::write(
-                self.dir.join("artifacts.json"),
-                json!({"artifacts": self.artifacts}).to_string(),
-            )
-            .unwrap();
+            self.write("artifacts.json", &json!({"artifacts": self.artifacts}));
         }
 
         fn check(&self, want: Want) -> Result<String, String> {
@@ -359,88 +433,72 @@ mod tests {
     fn nightly_marker_fails_closed() {
         let mut api = Api::new("nightly");
         assert!(api.check(Want::Nightly).is_err(), "no data at all");
-        std::fs::write(api.dir.join("artifacts.json"), "{\"artifacts\":[]}").unwrap();
+        api.write("artifacts.json", &json!({"artifacts": []}));
         assert!(api.check(Want::Nightly).unwrap_err().contains("none found"));
         // Stale.
-        api.add(
+        api.add(art(
             1,
             NIGHTLY_ARTIFACT,
             OLD,
-            "schedule",
-            WORKFLOW,
-            false,
-            Some(&marker(MAIN, NOW - 49 * 3600, true)),
-        );
+            Some((MAIN, NOW - 49 * 3600, true)),
+        ));
         assert!(api.check(Want::Nightly).unwrap_err().contains("old"));
         // A fresh green one wins.
-        api.add(
+        api.add(art(
             2,
             NIGHTLY_ARTIFACT,
             FRESH,
-            "schedule",
-            WORKFLOW,
-            false,
-            Some(&marker(MAIN, NOW - 4800, true)),
-        );
+            Some((MAIN, NOW - 4800, true)),
+        ));
         assert!(api.check(Want::Nightly).is_ok());
-        // A newer red one blocks.
-        api.add(
-            3,
+        // Newer look-alikes are not candidates: a push run (a wip push of
+        // rinzler.yml, or PR code), a pull_request run, another workflow
+        // (rinzler-pr.yml included), a fork.
+        for (id, event, path, fork) in [
+            (3, "push", WORKFLOW, false),
+            (4, "pull_request", WORKFLOW, false),
+            (5, "workflow_dispatch", PR_WORKFLOW, false),
+            (6, "schedule", ".github/workflows/evidence.yml", false),
+            (7, "schedule", WORKFLOW, true),
+        ] {
+            let mut x = art(
+                id,
+                NIGHTLY_ARTIFACT,
+                "2026-12-01T09:00:00Z",
+                Some((MAIN, NOW - 600, false)),
+            );
+            (x.event, x.path, x.fork) = (event, path, fork);
+            api.add(x);
+        }
+        assert!(api.check(Want::Nightly).is_ok());
+        // A newer genuine run that failed blocks, whatever its marker says.
+        let mut x = art(
+            8,
             NIGHTLY_ARTIFACT,
-            "2026-12-01T09:00:00Z",
-            "workflow_dispatch",
-            WORKFLOW,
-            false,
-            Some(&marker(MAIN, NOW - 1200, false)),
+            "2026-12-01T09:05:00Z",
+            Some((MAIN, NOW - 500, true)),
         );
+        x.conclusion = "failure";
+        api.add(x);
         assert!(
             api.check(Want::Nightly)
                 .unwrap_err()
-                .contains("did not pass")
+                .contains("not success")
         );
-        // Newer look-alikes from a pull_request run, another workflow or a fork are ignored.
-        api.add(
-            4,
+        // A newer red marker blocks.
+        api.add(art(
+            9,
             NIGHTLY_ARTIFACT,
-            "2026-12-01T09:10:00Z",
-            "pull_request",
-            WORKFLOW,
-            false,
-            Some(&marker(MAIN, NOW - 600, true)),
-        );
-        api.add(
-            5,
-            NIGHTLY_ARTIFACT,
-            "2026-12-01T09:11:00Z",
-            "push",
-            ".github/workflows/evidence.yml",
-            false,
-            Some(&marker(MAIN, NOW - 540, true)),
-        );
-        api.add(
-            6,
-            NIGHTLY_ARTIFACT,
-            "2026-12-01T09:12:00Z",
-            "schedule",
-            WORKFLOW,
-            true,
-            Some(&marker(MAIN, NOW - 480, true)),
-        );
+            "2026-12-01T09:06:00Z",
+            Some((MAIN, NOW - 400, false)),
+        ));
         assert!(
             api.check(Want::Nightly)
                 .unwrap_err()
                 .contains("did not pass")
         );
         // The newest genuine run without a marker fails closed.
-        api.add(
-            7,
-            NIGHTLY_ARTIFACT,
-            "2026-12-01T09:13:00Z",
-            "schedule",
-            WORKFLOW,
-            false,
-            None,
-        );
+        api.add(art(10, NIGHTLY_ARTIFACT, "2026-12-01T09:07:00Z", None));
         assert!(
             api.check(Want::Nightly)
                 .unwrap_err()
@@ -448,75 +506,119 @@ mod tests {
         );
     }
 
+    /// Review-2 P4: a marker is tied to its own run: run id and event must
+    /// match, the run must hold exactly one artifact of that name, and the
+    /// API's run id must be the artifact's.
+    #[test]
+    fn marker_must_belong_to_its_run() {
+        let mut api = Api::new("own");
+        api.add(art(
+            1,
+            NIGHTLY_ARTIFACT,
+            FRESH,
+            Some((MAIN, NOW - 600, true)),
+        ));
+        assert!(api.check(Want::Nightly).is_ok());
+        // A marker copied from another run.
+        let mut m = marker(MAIN, NOW - 600, true);
+        m.run_id = 77;
+        m.event = "schedule".into();
+        api.write("marker-1.json", &serde_json::to_value(&m).unwrap());
+        assert!(
+            api.check(Want::Nightly)
+                .unwrap_err()
+                .contains("marker names run 77")
+        );
+        m.run_id = 1001;
+        m.event = "workflow_dispatch".into();
+        api.write("marker-1.json", &serde_json::to_value(&m).unwrap());
+        assert!(api.check(Want::Nightly).is_err());
+        m.event = "schedule".into();
+        api.write("marker-1.json", &serde_json::to_value(&m).unwrap());
+        assert!(api.check(Want::Nightly).is_ok());
+        // Two artifacts of the name in one run.
+        api.write(
+            "run-1001-artifacts.json",
+            &json!({"artifacts": [{"name": NIGHTLY_ARTIFACT}, {"name": NIGHTLY_ARTIFACT}]}),
+        );
+        assert!(
+            api.check(Want::Nightly)
+                .unwrap_err()
+                .contains("exactly one")
+        );
+        api.write("run-1001-artifacts.json", &json!({"artifacts": []}));
+        assert!(
+            api.check(Want::Nightly)
+                .unwrap_err()
+                .contains("exactly one")
+        );
+        api.write(
+            "run-1001-artifacts.json",
+            &json!({"artifacts": [{"name": NIGHTLY_ARTIFACT}]}),
+        );
+        assert!(api.check(Want::Nightly).is_ok());
+        // The run file must be the artifact's run, and completed.
+        let run: Value =
+            serde_json::from_str(&std::fs::read_to_string(api.dir.join("run-1001.json")).unwrap())
+                .unwrap();
+        let mut other = run.clone();
+        other["id"] = json!(55);
+        api.write("run-1001.json", &other);
+        assert!(api.check(Want::Nightly).unwrap_err().contains("none found"));
+        let mut running = run.clone();
+        running["status"] = json!("in_progress");
+        api.write("run-1001.json", &running);
+        assert!(api.check(Want::Nightly).unwrap_err().contains("none found"));
+    }
+
     /// R7 (review-2 J-12.a): a PR that changes the judge needs a green
-    /// RINZLER run of main's workflow over exactly its head.
+    /// RINZLER run of main's rinzler-pr.yml over exactly its head.
     #[test]
     fn pr_marker_must_match_the_head() {
         let mut api = Api::new("pr");
-        std::fs::write(api.dir.join("artifacts.json"), "{\"artifacts\":[]}").unwrap();
+        api.write("artifacts.json", &json!({"artifacts": []}));
         assert!(
             api.check(Want::PrHead(PR))
                 .unwrap_err()
                 .contains("none found")
         );
         // A marker for another head does not count.
-        api.add(
-            1,
-            PR_ARTIFACT,
-            FRESH,
-            "workflow_dispatch",
-            WORKFLOW,
-            false,
-            Some(&marker(MAIN, NOW - 600, true)),
-        );
+        api.add(art(1, PR_ARTIFACT, FRESH, Some((MAIN, NOW - 600, true))));
         assert!(api.check(Want::PrHead(PR)).is_err());
-        // A nightly marker does not count either.
-        api.add(
-            2,
-            NIGHTLY_ARTIFACT,
-            FRESH,
-            "workflow_dispatch",
-            WORKFLOW,
-            false,
-            Some(&marker(PR, NOW - 600, true)),
-        );
+        // The PR marker name from the nightly workflow does not count.
+        let mut x = art(2, PR_ARTIFACT, FRESH, Some((PR, NOW - 600, true)));
+        (x.event, x.path) = ("workflow_dispatch", WORKFLOW);
+        api.add(x);
         assert!(api.check(Want::PrHead(PR)).is_err());
         // Red for this head: blocked.
-        api.add(
+        api.add(art(
             3,
             PR_ARTIFACT,
             "2026-12-01T08:30:00Z",
-            "workflow_dispatch",
-            WORKFLOW,
-            false,
-            Some(&marker(PR, NOW - 500, false)),
-        );
+            Some((PR, NOW - 500, false)),
+        ));
         assert!(
             api.check(Want::PrHead(PR))
                 .unwrap_err()
                 .contains("did not pass")
         );
         // Green and newer for this head: ok.
-        api.add(
+        api.add(art(
             4,
             PR_ARTIFACT,
             "2026-12-01T08:40:00Z",
-            "workflow_dispatch",
-            WORKFLOW,
-            false,
-            Some(&marker(PR, NOW - 400, true)),
-        );
+            Some((PR, NOW - 400, true)),
+        ));
         assert!(api.check(Want::PrHead(PR)).is_ok());
         // A push-event artifact is not a dispatch of main's workflow for a PR.
-        api.add(
+        let mut x = art(
             5,
             PR_ARTIFACT,
             "2026-12-01T08:50:00Z",
-            "push",
-            WORKFLOW,
-            false,
-            Some(&marker(PR, NOW - 300, false)),
+            Some((PR, NOW - 300, false)),
         );
+        x.event = "push";
+        api.add(x);
         assert!(api.check(Want::PrHead(PR)).is_ok());
     }
 }

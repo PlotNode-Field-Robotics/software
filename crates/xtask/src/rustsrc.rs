@@ -238,6 +238,62 @@ pub struct Unit {
     /// when no unit of the same file, kind and hash exists in the base (a
     /// moved or renamed fn with the same body is not a change).
     pub hash: String,
+    /// Rule 1 may pass it without a mutant (review-2 P4), decided here from
+    /// the syntax, never from a name alone: a safe fn with an empty body, or
+    /// an impl fn `new` / a fn of an `impl Default` whose body is only a
+    /// struct, tuple or `Self(..)` literal built from params, literals,
+    /// consts, `Default::default()` and zero-argument `T::new()` /
+    /// `T::default()` (no operators, branches, closures, method calls or
+    /// macros). Unsafe fns, macros and included files never are.
+    pub exempt: bool,
+}
+
+/// A constructor literal (see [`Unit::exempt`]).
+fn plain_ctor(e: &syn::Expr) -> bool {
+    use syn::Expr;
+    match e {
+        Expr::Lit(l) => l.attrs.is_empty(),
+        Expr::Path(p) => p.attrs.is_empty() && p.qself.is_none(),
+        Expr::Struct(st) => {
+            st.attrs.is_empty()
+                && st.qself.is_none()
+                && st
+                    .fields
+                    .iter()
+                    .all(|f| f.attrs.is_empty() && plain_ctor(&f.expr))
+                && st.rest.as_deref().is_none_or(plain_ctor)
+        }
+        Expr::Tuple(t) => t.attrs.is_empty() && t.elems.iter().all(plain_ctor),
+        Expr::Call(c) => {
+            let Expr::Path(p) = &*c.func else {
+                return false;
+            };
+            if !c.attrs.is_empty() || p.qself.is_some() {
+                return false;
+            }
+            let segs = path_segs(&p.path);
+            let zero_arg_ctor = c.args.is_empty()
+                && segs.len() >= 2
+                && matches!(segs.last().map(String::as_str), Some("new" | "default"))
+                && p.path.segments.iter().all(|s| s.arguments.is_none());
+            let self_tuple = segs == ["Self"] && c.args.iter().all(plain_ctor);
+            zero_arg_ctor || self_tuple
+        }
+        _ => false,
+    }
+}
+
+/// Is a fn exempt from rule 1? `ctor`: an impl fn `new` or a fn of an
+/// `impl Default`.
+fn exempt_fn(sig: &syn::Signature, block: &syn::Block, ctor: bool) -> bool {
+    if matches!(sig.safety, syn::Safety::Unsafe(_)) {
+        return false;
+    }
+    match block.stmts.as_slice() {
+        [] => true,
+        [syn::Stmt::Expr(e, None)] if ctor => plain_ctor(e),
+        _ => false,
+    }
 }
 
 /// Rule id: an `include!` of a file that is not `.rs` (the source scans
@@ -738,7 +794,11 @@ fn collect_units(items: &[syn::Item], file: &str, prefix: &[String], out: &mut V
         p.push(name.to_string());
         p.join("::")
     };
-    let fn_unit = |out: &mut Vec<Unit>, name: String, block: &syn::Block| {
+    let fn_unit = |out: &mut Vec<Unit>,
+                   name: String,
+                   sig: &syn::Signature,
+                   block: &syn::Block,
+                   ctor: bool| {
         let ts = block.to_token_stream();
         if let Some((start, end)) = line_range(&ts) {
             out.push(Unit {
@@ -748,6 +808,7 @@ fn collect_units(items: &[syn::Item], file: &str, prefix: &[String], out: &mut V
                 start,
                 end,
                 hash: hash_str(&ts.to_string()),
+                exempt: exempt_fn(sig, block, ctor),
             });
         }
     };
@@ -762,13 +823,20 @@ fn collect_units(items: &[syn::Item], file: &str, prefix: &[String], out: &mut V
                 start,
                 end,
                 hash: hash_str(&ts.to_string()),
+                exempt: false,
             });
         }
     };
     for item in items {
         match item {
             syn::Item::Fn(f) if !not_a_unit(&f.attrs) => {
-                fn_unit(out, label(&ident_name(&f.sig.ident)), &f.block);
+                fn_unit(
+                    out,
+                    label(&ident_name(&f.sig.ident)),
+                    &f.sig,
+                    &f.block,
+                    false,
+                );
             }
             syn::Item::Impl(i) if !not_a_unit(&i.attrs) => {
                 let base = match &i.trait_ {
@@ -779,11 +847,16 @@ fn collect_units(items: &[syn::Item], file: &str, prefix: &[String], out: &mut V
                     ),
                     None => format!("<impl {}>", type_label(&i.self_ty)),
                 };
+                let default_impl = i.trait_.as_ref().is_some_and(|(p, _)| {
+                    path_segs(p).last().map(String::as_str) == Some("Default")
+                });
                 for ii in &i.items {
                     match ii {
                         syn::ImplItem::Fn(f) if !not_a_unit(&f.attrs) => {
-                            let n = format!("{}::{}", label(&base), ident_name(&f.sig.ident));
-                            fn_unit(out, n, &f.block);
+                            let fname = ident_name(&f.sig.ident);
+                            let ctor = default_impl || fname == "new";
+                            let n = format!("{}::{fname}", label(&base));
+                            fn_unit(out, n, &f.sig, &f.block, ctor);
                         }
                         syn::ImplItem::Macro(m) if !not_a_unit(&m.attrs) => {
                             let n = format!(
@@ -804,7 +877,7 @@ fn collect_units(items: &[syn::Item], file: &str, prefix: &[String], out: &mut V
                         syn::TraitItem::Fn(f) if !not_a_unit(&f.attrs) => {
                             if let Some(b) = &f.default {
                                 let n = format!("{}::{}", label(&base), ident_name(&f.sig.ident));
-                                fn_unit(out, n, b);
+                                fn_unit(out, n, &f.sig, b, false);
                             }
                         }
                         syn::TraitItem::Macro(m) if !not_a_unit(&m.attrs) => {
@@ -1487,6 +1560,7 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
                     start: 1,
                     end: text.lines().count().max(1),
                     hash: hash_str(&ts.to_string()),
+                    exempt: false,
                 });
             }
         }

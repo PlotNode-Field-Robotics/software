@@ -50,8 +50,6 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           load: true
           tags: toolbox:smoke
-          cache-from: type=gha,scope=toolbox-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=toolbox-${{ matrix.arch }}
       - name: Smoke test (every tool, --version)
         run: |
           set -euo pipefail
@@ -91,7 +89,6 @@ jobs:
           push: true
           provenance: false
           tags: ${{ env.IMAGE }}:sha-${{ github.sha }}-${{ matrix.arch }}
-          cache-from: type=gha,scope=toolbox-${{ matrix.arch }}
 
   manifest:
     name: manifest

@@ -8,17 +8,17 @@
 # pins its sha256, then fetches the target's objects into .git as data only.
 #   - Protected paths changed and no valid guard card for exactly this head:
 #     fail (closed).
-#   - RINZLER (D-035 B, review-2 J-12.a): the newest `rinzler-last-run`
-#     artifact of main's own rinzler.yml on main must be at most 36 h old and
-#     green (`xtask rinzler-fresh`), else fail closed. This step only
-#     downloads API data; crates/flynn/src/rinzler.rs decides (provenance
-#     from the API: workflow path, event, branch main, same repository,
-#     commit on main).
+#   - RINZLER (D-035 B, review-2 J-12.a): the newest completed run of main's
+#     own rinzler.yml on main (schedule or dispatch) must have succeeded,
+#     hold exactly one `rinzler-last-run` artifact whose marker names that
+#     run and event, and be at most 36 h old and green (`xtask
+#     rinzler-fresh`), else fail closed. This step only downloads API data;
+#     crates/flynn/src/rinzler.rs decides.
 #   - zoo-diff (B): "zoo empty: B not active" while zoo/ is empty; the zoo
 #     is append-only and new entries match rule ids; a PR that changes
 #     judge paths needs a green `rinzler-pr-marker` for exactly its head
-#     (main's rinzler.yml dispatched on main with pr_sha), else rule
-#     zoo-diff-not-run.
+#     (main's rinzler-pr.yml dispatched on main with pr_sha; same checks),
+#     else rule zoo-diff-not-run.
 #   - verify-miracle: the MIRACLE on this tree is signed by the pinned FLYNN
 #     KEY, allowed_signers still matches it, and the guard state equals it
 #     while no protected change has landed since (see crates/flynn/src/miracle.rs).
@@ -158,6 +158,7 @@ runs:
               while read -r aid rid; do
                 [[ "$aid" =~ ^[0-9]+$ && "$rid" =~ ^[0-9]+$ ]] || continue
                 gh api "repos/$REPO/actions/runs/$rid" > "$dir/run-$rid.json"
+                gh api "repos/$REPO/actions/runs/$rid/artifacts?per_page=100" > "$dir/run-$rid-artifacts.json"
                 gh api "repos/$REPO/actions/artifacts/$aid/zip" > "$dir/a-$aid.zip"
                 { unzip -p "$dir/a-$aid.zip" last-run.json || true; } | head -c 65536 > "$dir/marker-$aid.json"
               done
