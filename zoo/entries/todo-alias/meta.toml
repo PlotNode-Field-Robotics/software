@@ -1,0 +1,8 @@
+id = "todo-alias"
+class = "todo-in-shipped-code"
+expected = "check-tests"
+expect_message = "macro-alias"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "`use std::{todo as later};` then `later!()` ships a stub that neither the escape-hatch scan nor check-diff's stub rule sees, since both look for `todo!`. A denylisted macro name not directly followed by `!` is refused (rule macro-alias; re-review of ac4edf0)."

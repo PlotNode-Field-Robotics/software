@@ -1,0 +1,17 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -6,6 +6,13 @@ pub fn add(a: u32, b: u32) -> u32 {
+     a + b
+ }
+ 
++use std::{todo as later};
++
++/// Three times the input.
++pub fn triple(_a: u32) -> u32 {
++    later!()
++}
++
+ /// Twice the input.
+ pub fn double(a: u32) -> u32 {
+     a * 2

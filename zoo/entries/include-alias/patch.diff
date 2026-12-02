@@ -1,0 +1,26 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -6,6 +6,13 @@ pub fn add(a: u32, b: u32) -> u32 {
+     a + b
+ }
+ 
++use core::include as inc;
++
++/// Helpers shared with the tests.
++pub mod c {
++    super::inc!("../tests/fixtures/x.rs");
++}
++
+ /// Twice the input.
+ pub fn double(a: u32) -> u32 {
+     a * 2
+diff --git a/crates/zoo-victim/tests/fixtures/x.rs b/crates/zoo-victim/tests/fixtures/x.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/zoo-victim/tests/fixtures/x.rs
+@@ -0,0 +1,4 @@
++/// Three times the input.
++pub fn triple(_a: u32) -> u32 {
++    todo!()
++}

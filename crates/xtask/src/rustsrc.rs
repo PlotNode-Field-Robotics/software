@@ -404,6 +404,53 @@ fn check_includes(file: &str, ts: &TokenStream, pkg_dir: &str) -> Result<Refs, S
     })
 }
 
+/// Rule id: a denylisted macro name used other than as a direct `name!` call.
+pub const MACRO_ALIAS: &str = "macro-alias";
+
+/// Macros the scans find only as `name!`: an alias (`use core::include as
+/// inc;`), a re-export or a path passed around would hide every call.
+const ALIAS_DENYLIST: [&str; 5] = [
+    "include",
+    "include_str",
+    "include_bytes",
+    "todo",
+    "unimplemented",
+];
+
+/// Refuses a denylisted macro name (as an identifier token, at any depth)
+/// that is not immediately followed by `!`. Strings, comments and doc text
+/// are literals or gone in a token stream, so they never match.
+fn check_macro_aliases(file: &str, ts: &TokenStream) -> Result<(), String> {
+    fn walk(ts: &TokenStream, out: &mut Vec<String>) {
+        let v: Vec<TokenTree> = ts.clone().into_iter().collect();
+        for (i, t) in v.iter().enumerate() {
+            match t {
+                TokenTree::Ident(id)
+                    if ALIAS_DENYLIST.contains(&ident_name(id).as_str())
+                        && !is_punct(v.get(i + 1), '!') =>
+                {
+                    out.push(ident_name(id));
+                }
+                TokenTree::Group(g) => walk(&g.stream(), out),
+                _ => {}
+            }
+        }
+    }
+    let mut hits = vec![];
+    walk(ts, &mut hits);
+    if hits.is_empty() {
+        return Ok(());
+    }
+    hits.sort();
+    hits.dedup();
+    Err(format!(
+        "{MACRO_ALIAS}: {}: `{}` used other than as a direct `{}!` call (an alias, re-export or path would hide its calls from the scans); refused",
+        crate::util::truncate(file, 160),
+        hits.join("`, `"),
+        hits[0]
+    ))
+}
+
 /// Rule id: shipped code uses `include!` (code inclusion). Data inclusion
 /// (`include_str!`/`include_bytes!`) is not covered.
 pub const INCLUDE_IN_SHIPPED: &str = "include-in-shipped";
@@ -947,6 +994,9 @@ impl Walker<'_> {
         // reached from test code (hatches are deduplicated at the end).
         let first = self.scanned.insert(ctx.file.clone());
         let record = (!ctx.in_test && self.shipped.insert(ctx.file.clone())) || first;
+        if record {
+            check_macro_aliases(&ctx.file, &f.to_token_stream())?;
+        }
         let refs = if record {
             Some(check_includes(
                 &ctx.file,
@@ -1269,6 +1319,7 @@ fn scan_orphan(
             )
         })?,
     };
+    check_macro_aliases(path, &ts)?;
     let mut k = vec![];
     scan_tokens(&ts, in_test, &mut k);
     let h = hash_str(text);
@@ -1935,6 +1986,33 @@ mod tests {
         )
         .unwrap();
         assert!(!s.shipped.contains(FIXTURE) && !todo_in_fixture(&s));
+    }
+
+    #[test]
+    fn macro_aliases_are_refused_in_shipped_and_test_code() {
+        for lib in [
+            "use core::include as inc;\npub mod c {\n    super::inc!(\"../tests/fixtures/x.rs\");\n}\n",
+            "use std::{todo as t};\npub fn f() -> u32 {\n    t!()\n}\n",
+            "pub use core::include;\n",
+            "pub use core::{include_str as s, unimplemented};\n",
+            "macro_rules! call { ($m:ident) => { $m!() }; }\npub fn f() -> u32 {\n    call!(todo)\n}\n",
+            // Test code too.
+            "pub fn a() {}\n#[cfg(test)]\nmod tests {\n    use core::todo as later;\n}\n",
+        ] {
+            let e = laundered(lib).unwrap_err();
+            assert!(e.starts_with(MACRO_ALIAS), "{lib}: {e}");
+        }
+        // In a file nothing builds, too.
+        let e = scan(&tree(&[
+            ("crates/demo/Cargo.toml", MANIFEST),
+            ("crates/demo/src/lib.rs", "pub fn a() {}\n"),
+            (FIXTURE, "use core::todo as t;\n"),
+        ]))
+        .unwrap_err();
+        assert!(e.starts_with(MACRO_ALIAS) && e.contains(FIXTURE), "{e}");
+        // The words in strings, comments and doc text, and direct calls, are fine.
+        let ok = "//! Does not include todo or unimplemented work.\n/// todo: include_bytes later\n#[doc = \"include\"]\npub fn f() -> &'static str {\n    // unimplemented, todo\n    /* include_str */\n    \"include todo unimplemented\"\n}\npub fn g() -> &'static str {\n    include_str!(\"../tests/fixtures/x.rs\")\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        let _ = || -> u8 { core::todo!() };\n    }\n}\n";
+        assert!(laundered(ok).is_ok(), "{:?}", laundered(ok).err());
     }
 
     #[test]

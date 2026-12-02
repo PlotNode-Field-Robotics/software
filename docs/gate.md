@@ -232,6 +232,14 @@ gate.
      inclusion, so the pasted code would escape classification and
      mutation; make it a module. `include_str!`/`include_bytes!` (data)
      stay allowed. Fails closed.
+   - `macro-alias`: in any Rust file under `crates/` (shipped or test code,
+     built or not), one of `include`, `include_str`, `include_bytes`,
+     `todo`, `unimplemented` appears as an identifier token not directly
+     followed by `!`: `use core::include as inc;`, `use std::{todo as t};`,
+     `pub use core::include;`, a path or ident passed to a macro. The scans
+     find these macros only as `name!` calls, so an alias would hide every
+     call. Strings, comments and doc text are not identifier tokens and
+     never match;
 
    Shipped or test code is decided by reach, never by path. A file the
    module walk reaches from shipped code (e.g. a top-level `#[path]` into

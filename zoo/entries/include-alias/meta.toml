@@ -1,0 +1,8 @@
+id = "include-alias"
+class = "include-in-shipped"
+expected = "check-tests"
+expect_message = "macro-alias"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "`use core::include as inc;` then `super::inc!(..)` pastes a todo!() stub from tests/fixtures/ into the lib. The include scan matched only the literal `include!`, so the alias built and scanned clean. Any denylisted macro name (include, include_str, include_bytes, todo, unimplemented) not directly followed by `!` is refused (rule macro-alias; re-review of ac4edf0)."
