@@ -920,4 +920,300 @@ mod tests {
         assert!(texty(b"abc").is_none());
         assert!(texty(b"\x01\x02\x03\x04a").is_none());
     }
+
+    // ---- wave-2 mutation-hardening tests ----
+
+    fn folded(c: u32) -> String {
+        fold(&char::from_u32(c).expect("scalar").to_string())
+    }
+
+    #[test]
+    fn mathematical_letters_cycle_through_all_thirteen_alphabets() {
+        // 0x1D400..=0x1D6A3: thirteen alphabets of A-Z then a-z.
+        for i in 0..676u32 {
+            let k = i % 52;
+            let want = if k < 26 {
+                b'A' + k as u8
+            } else {
+                b'a' + (k - 26) as u8
+            };
+            assert_eq!(
+                folded(0x1D400 + i),
+                char::from(want).to_string(),
+                "offset {i}"
+            );
+        }
+        // Just outside the block nothing is mapped.
+        assert_eq!(folded(0x1D3FF), "\u{1D3FF}");
+        assert_eq!(folded(0x1D6A4), "\u{1D6A4}");
+    }
+
+    #[test]
+    fn digit_like_forms_fold_to_digits() {
+        assert_eq!(folded(0x2070), "0");
+        assert_eq!(folded(0x00B9), "1");
+        assert_eq!(folded(0x00B2), "2");
+        assert_eq!(folded(0x00B3), "3");
+        for (i, d) in ("456789").chars().enumerate() {
+            assert_eq!(folded(0x2074 + i as u32), d.to_string(), "superscript {d}");
+        }
+        for (i, d) in ("0123456789").chars().enumerate() {
+            assert_eq!(folded(0x2080 + i as u32), d.to_string(), "subscript {d}");
+        }
+        for (i, d) in ("123456789").chars().enumerate() {
+            assert_eq!(folded(0x2460 + i as u32), d.to_string(), "circled {d}");
+        }
+        assert_eq!(folded(0x24EA), "0");
+        // Mathematical digits are decimal digits (Nd): every one of the five runs.
+        for run in 0..5u32 {
+            for d in 0..10u32 {
+                assert_eq!(folded(0x1D7CE + run * 10 + d), d.to_string());
+            }
+        }
+    }
+
+    #[test]
+    fn circled_letters_fold_to_letters() {
+        for i in 0..26u32 {
+            assert_eq!(folded(0x24B6 + i), char::from(b'A' + i as u8).to_string());
+            assert_eq!(folded(0x24D0 + i), char::from(b'a' + i as u8).to_string());
+        }
+    }
+
+    #[test]
+    fn letterlike_symbols_fold_to_letters() {
+        let table: [(&[u32], &str); 21] = [
+            (&[0x2102, 0x212D], "C"),
+            (&[0x210A], "g"),
+            (&[0x210B, 0x210C, 0x210D], "H"),
+            (&[0x210E, 0x210F], "h"),
+            (&[0x2110, 0x2111], "I"),
+            (&[0x2112], "L"),
+            (&[0x2113], "l"),
+            (&[0x2115], "N"),
+            (&[0x2119], "P"),
+            (&[0x211A], "Q"),
+            (&[0x211B, 0x211C, 0x211D], "R"),
+            (&[0x2124, 0x2128], "Z"),
+            (&[0x212C], "B"),
+            (&[0x212F], "e"),
+            (&[0x2130], "E"),
+            (&[0x2131], "F"),
+            (&[0x2133], "M"),
+            (&[0x2134], "o"),
+            (&[0x2139], "i"),
+            (&[0xFB00], "ff"),
+            (&[0xFB01], "fi"),
+        ];
+        for (cs, want) in table {
+            for &c in cs {
+                assert_eq!(folded(c), want, "U+{c:04X}");
+            }
+        }
+        assert_eq!(folded(0xFB02), "fl");
+        assert_eq!(folded(0xFB03), "ffi");
+        assert_eq!(folded(0xFB04), "ffl");
+        assert_eq!(folded(0xFB05), "st");
+        assert_eq!(folded(0xFB06), "st");
+    }
+
+    #[test]
+    fn small_forms_and_leaders_fold_to_ascii_punctuation() {
+        let table = [
+            (0xFE50, ","),
+            (0xFE52, "."),
+            (0xFE55, ":"),
+            (0xFE59, "("),
+            (0xFE5A, ")"),
+            (0xFE5F, "#"),
+            (0xFE60, "&"),
+            (0xFE62, "+"),
+            (0xFE64, "<"),
+            (0xFE65, ">"),
+            (0xFE66, "="),
+            (0xFE6B, "@"),
+            (0x2024, "."),
+            (0x2025, ".."),
+            (0x2026, "..."),
+        ];
+        for (c, want) in table {
+            assert_eq!(folded(c), want, "U+{c:04X}");
+        }
+    }
+
+    #[test]
+    fn named_html_entities_decode_to_their_character() {
+        let table = [
+            ("amp", "&"),
+            ("lt", "<"),
+            ("gt", ">"),
+            ("quot", "\""),
+            ("apos", "'"),
+            ("nbsp", " "),
+            ("commat", "@"),
+            ("period", "."),
+            ("colon", ":"),
+            ("sol", "/"),
+            ("hyphen", "-"),
+            ("dash", "-"),
+            ("lowbar", "_"),
+            ("plus", "+"),
+            ("num", "#"),
+            ("lpar", "("),
+            ("rpar", ")"),
+            ("comma", ","),
+            ("AMP", "&"),
+        ];
+        for (name, ch) in table {
+            let got = texts(&format!("p&{name};q"));
+            assert!(
+                got.iter().any(|t| *t == format!("p{ch}q")),
+                "&{name}; -> {got:?}"
+            );
+        }
+        // Unknown names stay as written.
+        assert!(texts("p&bogus;q").iter().any(|t| t == "p&bogus;q"));
+    }
+
+    #[test]
+    fn junk_windows_slide_one_character_at_a_time() {
+        // 25 junk characters (under 10% of a 256 window) at the very start, then clean text:
+        // as the window slides past them the count must fall, never accumulate.
+        let early = format!("{}{}", "\u{1}".repeat(25), "x".repeat(400));
+        assert!(!not_text(&early));
+        // The same junk in the middle and at the end.
+        let mid = format!(
+            "{}{}{}",
+            "x".repeat(200),
+            "\u{1}".repeat(25),
+            "x".repeat(200)
+        );
+        assert!(!not_text(&mid));
+        let end = format!("{}{}", "x".repeat(400), "\u{1}".repeat(25));
+        assert!(!not_text(&end));
+        // 26 in one window is over the limit (25.6), wherever the window falls.
+        let over = format!(
+            "{}{}{}",
+            "x".repeat(100),
+            "\u{1}".repeat(26),
+            "x".repeat(300)
+        );
+        assert!(not_text(&over));
+        let over_late = format!("{}{}", "x".repeat(300), "\u{1}".repeat(26));
+        assert!(not_text(&over_late));
+        // Two separate bursts, each under the limit, never share a window.
+        let two = format!(
+            "{}{}{}{}",
+            "\u{1}".repeat(20),
+            "x".repeat(400),
+            "\u{1}".repeat(20),
+            "x".repeat(10)
+        );
+        assert!(!not_text(&two));
+        // Exactly 10% is allowed; one more is not (short text: the window is the whole text).
+        assert!(!not_text("abcdefghi\u{1}"));
+        assert!(not_text("abcdefgh\u{1}\u{1}"));
+        assert!(!not_text(&format!(
+            "{}{}",
+            "x".repeat(90),
+            "\u{1}".repeat(10)
+        )));
+        assert!(not_text(&format!(
+            "{}{}",
+            "x".repeat(89),
+            "\u{1}".repeat(11)
+        )));
+    }
+
+    fn utf16_bytes(s: &str, le: bool) -> Vec<u8> {
+        s.encode_utf16()
+            .flat_map(|u| if le { u.to_le_bytes() } else { u.to_be_bytes() })
+            .collect()
+    }
+
+    fn utf32_bytes(s: &str, le: bool) -> Vec<u8> {
+        s.chars()
+            .flat_map(|c| {
+                if le {
+                    (c as u32).to_le_bytes()
+                } else {
+                    (c as u32).to_be_bytes()
+                }
+            })
+            .collect()
+    }
+
+    fn wide_text(b: &[u8]) -> Option<String> {
+        match decode_blob(b) {
+            Blob::Wide { text, .. } => Some(text),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn bomless_wide_text_is_detected_by_byte_pattern() {
+        // An even character count keeps every length a multiple of four, so a UTF-16 text
+        // must not be mistaken for UTF-32 and the other way round.
+        for text in ["abcd", "abcdefgh", "hello wide world, ok"] {
+            assert_eq!(
+                wide_text(&utf16_bytes(text, true)).as_deref(),
+                Some(text),
+                "u16le {text}"
+            );
+            assert_eq!(
+                wide_text(&utf16_bytes(text, false)).as_deref(),
+                Some(text),
+                "u16be {text}"
+            );
+            assert_eq!(
+                wide_text(&utf32_bytes(text, true)).as_deref(),
+                Some(text),
+                "u32le {text}"
+            );
+            assert_eq!(
+                wide_text(&utf32_bytes(text, false)).as_deref(),
+                Some(text),
+                "u32be {text}"
+            );
+        }
+        // Eight bytes is the shortest blob that is looked at (UTF-16 of four characters,
+        // UTF-32 of two).
+        assert_eq!(utf16_bytes("abcd", true).len(), 8);
+        assert_eq!(wide_text(&utf32_bytes("ab", true)).as_deref(), Some("ab"));
+        assert_eq!(wide_text(&utf32_bytes("ab", false)).as_deref(), Some("ab"));
+        // Seven bytes is not.
+        assert!(wide_text(&utf16_bytes("abcd", true)[..7]).is_none());
+    }
+
+    #[test]
+    fn near_misses_are_not_wide_text() {
+        // Plain text with a single NUL whose length is a multiple of four is still UTF-8.
+        let mut one_nul = "plain ascii text with a single nul byte in it"
+            .repeat(2)
+            .into_bytes();
+        one_nul.truncate(64);
+        one_nul[30] = 0;
+        assert_eq!(one_nul.len() % 4, 0);
+        assert!(matches!(decode_blob(&one_nul), Blob::Utf8(_)));
+        // UTF-32 text with one stray byte appended no longer lines up: not wide.
+        for le in [true, false] {
+            let mut b = utf32_bytes("abcdefgh", le);
+            b.push(b'x');
+            assert!(wide_text(&b).is_none(), "u32 le={le}");
+            assert!(matches!(decode_blob(&b), Blob::Undecodable { .. }));
+        }
+        // High bytes zero but the low byte of each unit is zero too: not text in either width.
+        assert!(wide_text(&[0u8; 16]).is_none());
+    }
+
+    #[test]
+    fn base64_groups_of_two_and_three_characters_decode() {
+        assert_eq!(base64_decode(b"YQ").as_deref(), Some(&b"a"[..]));
+        assert_eq!(base64_decode(b"YWI").as_deref(), Some(&b"ab"[..]));
+        assert_eq!(base64_decode(b"YWJjZA").as_deref(), Some(&b"abcd"[..]));
+        // A lone trailing character carries no whole byte and is dropped.
+        assert_eq!(base64_decode(b"YWJjZ").as_deref(), Some(&b"abc"[..]));
+        assert_eq!(base64_decode(b"").as_deref(), Some(&b""[..]));
+        assert_eq!(base64_decode(b"Y").as_deref(), Some(&b""[..]));
+    }
 }

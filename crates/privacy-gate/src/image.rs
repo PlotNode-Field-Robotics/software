@@ -946,4 +946,101 @@ mod tests {
         let bare = [b"junkjk".as_slice(), &tiff_bytes(true, false)].concat();
         assert!(rules(&heic_with(&bare)).is_empty());
     }
+
+    #[test]
+    fn metadata_text_walks_jpeg_markers_exactly() {
+        let strings = |t: Option<Vec<String>>| t.expect("walkable");
+        let mut j = vec![0xFF, 0xD8];
+        j.extend(jseg(0xFE, b"first comment"));
+        j.extend([0xFF, 0xFF, 0xFF, 0xD0]); // fill bytes, then a restart marker (no length)
+        j.extend([0xFF, 0x01]); // TEM: no length either
+        j.extend([0xFF, 0xD8]); // another standalone marker in the 0xD0..=0xD8 range
+        // Printable runs of 4+ bytes split at control bytes; a tab stays inside a run.
+        j.extend(jseg(0xE0, b"JFIF\0ab\x01wxyz\0\tp q r\0"));
+        j.extend(jseg(0xE2, b"\x02run one\x03twos\x7Fthree"));
+        j.extend(jseg(0xDB, b"not shown here")); // not COM, not APPn
+        j.extend(jseg(0xFE, b"second"));
+        j.extend([0xFF, 0xD9]); // EOI
+        j.extend(jseg(0xFE, b"after end"));
+        assert_eq!(
+            strings(metadata_text(&j, Kind::Jpeg)),
+            vec![
+                "first comment",
+                "JFIF",
+                "wxyz",
+                "\tp q r",
+                "run one",
+                "twos",
+                "three",
+                "second"
+            ]
+        );
+        // Scan data ends the walk the same way; what follows is not parsed (and not an error).
+        let mut j = vec![0xFF, 0xD8];
+        j.extend(jseg(0xFE, b"kept"));
+        j.extend([0xFF, 0xDA, 0xFF, 0xFE, 0xFF, 0xFF]);
+        assert_eq!(strings(metadata_text(&j, Kind::Jpeg)), vec!["kept"]);
+        // Restart markers sit between segments: the next segment must still be read.
+        for m in [0x01u8, 0xD0, 0xD4, 0xD8] {
+            let mut j = vec![0xFF, 0xD8, 0xFF, m];
+            j.extend(jseg(0xFE, b"after marker"));
+            assert_eq!(
+                strings(metadata_text(&j, Kind::Jpeg)),
+                vec!["after marker"],
+                "marker {m:#x}"
+            );
+        }
+        // A length of 0 or 1 reads as an empty segment (len.max(2)) and the walk goes on.
+        let mut j = vec![0xFF, 0xD8, 0xFF, 0xFE, 0x00, 0x01];
+        j.extend(jseg(0xFE, b"next"));
+        assert_eq!(strings(metadata_text(&j, Kind::Jpeg)), vec!["", "next"]);
+        // A segment that runs past the end of the file cannot be read.
+        let mut j = vec![0xFF, 0xD8];
+        j.extend(jseg(0xFE, b"cut short"));
+        j.truncate(j.len() - 1);
+        assert!(metadata_text(&j, Kind::Jpeg).is_none());
+        // A byte that is not a marker prefix.
+        assert!(metadata_text(&[0xFF, 0xD8, 0x41, 0x00, 0x00], Kind::Jpeg).is_none());
+    }
+
+    #[test]
+    fn metadata_text_stops_at_png_iend() {
+        let mut p = png_with(&[(b"tEXt", b"Title\0shown".to_vec())]);
+        let want = vec!["Title".to_string(), "shown".to_string()];
+        assert_eq!(metadata_text(&p, Kind::Png).unwrap(), want);
+        // A truncated chunk after IEND is never looked at.
+        let mut tail = p.clone();
+        tail.extend([0, 0, 0, 0xFF]);
+        tail.extend(b"tEXt");
+        assert_eq!(metadata_text(&tail, Kind::Png).unwrap(), want);
+        // Nor is a well-formed text chunk after it.
+        let late = [
+            0u8, 0, 0, 7, b't', b'E', b'X', b't', b'a', 0, b'l', b'a', b't', b'e', b'!', 0, 0, 0, 0,
+        ];
+        p.extend(late);
+        assert_eq!(metadata_text(&p, Kind::Png).unwrap(), want);
+        // Chunks before IEND keep their order and every part: keyword and text of tEXt, and
+        // keyword, language tag and text of iTXt.
+        let t = metadata_text(
+            &png_with(&[
+                (b"tEXt", b"k1\0v1".to_vec()),
+                (b"iTXt", b"k2\0\0\0en\0tr\0v2".to_vec()),
+                (b"tEXt", b"k3\0v3".to_vec()),
+            ]),
+            Kind::Png,
+        )
+        .unwrap();
+        assert_eq!(t, vec!["k1", "v1", "k2", "en", "tr", "v2", "k3", "v3"]);
+        // Other chunk types are skipped by their exact length.
+        let t = metadata_text(
+            &png_with(&[
+                (b"sRGB", vec![0, 1, 2]),
+                (b"tEXt", b"k\0v".to_vec()),
+                (b"pHYs", vec![9; 9]),
+            ]),
+            Kind::Png,
+        )
+        .unwrap();
+        assert_eq!(t, vec!["k", "v"]);
+    }
 }

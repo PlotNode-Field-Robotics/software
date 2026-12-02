@@ -909,4 +909,75 @@ mod tests {
         assert_eq!(hits(&with_digits(15)), vec![ids::PHONE], "15 digits");
         assert!(hits(&with_digits(16)).is_empty(), "16 digits");
     }
+
+    // ---- wave-2 mutation-hardening tests ----
+
+    #[test]
+    fn vin_within_one_is_a_substitution_outside_the_check_digit() {
+        // Built so every non-check position needs the one value (10) a digit cannot take:
+        // no substitution outside the check digit can fix it, so it is not within one.
+        let stuck = ["9154", "8067", "0", "3915", "4806"].concat();
+        assert!(!vin_valid(&stuck));
+        assert!(!vin_within_one(&stuck));
+        assert!(!vin_hit(&stuck));
+        // A wrong check digit on a real VIN is still one substitution (elsewhere) away.
+        assert!(vin_within_one(&known_vin("1")));
+    }
+
+    #[test]
+    fn vin_year_code_gates_realistic_shape() {
+        // Position 10 (index 9) must be a model-year code: never 0, U or Z.
+        for bad in ["0", "U", "Z"] {
+            let mut v = known_vin("1");
+            v.replace_range(9..10, bad);
+            assert!(!vin_realistic(&v), "year code {bad}");
+        }
+        for ok in ["1", "9", "A", "H", "J", "N", "P", "R", "S", "T", "V", "Y"] {
+            let mut v = known_vin("1");
+            v.replace_range(9..10, ok);
+            assert!(vin_realistic(&v), "year code {ok}");
+        }
+    }
+
+    fn v6(parts: &[&str]) -> String {
+        parts.join(":")
+    }
+
+    #[test]
+    fn ipv6_prefix_and_suffix_context() {
+        let a = v6(&["2a02", "8071", "1a2", "", "5"]);
+        assert_eq!(hits(&format!("x {a}")), vec![ids::IPV6]);
+        // A hex digit, '.' or '_' glued in front makes it part of a longer token.
+        for glue in ["f", "9", ".", "_"] {
+            assert!(hits(&format!("{glue}{a}")).is_empty(), "prefix {glue}");
+        }
+        // A word character or '.' right after: not an address.
+        for tail in ["g", "_", "."] {
+            assert!(hits(&format!("{a}{tail}")).is_empty(), "suffix {tail}");
+        }
+        assert_eq!(hits(&format!("({a})")), vec![ids::IPV6]);
+    }
+
+    #[test]
+    fn ipv6_needs_three_colons() {
+        // Exactly three colons is enough; two is not (even for a global address).
+        assert_eq!(hits(&v6(&["2a02", "8071", "", "5"])), vec![ids::IPV6]);
+        assert!(hits(&v6(&["2a02", "", "5"])).is_empty());
+        assert!(hits(&v6(&["2a02", "8071", "5"])).is_empty());
+    }
+
+    #[test]
+    fn ipv6_documentation_and_link_local_boundaries() {
+        // 2001:db8::/32 needs both groups; either alone is a real global address.
+        assert!(hits(&v6(&["2001", "db8", "", "1", "2"])).is_empty());
+        assert_eq!(hits(&v6(&["2001", "aaa", "", "1", "2"])), vec![ids::IPV6]);
+        assert_eq!(hits(&v6(&["2a02", "db8", "", "1", "2"])), vec![ids::IPV6]);
+        // fe80::/10 link-local counts only with a non-zero interface identifier;
+        // a non-link-local, non-global prefix with one is not an address we flag.
+        assert!(hits(&v6(&["", "", "1", "2", "3", "4"])).is_empty());
+        assert_eq!(
+            hits(&v6(&["fe80", "", "1", "2", "3", "4"])),
+            vec![ids::IPV6]
+        );
+    }
 }

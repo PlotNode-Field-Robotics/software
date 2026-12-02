@@ -355,4 +355,92 @@ mod tests {
             assert!(check_rev(ok).is_ok(), "{ok:?}");
         }
     }
+
+    #[test]
+    fn boundary_lines_must_be_object_ids() {
+        let a = "a".repeat(40);
+        let b = "b".repeat(64);
+        let (inside, edge) = parse_boundary(&format!("{a}\n-{b}\n\n")).unwrap();
+        assert_eq!((inside, edge), (vec![a.clone()], vec![b.clone()]));
+        // Neither side may carry something that is not an id.
+        assert!(parse_boundary("-not-an-oid\n").is_err());
+        assert!(parse_boundary("not-an-oid\n").is_err());
+        assert!(parse_boundary(&format!("-{}\n", "c".repeat(39))).is_err());
+        assert!(parse_boundary(&format!("{}\n", "c".repeat(41))).is_err());
+    }
+
+    #[test]
+    fn tree_entries_are_cut_exactly() {
+        for id_len in [20usize, 32] {
+            let mut t = b"100644 first file\0".to_vec();
+            t.extend(vec![b' '; id_len]);
+            t.extend(b"40000 b\0");
+            t.extend(vec![0u8; id_len]);
+            t.extend(b"120000 third\0");
+            t.extend(vec![0xFFu8; id_len]);
+            assert_eq!(
+                tree_entry_names(&t, id_len).unwrap(),
+                vec!["first file", "b", "third"],
+                "id_len {id_len}"
+            );
+            // One byte short of the last id: truncated, however long the rest.
+            assert!(tree_entry_names(&t[..t.len() - 1], id_len).is_err());
+            // An entry that ends exactly at its id is complete.
+            let one = &t[..b"100644 first file\0".len() + id_len];
+            assert_eq!(tree_entry_names(one, id_len).unwrap(), vec!["first file"]);
+            assert!(tree_entry_names(&one[..one.len() - 1], id_len).is_err());
+        }
+        // The NUL terminator must come after the space.
+        let mut t = b"ab\0 cd".to_vec();
+        t.extend([1u8; 20]);
+        assert!(tree_entry_names(&t, 20).is_err());
+        // Missing space, missing NUL, empty tree.
+        assert!(tree_entry_names(b"name\0", 20).is_err());
+        assert!(tree_entry_names(b"100644 name", 20).is_err());
+        assert!(tree_entry_names(b"", 20).unwrap().is_empty());
+    }
+
+    fn scratch_repo() -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let d = std::env::temp_dir().join(format!(
+            "pg-git-unit-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn git_in(d: &Path, args: &[&str]) {
+        let o = Command::new("git")
+            .arg("-C")
+            .arg(d)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
+
+    #[test]
+    fn index_gitlinks_lists_only_mode_160000_paths() {
+        let d = scratch_repo();
+        git_in(&d, &["init", "-q"]);
+        std::fs::write(d.join("plain.txt"), "x\n").unwrap();
+        git_in(&d, &["add", "plain.txt"]);
+        let pointer = format!("160000,{},vendored/lib", "d".repeat(40));
+        git_in(&d, &["update-index", "--add", "--cacheinfo", &pointer]);
+        let pointer = format!("160000,{},top", "e".repeat(40));
+        git_in(&d, &["update-index", "--add", "--cacheinfo", &pointer]);
+        // The path is what follows the tab: no tab, no mode or id text.
+        assert_eq!(index_gitlinks(&d).unwrap(), vec!["top", "vendored/lib"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
