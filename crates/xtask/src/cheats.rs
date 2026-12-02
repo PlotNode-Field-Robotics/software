@@ -1639,4 +1639,27 @@ mod tests {
             vec![ASSERT_COMMENTED]
         );
     }
+
+    #[test]
+    fn lexical_scanners_stop_cleanly_at_the_end_of_input() {
+        let calls = |s: &str| -> Vec<String> {
+            macro_calls(&chars(s)).into_iter().map(|c| c.name).collect()
+        };
+        // A `!` is a macro bang only when it directly follows the name: a
+        // name followed by a bracket pair is never a call, however nested.
+        for none in ["foo ((x))", "foo [[x]]", "foo ({x})", "foo (x)"] {
+            assert!(calls(none).is_empty(), "{none:?}");
+        }
+        assert_eq!(calls("foo ! ((x))"), vec!["foo".to_string()]);
+        // An identifier or a bodiless header that runs to the end of the
+        // input has no scope (and must not read past the end).
+        let sb = |s: &str| scope_bodies(&chars(s));
+        for none in ["foo", "fn", "fn f", "fn f()", "impl<T> Tr for W<T>"] {
+            assert!(sb(none).is_empty(), "{none:?}");
+        }
+        // An attribute opener at the very end is not a test attribute.
+        for none in ["#[", "#![", "# ["] {
+            assert!(test_regions(&chars(none)).is_empty(), "{none:?}");
+        }
+    }
 }
