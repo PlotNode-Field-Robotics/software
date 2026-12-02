@@ -185,4 +185,165 @@ mod tests {
         assert_eq!(clean("a\n::error::b", 50), "a?::error::b");
         assert_eq!(clean("abcdef", 3), "abc…");
     }
+
+    #[test]
+    fn known_dates_both_directions() {
+        for (t, text) in [
+            (-62_167_219_200, "0000-01-01T00:00:00Z"),
+            (-62_162_035_200, "0000-03-01T00:00:00Z"),
+            (-2_203_891_200, "1900-03-01T00:00:00Z"),
+            (-86_400, "1969-12-31T00:00:00Z"),
+            (-1, "1969-12-31T23:59:59Z"),
+            (0, "1970-01-01T00:00:00Z"),
+            (86_399, "1970-01-01T23:59:59Z"),
+            (951_782_400, "2000-02-29T00:00:00Z"),
+            (951_868_800, "2000-03-01T00:00:00Z"),
+            (1_709_164_800, "2024-02-29T00:00:00Z"),
+            (1_796_119_205, "2026-12-01T10:00:05Z"),
+            (4_107_542_400, "2100-03-01T00:00:00Z"),
+            (253_402_300_799, "9999-12-31T23:59:59Z"),
+        ] {
+            assert_eq!(format_utc(t), text);
+            assert_eq!(parse_utc(text), Ok(t), "{text}");
+        }
+        // 1900 and 2100 are not leap years
+        assert_eq!(
+            parse_utc("1900-03-01T00:00:00Z").unwrap() - parse_utc("1900-02-28T00:00:00Z").unwrap(),
+            86_400
+        );
+        assert_eq!(
+            parse_utc("2100-03-01T00:00:00Z").unwrap() - parse_utc("2100-02-28T00:00:00Z").unwrap(),
+            86_400
+        );
+        assert_eq!(
+            parse_utc("2000-03-01T00:00:00Z").unwrap() - parse_utc("2000-02-28T00:00:00Z").unwrap(),
+            2 * 86_400
+        );
+        // every day round-trips across a few years around the epoch and a leap day
+        for day in (-800..800).chain(11_000..11_800) {
+            let t = day * 86_400 + 12_345;
+            assert_eq!(parse_utc(&format_utc(t)), Ok(t));
+        }
+    }
+
+    #[test]
+    fn month_lengths_and_leap_years() {
+        for (y, m, last) in [
+            (2023, 1, 31),
+            (2023, 2, 28),
+            (2024, 2, 29),
+            (1900, 2, 28),
+            (2000, 2, 29),
+            (2100, 2, 28),
+            (2023, 3, 31),
+            (2023, 4, 30),
+            (2023, 5, 31),
+            (2023, 6, 30),
+            (2023, 7, 31),
+            (2023, 8, 31),
+            (2023, 9, 30),
+            (2023, 10, 31),
+            (2023, 11, 30),
+            (2023, 12, 31),
+        ] {
+            let ok = format!("{y:04}-{m:02}-{last:02}T00:00:00Z");
+            let over = format!("{y:04}-{m:02}-{:02}T00:00:00Z", last + 1);
+            assert!(parse_utc(&ok).is_ok(), "{ok}");
+            assert!(parse_utc(&over).is_err(), "{over}");
+        }
+        // 2024 leap (div by 4), 1900 not (div by 100), 2000 leap (div by 400)
+        assert!(parse_utc("2024-02-29T00:00:00Z").is_ok());
+        assert!(parse_utc("2023-02-29T00:00:00Z").is_err());
+        assert!(parse_utc("1900-02-29T00:00:00Z").is_err());
+        assert!(parse_utc("2000-02-29T00:00:00Z").is_ok());
+        assert!(parse_utc("2100-02-29T00:00:00Z").is_err());
+        assert!(parse_utc("2400-02-29T00:00:00Z").is_ok());
+        assert!(parse_utc("2026-02-29T00:00:00Z").is_err());
+    }
+
+    #[test]
+    fn field_ranges() {
+        for ok in [
+            "2026-01-01T00:00:00Z",
+            "2026-12-31T23:59:59Z",
+            "2026-06-15T12:30:30Z",
+        ] {
+            assert!(parse_utc(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "2026-00-10T00:00:00Z",
+            "2026-13-10T00:00:00Z",
+            "2026-01-00T00:00:00Z",
+            "2026-01-32T00:00:00Z",
+            "2026-01-01T24:00:00Z",
+            "2026-01-01T00:60:00Z",
+            "2026-01-01T00:00:60Z",
+            "2026-01-01T99:00:00Z",
+        ] {
+            assert!(parse_utc(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn shape_is_checked_at_every_separator_and_length() {
+        let ok = "2026-12-01T10:00:05Z";
+        assert!(parse_utc(ok).is_ok());
+        // each fixed character, replaced on its own
+        for (i, ch) in [
+            (4, '/'),
+            (7, '/'),
+            (10, ' '),
+            (13, '.'),
+            (16, '.'),
+            (19, 'z'),
+        ] {
+            let mut s = ok.to_string();
+            s.replace_range(i..i + 1, &ch.to_string());
+            assert!(parse_utc(&s).is_err(), "{s}");
+        }
+        // length
+        assert!(parse_utc("").is_err());
+        assert!(parse_utc("2026-12-01T10:00:05").is_err());
+        assert!(parse_utc("2026-12-01T10:00:05ZZ").is_err());
+        assert!(parse_utc(" 2026-12-01T10:00:0Z").is_err());
+        // digits only: a sign or a letter in any field is refused
+        for bad in [
+            "+026-12-01T10:00:05Z",
+            "2026-+2-01T10:00:05Z",
+            "2026-12-0aT10:00:05Z",
+            "2026-12-01T1x:00:05Z",
+            "2026-12-01T10:-0:05Z",
+            "2026-12-01T10:00:0 Z",
+        ] {
+            assert!(parse_utc(bad).is_err(), "{bad}");
+        }
+        // the error names the input
+        assert!(parse_utc("nope").unwrap_err().contains("\"nope\""));
+    }
+
+    #[test]
+    fn clean_length_boundary() {
+        assert_eq!(clean("abc", 3), "abc");
+        assert_eq!(clean("abcd", 3), "abc\u{2026}");
+        assert_eq!(clean("", 0), "");
+        assert_eq!(clean("a", 0), "\u{2026}");
+        // counts characters, not bytes
+        assert_eq!(clean("\u{e9}\u{e9}\u{e9}", 3), "\u{e9}\u{e9}\u{e9}");
+        assert_eq!(
+            clean("\u{e9}\u{e9}\u{e9}\u{e9}", 3),
+            "\u{e9}\u{e9}\u{e9}\u{2026}"
+        );
+        assert_eq!(clean("a\tb\r\n\u{7f}", 10), "a?b???");
+    }
+
+    #[test]
+    fn now_is_the_system_clock() {
+        let sys = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let n = now_unix().unwrap();
+        assert!((n - sys).abs() <= 5, "{n} vs {sys}");
+        assert!(n > 1_796_000_000);
+    }
 }

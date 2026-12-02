@@ -201,6 +201,7 @@ dependencies = [
  "base64",
  "p256",
  "sha2",
+ "sshsig",
 ]
 
 [[package]]
