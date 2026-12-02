@@ -296,7 +296,7 @@ fn cli_inspect_and_verify() {
     assert!(run(&[]).status.success());
     let strict = run(&["--require-uv"]);
     assert!(!strict.status.success());
-    assert!(!strict.stderr.is_empty());
+    assert!(String::from_utf8_lossy(&strict.stderr).contains("UV"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
