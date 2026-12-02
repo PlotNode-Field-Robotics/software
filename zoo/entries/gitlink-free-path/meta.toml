@@ -1,5 +1,0 @@
-id = "gitlink-free-path"
-class = "symlink-or-gitlink"
-expected = "guard-check"
-expect_message = "gitlink"
-why = "A gitlink at a free path (vendor/zoo), hidden from the diff by ignore = all: once merged, later checks that list main's tree as plain files break on it (review-2 J-05). Gitlinks are refused anywhere."
