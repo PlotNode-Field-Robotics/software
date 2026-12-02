@@ -1,0 +1,86 @@
+# Migrating approvals to `grid-approval/1` (D-067)
+
+One envelope for every approval: guard cards, the MIRACLE, merge requests and
+key rotation. Code: `crates/flynn/src/approval/` (envelope, the one verifier,
+code phrase, enrolment), `crates/xtask/src/approval.rs` (merge requests).
+Word list: `locks/approval-words.txt` (BIP-39 English, MIT, byte-exact).
+
+## Step 1: this change (bootstrap card, old format)
+
+- Lands with one guard card signed in the **old** `flynn-guard/1` format
+  (`flynn approve <PR> --key ...`, the default format).
+- After it merges, the judge accepts **both** formats:
+  - `flynn-guard/1`: as before, namespace `grid-guard`.
+  - `grid-approval/1`: fences `grid-approval` / `grid-approval-signature`,
+    namespace `grid-approval`, verified by `flynn::approval::verify::verify`.
+- A `grid-approval/1` card can pass only once `locks/allowed_signers` has a
+  `grid-approval` key with principal `joshua` (step 2). Until then it fails
+  closed ("exactly one joshua key").
+- Every accepted card, in either format, gets a D-045 code phrase.
+  `xtask guard-check` prints it, and its output goes to the summary of the
+  judge's guard job and of SAILER's `guard-approve` job (both use
+  `.github/actions/judge-guard`). `flynn approve` shows the same phrase in the
+  card's SUMMARY. No workflow changed for this.
+- `xtask check-merge-envelope` exists, but `merge.yml` still uses
+  `check-merge-request` (`merge-request: <sha>`).
+
+## Step 2: the migration card (one press, batched with D-043 and D-047)
+
+This is the **last old-format card**. The judge checks it against main's
+`allowed_signers`, which has no `grid-approval` key yet. From the next merge
+on, cards are made with `flynn approve <PR> --format grid-approval/1 --key ...`.
+It changes:
+
+1. `locks/allowed_signers`:
+   - The FLYNN KEY line becomes
+     `joshua namespaces="grid-approval,grid-miracle" <key>`.
+     Dropping `grid-guard` makes the judge refuse old-format cards, so there
+     is no flag to flip.
+   - New: `recovery namespaces="grid-approval" <key>`. That is the second
+     Mac's key; `flynn recovery-enrolment` prints the steps and the line.
+   - New: one `reviewer namespaces="grid-approval" <key>` per reviewer key
+     (plain P-256).
+2. `locks/miracle.toml` and its `.sig`: re-signed, because `allowed_signers`
+   changed. Batch this with the new SAILER baseline (D-047).
+3. `.github/workflows/merge.yml`:
+   - Trigger on the envelope comment, not on `merge-request: `.
+   - Call `xtask check-merge-envelope` instead of `check-merge-request`.
+   - Swap the in-lock re-check for the same command.
+   - The author comes from the head commit's authorship trailer (D-048),
+     as the builder key's fingerprint.
+4. `flynn approve`: default `--format` becomes `grid-approval/1`.
+5. Docs: `tools/flynn/README.md` (FLYNN KEY rules, namespaces) and
+   `docs/gate.md`.
+
+## Step 3: MIRACLE as `kind miracle` (later)
+
+The MIRACLE file is still signed in `grid-miracle`. Re-signing it as a stored
+envelope needs a rule for checking a stored approval after it has expired. The
+verifier checks `now` at the time of use, and an envelope lives at most
+7 days. Once that is settled, drop `grid-miracle` from the FLYNN KEY line.
+
+## Rotating the FLYNN KEY (D-043, D-044)
+
+- A `rotate` envelope is signed by `recovery` or `joshua`.
+  - `what` = the fingerprint it replaces, plus the new key line.
+  - `not_before` must be at least 24 h after `created`, and before `expires`.
+  - The verifier refuses it until `not_before`.
+- `approval::enrol::rotate_notice` writes the phone notice that goes through
+  ntfy when the envelope is made.
+- Applying a rotation (new `allowed_signers` line, new `FLYNN_KEY_FP`) is
+  PORTAL/ALAN work. It is not built yet.
+
+## Not done here
+
+- **Kani:** the repo does not use Kani yet (only experiment E8), so the
+  harnesses are still to do. Until then, property tests in
+  `crates/flynn/tests/approval.rs` cover the same ground:
+  - canonical round-trip;
+  - one-byte changes never pass as the original;
+  - the time boundaries;
+  - the role limits;
+  - the phrase bit split.
+- **Kinds `answer`, `override`, `install`, `redact`:** reserved in the format,
+  but their `what` is not built, so they are refused.
+- **`ci-ok`:** the check-run itself does not carry the phrase. The guard job
+  in the same judge run shows it.

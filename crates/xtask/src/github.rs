@@ -152,7 +152,7 @@ pub struct Bot<'a> {
     pub id: u64,
 }
 
-fn is_bot_comment(c: &Value, bot: &Bot) -> bool {
+pub(crate) fn is_bot_comment(c: &Value, bot: &Bot) -> bool {
     u(c, &["user", "id"]) == Some(bot.id)
         && s(c, &["user", "type"]) == Some("User")
         && s(c, &["user", "login"]) == Some(bot.login)

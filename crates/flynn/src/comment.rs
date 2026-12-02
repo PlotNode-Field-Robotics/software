@@ -19,9 +19,14 @@ pub const MANIFEST_FENCE: &str = "```flynn-manifest";
 pub const SIG_FENCE: &str = "```flynn-signature";
 
 pub fn render(manifest: &str, sig: &str) -> String {
+    render_with(MANIFEST_FENCE, SIG_FENCE, manifest, sig)
+}
+
+/// [`render`] with other fences (the `grid-approval/1` envelope card).
+pub fn render_with(doc_fence: &str, sig_fence: &str, doc: &str, sig: &str) -> String {
     format!(
-        "{MANIFEST_FENCE}\n{}\n```\n\n{SIG_FENCE}\n{}\n```\n",
-        manifest.trim_end_matches('\n'),
+        "{doc_fence}\n{}\n```\n\n{sig_fence}\n{}\n```\n",
+        doc.trim_end_matches('\n'),
         sig.trim().trim_end_matches('\n')
     )
 }
@@ -33,6 +38,15 @@ pub fn looks_like_card(body: &str) -> bool {
 
 /// Split a comment body into (manifest text with final newline, armored sig).
 pub fn parse(body: &str) -> Result<(String, String), String> {
+    parse_with(MANIFEST_FENCE, SIG_FENCE, body)
+}
+
+/// [`parse`] with other fences (the `grid-approval/1` envelope card).
+pub fn parse_with(
+    doc_fence: &str,
+    sig_fence: &str,
+    body: &str,
+) -> Result<(String, String), String> {
     let norm = body.replace("\r\n", "\n");
     let lines: Vec<&str> = norm.trim().split('\n').collect();
     let mut i = 0;
@@ -55,8 +69,8 @@ pub fn parse(body: &str) -> Result<(String, String), String> {
         i += 1;
         Ok(b)
     };
-    let m = block(MANIFEST_FENCE)?;
-    let s = block(SIG_FENCE)?;
+    let m = block(doc_fence)?;
+    let s = block(sig_fence)?;
     if lines[i..].iter().any(|l| !l.trim().is_empty()) {
         return Err("text after the signature block".into());
     }

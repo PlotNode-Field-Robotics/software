@@ -1,0 +1,1892 @@
+//! `grid-approval/1` (D-067): the envelope, the one verifier, the D-045 code
+//! phrase, the D-043/D-044 recovery key and rotate hold, and the mapping of
+//! today's guard card. Every refusal path has a test; the property tests at
+//! the end stand in for the Kani harnesses (Kani is not in this repo yet).
+
+use flynn::MAX_SKEW;
+use flynn::approval::card::{
+    self as acard, AcceptedCard, ENVELOPE_FENCE, SIG_FENCE, approval_text, check_envelope_card,
+    check_legacy_card, from_manifest, guard_draft, looks_like_card, parse_comment, render_comment,
+    to_manifest, want_for_guard,
+};
+use flynn::approval::enrol::{RECOVERY_LABEL, enrolment_steps, recovery_line, rotate_notice};
+use flynn::approval::phrase::{self, WORD_COUNT, WORDS, WORDS_SHA256, code_phrase, indexes, word};
+use flynn::approval::verify::{PinnedKey, PinnedKeys, Refusal, Want, check_time, verify};
+use flynn::approval::{
+    Door, Draft, Envelope, FORMAT, Kind, NAMESPACE, POLICY_NAMES, ROTATE_HOLD, Role,
+    SOFTWARE_SCOPE, TEXT_MAX, Weakening, What, Who, is_printable, is_repo, validate_files,
+};
+use flynn::manifest::{Approval, Computed, FileEntry, MAX_TTL, Manifest};
+use flynn::signers::AllowedSigners;
+use flynn_testkit::{TestKey, git, tempdir};
+use std::collections::BTreeMap;
+
+const T0: i64 = 1_796_119_200; // 2026-12-01T10:00:00Z
+const N1: &str = "0123456789abcdef0123456789abcdef";
+const N2: &str = "fedcba9876543210fedcba9876543210";
+const BASE: &str = "1111111111111111111111111111111111111111";
+const HEAD: &str = "2222222222222222222222222222222222222222";
+
+fn joshua() -> TestKey {
+    TestKey::sk(1)
+}
+fn recovery() -> TestKey {
+    TestKey::sk(2)
+}
+fn reviewer() -> TestKey {
+    TestKey::plain(3)
+}
+fn stranger() -> TestKey {
+    TestKey::sk(4)
+}
+fn builder() -> TestKey {
+    TestKey::plain(5)
+}
+
+fn fp(k: &TestKey) -> String {
+    sshsig::PublicKey::from_openssh(&k.pub_line(""))
+        .unwrap()
+        .fingerprint()
+}
+
+fn pk(k: &TestKey) -> sshsig::PublicKey {
+    sshsig::PublicKey::from_openssh(&k.pub_line("")).unwrap()
+}
+
+/// `<type> <base64>` with no comment.
+fn key_line(k: &TestKey) -> String {
+    k.pub_line("").trim_end().to_string()
+}
+
+fn allowed_text() -> String {
+    format!(
+        "# legacy and envelope keys\nflynn namespaces=\"grid-guard,grid-miracle\" {}\njoshua namespaces=\"grid-approval\" {}\nrecovery namespaces=\"grid-approval\" {}\nreviewer namespaces=\"grid-approval\" {}\n",
+        joshua().pub_line(""),
+        joshua().pub_line(""),
+        recovery().pub_line(""),
+        reviewer().pub_line("")
+    )
+}
+
+fn allowed() -> AllowedSigners {
+    AllowedSigners::parse(&allowed_text()).unwrap()
+}
+
+fn pinned() -> PinnedKeys {
+    PinnedKeys::from_allowed_signers(&allowed(), &fp(&joshua())).unwrap()
+}
+
+fn file(path: &str, c: char) -> FileEntry {
+    FileEntry {
+        path: path.into(),
+        mode: "100644".into(),
+        new: format!("sha256:{}", c.to_string().repeat(64)),
+    }
+}
+
+fn computed(weakening: bool) -> Computed {
+    Computed {
+        base: BASE.into(),
+        head: HEAD.into(),
+        approval: Approval::Guard,
+        policy: format!("sha256:{}", "c".repeat(64)),
+        weakening,
+        weakening_reasons: if weakening {
+            vec![".github/workflows/a.yml: edited".into()]
+        } else {
+            vec![]
+        },
+        files: vec![
+            file(".github/workflows/a.yml", 'a'),
+            file("locks/x.lock", 'b'),
+        ],
+    }
+}
+
+fn guard_env(created: i64, nonce: &str) -> Envelope {
+    Envelope::new(
+        guard_draft(&computed(false), &fp(&joshua())),
+        created,
+        3600,
+        nonce.into(),
+    )
+    .unwrap()
+}
+
+fn rotate_draft(role: Role, signer: &TestKey) -> Draft {
+    Draft {
+        kind: Kind::Rotate,
+        what: What::rotate(&fp(&joshua()), &key_line(&stranger())),
+        scope: SOFTWARE_SCOPE.into(),
+        who: Who {
+            signer: fp(signer),
+            role,
+        },
+        policy: BTreeMap::new(),
+        weakening: Weakening::default(),
+    }
+}
+
+fn merge_draft(author: &str) -> Draft {
+    Draft {
+        kind: Kind::MergeRequest,
+        what: What::merge_request(SOFTWARE_SCOPE, 9, HEAD, author),
+        scope: SOFTWARE_SCOPE.into(),
+        who: Who {
+            signer: fp(&reviewer()),
+            role: Role::Reviewer,
+        },
+        policy: BTreeMap::new(),
+        weakening: Weakening::default(),
+    }
+}
+
+fn want_of(e: &Envelope) -> Want {
+    Want {
+        kind: e.kind,
+        scope: e.scope.clone(),
+        policy: e.policy.clone(),
+        what: e.what.clone(),
+        weakening: Some(e.weakening.clone()),
+    }
+}
+
+/// Sign with UP set (sk keys) the way the Secure Enclave does (0x21).
+fn sig(k: &TestKey, text: &str) -> String {
+    k.sign(text.as_bytes(), NAMESPACE, 0x21, 3)
+}
+
+fn never(_: &str) -> bool {
+    false
+}
+
+fn run(
+    text: &str,
+    sig: &str,
+    want: &Want,
+    now: i64,
+) -> Result<flynn::approval::verify::Approved, Refusal> {
+    verify(text.as_bytes(), sig, &pinned(), want, now, &never)
+}
+
+// ---------------------------------------------------------------- format
+
+#[test]
+fn canonical_round_trip_and_field_order() {
+    let e = guard_env(T0, N1);
+    let t = e.to_canonical();
+    assert_eq!(Envelope::parse(&t).unwrap(), e);
+    assert!(t.ends_with("}\n") && !t.ends_with("\n\n"));
+    let order = [
+        "\"format\"",
+        "\"kind\"",
+        "\"what\"",
+        "\"base\"",
+        "\"head\"",
+        "\"files\"",
+        "\"digest\"",
+        "\"scope\"",
+        "\"who\"",
+        "\"signer\"",
+        "\"role\"",
+        "\"policy\"",
+        "\"protected-paths\"",
+        "\"weakening\"",
+        "\"flag\"",
+        "\"reasons\"",
+        "\"door\"",
+        "\"created\"",
+        "\"expires\"",
+        "\"nonce\"",
+    ];
+    let pos: Vec<usize> = order.iter().map(|k| t.find(k).unwrap()).collect();
+    assert!(pos.windows(2).all(|w| w[0] < w[1]), "{t}");
+    assert!(!t.contains("not_before"));
+    assert!(t.contains("\"format\": \"grid-approval/1\""));
+    assert!(t.contains("\"kind\": \"guard\""));
+    assert!(t.contains("\"door\": \"two-way\""));
+    assert!(t.contains("\"created\": \"2026-12-01T10:00:00Z\""));
+    assert!(t.contains("\"expires\": \"2026-12-01T11:00:00Z\""));
+    assert_eq!(e.format, FORMAT);
+    assert_eq!(e.created_unix(), T0);
+    assert_eq!(e.expires_unix(), T0 + 3600);
+    assert_eq!(e.not_before_unix(), T0);
+}
+
+#[test]
+fn non_canonical_bytes_are_refused() {
+    let t = guard_env(T0, N1).to_canonical();
+    let bad = [
+        t.trim_end().to_string(),
+        format!("{t}\n"),
+        format!(" {t}"),
+        t.replace("\n", "\r\n"),
+        t.replace("  \"kind\"", "    \"kind\""),
+        t.replace("\": \"guard\"", "\":\"guard\""),
+        t.replace("\"guard\"", "\"\\u0067uard\""),
+        // fields reordered
+        t.replace(
+            "  \"format\": \"grid-approval/1\",\n  \"kind\": \"guard\",",
+            "  \"kind\": \"guard\",\n  \"format\": \"grid-approval/1\",",
+        ),
+        // explicit null for the absent not_before
+        t.replace("  \"expires\"", "  \"not_before\": null,\n  \"expires\""),
+    ];
+    for b in &bad {
+        assert!(Envelope::parse(b).is_err(), "{b}");
+    }
+    let e = Envelope::parse(&bad[8]).unwrap_err();
+    assert!(e.contains("canonical"), "{e}");
+}
+
+#[test]
+fn unknown_fields_kinds_roles_and_duplicates_are_refused() {
+    let t = guard_env(T0, N1).to_canonical();
+    let cases = [
+        // unknown fields at every level
+        t.replace("  \"door\"", "  \"extra\": 1,\n  \"door\""),
+        t.replace("    \"digest\"", "    \"note\": \"x\",\n    \"digest\""),
+        t.replace("    \"role\"", "    \"name\": \"x\",\n    \"role\""),
+        t.replace("    \"reasons\"", "    \"why\": [],\n    \"reasons\""),
+        // unknown kind (runtime is reserved for App Safety), role, door
+        t.replace("\"kind\": \"guard\"", "\"kind\": \"runtime\""),
+        t.replace("\"role\": \"joshua\"", "\"role\": \"admin\""),
+        t.replace("\"door\": \"two-way\"", "\"door\": \"revolving\""),
+        t.replace("grid-approval/1", "grid-approval/2"),
+        // duplicate keys: a struct field, and inside the policy map
+        t.replace("  \"kind\": \"guard\",", "  \"kind\": \"guard\",\n  \"kind\": \"guard\","),
+        t.replace(
+            "    \"protected-paths\"",
+            "    \"protected-paths\": \"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\n    \"protected-paths\"",
+        ),
+        // a policy name nobody knows
+        t.replace("\"protected-paths\"", "\"protected-pathz\""),
+    ];
+    for c in &cases {
+        assert!(Envelope::parse(c).is_err(), "{c}");
+    }
+    assert!(
+        Envelope::parse(&cases[8])
+            .unwrap_err()
+            .contains("duplicate")
+    );
+    assert!(
+        Envelope::parse(&cases[0])
+            .unwrap_err()
+            .contains("unknown field")
+    );
+    assert!(
+        Envelope::parse(&cases[10])
+            .unwrap_err()
+            .contains("unknown policy name")
+    );
+}
+
+#[test]
+fn kind_role_door_tables() {
+    let kinds = [
+        (Kind::Guard, "guard"),
+        (Kind::Miracle, "miracle"),
+        (Kind::Answer, "answer"),
+        (Kind::Override, "override"),
+        (Kind::Install, "install"),
+        (Kind::Rotate, "rotate"),
+        (Kind::Redact, "redact"),
+        (Kind::MergeRequest, "merge-request"),
+    ];
+    for (k, s) in kinds {
+        assert_eq!(k.as_str(), s);
+        assert_eq!(serde_json::to_string(&k).unwrap(), format!("\"{s}\""));
+        let roles = k.allowed_roles();
+        match k {
+            Kind::Rotate => assert_eq!(roles, [Role::Joshua, Role::Recovery]),
+            Kind::MergeRequest => assert_eq!(roles, [Role::Reviewer]),
+            _ => assert_eq!(roles, [Role::Joshua]),
+        }
+        let door = match k {
+            Kind::Miracle | Kind::Rotate | Kind::Redact => Door::OneWay,
+            _ => Door::TwoWay,
+        };
+        assert_eq!(Door::for_kind(k), door, "{s}");
+        let fields = k.what_fields();
+        match k {
+            Kind::Guard | Kind::Miracle => assert_eq!(fields, Some(&["base", "head", "files"][..])),
+            Kind::MergeRequest => {
+                assert_eq!(fields, Some(&["repo", "pr", "head", "author"][..]))
+            }
+            Kind::Rotate => assert_eq!(fields, Some(&["replaces", "new_key"][..])),
+            _ => assert_eq!(fields, None, "{s}"),
+        }
+    }
+    for (r, s) in [
+        (Role::Joshua, "joshua"),
+        (Role::Recovery, "recovery"),
+        (Role::Reviewer, "reviewer"),
+    ] {
+        assert_eq!(r.as_str(), s);
+        assert_eq!(Role::from_principal(s), Some(r));
+    }
+    for p in ["flynn", "Joshua", "joshua ", "", "admin"] {
+        assert_eq!(Role::from_principal(p), None, "{p:?}");
+    }
+    assert_eq!(serde_json::to_string(&Door::OneWay).unwrap(), "\"one-way\"");
+    assert_eq!(POLICY_NAMES, ["protected-paths", "rules"]);
+}
+
+#[test]
+fn what_digest_binds_every_field_and_the_kind() {
+    let w = What::change(BASE, HEAD, computed(false).files, Kind::Guard);
+    assert_eq!(w.present(), ["base", "head", "files"]);
+    // Pinned (checked independently with Python json.dumps(separators=(",", ":"))
+    // + hashlib): the digest is part of the format, both sides must agree.
+    assert_eq!(
+        w.digest,
+        "sha256:7e1f296f7a332911e9c78e1ae259633fe554a2174d5cbe3dcdf96d97d2d4ee2b"
+    );
+    let m = What::change(BASE, HEAD, computed(false).files, Kind::Miracle);
+    assert_ne!(w.digest, m.digest);
+    let mut files = computed(false).files;
+    files[1].new = format!("sha256:{}", "d".repeat(64));
+    assert_ne!(
+        What::change(BASE, HEAD, files, Kind::Guard).digest,
+        w.digest
+    );
+    assert_ne!(
+        What::change(HEAD, HEAD, computed(false).files, Kind::Guard).digest,
+        w.digest
+    );
+    let mr = What::merge_request(SOFTWARE_SCOPE, 9, HEAD, &fp(&builder()));
+    assert_eq!(mr.present(), ["repo", "pr", "head", "author"]);
+    assert_eq!(mr.digest, mr.compute_digest(Kind::MergeRequest));
+    for other in [
+        What::merge_request(SOFTWARE_SCOPE, 10, HEAD, &fp(&builder())),
+        What::merge_request("o/r", 9, HEAD, &fp(&builder())),
+        What::merge_request(SOFTWARE_SCOPE, 9, BASE, &fp(&builder())),
+        What::merge_request(SOFTWARE_SCOPE, 9, HEAD, &fp(&reviewer())),
+    ] {
+        assert_ne!(other.digest, mr.digest);
+    }
+    let r = What::rotate(&fp(&joshua()), &key_line(&stranger()));
+    assert_eq!(r.present(), ["replaces", "new_key"]);
+    assert_ne!(
+        What::rotate(&fp(&recovery()), &key_line(&stranger())).digest,
+        r.digest
+    );
+    assert_ne!(
+        What::rotate(&fp(&joshua()), &key_line(&recovery())).digest,
+        r.digest
+    );
+    assert_eq!(What::default().present(), Vec::<&str>::new());
+}
+
+/// Every structural refusal, one field at a time, from a valid envelope.
+#[test]
+fn structure_refusals() {
+    let g = guard_env(T0, N1);
+    let check = |e: &Envelope, want: &str| {
+        let err = e.validate().unwrap_err();
+        assert!(err.contains(want), "want {want:?}, got {err:?}");
+        // The same refusal through parse (serialized as given).
+        let mut t = serde_json::to_string_pretty(e).unwrap();
+        t.push('\n');
+        assert!(Envelope::parse(&t).is_err());
+    };
+    let mut e = g.clone();
+    e.format = "flynn-guard/1".into();
+    check(&e, "format must be grid-approval/1");
+    // what: reserved kinds, wrong field sets, bad values, digest.
+    for k in [Kind::Answer, Kind::Override, Kind::Install, Kind::Redact] {
+        let mut e = g.clone();
+        e.kind = k;
+        check(&e, "is reserved, not built yet");
+    }
+    let mut e = g.clone();
+    e.kind = Kind::MergeRequest;
+    check(
+        &e,
+        "must have exactly the fields repo, pr, head, author then digest",
+    );
+    let mut e = g.clone();
+    e.what.pr = Some(1);
+    check(&e, "exactly the fields base, head, files");
+    let mut e = g.clone();
+    e.what.base = Some("1111".into());
+    e.what = e.what.sealed(Kind::Guard);
+    check(&e, "full 40-hex commit ids");
+    let mut e = g.clone();
+    e.what.head = Some("A".repeat(40));
+    e.what = e.what.sealed(Kind::Guard);
+    check(&e, "full 40-hex commit ids");
+    let mut e = g.clone();
+    e.what.files = Some(vec![]);
+    e.what = e.what.sealed(Kind::Guard);
+    check(&e, "lists no files");
+    let mut e = g.clone();
+    e.what.digest = format!("sha256:{}", "0".repeat(64));
+    check(&e, "what.digest does not match");
+    let mr = Envelope::new(merge_draft(&fp(&builder())), T0, 60, N1.into()).unwrap();
+    let mut e = mr.clone();
+    e.what.repo = Some("no-slash".into());
+    e.what = e.what.sealed(Kind::MergeRequest);
+    check(&e, "what.repo must be OWNER/NAME");
+    let mut e = mr.clone();
+    e.what.pr = Some(0);
+    e.what = e.what.sealed(Kind::MergeRequest);
+    check(&e, "positive PR number");
+    let mut e = mr.clone();
+    e.what.author = Some("builder-agent".into());
+    e.what = e.what.sealed(Kind::MergeRequest);
+    check(&e, "key fingerprints");
+    let rot = Envelope::new(
+        rotate_draft(Role::Recovery, &recovery()),
+        T0,
+        2 * 86_400,
+        N1.into(),
+    )
+    .unwrap();
+    let mut e = rot.clone();
+    e.what.replaces = Some("SHA256:short".into());
+    e.what = e.what.sealed(Kind::Rotate);
+    check(&e, "key fingerprints");
+    for (line, want) in [
+        ("garbage".to_string(), "what.new_key:"),
+        (
+            key_line(&reviewer()),
+            "security-key P-256 key line with no comment",
+        ),
+        (
+            format!("{} comment", key_line(&stranger())),
+            "with no comment",
+        ),
+        (format!("{}\t", key_line(&stranger())), "with no comment"),
+        (key_line(&joshua()), "is the key it replaces"),
+    ] {
+        let mut e = rot.clone();
+        e.what.new_key = Some(line);
+        e.what = e.what.sealed(Kind::Rotate);
+        check(&e, want);
+    }
+    // scope
+    for s in ["", "a b", "o/r/x", "a\u{1b}b", &"s".repeat(TEXT_MAX + 1)] {
+        let mut e = g.clone();
+        e.scope = s.into();
+        check(&e, "scope must be");
+    }
+    for s in ["arcade", "o/r", "Plot.Node_x-1/so-ft.w_are"] {
+        let mut e = g.clone();
+        e.scope = s.into();
+        assert!(e.validate().is_ok(), "{s}");
+    }
+    // who
+    let mut e = g.clone();
+    e.who.signer = "joshua".into();
+    check(&e, "who.signer must be");
+    // policy
+    let mut e = g.clone();
+    e.policy.insert("rules".into(), "sha256:xyz".into());
+    check(&e, "policy rules must be sha256:<hex>");
+    let mut e = g.clone();
+    e.policy
+        .insert("rules".into(), format!("sha256:{}", "e".repeat(64)));
+    assert!(e.validate().is_ok());
+    let mut e = g.clone();
+    e.policy.clear();
+    check(&e, "must name policy protected-paths");
+    let mut e = g.clone();
+    e.kind = Kind::Miracle;
+    e.what = e.what.sealed(Kind::Miracle);
+    e.policy.clear();
+    check(&e, "must name policy protected-paths");
+    assert!(mr.policy.is_empty() && mr.validate().is_ok());
+    // weakening
+    let mut e = g.clone();
+    e.weakening.flag = true;
+    check(&e, "weakening flag disagrees");
+    let mut e = g.clone();
+    e.weakening.reasons = vec!["x".into()];
+    check(&e, "weakening flag disagrees");
+    let mut e = mr.clone();
+    e.weakening = Weakening {
+        flag: true,
+        reasons: vec!["x".into()],
+    };
+    check(&e, "only guard and miracle envelopes carry weakening");
+    for r in ["", "a\u{7}b", "caf\u{e9}", &"r".repeat(TEXT_MAX + 1)] {
+        let mut e = g.clone();
+        e.weakening = Weakening {
+            flag: true,
+            reasons: vec![r.into()],
+        };
+        check(&e, "weakening reasons must be printable");
+    }
+    let mut e = g.clone();
+    e.weakening = Weakening {
+        flag: true,
+        reasons: vec!["r".repeat(TEXT_MAX)],
+    };
+    assert!(e.validate().is_ok());
+    // nonce
+    for n in ["", "0123", &N1.to_uppercase(), &format!("{N1}0")] {
+        let mut e = g.clone();
+        e.nonce = n.into();
+        check(&e, "nonce must be 32 lowercase hex");
+    }
+    // time
+    let mut e = g.clone();
+    e.expires = e.created.clone();
+    check(&e, "expires must be after created");
+    let mut e = g.clone();
+    e.expires = flynn::util::format_utc(T0 + MAX_TTL + 1);
+    check(&e, "at most 7 days later");
+    let mut e = g.clone();
+    e.expires = flynn::util::format_utc(T0 + MAX_TTL);
+    assert!(e.validate().is_ok());
+    let mut e = g.clone();
+    e.created = "2026-12-01 10:00:00".into();
+    check(&e, "bad timestamp");
+    // not_before: rotate only, at least 24 h after created, before expires.
+    let mut e = rot.clone();
+    e.not_before = None;
+    check(&e, "a rotate envelope needs not_before");
+    let mut e = g.clone();
+    e.not_before = Some(flynn::util::format_utc(T0 + ROTATE_HOLD));
+    check(&e, "not_before is only for rotate");
+    let mut e = rot.clone();
+    e.not_before = Some(flynn::util::format_utc(T0 + ROTATE_HOLD - 1));
+    check(&e, "at least 24 h after created");
+    let mut e = rot.clone();
+    e.not_before = Some(flynn::util::format_utc(T0 + ROTATE_HOLD));
+    assert!(e.validate().is_ok());
+    let mut e = rot.clone();
+    e.not_before = Some(e.expires.clone());
+    check(&e, "not_before must be before expires");
+    let mut e = rot.clone();
+    e.not_before = Some("soon".into());
+    check(&e, "bad timestamp");
+}
+
+#[test]
+fn files_repo_and_printable_rules() {
+    let ok = computed(false).files;
+    assert!(validate_files(&ok).is_ok());
+    let mut dup = ok.clone();
+    dup[1] = dup[0].clone();
+    assert!(validate_files(&dup).unwrap_err().contains("sorted"));
+    let mut rev = ok.clone();
+    rev.reverse();
+    assert!(validate_files(&rev).unwrap_err().contains("sorted"));
+    let del = FileEntry {
+        path: "locks/gone.lock".into(),
+        mode: "000000".into(),
+        new: "deleted".into(),
+    };
+    assert!(validate_files(std::slice::from_ref(&del)).is_ok());
+    for bad in [
+        FileEntry {
+            mode: "100644".into(),
+            ..del.clone()
+        },
+        FileEntry {
+            new: "sha256:abc".into(),
+            ..ok[0].clone()
+        },
+        FileEntry {
+            mode: "040000".into(),
+            ..ok[0].clone()
+        },
+        FileEntry {
+            path: String::new(),
+            ..ok[0].clone()
+        },
+        FileEntry {
+            path: "a\u{202e}b".into(),
+            ..ok[0].clone()
+        },
+        FileEntry {
+            path: "a\tb".into(),
+            ..ok[0].clone()
+        },
+    ] {
+        assert!(
+            validate_files(&[bad])
+                .unwrap_err()
+                .contains("bad file entry")
+        );
+    }
+    for m in ["100755", "120000"] {
+        let f = FileEntry {
+            mode: m.into(),
+            ..ok[0].clone()
+        };
+        assert!(validate_files(&[f]).is_ok(), "{m}");
+    }
+    assert!(is_repo("PlotNode-Field-Robotics/software") && is_repo("a/b") && is_repo("a.b/c_d"));
+    for r in [
+        "",
+        "a",
+        "/b",
+        "a/",
+        "a/b/c",
+        "a b/c",
+        &format!("{}/b", "o".repeat(101)),
+    ] {
+        assert!(!is_repo(r), "{r:?}");
+    }
+    assert!(is_repo(&format!("{}/b", "o".repeat(100))));
+    assert!(is_printable(" ~") && is_printable(""));
+    assert!(!is_printable("\u{7f}") && !is_printable("\u{1f}") && !is_printable("é"));
+}
+
+#[test]
+fn envelope_new_bounds_and_rotate_hold() {
+    let d = guard_draft(&computed(false), &fp(&joshua()));
+    assert!(Envelope::new(d.clone(), T0, 0, N1.into()).is_err());
+    assert!(Envelope::new(d.clone(), T0, -1, N1.into()).is_err());
+    assert!(Envelope::new(d.clone(), T0, MAX_TTL + 1, N1.into()).is_err());
+    assert!(Envelope::new(d.clone(), T0, MAX_TTL, N1.into()).is_ok());
+    assert!(Envelope::new(d.clone(), T0, 1, N1.into()).is_ok());
+    assert!(Envelope::new(d, T0, 60, "bad".into()).is_err());
+    // D-044: rotate gets not_before = created + 24 h, so it needs ttl > 24 h.
+    let r = Envelope::new(
+        rotate_draft(Role::Recovery, &recovery()),
+        T0,
+        2 * 86_400,
+        N1.into(),
+    )
+    .unwrap();
+    assert_eq!(r.not_before.as_deref(), Some("2026-12-02T10:00:00Z"));
+    assert_eq!(r.not_before_unix(), T0 + ROTATE_HOLD);
+    assert_eq!(r.door, Door::OneWay);
+    assert!(
+        Envelope::new(
+            rotate_draft(Role::Recovery, &recovery()),
+            T0,
+            ROTATE_HOLD,
+            N1.into()
+        )
+        .unwrap_err()
+        .contains("before expires")
+    );
+    // Fallbacks for times that never validated (fail closed).
+    let mut bad = guard_env(T0, N1);
+    bad.created = "x".into();
+    bad.expires = "y".into();
+    assert_eq!(bad.created_unix(), i64::MAX);
+    assert_eq!(bad.expires_unix(), i64::MIN);
+    assert_eq!(bad.not_before_unix(), i64::MAX);
+    bad.not_before = Some("z".into());
+    assert_eq!(bad.not_before_unix(), i64::MAX);
+}
+
+// ---------------------------------------------------------------- phrase
+
+#[test]
+fn the_word_list_is_the_published_bip39_list() {
+    assert_eq!(flynn::util::sha256_hex(WORDS.as_bytes()), WORDS_SHA256);
+    let words: Vec<&str> = WORDS.lines().collect();
+    assert_eq!(words.len(), WORD_COUNT);
+    assert!(words.windows(2).all(|w| w[0] < w[1]));
+    assert!(
+        words
+            .iter()
+            .all(|w| (3..=8).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_lowercase()))
+    );
+    assert_eq!(word(0), "abandon");
+    assert_eq!(word(1), "ability");
+    assert_eq!(word(2047), "zoo");
+    assert_eq!(word(2048), "?");
+}
+
+#[test]
+fn code_phrase_vectors() {
+    // Computed independently (Python hashlib), see the module docs.
+    assert_eq!(indexes(b""), [1245, 1847, 715]);
+    assert_eq!(code_phrase(b""), "option tragic floor");
+    assert_eq!(indexes(b"abc"), [1058, 349, 942]);
+    assert_eq!(code_phrase(b"abc"), "lounge close into");
+    assert_eq!(code_phrase(b"{}\n"), "fatigue exist blanket");
+    assert_eq!(phrase::DOMAIN, b"grid-approval/code");
+    let e = guard_env(T0, N1);
+    assert_eq!(e.code_phrase(), code_phrase(e.to_canonical().as_bytes()));
+    assert_ne!(e.code_phrase(), guard_env(T0, N2).code_phrase());
+}
+
+// ---------------------------------------------------------------- pinned keys
+
+#[test]
+fn pinned_keys_rules() {
+    let pin = fp(&joshua());
+    let k = |role, t: &TestKey| PinnedKey { role, key: pk(t) };
+    let ok = PinnedKeys::new(
+        vec![
+            k(Role::Joshua, &joshua()),
+            k(Role::Recovery, &recovery()),
+            k(Role::Reviewer, &reviewer()),
+            k(Role::Reviewer, &builder()),
+        ],
+        &pin,
+    )
+    .unwrap();
+    assert_eq!(ok.keys().len(), 4);
+    assert_eq!(ok.of(Role::Recovery).unwrap().key, pk(&recovery()));
+    assert_eq!(ok.of(Role::Reviewer).unwrap().key, pk(&reviewer()));
+    assert_eq!(ok.find(&pk(&builder()).blob).unwrap().role, Role::Reviewer);
+    assert!(ok.find(&pk(&stranger()).blob).is_none());
+    let only = PinnedKeys::new(vec![k(Role::Joshua, &joshua())], &pin).unwrap();
+    assert!(only.of(Role::Recovery).is_none());
+    let err = |keys: Vec<PinnedKey>, pin: &str| PinnedKeys::new(keys, pin).unwrap_err();
+    assert!(err(vec![k(Role::Joshua, &joshua())], "").contains("FLYNN_KEY_FP is not set"));
+    assert!(err(vec![], &pin).contains("exactly one joshua key (found 0)"));
+    assert!(
+        err(
+            vec![k(Role::Joshua, &joshua()), k(Role::Joshua, &stranger())],
+            &pin
+        )
+        .contains("found 2")
+    );
+    assert!(
+        err(
+            vec![
+                k(Role::Joshua, &joshua()),
+                k(Role::Recovery, &recovery()),
+                k(Role::Recovery, &stranger())
+            ],
+            &pin
+        )
+        .contains("at most one recovery key")
+    );
+    let plain_joshua = TestKey::plain(1);
+    assert!(
+        err(vec![k(Role::Joshua, &plain_joshua)], &fp(&plain_joshua))
+            .contains("wrong type (want security-key P-256)")
+    );
+    assert!(
+        err(
+            vec![
+                k(Role::Joshua, &joshua()),
+                k(Role::Recovery, &TestKey::plain(2))
+            ],
+            &pin
+        )
+        .contains("recovery key")
+    );
+    assert!(
+        err(
+            vec![k(Role::Joshua, &joshua()), k(Role::Reviewer, &stranger())],
+            &pin
+        )
+        .contains("want plain P-256 ecdsa")
+    );
+    assert!(
+        err(
+            vec![k(Role::Joshua, &joshua()), k(Role::Recovery, &joshua())],
+            &pin
+        )
+        .contains("pinned twice")
+    );
+    assert!(
+        err(
+            vec![
+                k(Role::Joshua, &joshua()),
+                k(Role::Reviewer, &reviewer()),
+                k(Role::Reviewer, &reviewer())
+            ],
+            &pin
+        )
+        .contains("pinned twice")
+    );
+    assert!(
+        err(vec![k(Role::Joshua, &joshua())], &fp(&stranger()))
+            .contains("but the pinned FLYNN KEY is")
+    );
+}
+
+#[test]
+fn pinned_keys_from_allowed_signers() {
+    let p = pinned();
+    assert_eq!(p.keys().len(), 3);
+    assert_eq!(p.of(Role::Joshua).unwrap().key, pk(&joshua()));
+    // Legacy-only lines are not envelope keys: no joshua key, fail closed.
+    let legacy = AllowedSigners::parse(&format!(
+        "flynn namespaces=\"grid-guard,grid-miracle\" {}\n",
+        joshua().pub_line("")
+    ))
+    .unwrap();
+    let e = PinnedKeys::from_allowed_signers(&legacy, &fp(&joshua())).unwrap_err();
+    assert!(e.contains("exactly one joshua key (found 0)"), "{e}");
+    // The migration line (all three namespaces) counts, by principal.
+    let mig = AllowedSigners::parse(&format!(
+        "joshua namespaces=\"grid-approval,grid-guard,grid-miracle\" {}\n",
+        joshua().pub_line("")
+    ))
+    .unwrap();
+    assert!(PinnedKeys::from_allowed_signers(&mig, &fp(&joshua())).is_ok());
+    // On a grid-approval line, only a role may be the principal (I10).
+    let bad = AllowedSigners::parse(&format!(
+        "joshua namespaces=\"grid-approval\" {}\nflynn namespaces=\"grid-approval\" {}\n",
+        joshua().pub_line(""),
+        recovery().pub_line("")
+    ))
+    .unwrap();
+    let e = PinnedKeys::from_allowed_signers(&bad, &fp(&joshua())).unwrap_err();
+    assert!(
+        e.contains("principal joshua, recovery or reviewer, not \"flynn\""),
+        "{e}"
+    );
+}
+
+#[test]
+fn allowed_signers_accepts_the_migration_namespace_sets_only() {
+    let line = joshua().pub_line("");
+    for ns in [
+        "grid-guard,grid-miracle",
+        "grid-approval,grid-guard,grid-miracle",
+        "grid-miracle,grid-approval,grid-guard",
+        "grid-approval,grid-miracle",
+        "grid-approval",
+    ] {
+        assert!(
+            AllowedSigners::parse(&format!("joshua namespaces=\"{ns}\" {line}")).is_ok(),
+            "{ns}"
+        );
+    }
+    for ns in [
+        "grid-approval,grid-guard",
+        "grid-guard",
+        "grid-miracle",
+        "grid-approval,git",
+        "grid-approval,grid-approval",
+        "",
+    ] {
+        let e = AllowedSigners::parse(&format!("joshua namespaces=\"{ns}\" {line}")).unwrap_err();
+        assert!(e.contains("namespaces must be exactly"), "{ns}: {e}");
+    }
+    // A grid-approval-only key never verifies a legacy guard card or MIRACLE.
+    let a =
+        AllowedSigners::parse(&format!("recovery namespaces=\"grid-approval\" {line}")).unwrap();
+    let s = joshua().sign(b"m", "grid-guard", 0x21, 1);
+    assert!(
+        a.verify(b"m", &s, "grid-guard")
+            .unwrap_err()
+            .contains("not allowed")
+    );
+    let s = joshua().sign(b"m", NAMESPACE, 0x21, 1);
+    assert!(a.verify(b"m", &s, NAMESPACE).is_ok());
+}
+
+// ---------------------------------------------------------------- verify
+
+#[test]
+fn a_valid_guard_envelope_is_approved() {
+    let e = guard_env(T0, N1);
+    let t = e.to_canonical();
+    let ok = run(&t, &sig(&joshua(), &t), &want_of(&e), T0 + 10).unwrap();
+    assert_eq!(ok.envelope, e);
+    assert_eq!(ok.role, Role::Joshua);
+    assert_eq!(ok.fingerprint, fp(&joshua()));
+    assert_eq!(ok.flags, 0x21);
+    assert_eq!(ok.counter, 3);
+    assert_eq!(ok.code_phrase, e.code_phrase());
+    // The judge's want, computed from git, is exactly this envelope's.
+    assert_eq!(want_for_guard(&computed(false)), want_of(&e));
+}
+
+#[test]
+fn every_refusal() {
+    let e = guard_env(T0, N1);
+    let t = e.to_canonical();
+    let want = want_of(&e);
+    let good = sig(&joshua(), &t);
+    let id = |r: Result<flynn::approval::verify::Approved, Refusal>| r.unwrap_err().id();
+    // 1. bytes
+    assert_eq!(
+        verify(b"\xff\xfe", &good, &pinned(), &want, T0, &never).unwrap_err(),
+        Refusal::NotUtf8
+    );
+    assert_eq!(id(run(&format!("{t}\n"), &good, &want, T0)), "malformed");
+    // 2. signature, namespace, pinned key
+    assert_eq!(
+        id(run(&t, "not a signature", &want, T0)),
+        "signature-format"
+    );
+    let r = run(
+        &t,
+        &joshua().sign(t.as_bytes(), "grid-guard", 0x21, 1),
+        &want,
+        T0,
+    );
+    assert_eq!(r.unwrap_err(), Refusal::Namespace("grid-guard".into()));
+    let r = run(&t, &sig(&stranger(), &t), &want, T0);
+    assert_eq!(r.unwrap_err(), Refusal::UnknownKey(fp(&stranger())));
+    // 3. who names exactly the key and its pinned role; role limits.
+    let mut other = e.clone();
+    other.who.signer = fp(&recovery());
+    let ot = other.to_canonical();
+    assert_eq!(
+        run(&ot, &sig(&joshua(), &ot), &want, T0).unwrap_err(),
+        Refusal::SignerMismatch {
+            envelope: fp(&recovery()),
+            key: fp(&joshua())
+        }
+    );
+    let mut other = e.clone();
+    other.who.role = Role::Recovery;
+    let ot = other.to_canonical();
+    assert_eq!(
+        run(&ot, &sig(&joshua(), &ot), &want, T0).unwrap_err(),
+        Refusal::RoleMismatch {
+            envelope: Role::Recovery,
+            pinned: Role::Joshua
+        }
+    );
+    // The recovery key may sign only rotate: a guard envelope it signs is refused.
+    let mut other = e.clone();
+    other.who = Who {
+        signer: fp(&recovery()),
+        role: Role::Recovery,
+    };
+    let ot = other.to_canonical();
+    assert_eq!(
+        run(&ot, &sig(&recovery(), &ot), &want, T0).unwrap_err(),
+        Refusal::RoleLimit {
+            role: Role::Recovery,
+            kind: Kind::Guard
+        }
+    );
+    // The reviewer key may sign only merge-request.
+    other.who = Who {
+        signer: fp(&reviewer()),
+        role: Role::Reviewer,
+    };
+    let ot = other.to_canonical();
+    assert_eq!(
+        id(run(
+            &ot,
+            &reviewer().sign(ot.as_bytes(), NAMESPACE, 0, 0),
+            &want,
+            T0
+        )),
+        "role-limit"
+    );
+    // 4. signature over other bytes; UP missing on a Secure Enclave key.
+    let t2 = guard_env(T0, N2).to_canonical();
+    assert_eq!(
+        id(run(&t, &sig(&joshua(), &t2), &want, T0)),
+        "bad-signature"
+    );
+    let no_up = joshua().sign(t.as_bytes(), NAMESPACE, 0x04, 1);
+    assert_eq!(run(&t, &no_up, &want, T0).unwrap_err(), Refusal::UpRequired);
+    // 5. binding
+    let mut w = want.clone();
+    w.kind = Kind::Miracle;
+    assert_eq!(
+        run(&t, &good, &w, T0).unwrap_err(),
+        Refusal::KindMismatch {
+            envelope: Kind::Guard,
+            want: Kind::Miracle
+        }
+    );
+    let mut w = want.clone();
+    w.scope = "arcade".into();
+    assert_eq!(run(&t, &good, &w, T0).unwrap_err(), Refusal::ScopeMismatch);
+    let mut w = want.clone();
+    w.policy.insert(
+        "protected-paths".into(),
+        format!("sha256:{}", "9".repeat(64)),
+    );
+    assert_eq!(run(&t, &good, &w, T0).unwrap_err(), Refusal::PolicyMismatch);
+    let mut w = want.clone();
+    w.policy
+        .insert("rules".into(), format!("sha256:{}", "9".repeat(64)));
+    assert_eq!(run(&t, &good, &w, T0).unwrap_err(), Refusal::PolicyMismatch);
+    let mut w = want.clone();
+    w.what = What::change(BASE, BASE, computed(false).files, Kind::Guard);
+    assert_eq!(run(&t, &good, &w, T0).unwrap_err(), Refusal::WhatMismatch);
+    let w = want_for_guard(&computed(true));
+    assert_eq!(
+        run(&t, &good, &w, T0).unwrap_err(),
+        Refusal::WeakeningMismatch
+    );
+    let mut w = want.clone();
+    w.weakening = None;
+    assert!(run(&t, &good, &w, T0).is_ok());
+    // 6. time
+    assert_eq!(
+        id(run(&t, &good, &want, T0 - MAX_SKEW - 1)),
+        "created-in-future"
+    );
+    assert!(run(&t, &good, &want, T0 - MAX_SKEW).is_ok());
+    assert_eq!(id(run(&t, &good, &want, T0 + 3600)), "expired");
+    assert!(run(&t, &good, &want, T0 + 3599).is_ok());
+    // 7. nonce
+    let r = verify(t.as_bytes(), &good, &pinned(), &want, T0, &|n| n == N1);
+    assert_eq!(r.unwrap_err(), Refusal::NonceReused);
+    let r = verify(t.as_bytes(), &good, &pinned(), &want, T0, &|n| n == N2);
+    assert!(r.is_ok());
+}
+
+#[test]
+fn merge_request_envelopes() {
+    let e = Envelope::new(merge_draft(&fp(&builder())), T0, 600, N1.into()).unwrap();
+    let t = e.to_canonical();
+    // Reviewer keys are plain ecdsa: no flags, no UP needed.
+    let s = reviewer().sign(t.as_bytes(), NAMESPACE, 0, 0);
+    let ok = run(&t, &s, &want_of(&e), T0).unwrap();
+    assert_eq!((ok.role, ok.flags, ok.counter), (Role::Reviewer, 0, 0));
+    // D-048: a builder can't request a merge of its own work.
+    let own = Envelope::new(merge_draft(&fp(&reviewer())), T0, 600, N1.into()).unwrap();
+    let ot = own.to_canonical();
+    let s = reviewer().sign(ot.as_bytes(), NAMESPACE, 0, 0);
+    assert_eq!(
+        run(&ot, &s, &want_of(&own), T0).unwrap_err(),
+        Refusal::AuthorIsSigner
+    );
+    // The FLYNN KEY cannot sign a merge request (reviewer only).
+    let mut j = e.clone();
+    j.who = Who {
+        signer: fp(&joshua()),
+        role: Role::Joshua,
+    };
+    let jt = j.to_canonical();
+    assert_eq!(
+        id_of(run(&jt, &sig(&joshua(), &jt), &want_of(&j), T0)),
+        "role-limit"
+    );
+}
+
+fn id_of(r: Result<flynn::approval::verify::Approved, Refusal>) -> &'static str {
+    r.unwrap_err().id()
+}
+
+/// D-043/D-044: the recovery key may only rotate, and a rotate waits 24 h.
+#[test]
+fn rotate_needs_the_24h_hold() {
+    let e = Envelope::new(
+        rotate_draft(Role::Recovery, &recovery()),
+        T0,
+        2 * 86_400,
+        N1.into(),
+    )
+    .unwrap();
+    let t = e.to_canonical();
+    let s = sig(&recovery(), &t);
+    let w = want_of(&e);
+    assert_eq!(run(&t, &s, &w, T0).unwrap_err(), Refusal::NotYetValid);
+    assert_eq!(
+        run(&t, &s, &w, T0 + ROTATE_HOLD - 1).unwrap_err(),
+        Refusal::NotYetValid
+    );
+    let ok = run(&t, &s, &w, T0 + ROTATE_HOLD).unwrap();
+    assert_eq!(ok.role, Role::Recovery);
+    assert_eq!(id_of(run(&t, &s, &w, T0 + 2 * 86_400)), "expired");
+    // The FLYNN KEY may rotate too, with the same hold.
+    let e = Envelope::new(
+        rotate_draft(Role::Joshua, &joshua()),
+        T0,
+        2 * 86_400,
+        N2.into(),
+    )
+    .unwrap();
+    let t = e.to_canonical();
+    let s = sig(&joshua(), &t);
+    assert_eq!(id_of(run(&t, &s, &want_of(&e), T0 + 60)), "not-yet-valid");
+    assert!(run(&t, &s, &want_of(&e), T0 + ROTATE_HOLD).is_ok());
+    // A rotate that tries to skip the hold does not even parse.
+    let mut short = e.clone();
+    short.not_before = Some(flynn::util::format_utc(T0 + 60));
+    let st = short.to_canonical();
+    assert_eq!(
+        id_of(run(&st, &sig(&joshua(), &st), &want_of(&short), T0 + 120)),
+        "malformed"
+    );
+    // The recovery key needs UP like the FLYNN KEY.
+    let e = Envelope::new(
+        rotate_draft(Role::Recovery, &recovery()),
+        T0,
+        2 * 86_400,
+        N1.into(),
+    )
+    .unwrap();
+    let t = e.to_canonical();
+    let s = recovery().sign(t.as_bytes(), NAMESPACE, 0x00, 1);
+    assert_eq!(
+        run(&t, &s, &want_of(&e), T0 + ROTATE_HOLD).unwrap_err(),
+        Refusal::UpRequired
+    );
+}
+
+#[test]
+fn refusal_ids_are_distinct_and_messages_say_why() {
+    let all = [
+        (Refusal::NotUtf8, "not UTF-8"),
+        (Refusal::Malformed("m".into()), "envelope refused: m"),
+        (Refusal::Signature("s".into()), "does not parse: s"),
+        (
+            Refusal::Namespace("ns".into()),
+            "namespace is \"ns\", want \"grid-approval\"",
+        ),
+        (
+            Refusal::UnknownKey("SHA256:k".into()),
+            "SHA256:k is not a pinned key",
+        ),
+        (
+            Refusal::SignerMismatch {
+                envelope: "A".into(),
+                key: "B".into(),
+            },
+            "who.signer is A, but the signature was made by B",
+        ),
+        (
+            Refusal::RoleMismatch {
+                envelope: Role::Recovery,
+                pinned: Role::Joshua,
+            },
+            "who.role is recovery, but the key is pinned as joshua",
+        ),
+        (
+            Refusal::RoleLimit {
+                role: Role::Reviewer,
+                kind: Kind::Guard,
+            },
+            "role reviewer may not sign kind guard",
+        ),
+        (Refusal::BadSignature("b".into()), "signature: b"),
+        (Refusal::UpRequired, "UP (user present)"),
+        (
+            Refusal::KindMismatch {
+                envelope: Kind::Guard,
+                want: Kind::Rotate,
+            },
+            "kind is guard, want rotate",
+        ),
+        (Refusal::ScopeMismatch, "scope differs"),
+        (Refusal::PolicyMismatch, "policy (which rules) differs"),
+        (Refusal::WhatMismatch, "what differs"),
+        (Refusal::WeakeningMismatch, "weakening differs"),
+        (Refusal::AuthorIsSigner, "its own author (D-048)"),
+        (Refusal::Future, "created in the future"),
+        (Refusal::Expired, "expired"),
+        (Refusal::NotYetValid, "not valid yet (not_before, D-044)"),
+        (Refusal::NonceReused, "nonce already used"),
+    ];
+    let ids: std::collections::BTreeSet<&str> = all.iter().map(|(r, _)| r.id()).collect();
+    assert_eq!(ids.len(), all.len());
+    for (r, msg) in &all {
+        assert!(r.to_string().contains(msg), "{r:?}: {r}");
+    }
+    let want_ids = [
+        "not-utf8",
+        "malformed",
+        "signature-format",
+        "namespace",
+        "unknown-key",
+        "signer-mismatch",
+        "role-mismatch",
+        "role-limit",
+        "bad-signature",
+        "up-required",
+        "kind-mismatch",
+        "scope-mismatch",
+        "policy-mismatch",
+        "what-mismatch",
+        "weakening-mismatch",
+        "author-is-signer",
+        "created-in-future",
+        "expired",
+        "not-yet-valid",
+        "nonce-reused",
+    ];
+    let got: Vec<&str> = all.iter().map(|(r, _)| r.id()).collect();
+    assert_eq!(got, want_ids);
+    // Control characters in reflected text are escaped.
+    let r = Refusal::Malformed("a\u{1b}[2Jb".into());
+    assert!(!r.to_string().contains('\u{1b}'), "{r}");
+}
+
+// ---------------------------------------------------------------- guard cards
+
+#[test]
+fn legacy_manifest_maps_onto_the_envelope_and_back() {
+    let c = computed(true);
+    let m = Manifest::new(c.clone(), T0, 72 * 3600, N1.into()).unwrap();
+    let e = from_manifest(&m, &fp(&joshua())).unwrap();
+    assert_eq!(e.kind, Kind::Guard);
+    assert_eq!(e.what.base.as_deref(), Some(BASE));
+    assert_eq!(e.what.head.as_deref(), Some(HEAD));
+    assert_eq!(e.what.files.as_ref(), Some(&c.files));
+    assert_eq!(e.policy["protected-paths"], c.policy);
+    assert_eq!(
+        (e.created.as_str(), e.expires.as_str(), e.nonce.as_str()),
+        (m.created.as_str(), m.expires.as_str(), m.nonce.as_str())
+    );
+    assert_eq!(e.weakening.reasons, c.weakening_reasons);
+    assert!(e.weakening.flag);
+    assert_eq!(e.scope, SOFTWARE_SCOPE);
+    assert_eq!(e.who.role, Role::Joshua);
+    assert_eq!(to_manifest(&e).unwrap(), m);
+    // A trust-root change maps to kind miracle and back.
+    let mut mc = computed(true);
+    mc.approval = Approval::Miracle;
+    mc.files = vec![file("locks/allowed_signers", 'a')];
+    let mm = Manifest::new(mc, T0, 3600, N1.into()).unwrap();
+    let me = from_manifest(&mm, &fp(&joshua())).unwrap();
+    assert_eq!((me.kind, me.door), (Kind::Miracle, Door::OneWay));
+    assert_eq!(to_manifest(&me).unwrap(), mm);
+    // Other kinds have no card view.
+    let r = Envelope::new(
+        rotate_draft(Role::Recovery, &recovery()),
+        T0,
+        2 * 86_400,
+        N1.into(),
+    )
+    .unwrap();
+    assert!(to_manifest(&r).is_none());
+    let mut np = e.clone();
+    np.policy.clear();
+    assert!(to_manifest(&np).is_none());
+    assert_eq!(acard::kind_of(Approval::Guard), Kind::Guard);
+    assert_eq!(acard::kind_of(Approval::Miracle), Kind::Miracle);
+}
+
+#[test]
+fn approval_text_for_both_formats() {
+    let c = computed(false);
+    let (t, m, ns) = approval_text(c.clone(), None, T0, 3600, N1.into()).unwrap();
+    assert_eq!(ns, "grid-guard");
+    assert_eq!(Manifest::parse(&t).unwrap(), m);
+    let (t, m, ns) = approval_text(c.clone(), Some(&fp(&joshua())), T0, 3600, N1.into()).unwrap();
+    assert_eq!(ns, NAMESPACE);
+    let e = Envelope::parse(&t).unwrap();
+    assert_eq!(to_manifest(&e).unwrap(), m);
+    assert_eq!(e, guard_env(T0, N1));
+    assert!(approval_text(c.clone(), Some("nope"), T0, 3600, N1.into()).is_err());
+    assert!(approval_text(c, None, T0, 0, N1.into()).is_err());
+}
+
+#[test]
+fn envelope_comment_fences() {
+    let e = guard_env(T0, N1);
+    let t = e.to_canonical();
+    let s = sig(&joshua(), &t);
+    let body = render_comment(&t, &s);
+    assert!(body.starts_with(&format!("{ENVELOPE_FENCE}\n{{")));
+    assert!(body.contains(&format!("\n```\n\n{SIG_FENCE}\n-----BEGIN")));
+    assert_eq!(parse_comment(&body).unwrap(), (t.clone(), s.clone()));
+    assert_eq!(parse_comment(&body.replace('\n', "\r\n")).unwrap(), (t, s));
+    assert!(looks_like_card(&body) && looks_like_card(&body.replace('\n', "\r\n")));
+    assert!(!flynn::comment::looks_like_card(&body));
+    let legacy = flynn::comment::render("{}\n", "SIG\n");
+    assert!(!looks_like_card(&legacy));
+    assert!(!looks_like_card("see ```grid-approval-signature only"));
+    assert!(!looks_like_card("text ```grid-approval inline"));
+    assert!(parse_comment(&legacy).is_err());
+    assert!(parse_comment(&format!("hi\n{body}")).is_err());
+    assert!(parse_comment(&format!("{body}\nthanks")).is_err());
+}
+
+fn card_body(e: &Envelope, k: &TestKey) -> String {
+    let t = e.to_canonical();
+    render_comment(&t, &sig(k, &t))
+}
+
+#[test]
+fn the_judge_accepts_both_formats_with_the_same_outcome() {
+    let c = computed(false);
+    let pin = fp(&joshua());
+    // Envelope card.
+    let e = guard_env(T0, N1);
+    let a =
+        check_envelope_card(&card_body(&e, &joshua()), &allowed(), &pin, &c, T0, &never).unwrap();
+    assert_eq!(
+        a,
+        AcceptedCard {
+            format: "grid-approval/1",
+            approval: Approval::Guard,
+            weakening: false,
+            files: 2,
+            nonce: N1.into(),
+            created_unix: T0,
+            signer: format!("joshua {pin}"),
+            code_phrase: e.code_phrase(),
+        }
+    );
+    // Legacy card for the same change.
+    let m = Manifest::new(c.clone(), T0, 3600, N2.into()).unwrap();
+    let mt = m.to_canonical();
+    let body = flynn::comment::render(&mt, &joshua().sign(mt.as_bytes(), "grid-guard", 0x21, 1));
+    let l = check_legacy_card(&body, &allowed(), &pin, &c, T0).unwrap();
+    assert_eq!(
+        l,
+        AcceptedCard {
+            format: "flynn-guard/1",
+            approval: Approval::Guard,
+            weakening: false,
+            files: 2,
+            nonce: N2.into(),
+            created_unix: T0,
+            signer: format!("flynn {pin}"),
+            code_phrase: code_phrase(mt.as_bytes()),
+        }
+    );
+    // Failures carry the reason (and for envelopes the stable id).
+    let e1 = check_envelope_card(&card_body(&e, &joshua()), &allowed(), &pin, &c, T0, &|_| {
+        true
+    })
+    .unwrap_err();
+    assert_eq!(
+        e1,
+        vec!["grid-approval/1 [nonce-reused]: nonce already used".to_string()]
+    );
+    let e2 = check_envelope_card("```grid-approval\n{}\n", &allowed(), &pin, &c, T0, &never)
+        .unwrap_err();
+    assert!(e2[0].contains("unterminated"), "{e2:?}");
+    let legacy_only = AllowedSigners::parse(&format!(
+        "flynn namespaces=\"grid-guard,grid-miracle\" {}\n",
+        joshua().pub_line("")
+    ))
+    .unwrap();
+    let e3 = check_envelope_card(
+        &card_body(&e, &joshua()),
+        &legacy_only,
+        &pin,
+        &c,
+        T0,
+        &never,
+    )
+    .unwrap_err();
+    assert!(e3[0].contains("exactly one joshua key"), "{e3:?}");
+    // The other change: what differs.
+    let e4 = check_envelope_card(
+        &card_body(&e, &joshua()),
+        &allowed(),
+        &pin,
+        &computed(true),
+        T0,
+        &never,
+    )
+    .unwrap_err();
+    assert!(
+        e4[0].contains("[weakening-mismatch]") || e4[0].contains("[what-mismatch]"),
+        "{e4:?}"
+    );
+    let e5 = check_legacy_card("no card", &allowed(), &pin, &c, T0).unwrap_err();
+    assert!(
+        e5[0].contains("expected a ```flynn-manifest block"),
+        "{e5:?}"
+    );
+    let e6 = check_legacy_card(&body, &allowed(), &pin, &c, T0 + 3600).unwrap_err();
+    assert!(e6.join(" ").contains("expired"), "{e6:?}");
+}
+
+// ---------------------------------------------------------------- card display
+
+#[test]
+fn the_card_shows_the_code_phrase_before_the_verdict() {
+    let dir = tempdir("approval-card");
+    git(&dir, &["init", "-q"]);
+    let w = |p: &str, s: &str| {
+        let f = dir.join(p);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, s).unwrap();
+    };
+    w("locks/protected-paths.txt", "locks/\n");
+    w("locks/actions.lock", "a@1 v1\n");
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "base"]);
+    let base = git(&dir, &["rev-parse", "HEAD"]);
+    w("locks/actions.lock", "a@1 v1\nb@1 v1\n");
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "head"]);
+    let head = git(&dir, &["rev-parse", "HEAD"]);
+    let g = flynn::git::Git::work_tree(dir.to_str().unwrap());
+    let c = flynn::manifest::compute(&g, &base, &head).unwrap();
+    let (t, m, _) = approval_text(c, Some(&fp(&joshua())), T0, 3600, N1.into()).unwrap();
+    let p = code_phrase(t.as_bytes());
+    let card = flynn::card::render_with(&m, &g, Some(7), Some(&p));
+    let at = card
+        .find(&format!("  code phrase  {p}\n"))
+        .expect("phrase line");
+    assert!(
+        card[at..].contains("(D-045: approve on the phone only if guard-approve shows the same)")
+    );
+    assert!(at > card.find("SUMMARY").unwrap());
+    assert!(card.trim_end().ends_with(flynn::card::VERDICT_OK), "{card}");
+    let plain = flynn::card::render(&m, &g, Some(7));
+    assert!(!plain.contains("code phrase"));
+    assert_eq!(plain, flynn::card::render_with(&m, &g, Some(7), None));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------- enrolment
+
+#[test]
+fn recovery_enrolment_text_and_line() {
+    let s = enrolment_steps();
+    assert!(s.starts_with("RECOVERY KEY ENROLMENT (D-043)"));
+    assert!(s.contains(&format!(
+        "sc_auth create-ctk-identity -l {RECOVERY_LABEL} -k p-256-ne -t bio"
+    )));
+    assert!(s.contains("-w /usr/lib/ssh-keychain.dylib -K -N"));
+    assert!(s.contains("flynn recovery-enrolment --pub grid-recovery-key.pub"));
+    assert!(s.contains("namespace grid-approval only, role `recovery`"));
+    assert!(s.ends_with("guard card.\n"));
+    // No host, address or account in the public text.
+    assert!(!s.contains('@') && !s.contains(".local") && !s.contains("192."));
+    let (line, f) = recovery_line(&recovery().pub_line("some comment")).unwrap();
+    assert_eq!(
+        line,
+        format!(
+            "recovery namespaces=\"grid-approval\" {}",
+            key_line(&recovery())
+        )
+    );
+    assert_eq!(f, fp(&recovery()));
+    let parsed = AllowedSigners::parse(&line).unwrap();
+    assert_eq!(parsed.signers[0].principals, "recovery");
+    let e = recovery_line(&reviewer().pub_line("")).unwrap_err();
+    assert!(e.contains("plain ecdsa"), "{e}");
+    assert!(recovery_line("ssh-ed25519 AAAA").is_err());
+}
+
+#[test]
+fn rotate_phone_notice() {
+    let e = Envelope::new(
+        rotate_draft(Role::Recovery, &recovery()),
+        T0,
+        2 * 86_400,
+        N1.into(),
+    )
+    .unwrap();
+    let n = rotate_notice(&e).unwrap();
+    assert!(n.contains(&format!(
+        "requested by the recovery key {}",
+        fp(&recovery())
+    )));
+    assert!(n.contains(&format!(
+        "It replaces {} with {}.",
+        fp(&joshua()),
+        fp(&stranger())
+    )));
+    assert!(n.contains("no earlier than 2026-12-02T10:00:00Z (24 h hold, D-044)"));
+    assert!(n.contains(&format!("Code phrase: {}.", e.code_phrase())));
+    assert!(
+        rotate_notice(&guard_env(T0, N1))
+            .unwrap_err()
+            .contains("not a rotate")
+    );
+}
+
+// ---------------------------------------------------------------- properties
+//
+// Property tests in place of Kani harnesses (Kani is not used in this repo
+// yet, see MIGRATION.md): a fixed-seed xorshift generator, so a failure is
+// reproducible.
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+    fn hex(&mut self, len: usize) -> String {
+        (0..len)
+            .map(|_| char::from(b"0123456789abcdef"[self.below(16) as usize]))
+            .collect()
+    }
+}
+
+fn random_envelope(r: &mut Rng) -> Envelope {
+    let created = T0 + r.below(10 * 365 * 86_400) as i64;
+    let nonce = r.hex(32);
+    match r.below(3) {
+        0 => {
+            let n = 1 + r.below(4) as usize;
+            let mut paths: Vec<String> = (0..n).map(|i| format!("p{i}/{}", r.hex(6))).collect();
+            paths.sort();
+            let files = paths
+                .into_iter()
+                .map(|p| FileEntry {
+                    path: p,
+                    mode: "100644".into(),
+                    new: format!("sha256:{}", r.hex(64)),
+                })
+                .collect();
+            let weakening = r.below(2) == 0;
+            let c = Computed {
+                base: r.hex(40),
+                head: r.hex(40),
+                approval: if r.below(2) == 0 {
+                    Approval::Guard
+                } else {
+                    Approval::Miracle
+                },
+                policy: format!("sha256:{}", r.hex(64)),
+                weakening,
+                weakening_reasons: if weakening { vec![r.hex(8)] } else { vec![] },
+                files,
+            };
+            let ttl = 1 + r.below(MAX_TTL as u64) as i64;
+            Envelope::new(guard_draft(&c, &fp(&joshua())), created, ttl, nonce).unwrap()
+        }
+        1 => {
+            let ttl = 1 + r.below(MAX_TTL as u64) as i64;
+            let d = Draft {
+                what: What::merge_request(
+                    SOFTWARE_SCOPE,
+                    1 + r.below(9999),
+                    &r.hex(40),
+                    &fp(&builder()),
+                ),
+                ..merge_draft(&fp(&builder()))
+            };
+            Envelope::new(d, created, ttl, nonce).unwrap()
+        }
+        _ => {
+            let ttl = ROTATE_HOLD + 1 + r.below((MAX_TTL - ROTATE_HOLD - 1) as u64) as i64;
+            Envelope::new(
+                rotate_draft(Role::Recovery, &recovery()),
+                created,
+                ttl,
+                nonce,
+            )
+            .unwrap()
+        }
+    }
+}
+
+/// parse(render(e)) == e, and the phrase is a function of the bytes.
+#[test]
+fn prop_canonical_round_trip() {
+    let mut r = Rng(0x9e37_79b9_7f4a_7c15);
+    for _ in 0..300 {
+        let e = random_envelope(&mut r);
+        let t = e.to_canonical();
+        assert_eq!(Envelope::parse(&t).unwrap(), e, "{t}");
+        assert_eq!(e.code_phrase(), code_phrase(t.as_bytes()));
+        assert_eq!(e.what.digest, e.what.compute_digest(e.kind));
+    }
+}
+
+/// No single-byte change of a canonical text parses as the same envelope:
+/// either it is refused, or it is a different envelope whose own canonical
+/// text is exactly the changed bytes.
+#[test]
+fn prop_non_canonical_bytes_never_pass_as_the_original() {
+    let mut r = Rng(0x0123_4567_89ab_cdef);
+    for _ in 0..40 {
+        let e = random_envelope(&mut r);
+        let t = e.to_canonical().into_bytes();
+        for _ in 0..60 {
+            let mut b = t.clone();
+            let i = r.below(b.len() as u64) as usize;
+            match r.below(3) {
+                0 => b[i] = b" \n\"{}[],:0aZ\\\t"[r.below(14) as usize],
+                1 => {
+                    b.remove(i);
+                }
+                _ => b.insert(i, b" \n,0"[r.below(4) as usize]),
+            }
+            if b == t {
+                continue;
+            }
+            let Ok(s) = String::from_utf8(b) else {
+                continue;
+            };
+            if let Ok(e2) = Envelope::parse(&s) {
+                assert_ne!(e2, e);
+                assert_eq!(e2.to_canonical(), s);
+            }
+        }
+    }
+}
+
+/// The time checks equal their specification over random inputs and at
+/// every boundary.
+#[test]
+fn prop_time_boundaries() {
+    let mut r = Rng(0xdead_beef_cafe_f00d);
+    for _ in 0..200 {
+        let e = random_envelope(&mut r);
+        let (c, x, nb) = (e.created_unix(), e.expires_unix(), e.not_before_unix());
+        let mut nows: Vec<i64> = vec![
+            c - MAX_SKEW - 1,
+            c - MAX_SKEW,
+            c,
+            nb - 1,
+            nb,
+            x - 1,
+            x,
+            x + 1,
+        ];
+        nows.push(c - MAX_SKEW + r.below((x - c + 2 * MAX_SKEW) as u64) as i64);
+        for now in nows {
+            let want = if c > now + MAX_SKEW {
+                Err(Refusal::Future)
+            } else if now >= x {
+                Err(Refusal::Expired)
+            } else if e.kind == Kind::Rotate && now < nb {
+                Err(Refusal::NotYetValid)
+            } else {
+                Ok(())
+            };
+            assert_eq!(check_time(&e, now), want, "{} now={now}", e.kind.as_str());
+        }
+    }
+}
+
+/// Role limits, over every role and kind, through the verifier.
+#[test]
+fn prop_role_limits() {
+    for kind in [
+        Kind::Guard,
+        Kind::Miracle,
+        Kind::Answer,
+        Kind::Override,
+        Kind::Install,
+        Kind::Rotate,
+        Kind::Redact,
+        Kind::MergeRequest,
+    ] {
+        for (role, key) in [
+            (Role::Joshua, joshua()),
+            (Role::Recovery, recovery()),
+            (Role::Reviewer, reviewer()),
+        ] {
+            let allowed = match kind {
+                Kind::Rotate => role != Role::Reviewer,
+                Kind::MergeRequest => role == Role::Reviewer,
+                _ => role == Role::Joshua,
+            };
+            assert_eq!(kind.allowed_roles().contains(&role), allowed);
+            let Some(_) = kind.what_fields() else {
+                continue;
+            };
+            let mut d = match kind {
+                Kind::Rotate => rotate_draft(role, &key),
+                Kind::MergeRequest => merge_draft(&fp(&builder())),
+                _ => {
+                    let mut c = computed(false);
+                    if kind == Kind::Miracle {
+                        c.approval = Approval::Miracle;
+                    }
+                    guard_draft(&c, &fp(&key))
+                }
+            };
+            d.who = Who {
+                signer: fp(&key),
+                role,
+            };
+            let e = Envelope::new(d, T0, 2 * 86_400, N1.into()).unwrap();
+            let t = e.to_canonical();
+            let s = key.sign(t.as_bytes(), NAMESPACE, if key.sk { 0x21 } else { 0 }, 1);
+            let res = run(&t, &s, &want_of(&e), T0 + ROTATE_HOLD);
+            match res {
+                Ok(_) => assert!(allowed, "{} signed {}", role.as_str(), kind.as_str()),
+                Err(Refusal::RoleLimit { .. }) => assert!(!allowed),
+                Err(other) => panic!("{} {}: {other}", role.as_str(), kind.as_str()),
+            }
+        }
+    }
+}
+
+/// The 33-bit split equals a bit-by-bit reading of the hash.
+#[test]
+fn prop_phrase_bits() {
+    use sha2::{Digest, Sha256};
+    let mut r = Rng(42);
+    for n in 0..500 {
+        let msg: Vec<u8> = (0..n % 97).map(|_| r.below(256) as u8).collect();
+        let mut h = Sha256::new();
+        h.update(b"grid-approval/code");
+        h.update(&msg);
+        let d = h.finalize();
+        let bit = |i: usize| ((d[i / 8] >> (7 - i % 8)) & 1) as usize;
+        let want: Vec<usize> = (0..3)
+            .map(|w| (0..11).fold(0, |acc, j| (acc << 1) | bit(w * 11 + j)))
+            .collect();
+        assert_eq!(indexes(&msg).to_vec(), want);
+        let p = code_phrase(&msg);
+        assert_eq!(p.split(' ').count(), 3);
+        assert!(!p.contains('?'));
+    }
+}
+
+// ---------------------------------------------------------------- CLI
+
+fn flynn(args: &[&str], dir: &std::path::Path) -> (i32, String, String) {
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_flynn"))
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    (
+        o.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn cli_phrase_comment_verify_for_envelopes() {
+    let d = tempdir("approval-cli");
+    let e = guard_env(T0, N1);
+    let t = e.to_canonical();
+    std::fs::write(d.join("env.json"), &t).unwrap();
+    std::fs::write(d.join("env.json.sig"), sig(&joshua(), &t)).unwrap();
+    std::fs::write(d.join("allowed"), allowed_text()).unwrap();
+    let m = Manifest::new(computed(false), T0, 3600, N2.into()).unwrap();
+    let mt = m.to_canonical();
+    std::fs::write(d.join("m.json"), &mt).unwrap();
+    std::fs::write(
+        d.join("m.json.sig"),
+        joshua().sign(mt.as_bytes(), "grid-guard", 0x21, 1),
+    )
+    .unwrap();
+    std::fs::write(d.join("junk"), "hello\n").unwrap();
+    // phrase
+    assert_eq!(
+        flynn(&["phrase", "env.json"], &d),
+        (0, format!("{}\n", e.code_phrase()), String::new())
+    );
+    let (c, out, _) = flynn(&["phrase", "m.json"], &d);
+    assert_eq!((c, out), (0, format!("{}\n", code_phrase(mt.as_bytes()))));
+    let (c, _, err) = flynn(&["phrase", "junk"], &d);
+    assert_eq!(c, 1);
+    assert!(
+        err.contains("neither a grid-approval/1 envelope nor a guard manifest"),
+        "{err}"
+    );
+    assert_eq!(flynn(&["phrase"], &d).0, 2);
+    // comment: envelope fences for an envelope, the old ones for a manifest.
+    let (c, out, _) = flynn(&["comment", "env.json", "env.json.sig"], &d);
+    assert_eq!(c, 0);
+    assert_eq!(out, render_comment(&t, &sig(&joshua(), &t)));
+    let (c, out, _) = flynn(&["comment", "m.json", "m.json.sig"], &d);
+    assert_eq!(c, 0);
+    assert!(out.starts_with("```flynn-manifest\n"), "{out}");
+    assert_eq!(flynn(&["comment", "junk", "m.json.sig"], &d).0, 1);
+    // verify: the envelope in namespace grid-approval, with its phrase.
+    let (c, out, err) = flynn(
+        &[
+            "verify",
+            "--allowed-signers",
+            "allowed",
+            "env.json",
+            "env.json.sig",
+        ],
+        &d,
+    );
+    assert_eq!(c, 0, "{err}");
+    assert!(out.contains("good signature by joshua"), "{out}");
+    assert!(
+        out.contains(&format!(
+            "grid-approval/1 envelope: kind guard, role joshua, expires 2026-12-01T11:00:00Z\n  code phrase: {}",
+            e.code_phrase()
+        )),
+        "{out}"
+    );
+    let (c, out, _) = flynn(
+        &[
+            "verify",
+            "--allowed-signers",
+            "allowed",
+            "m.json",
+            "m.json.sig",
+        ],
+        &d,
+    );
+    assert_eq!(c, 0);
+    assert!(
+        out.contains("good signature by flynn") && !out.contains("envelope"),
+        "{out}"
+    );
+    // A legacy signature over the envelope bytes is in the wrong namespace.
+    std::fs::write(
+        d.join("bad.sig"),
+        joshua().sign(t.as_bytes(), "grid-guard", 0x21, 1),
+    )
+    .unwrap();
+    let (c, _, err) = flynn(
+        &[
+            "verify",
+            "--allowed-signers",
+            "allowed",
+            "env.json",
+            "bad.sig",
+        ],
+        &d,
+    );
+    assert_eq!(c, 1);
+    assert!(err.contains("want \"grid-approval\""), "{err}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn cli_recovery_enrolment_and_approve_format() {
+    let d = tempdir("approval-cli2");
+    let (c, out, _) = flynn(&["recovery-enrolment"], &d);
+    assert_eq!((c, out), (0, enrolment_steps()));
+    std::fs::write(d.join("r.pub"), recovery().pub_line("second mac")).unwrap();
+    std::fs::write(d.join("v.pub"), reviewer().pub_line("")).unwrap();
+    let (c, out, _) = flynn(&["recovery-enrolment", "--pub", "r.pub"], &d);
+    assert_eq!(c, 0);
+    assert_eq!(
+        out,
+        format!(
+            "recovery key fingerprint: {}\nlocks/allowed_signers line (lands only with a FLYNN KEY guard card):\nrecovery namespaces=\"grid-approval\" {}\n",
+            fp(&recovery()),
+            key_line(&recovery())
+        )
+    );
+    let (c, _, err) = flynn(&["recovery-enrolment", "--pub", "v.pub"], &d);
+    assert_eq!(c, 1);
+    assert!(err.contains("plain ecdsa"), "{err}");
+    assert_eq!(
+        flynn(&["recovery-enrolment", "--pub", "missing.pub"], &d).0,
+        1
+    );
+    assert_eq!(flynn(&["recovery-enrolment", "extra"], &d).0, 2);
+    // approve --format: the envelope needs --key; unknown formats are usage errors.
+    let (c, _, err) = flynn(&["approve", "7", "--format", "grid-approval/1"], &d);
+    assert_eq!(c, 2);
+    assert!(
+        err.contains("--format grid-approval/1 needs --key"),
+        "{err}"
+    );
+    let (c, _, err) = flynn(&["approve", "7", "--format", "flynn-guard/2"], &d);
+    assert_eq!(c, 2);
+    assert!(
+        err.contains("--format must be flynn-guard/1 or grid-approval/1, not \"flynn-guard/2\""),
+        "{err}"
+    );
+    // Accepted formats go on to the remote check (here: a fetch from nowhere).
+    let nowhere = d.join("no-such-remote");
+    for f in ["flynn-guard/1", "grid-approval/1"] {
+        let mut args = vec![
+            "approve",
+            "7",
+            "--format",
+            f,
+            "--remote",
+            nowhere.to_str().unwrap(),
+        ];
+        if f == "grid-approval/1" {
+            args.extend(["--key", "r.pub"]);
+        }
+        let (c, _, err) = flynn(&args, &d);
+        if f == "grid-approval/1" {
+            // --key with a non-official remote is refused before any fetch.
+            assert_eq!(c, 2, "{err}");
+            assert!(err.contains("--key is refused with --remote"), "{err}");
+        } else {
+            assert_eq!(c, 1, "{err}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}

@@ -11,6 +11,7 @@
 //! sign), and the parts: `manifest`, `card`, `sign`, `verify`, `comment`,
 //! `miracle`.
 
+pub mod approval;
 pub mod approve;
 pub mod buildscript;
 pub mod card;

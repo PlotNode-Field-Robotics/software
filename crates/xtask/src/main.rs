@@ -3,6 +3,7 @@
 //!
 //! Exit codes: 0 = ok, 1 = check failed (fail closed), 2 = usage error.
 
+mod approval;
 mod bans;
 mod canaries;
 mod cheats;
@@ -69,6 +70,11 @@ const USAGE: &str = "usage: xtask <command> [options]
   pushed-at --runs RUNS.json --sha SHA
   check-merge-request --comments COMMENTS.json --bot LOGIN --bot-id N --sha SHA --pushed-at UNIX_SECONDS
                 (prints the id of the accepted comment)
+  check-merge-envelope --comments F --repo-comments F --bot LOGIN --bot-id N --allowed-signers FILE
+              --flynn-key-fp SHA256:... --protected FILE --repo OWNER/NAME --pr N --sha SHA
+              --author SHA256:... --pushed-at UNIX --now UNIX
+                (D-048 merge request as a grid-approval/1 envelope signed by a pinned reviewer
+                 key; prints the id of the accepted comment)
   check-tests --list LIST.json --junit JUNIT.xml --git-dir DIR --base SHA --head SHA
               [--mutants DIR [--mutants-shards N]] [--packages P1,P2]
                 (results, plus the source state: test inventory, escape hatches, mutants)
@@ -533,6 +539,12 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                         ""
                     }
                 );
+                // D-045: the same phrase the FLYNN card showed (this action
+                // also runs in SAILER's guard-approve job).
+                println!(
+                    "guard-check: code phrase \"{}\" ({} card); approve guard-approve only if the FLYNN card showed the same",
+                    outcome.code_phrase, outcome.format
+                );
             } else {
                 println!(
                     "guard-check: ok ({} changed paths, none protected)",
@@ -675,6 +687,55 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             };
             let id =
                 github::check_merge_request(&comments, &bot, &a.sha("sha")?, a.num("pushed-at")?)?;
+            println!("{id}");
+        }
+        "check-merge-envelope" => {
+            usage(a.only(
+                &[
+                    "comments",
+                    "repo-comments",
+                    "bot",
+                    "bot-id",
+                    "allowed-signers",
+                    "flynn-key-fp",
+                    "protected",
+                    "repo",
+                    "pr",
+                    "sha",
+                    "author",
+                    "pushed-at",
+                    "now",
+                ],
+                0,
+            ))?;
+            let comments = json_stream_flatten(&read(a.get("comments")?)?)?;
+            let repo_comments = json_stream_flatten(&read(a.get("repo-comments")?)?)?;
+            let bot = github::Bot {
+                login: a.get("bot")?,
+                id: a.num("bot-id")?,
+            };
+            let allowed = flynn::signers::AllowedSigners::parse(&read(a.get("allowed-signers")?)?)?;
+            let keys = flynn::approval::verify::PinnedKeys::from_allowed_signers(
+                &allowed,
+                a.get("flynn-key-fp")?,
+            )?;
+            let pr: u64 = a.num("pr")?;
+            let want = approval::merge_want(
+                a.get("repo")?,
+                pr,
+                a.sha("sha")?.as_str(),
+                a.get("author")?,
+                &read(a.get("protected")?)?,
+            );
+            let id = approval::check_merge_request_envelope(
+                &comments,
+                &bot,
+                &keys,
+                &want,
+                a.num("pushed-at")?,
+                a.num("now")?,
+                &|n| approval::used_elsewhere(&repo_comments, &bot, pr, n),
+            )?;
             println!("{id}");
         }
         "check-ignored" => {

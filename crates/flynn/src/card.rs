@@ -50,6 +50,12 @@ fn cap(s: &str) -> (String, bool) {
 /// Render the card for `m`, recomputing the change from `g`. `pr` is the PR
 /// number `flynn approve` resolved (None: inspection only).
 pub fn render(m: &Manifest, g: &Git, pr: Option<u64>) -> String {
+    render_with(m, g, pr, None)
+}
+
+/// [`render`] plus the D-045 code phrase of the bytes about to be signed
+/// (`crate::approval::phrase`), shown in the SUMMARY right before Touch ID.
+pub fn render_with(m: &Manifest, g: &Git, pr: Option<u64>, phrase: Option<&str>) -> String {
     let mut o = String::new();
     let mut line = |s: &str| {
         o.push_str(&cap(s).0);
@@ -277,6 +283,10 @@ pub fn render(m: &Manifest, g: &Git, pr: Option<u64>) -> String {
         None => line("  PR           none (inspection only: NOT FOR APPROVAL)"),
     }
     line(&format!("  not shown    {hidden} file(s)"));
+    if let Some(p) = phrase {
+        line(&format!("  code phrase  {p}"));
+        line("               (D-045: approve on the phone only if guard-approve shows the same)");
+    }
     if !dirty.is_empty() {
         line(&format!(
             "  !!! control characters in {} file(s)",

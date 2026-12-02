@@ -1,6 +1,7 @@
 //! `flynn`: the Mac side of the FLYNN KEY guard-card path.
 //! Exit codes: 0 ok, 1 check failed, 2 usage error.
 
+use flynn::approval::{self, Envelope};
 use flynn::git::Git;
 use flynn::manifest::{self, DEFAULT_TTL, MAX_TTL, Manifest, NAMESPACE};
 use flynn::signers::AllowedSigners;
@@ -11,16 +12,22 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: flynn <command>
   approve PR-NUMBER|HEAD-SHA [--key KEY.pub] [--out FILE] [--expires-hours 72] [--remote URL]
+          [--format flynn-guard/1|grid-approval/1]
                                     fetch main and the PR from GitHub into a fresh
                                     repository, compute the manifest, show the card,
-                                    then (with --key) sign it with Touch ID
+                                    then (with --key) sign it with Touch ID;
+                                    grid-approval/1 (the envelope) needs --key
   manifest --base REV --head REV [--repo .] [--expires-hours 72] [--out FILE]
            base = the merge base with main: $(git merge-base origin/main HEAD)
   card MANIFEST [--repo .]          the card, for inspection only (NOT FOR APPROVAL)
   sign MIRACLE --key KEY.pub        Touch ID signature of locks/miracle.toml -> .sig (macOS);
                                     guard cards are signed only by `approve`
   verify --allowed-signers FILE MANIFEST SIG
-  comment MANIFEST SIG              the PR comment body (manifest + signature)
+  comment MANIFEST SIG              the PR comment body (manifest or envelope + signature)
+  phrase FILE                       the D-045 code phrase of a manifest or envelope
+  recovery-enrolment [--pub KEY.pub]
+                                    D-043: the second Mac's enrolment steps; with --pub,
+                                    check the recovery key and print its allowed_signers line
   miracle [--repo .] [--flynn-pub KEY.pub] [--portal-repo OWNER/NAME]
                                     write locks/miracle.toml
   verify-miracle --flynn-key-fp SHA256:... [--repo .]
@@ -116,8 +123,9 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             println!("{}", card::NOT_FOR_APPROVAL);
         }
         "approve" => {
-            let a = args(raw, &["key", "out", "expires-hours", "remote"], 1)?;
+            let a = args(raw, &["key", "out", "expires-hours", "remote", "format"], 1)?;
             let target = approve::parse_target(&a.pos[0]).map_err(Fail::Usage)?;
+            let envelope = approve_format(&a)?;
             let ttl = ttl(&a)?;
             let remote = a.get_or("remote", approve::OFFICIAL_REMOTE);
             approve::check_signing_remote(remote, a.opts.contains_key("key"))
@@ -129,7 +137,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             };
             let work =
                 std::env::temp_dir().join(format!("flynn-approve-{}", util::random_nonce()?));
-            let res = approve_in(&a, &target, remote, ttl, &work, tty);
+            let res = approve_in(&a, &target, remote, ttl, &work, tty, envelope);
             let _ = std::fs::remove_dir_all(&work);
             res?;
         }
@@ -142,7 +150,10 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             let allowed = AllowedSigners::parse(&read(a.get("allowed-signers")?)?)?;
             let text = read(&a.pos[0])?;
             let sig = read(&a.pos[1])?;
-            let ns = if text.trim_start().starts_with('{') {
+            let is_envelope = Envelope::parse(&text).is_ok();
+            let ns = if is_envelope {
+                approval::NAMESPACE
+            } else if text.trim_start().starts_with('{') {
                 NAMESPACE
             } else {
                 miracle::NAMESPACE
@@ -173,12 +184,52 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     m.expires
                 );
             }
+            if let Ok(e) = Envelope::parse(&text) {
+                println!(
+                    "{} envelope: kind {}, role {}, expires {}\n  code phrase: {}",
+                    approval::FORMAT,
+                    e.kind.as_str(),
+                    e.who.role.as_str(),
+                    e.expires,
+                    e.code_phrase()
+                );
+            }
         }
         "comment" => {
             let a = args(raw, &[], 2)?;
             let text = read(&a.pos[0])?;
-            Manifest::parse(&text)?;
-            print!("{}", comment::render(&text, &read(&a.pos[1])?));
+            let sig = read(&a.pos[1])?;
+            if Envelope::parse(&text).is_ok() {
+                print!("{}", approval::card::render_comment(&text, &sig));
+            } else {
+                Manifest::parse(&text)?;
+                print!("{}", comment::render(&text, &sig));
+            }
+        }
+        "phrase" => {
+            let a = args(raw, &[], 1)?;
+            let text = read(&a.pos[0])?;
+            if Envelope::parse(&text).is_err() {
+                Manifest::parse(&text).map_err(|e| {
+                    format!(
+                        "neither a {} envelope nor a guard manifest: {e}",
+                        approval::FORMAT
+                    )
+                })?;
+            }
+            println!("{}", approval::phrase::code_phrase(text.as_bytes()));
+        }
+        "recovery-enrolment" => {
+            let a = args(raw, &["pub"], 0)?;
+            match a.opts.get("pub") {
+                None => print!("{}", approval::enrol::enrolment_steps()),
+                Some(p) => {
+                    let (line, fp) = approval::enrol::recovery_line(&read(p)?)?;
+                    println!(
+                        "recovery key fingerprint: {fp}\nlocks/allowed_signers line (lands only with a FLYNN KEY guard card):\n{line}"
+                    );
+                }
+            }
         }
         "miracle" => {
             let a = args(raw, &["repo", "flynn-pub", "portal-repo"], 0)?;
@@ -234,6 +285,35 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
     Ok(())
 }
 
+/// `--format`: true for `grid-approval/1` (the envelope), false for
+/// `flynn-guard/1` (the default until the migration card, MIGRATION.md).
+/// The envelope's `who` is the signing key, so it needs `--key`.
+fn approve_format(a: &Args) -> Result<bool, Fail> {
+    match a.opts.get("format").map(String::as_str) {
+        None | Some(manifest::FORMAT) => Ok(false),
+        Some(approval::FORMAT) if a.opts.contains_key("key") => Ok(true),
+        Some(approval::FORMAT) => Err(Fail::Usage(format!(
+            "--format {} needs --key (the envelope names its signer)",
+            approval::FORMAT
+        ))),
+        Some(other) => Err(Fail::Usage(format!(
+            "--format must be {} or {}, not {:?}",
+            manifest::FORMAT,
+            approval::FORMAT,
+            util::escape(other)
+        ))),
+    }
+}
+
+/// `KEY.pub` for a key given as `KEY` or `KEY.pub`.
+fn pub_path(key: &Path) -> PathBuf {
+    if key.extension().is_some_and(|e| e == "pub") {
+        key.to_path_buf()
+    } else {
+        PathBuf::from(format!("{}.pub", key.display()))
+    }
+}
+
 /// `--expires-hours` (default 72 h), bounded by `MAX_TTL`.
 fn ttl(a: &Args) -> Result<i64, Fail> {
     let Some(h) = a.opts.get("expires-hours") else {
@@ -261,15 +341,29 @@ fn approve_in(
     ttl: i64,
     work: &Path,
     tty: Option<std::fs::File>,
+    envelope: bool,
 ) -> Result<(), Fail> {
     let f = approve::fetch(work, remote, target)?;
     let c = manifest::compute(&f.git, &f.base, &f.head)?;
-    let m = Manifest::new(c, util::now_unix()?, ttl, util::random_nonce()?)?;
+    // An envelope names its signer: the FLYNN KEY given with --key.
+    let signer = match envelope {
+        true => Some(miracle::flynn_fingerprint(&read(
+            &pub_path(Path::new(a.get("key")?)).to_string_lossy(),
+        )?)?),
+        false => None,
+    };
+    let (text, m, ns) = approval::card::approval_text(
+        c,
+        signer.as_deref(),
+        util::now_unix()?,
+        ttl,
+        util::random_nonce()?,
+    )?;
     let default_out = format!("flynn-pr-{}.json", f.pr);
     let out = a.get_or("out", &default_out).to_string();
-    let text = m.to_canonical();
     std::fs::write(&out, &text).map_err(|e| format!("{out}: {e}"))?;
-    let card = card::render(&m, &f.git, Some(f.pr));
+    let phrase = approval::phrase::code_phrase(text.as_bytes());
+    let card = card::render_with(&m, &f.git, Some(f.pr), Some(&phrase));
     let mut head = String::new();
     head.push_str(&format!(
         "Fetched by flynn into a fresh repository (nothing taken from this checkout):\n  source  {}\n",
@@ -306,7 +400,7 @@ fn approve_in(
     // Sign the exact bytes the card was drawn from (in memory, on stdin),
     // never the file on disk.
     let sig = format!("{out}.sig");
-    sign_text(&text, NAMESPACE, Path::new(key), Path::new(&sig))?;
+    sign_text(&text, ns, Path::new(key), Path::new(&sig))?;
     println!(
         "next: flynn comment {} {}  (the PR comment body)",
         util::escape(&out),
@@ -351,14 +445,10 @@ fn sign_text(text: &str, ns: &str, key: &Path, sig_out: &Path) -> Result<(), Fai
             sign::PROVIDER
         )));
     }
-    let pubf: PathBuf = if key.extension().is_some_and(|e| e == "pub") {
-        key.to_path_buf()
-    } else {
-        PathBuf::from(format!("{}.pub", key.display()))
-    };
+    let pubf = pub_path(key);
     let pub_line = read(&pubf.to_string_lossy())?;
     let one = AllowedSigners::parse(&format!(
-        "flynn namespaces=\"grid-guard,grid-miracle\" {}",
+        "flynn namespaces=\"grid-approval,grid-guard,grid-miracle\" {}",
         pub_line.trim()
     ))?;
     let c = sign::command(key, ns);

@@ -18,6 +18,14 @@
 //!   (stage-0 replay check over the repo's comments since the card was made;
 //!   a card lives at most 7 days, so that window covers every earlier use).
 //!
+//! Both card formats are accepted until the migration card
+//! (`crates/flynn/MIGRATION.md`): `flynn-guard/1` (above) and the
+//! `grid-approval/1` envelope (`flynn::approval`, D-067), which is checked by
+//! the one verifier `flynn::approval::verify` against the `grid-approval`
+//! keys of the same `allowed_signers`, with the same binding to git and the
+//! same nonce scan. Either way the outcome carries the D-045 code phrase,
+//! which `guard-check` prints into the run summary.
+//!
 //! Paths that differ from a protected path only by letter case, and
 //! non-ASCII paths, are refused outright: no card can approve them.
 //!
@@ -31,7 +39,7 @@ use crate::util::{Sha, parse_utc, truncate};
 use flynn::git::Git;
 use flynn::manifest::Approval;
 use flynn::signers::AllowedSigners;
-use flynn::{MAX_SKEW, comment, manifest, protected};
+use flynn::{MAX_SKEW, approval, comment, manifest, protected};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -67,6 +75,10 @@ pub struct Outcome {
     pub protected_paths: usize,
     /// The head the card was checked for (empty when unguarded).
     pub head: String,
+    /// `flynn-guard/1` or `grid-approval/1` ("" if not guarded).
+    pub format: String,
+    /// D-045 code phrase of the accepted card ("" if not guarded).
+    pub code_phrase: String,
 }
 
 impl Outcome {
@@ -79,6 +91,8 @@ impl Outcome {
             signer: String::new(),
             protected_paths: 0,
             head: String::new(),
+            format: String::new(),
+            code_phrase: String::new(),
         }
     }
 }
@@ -228,9 +242,18 @@ pub fn check(i: &Input) -> Result<Outcome, Vec<String>> {
 
     let mut best: Option<Outcome> = None;
     let mut reasons: Vec<String> = Vec::new();
+    let pr_suffix = format!("/issues/{}", i.pr);
+    let reused = |nonce: &str| {
+        i.repo_comments.iter().any(|rc| {
+            trusted_author(rc, i.bot_id)
+                && !s(rc, &["issue_url"]).is_some_and(|url| url.ends_with(&pr_suffix))
+                && s(rc, &["body"]).is_some_and(|b| b.contains(nonce))
+        })
+    };
     for c in i.comments {
         let body = s(c, &["body"]).unwrap_or("");
-        if !comment::looks_like_card(body) {
+        let envelope = approval::card::looks_like_card(body);
+        if !envelope && !comment::looks_like_card(body) {
             continue;
         }
         let id = u(c, &["id"]).unwrap_or(0);
@@ -254,34 +277,33 @@ pub fn check(i: &Input) -> Result<Outcome, Vec<String>> {
                 continue;
             }
         };
-        let (mtext, sig) = match comment::parse(body) {
-            Ok(x) => x,
-            Err(e) => {
-                reasons.push(format!("{tag}: {e}"));
-                continue;
-            }
+        let checked = if envelope {
+            // The envelope's nonce is checked inside the verifier.
+            approval::card::check_envelope_card(
+                body,
+                i.allowed,
+                i.pinned_fp,
+                &computed,
+                i.now,
+                &reused,
+            )
+        } else {
+            approval::card::check_legacy_card(body, i.allowed, i.pinned_fp, &computed, i.now)
         };
-        let ok = match flynn::check_card(&mtext, &sig, i.allowed, i.pinned_fp, &computed, i.now) {
-            Ok(ok) => ok,
+        let m = match checked {
+            Ok(m) => m,
             Err(es) => {
                 reasons.extend(es.into_iter().map(|e| format!("{tag}: {e}")));
                 continue;
             }
         };
-        let m = &ok.manifest;
-        if i.repo_comments_since > m.created_unix() - MAX_SKEW {
+        if i.repo_comments_since > m.created_unix - MAX_SKEW {
             reasons.push(format!(
                 "{tag}: repo comment listing starts after the card was made; cannot check the nonce"
             ));
             continue;
         }
-        let pr_suffix = format!("/issues/{}", i.pr);
-        let reused = i.repo_comments.iter().any(|rc| {
-            trusted_author(rc, i.bot_id)
-                && !s(rc, &["issue_url"]).is_some_and(|url| url.ends_with(&pr_suffix))
-                && s(rc, &["body"]).is_some_and(|b| b.contains(&m.nonce))
-        });
-        if reused {
+        if !envelope && reused(&m.nonce) {
             reasons.push(format!("{tag}: nonce already used on another issue or PR"));
             continue;
         }
@@ -293,8 +315,10 @@ pub fn check(i: &Input) -> Result<Outcome, Vec<String>> {
                 Approval::Miracle => "miracle".into(),
             },
             weakening: m.weakening,
-            signer: format!("{} {}", ok.verified.principals, ok.verified.fingerprint),
-            protected_paths: m.files.len(),
+            signer: m.signer,
+            protected_paths: m.files,
+            format: m.format.into(),
+            code_phrase: m.code_phrase,
             head: i.head.to_string(),
         };
         if best.is_none() {
