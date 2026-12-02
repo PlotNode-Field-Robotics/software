@@ -71,6 +71,17 @@ pub fn list_tree(repo: &Path) -> Result<Vec<String>, String> {
     Ok(set.into_iter().collect())
 }
 
+/// Paths of gitlinks (mode 160000) in the index.
+pub fn index_gitlinks(repo: &Path) -> Result<Vec<String>, String> {
+    let out = run(repo, &["ls-files", "-s", "-z"])?;
+    Ok(out
+        .split(|&b| b == 0)
+        .filter(|r| r.starts_with(b"160000 "))
+        .filter_map(|r| r.iter().position(|&b| b == b'\t').map(|t| &r[t + 1..]))
+        .map(|p| String::from_utf8_lossy(p).into_owned())
+        .collect())
+}
+
 /// Every object the range adds: `git rev-list --objects <range>` (for `base..head`
 /// that is everything reachable from head and not from base: intermediate commits,
 /// their trees and blobs, whatever their mode). Returns (object id, path or "").

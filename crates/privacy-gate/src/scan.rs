@@ -350,8 +350,22 @@ impl Scanner {
         }
     }
 
+    fn gitlink(&mut self, path: &str) {
+        let mut f = Finding::new(path, 0, ids::GITLINK);
+        f.detail = Some("submodule commit pointer: its content cannot be scanned".into());
+        self.findings.push(f);
+        self.scan_path(path);
+    }
+
     pub fn scan_tree(&mut self, repo: &Path) -> Result<(), String> {
-        for p in git::list_tree(repo)? {
+        let links = git::index_gitlinks(repo)?;
+        for p in &links {
+            self.gitlink(p);
+        }
+        for p in git::list_tree(repo)?
+            .into_iter()
+            .filter(|p| !links.contains(p))
+        {
             let full = repo.join(&p);
             let Ok(md) = std::fs::symlink_metadata(&full) else {
                 continue; // deleted in the working tree
@@ -422,7 +436,7 @@ impl Scanner {
                 if kind == "blob" {
                     pairs.insert((path, oid));
                 } else {
-                    self.scan_path(&path); // gitlink: its name is all there is
+                    self.gitlink(&path);
                 }
             }
         }

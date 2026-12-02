@@ -34,6 +34,9 @@ pub mod ids {
     pub const IMAGE_UNPARSEABLE: &str = "image-unparseable";
     /// A blob that is not UTF-8/16/32 text and not a pinned image (fail closed).
     pub const BINARY_NOT_ALLOWED: &str = "binary-not-allowed";
+    /// A gitlink (submodule commit pointer, mode 160000): its content lives elsewhere and
+    /// cannot be scanned, so it is denied.
+    pub const GITLINK: &str = "gitlink";
     /// A NUL byte in a `.rs` file (hides the file from diffs; J-03).
     pub const NUL_IN_SOURCE: &str = "nul-in-source";
     /// A commit time-zone offset other than +0000 (a location hint; PG-12).

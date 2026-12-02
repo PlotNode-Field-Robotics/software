@@ -1215,3 +1215,38 @@ fn pinned_image_metadata_text_is_scanned() {
     assert!(o.text.contains("b.png: image-unparseable"), "{}", o.text);
     assert!(!o.text.contains("image-not-allowed"), "{}", o.text);
 }
+
+/// A gitlink (submodule pointer) cannot be scanned: it is a `gitlink` finding in diff
+/// and tree mode, never a crash or a silent pass.
+#[test]
+fn gitlinks_are_denied_not_crashes() {
+    let (d, base) = repo();
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    git(
+        &d,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{sha},vendor/zoo"),
+        ],
+    );
+    git(&d, &["commit", "-q", "-m", "gitlink"]);
+    let o = scan_from(&d, &base);
+    assert!(
+        o.code == 1 && o.text.contains("vendor/zoo: gitlink"),
+        "{}",
+        o.text
+    );
+    let o = run(&d, &["scan", "--tree"], "");
+    assert!(
+        o.code == 1 && o.text.contains("vendor/zoo: gitlink"),
+        "{}",
+        o.text
+    );
+    // Removing it again: nothing new is left to deny.
+    git(&d, &["rm", "-q", "--cached", "vendor/zoo"]);
+    let head = commit(&d, "drop");
+    let o = run(&d, &["scan", "--diff", &format!("{head}~1..{head}")], "");
+    assert_eq!(o.code, 0, "{}", o.text);
+}
