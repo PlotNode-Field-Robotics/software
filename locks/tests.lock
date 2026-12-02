@@ -255,6 +255,7 @@ xtask::bin/xtask rustsrc::tests::fixture_laundering_through_unwalked_paths_is_re
 xtask::bin/xtask rustsrc::tests::fixtures_only_test_code_includes_stay_test_code
 xtask::bin/xtask rustsrc::tests::fixtures_reached_from_shipped_code_are_shipped_code
 xtask::bin/xtask rustsrc::tests::include_chain_through_a_test_target_is_refused_and_shipped
+xtask::bin/xtask rustsrc::tests::macro_aliases_are_refused_in_shipped_and_test_code
 xtask::bin/xtask rustsrc::tests::macros_inside_attribute_arguments_are_scanned
 xtask::bin/xtask rustsrc::tests::orphan_files_are_scanned_and_hashes_track_the_item
 xtask::bin/xtask rustsrc::tests::path_tricks_and_missing_modules_are_refused
