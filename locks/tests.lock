@@ -254,10 +254,12 @@ xtask::bin/xtask rustsrc::tests::explicit_targets_and_path_attributes
 xtask::bin/xtask rustsrc::tests::fixture_laundering_through_unwalked_paths_is_refused
 xtask::bin/xtask rustsrc::tests::fixtures_only_test_code_includes_stay_test_code
 xtask::bin/xtask rustsrc::tests::fixtures_reached_from_shipped_code_are_shipped_code
+xtask::bin/xtask rustsrc::tests::include_chain_through_a_test_target_is_refused_and_shipped
 xtask::bin/xtask rustsrc::tests::macros_inside_attribute_arguments_are_scanned
 xtask::bin/xtask rustsrc::tests::orphan_files_are_scanned_and_hashes_track_the_item
 xtask::bin/xtask rustsrc::tests::path_tricks_and_missing_modules_are_refused
 xtask::bin/xtask rustsrc::tests::paths_at_any_depth_are_checked
+xtask::bin/xtask rustsrc::tests::shipped_code_may_not_include_source
 xtask::bin/xtask rustsrc::tests::source_outside_the_package_is_refused
 xtask::bin/xtask rustsrc::tests::test_code_fingerprint_covers_helpers_not_shipped_code
 xtask::bin/xtask rustsrc::tests::tests_are_named_like_nextest
