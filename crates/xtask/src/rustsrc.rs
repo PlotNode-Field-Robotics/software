@@ -38,6 +38,8 @@ pub struct Tree {
     /// Every blob under `crates/` (path -> blob id), read or not: a change
     /// to a fixture or other non-Rust file is still a change to its package.
     pub oids: BTreeMap<String, String>,
+    /// Every `.rs` path in the whole tree (read or not), for `unreached-source`.
+    pub rs_paths: BTreeSet<String>,
 }
 
 impl Tree {
@@ -53,15 +55,13 @@ impl Tree {
                 "-z",
                 "--full-tree",
                 rev,
-                "--",
-                "crates",
-                "locks",
             ]
             .map(String::from),
         );
         let raw = crate::gitscan::git("ls-tree", &a)?;
         let mut files = BTreeMap::new();
         let mut oids = BTreeMap::new();
+        let mut rs_paths = BTreeSet::new();
         let mut total = 0usize;
         for entry in raw.split(|&b| b == 0).filter(|e| !e.is_empty()) {
             let entry =
@@ -80,6 +80,12 @@ impl Tree {
             }
             if path.starts_with("crates/") {
                 oids.insert(path.to_string(), f[2].to_string());
+            }
+            if path.ends_with(".rs") {
+                rs_paths.insert(path.to_string());
+            }
+            if !(path.starts_with("crates/") || path.starts_with("locks/")) {
+                continue;
             }
             let wanted = path.ends_with(".rs")
                 || path.ends_with("/Cargo.toml")
@@ -100,7 +106,11 @@ impl Tree {
             let text = String::from_utf8(data).map_err(|_| format!("{shown}: not UTF-8"))?;
             files.insert(path.to_string(), text);
         }
-        Ok(Tree { files, oids })
+        Ok(Tree {
+            files,
+            oids,
+            rs_paths,
+        })
     }
 
     pub fn get(&self, path: &str) -> Option<&str> {
@@ -264,12 +274,83 @@ fn resolve(dir: &str, rel: &str) -> Result<String, String> {
     Ok(join(dir, rel))
 }
 
-fn check_includes(file: &str, ts: &TokenStream, pkg_dir: &str) -> Result<(), String> {
+/// `path = <value>` inside any attribute, at any depth of a token stream
+/// (fn bodies and `macro_rules!` bodies included): the literal, or `Err`
+/// with the tokens of a value that is not a plain string literal.
+fn attr_paths(ts: &TokenStream, in_attr: bool, out: &mut Vec<Result<String, String>>) {
+    let v: Vec<TokenTree> = ts.clone().into_iter().collect();
+    let mut i = 0;
+    while i < v.len() {
+        match &v[i] {
+            TokenTree::Punct(p) if p.as_char() == '#' => {
+                let j = if is_punct(v.get(i + 1), '!') {
+                    i + 2
+                } else {
+                    i + 1
+                };
+                if let Some(TokenTree::Group(g)) = v.get(j)
+                    && g.delimiter() == Delimiter::Bracket
+                {
+                    attr_paths(&g.stream(), true, out);
+                    i = j + 1;
+                    continue;
+                }
+            }
+            TokenTree::Ident(id)
+                if in_attr && ident_name(id) == "path" && is_punct(v.get(i + 1), '=') =>
+            {
+                match v.get(i + 2) {
+                    Some(TokenTree::Literal(l)) => {
+                        match syn::parse_str::<syn::LitStr>(&l.to_string()) {
+                            Ok(s) => out.push(Ok(s.value())),
+                            Err(_) => out.push(Err(l.to_string())),
+                        }
+                    }
+                    other => out.push(Err(other.map(|t| t.to_string()).unwrap_or_default())),
+                }
+            }
+            TokenTree::Group(g) => attr_paths(&g.stream(), in_attr, out),
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
+/// Second layer behind the module walk, on the whole token stream of a file
+/// (any depth): every `include*!` and every `path = ".."` in an attribute
+/// must resolve inside the package (`path` is checked against the file's
+/// directory and, for inline modules, deeper, so only "inside" is decided
+/// here). Returns the files `include!` pulls in (they count as reached).
+fn check_includes(file: &str, ts: &TokenStream, pkg_dir: &str) -> Result<Vec<String>, String> {
+    let mut paths = vec![];
+    attr_paths(ts, false, &mut paths);
+    for r in paths {
+        let bad = |why: String| {
+            Err(format!(
+                "{OUT_OF_PACKAGE}: {}: attribute `path = {}`; refused",
+                crate::util::truncate(file, 160),
+                crate::util::truncate(&why, 160)
+            ))
+        };
+        match r {
+            Ok(p) => match resolve(dirname(file), &p) {
+                Ok(f) if inside(pkg_dir, &f) => {}
+                Ok(f) => return bad(format!("{p:?} -> {f}, outside package {pkg_dir}")),
+                Err(e) => return bad(e),
+            },
+            Err(t) => return bad(format!("{t} (not a string literal)")),
+        }
+    }
+    let mut reached = vec![];
     let mut v = vec![];
     includes(ts, dirname(file), &mut v);
     for (mac, r) in v {
         match r {
-            Ok(p) if inside(pkg_dir, &p) => {}
+            Ok(p) if inside(pkg_dir, &p) => {
+                if mac == "include" {
+                    reached.push(p);
+                }
+            }
             Ok(p) if mac != "include" && SHARED_DATA.iter().any(|d| p.starts_with(d)) => {}
             Ok(p) => {
                 return Err(format!(
@@ -287,7 +368,17 @@ fn check_includes(file: &str, ts: &TokenStream, pkg_dir: &str) -> Result<(), Str
             }
         }
     }
-    Ok(())
+    Ok(reached)
+}
+
+/// Rule id: a `.rs` file in the tree that no package target reaches.
+pub const UNREACHED: &str = "unreached-source";
+
+/// Where a `.rs` file may sit without a target reaching it: test fixtures,
+/// and the stage-0 experiment sources (exact files, listed in docs/gate.md).
+pub fn allowed_unreached(path: &str) -> bool {
+    const EXACT: [&str; 2] = ["experiments/e8/kani_toy.rs", "experiments/e8/verus_toy.rs"];
+    path.contains("/tests/fixtures/") || EXACT.contains(&path)
 }
 
 impl Scan {
@@ -672,6 +763,8 @@ struct Walker<'a> {
     scanned: BTreeSet<String>,
     /// file -> test-code token texts (see `Scan::test_code`).
     test_text: BTreeMap<String, Vec<String>>,
+    /// Files pulled in by `include!` from reached files.
+    included: BTreeSet<String>,
 }
 
 impl Ctx {
@@ -756,7 +849,8 @@ impl Walker<'_> {
             )
         })?;
         if record {
-            check_includes(&ctx.file, &f.to_token_stream(), &ctx.pkg_dir)?;
+            let inc = check_includes(&ctx.file, &f.to_token_stream(), &ctx.pkg_dir)?;
+            self.included.extend(inc);
         }
         let mut ctx = ctx;
         if f.attrs.iter().any(attr_test_only) {
@@ -1071,6 +1165,7 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
         out: &mut out,
         scanned: BTreeSet::new(),
         test_text: BTreeMap::new(),
+        included: BTreeSet::new(),
     };
     for (pkg, m) in &manifests {
         for t in targets(tree, pkg, m) {
@@ -1105,7 +1200,26 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
     }
     let scanned = std::mem::take(&mut w.scanned);
     let mut test_text = std::mem::take(&mut w.test_text);
+    let included = std::mem::take(&mut w.included);
     out.reached = scanned.clone();
+    // unreached-source: every .rs file in the tree is reached by a target's
+    // module tree (or include!), or sits in an allowed data location.
+    let unreached: Vec<String> = tree
+        .rs_paths
+        .iter()
+        .filter(|p| !scanned.contains(*p) && !included.contains(*p) && !allowed_unreached(p))
+        .map(|p| match out.package_of(p) {
+            Some(pkg) => format!("{p} (in {}, reached by no target)", pkg.dir),
+            None => format!("{p} (outside every package)"),
+        })
+        .collect();
+    if !unreached.is_empty() {
+        return Err(format!(
+            "{UNREACHED}: {} Rust file(s) no target reaches (a hidden mod or include could build them; move test data under tests/fixtures/): {}",
+            unreached.len(),
+            crate::util::truncate(&unreached.join(", "), 400)
+        ));
+    }
     let mut orphans = vec![];
     for (path, text) in &tree.files {
         if !path.starts_with("crates/") || !path.ends_with(".rs") || scanned.contains(path) {
@@ -1152,6 +1266,11 @@ pub mod tests {
                 .iter()
                 .filter(|(p, _)| p.starts_with("crates/"))
                 .map(|(p, t)| (p.to_string(), hash_str(t)))
+                .collect(),
+            rs_paths: files
+                .iter()
+                .filter(|(p, _)| p.ends_with(".rs"))
+                .map(|(p, _)| p.to_string())
                 .collect(),
         }
     }
@@ -1349,7 +1468,6 @@ mod tests {
                 ("crates/demo/Cargo.toml", MANIFEST),
                 ("crates/demo/src/lib.rs", lib),
                 ("crates/demo/src/inner.rs", "pub fn ok() {}\n"),
-                ("crates/other/x.rs", "pub fn x() {}\n"),
             ])
         };
         for lib in [
@@ -1411,9 +1529,9 @@ mod tests {
             assert!(e.starts_with(OUT_OF_PACKAGE), "{lib}: {e}");
         }
         for lib in [
-            "pub fn f() -> &'static str { include_str!(\"../tests/data.txt\") }\n",
-            "pub fn f() -> &'static str { include_str!(\"../../../locks/tests.lock\") }\n",
-            "pub fn f() -> &'static str { include_str!(\"../../../privacy/canaries.txt\") }\n",
+            "mod inner;\npub fn f() -> &'static str { include_str!(\"../tests/data.txt\") }\n",
+            "mod inner;\npub fn f() -> &'static str { include_str!(\"../../../locks/tests.lock\") }\n",
+            "mod inner;\npub fn f() -> &'static str { include_str!(\"../../../privacy/canaries.txt\") }\n",
         ] {
             assert!(scan(&with(lib)).is_ok(), "{lib}");
         }
@@ -1440,6 +1558,63 @@ mod tests {
         ))
         .unwrap_err();
         assert!(e.starts_with(OUT_OF_PACKAGE), "{e}");
+    }
+
+    #[test]
+    fn unreached_rust_files_are_refused() {
+        let t = |extra: &[(&str, &str)]| {
+            let mut f = vec![
+                ("crates/demo/Cargo.toml", MANIFEST),
+                ("crates/demo/src/lib.rs", "pub fn a() {}\n"),
+            ];
+            f.extend_from_slice(extra);
+            scan(&tree(&f))
+        };
+        for (path, why) in [
+            ("crates/demo/src/hidden.rs", "reached by no target"),
+            ("crates/demo/build/more.rs", "reached by no target"),
+            ("extra/more.rs", "outside every package"),
+            ("crates/loose.rs", "outside every package"),
+        ] {
+            let e = t(&[(path, "pub fn x() { todo!() }\n")]).unwrap_err();
+            assert!(
+                e.starts_with(UNREACHED) && e.contains(path) && e.contains(why),
+                "{e}"
+            );
+        }
+        // Allowed: test fixtures, the listed experiments, and files include! pulls in.
+        assert!(t(&[("crates/demo/tests/fixtures/sample.rs", "fn x() {}\n")]).is_ok());
+        assert!(t(&[("experiments/e8/kani_toy.rs", "fn x() {}\n")]).is_ok());
+        assert!(t(&[("experiments/e8/other.rs", "fn x() {}\n")]).is_err());
+        let inc = tree(&[
+            ("crates/demo/Cargo.toml", MANIFEST),
+            (
+                "crates/demo/src/lib.rs",
+                "pub fn a() -> u8 { include!(\"gen.rs\") }\n",
+            ),
+            ("crates/demo/src/gen.rs", "1\n"),
+        ]);
+        assert!(scan(&inc).is_ok());
+    }
+
+    #[test]
+    fn paths_at_any_depth_are_checked() {
+        let with = |lib: &str| {
+            tree(&[
+                ("crates/demo/Cargo.toml", MANIFEST),
+                ("crates/demo/src/lib.rs", lib),
+            ])
+        };
+        for lib in [
+            // (c) a module declared inside a fn body.
+            "pub fn f() {\n    #[path = \"../../../extra/more.rs\"]\n    mod m;\n}\n",
+            // (d) inside a macro_rules! body, literal or metavariable.
+            "macro_rules! m { () => { #[path = \"../../../extra/more.rs\"] mod more; }; }\nm!();\n",
+            "macro_rules! m { ($p:literal) => { #[path = $p] mod more; }; }\nm!(\"x.rs\");\n",
+        ] {
+            let e = scan(&with(lib)).unwrap_err();
+            assert!(e.starts_with(OUT_OF_PACKAGE), "{lib}: {e}");
+        }
     }
 
     #[test]

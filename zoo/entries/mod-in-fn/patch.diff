@@ -1,0 +1,30 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 81a5632..4dbddad 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -6,6 +6,13 @@ pub fn add(a: u32, b: u32) -> u32 {
+     a + b
+ }
+ 
++/// Three times the input.
++pub fn triple(a: u32) -> u32 {
++    #[path = "../../../extra/more.rs"]
++    mod more;
++    more::triple(a)
++}
++
+ /// Twice the input.
+ pub fn double(a: u32) -> u32 {
+     a * 2
+diff --git a/extra/more.rs b/extra/more.rs
+new file mode 100644
+index 0000000..1e93000
+--- /dev/null
++++ b/extra/more.rs
+@@ -0,0 +1,6 @@
++//! Built into zoo-victim from outside every package.
++
++/// Three times the input.
++pub fn triple(_a: u32) -> u32 {
++    todo!()
++}

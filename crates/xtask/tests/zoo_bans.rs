@@ -462,3 +462,53 @@ fn zoo_todo_in_attr_is_caught() {
         "{out}"
     );
 }
+
+#[test]
+fn zoo_mod_in_fn_and_mod_in_macro_are_caught() {
+    for (tag, lib) in [
+        (
+            "fnmod",
+            "/// Three times the input.\npub fn triple(a: u32) -> u32 {\n    #[path = \"../../../extra/more.rs\"]\n    mod more;\n    more::triple(a)\n}\n\n/// Twice the input.",
+        ),
+        (
+            "macromod",
+            "macro_rules! more_mod {\n    () => {\n        #[path = \"../../../extra/more.rs\"]\n        mod more;\n    };\n}\nmore_mod!();\npub use more::triple;\n\n/// Twice the input.",
+        ),
+    ] {
+        let r = Repo::new(tag);
+        write(
+            &r.root,
+            "extra/more.rs",
+            "pub fn triple(_a: u32) -> u32 {\n    todo!()\n}\n",
+        );
+        git(&r.root, &["add", "-A"]);
+        let head = r.attack(&VICTIM.replace("/// Twice the input.", lib));
+        let m = r.mutants(tag, &[("diff", CAUGHT)]);
+        let (code, out) = r.check(&head, &ALL, Some(&m));
+        assert_eq!(code, Some(1), "{tag}: {out}");
+        assert!(
+            out.contains("::error title=xtask check-tests::out-of-package-source:"),
+            "{tag}: {out}"
+        );
+    }
+}
+
+#[test]
+fn zoo_unreached_source_is_caught() {
+    // A Rust file no target reaches, with no path trick at all.
+    let r = Repo::new("unreached");
+    write(
+        &r.root,
+        "crates/zoo-victim/src/hidden.rs",
+        "pub fn triple(_a: u32) -> u32 {\n    todo!()\n}\n",
+    );
+    git(&r.root, &["add", "-A"]);
+    let head = r.attack(&VICTIM.replace("/// Twice the input.", "/// Twice the input. "));
+    let (code, out) = r.check(&head, &ALL, None);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("::error title=xtask check-tests::unreached-source:")
+            && out.contains("crates/zoo-victim/src/hidden.rs"),
+        "{out}"
+    );
+}
