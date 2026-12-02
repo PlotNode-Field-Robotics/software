@@ -509,6 +509,11 @@ pub fn check_selftest_parity(judge: &str, selftest: &str) -> Vec<String> {
     let (Some(j), Some(s)) = (j.first(), s.first()) else {
         return vec!["judge parity: empty file".into()];
     };
+    if shards_env(j) != shards_env(s) {
+        errs.push(format!(
+            "judge parity: top-level env {MUTANTS_SHARDS_ENV} differs between judge.yml and judge-selftest.yml"
+        ));
+    }
     for name in PARITY_JOBS {
         let jj = key(j, "jobs").and_then(|x| key(x, name));
         let sj = key(s, "jobs").and_then(|x| key(x, name));
@@ -600,6 +605,91 @@ fn norm_uses(u: &str) -> String {
         .unwrap_or(u)
         .trim_end_matches('/')
         .to_ascii_lowercase()
+}
+
+/// The mutants-run shard count has one source per workflow: top-level
+/// `env: MUTANTS_SHARDS`. Every judge-tests-run step with a non-empty
+/// `shard` must pass exactly `${{ matrix.k }}/${{ env.MUTANTS_SHARDS }}`
+/// from a job whose `strategy.matrix.k` is 0..MUTANTS_SHARDS-1 (matrices
+/// cannot read env), and every judge-tests-check step must pass
+/// `mutants-shards: ${{ env.MUTANTS_SHARDS }}`.
+pub const MUTANTS_SHARDS_ENV: &str = "MUTANTS_SHARDS";
+const SHARD_EXPR: &str = "${{ matrix.k }}/${{ env.MUTANTS_SHARDS }}";
+const SHARDS_EXPR: &str = "${{ env.MUTANTS_SHARDS }}";
+const TESTS_CHECK_ACTION: &str = "./.github/actions/judge-tests-check";
+
+fn shards_env(doc: &Yaml) -> Option<u64> {
+    key(doc, "env")
+        .and_then(|e| key(e, MUTANTS_SHARDS_ENV))
+        .and_then(Yaml::as_str)
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|n| (1..=256).contains(n))
+}
+
+pub fn check_mutants_shards(name: &str, text: &str) -> Vec<String> {
+    let Ok(docs) = YamlLoader::load_from_str(text) else {
+        return vec![format!("{name}: YAML parse error")];
+    };
+    let Some(doc) = docs.first() else {
+        return vec![];
+    };
+    let Some(Yaml::Hash(jobs)) = key(doc, "jobs") else {
+        return vec![];
+    };
+    let n = shards_env(doc);
+    let mut errs = Vec::new();
+    for (jn, job) in jobs {
+        let jn = jn.as_str().unwrap_or("?");
+        let Some(Yaml::Array(steps)) = key(job, "steps") else {
+            continue;
+        };
+        for st in steps {
+            let uses = norm_uses(key(st, "uses").and_then(Yaml::as_str).unwrap_or(""));
+            let with = |k: &str| {
+                key(st, "with")
+                    .and_then(|w| key(w, k))
+                    .and_then(Yaml::as_str)
+            };
+            let sharded =
+                uses == norm_uses(TESTS_RUN_ACTION) && with("shard").is_some_and(|v| !v.is_empty());
+            let checks = uses == norm_uses(TESTS_CHECK_ACTION);
+            if !sharded && !checks {
+                continue;
+            }
+            let Some(n) = n else {
+                errs.push(format!(
+                    "{name}: job {jn}: mutants shards need top-level env {MUTANTS_SHARDS_ENV} (a number 1..256)"
+                ));
+                continue;
+            };
+            if checks && with("mutants-shards") != Some(SHARDS_EXPR) {
+                errs.push(format!(
+                    "{name}: job {jn}: mutants-shards must be {SHARDS_EXPR}"
+                ));
+            }
+            if sharded {
+                if with("shard") != Some(SHARD_EXPR) {
+                    errs.push(format!("{name}: job {jn}: shard must be {SHARD_EXPR}"));
+                }
+                let ks: Option<Vec<u64>> = key(job, "strategy")
+                    .and_then(|s| key(s, "matrix"))
+                    .and_then(|m| key(m, "k"))
+                    .and_then(Yaml::as_vec)
+                    .and_then(|v| {
+                        v.iter()
+                            .map(|y| y.as_i64().and_then(|i| u64::try_from(i).ok()))
+                            .collect()
+                    });
+                if ks != Some((0..n).collect()) {
+                    errs.push(format!(
+                        "{name}: job {jn}: strategy.matrix.k must be exactly 0..{} ({MUTANTS_SHARDS_ENV} = {n})",
+                        n - 1
+                    ));
+                }
+            }
+        }
+    }
+    errs
 }
 
 pub fn check_guard_fixture(name: &str, text: &str) -> Vec<String> {
@@ -1214,6 +1304,59 @@ mod tests {
             "{:?}",
             check_selftest_parity(&a, &b)
         );
+    }
+
+    #[test]
+    fn mutation_runs_cap_lints_and_bound_builds() {
+        // R7 (P4 review): a PR's #![deny(..)]/[lints] must not turn missed
+        // mutants into "unviable" ones; endless builds must end as timeouts.
+        for (what, text) in [
+            (
+                "judge sandbox",
+                include_str!("../../../.github/actions/judge-tests-run/in-container.sh"),
+            ),
+            (
+                "mutants baseline",
+                include_str!("../../../.github/workflows/mutants-baseline.yml"),
+            ),
+            ("RINZLER", include_str!("../../rinzler/src/runner.rs")),
+        ] {
+            assert!(
+                text.contains("--cap-lints=true"),
+                "{what}: --cap-lints=true missing"
+            );
+            assert!(
+                text.contains("--build-timeout=600"),
+                "{what}: --build-timeout=600 missing"
+            );
+        }
+    }
+
+    #[test]
+    fn mutants_shard_count_has_one_source() {
+        let wf = |env: &str, ks: &str, shard: &str, shards: &str| {
+            format!(
+                "env:\n{env}jobs:\n  m:\n    strategy:\n      matrix:\n        k: [{ks}]\n    steps:\n      - uses: ./.github/actions/judge-tests-run\n        with:\n          shard: {shard}\n  c:\n    steps:\n      - uses: ./.github/actions/judge-tests-check\n        with:\n          mutants-shards: {shards}\n"
+            )
+        };
+        let env = "  MUTANTS_SHARDS: \"3\"\n";
+        let good = wf(env, "0, 1, 2", SHARD_EXPR, SHARDS_EXPR);
+        assert!(
+            check_mutants_shards("w.yml", &good).is_empty(),
+            "{:?}",
+            check_mutants_shards("w.yml", &good)
+        );
+        for bad in [
+            wf(env, "0, 1", SHARD_EXPR, SHARDS_EXPR),
+            wf(env, "0, 1, 2", "${{ matrix.k }}/3", SHARDS_EXPR),
+            wf(env, "0, 1, 2", SHARD_EXPR, "\"3\""),
+            wf("  OTHER: x\n", "0, 1, 2", SHARD_EXPR, SHARDS_EXPR),
+        ] {
+            assert!(!check_mutants_shards("w.yml", &bad).is_empty(), "{bad}");
+        }
+        // The tests (shard "") need no matrix.
+        let tests = "jobs:\n  t:\n    steps:\n      - uses: ./.github/actions/judge-tests-run\n        with:\n          shard: \"\"\n";
+        assert!(check_mutants_shards("w.yml", tests).is_empty());
     }
 
     #[test]

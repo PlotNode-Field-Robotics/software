@@ -103,7 +103,7 @@ runs:
           "$J/xtask" mutants-plan --git-dir "$W/src/.git" --base "$BASE_SHA" --head "$EXPECTED_SHA" --out-dir "$W/plan"
           if [ -s "$W/plan/diff-files.txt" ]; then
             mapfile -t files < "$W/plan/diff-files.txt"
-            git -C "$W/src" -c core.hooksPath=/dev/null -c diff.external= diff --no-ext-diff --no-textconv \
+            git -C "$W/src" -c core.hooksPath=/dev/null -c core.quotePath=false -c diff.external= diff --text --no-ext-diff --no-textconv \
               --no-renames --src-prefix=a/ --dst-prefix=b/ "$BASE_SHA" "$EXPECTED_SHA" -- "${files[@]}" > "$W/plan/in.diff"
           fi
           echo "$SHARD" > "$W/plan/shard"

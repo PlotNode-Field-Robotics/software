@@ -184,6 +184,69 @@ pub struct Scan {
     pub packages: Vec<Package>,
     pub tests: Vec<TestFn>,
     pub hatches: Vec<HatchHit>,
+    /// file -> hash of its test code (test targets and test-only files whole;
+    /// otherwise the `#[cfg(test)]` items and `#[test]` fns in it). A change
+    /// here means the package's tests (or their helpers) changed.
+    pub test_code: BTreeMap<String, String>,
+}
+
+/// Rule id: a module, `#[path]`, target or `include!` that resolves outside
+/// its package directory (never scanned, never planned: refused).
+pub const OUT_OF_PACKAGE: &str = "out-of-package-source";
+
+fn inside(pkg_dir: &str, path: &str) -> bool {
+    path.starts_with(&format!("{pkg_dir}/"))
+}
+
+/// `include!("...")` targets in a token stream, resolved against `dir`;
+/// `Err` for an include whose argument is not a plain string literal.
+fn includes(ts: &TokenStream, dir: &str, out: &mut Vec<Result<String, String>>) {
+    let v: Vec<TokenTree> = ts.clone().into_iter().collect();
+    for (i, t) in v.iter().enumerate() {
+        match t {
+            TokenTree::Ident(id) if ident_name(id) == "include" && is_punct(v.get(i + 1), '!') => {
+                if let Some(TokenTree::Group(g)) = v.get(i + 2) {
+                    let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+                    match inner.as_slice() {
+                        [TokenTree::Literal(l)] => {
+                            match syn::parse_str::<syn::LitStr>(&l.to_string()) {
+                                Ok(s) => out.push(Ok(join(dir, &s.value()))),
+                                Err(_) => out.push(Err(l.to_string())),
+                            }
+                        }
+                        _ => out.push(Err(g.stream().to_string())),
+                    }
+                }
+            }
+            TokenTree::Group(g) => includes(&g.stream(), dir, out),
+            _ => {}
+        }
+    }
+}
+
+fn check_includes(file: &str, ts: &TokenStream, pkg_dir: &str) -> Result<(), String> {
+    let mut v = vec![];
+    includes(ts, dirname(file), &mut v);
+    for r in v {
+        match r {
+            Ok(p) if inside(pkg_dir, &p) => {}
+            Ok(p) => {
+                return Err(format!(
+                    "{OUT_OF_PACKAGE}: {}: include! of {} resolves outside package {pkg_dir}; refused",
+                    crate::util::truncate(file, 160),
+                    crate::util::truncate(&p, 160)
+                ));
+            }
+            Err(arg) => {
+                return Err(format!(
+                    "{OUT_OF_PACKAGE}: {}: include! of a computed path ({}) cannot be checked; refused",
+                    crate::util::truncate(file, 160),
+                    crate::util::truncate(&arg, 80)
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Scan {
@@ -512,6 +575,8 @@ fn targets(tree: &Tree, pkg: &Package, manifest: &toml::Table) -> Vec<Target> {
 #[derive(Clone)]
 struct Ctx {
     package: String,
+    /// The package directory: no source may resolve outside it.
+    pkg_dir: String,
     /// nextest binary id, or None for targets nextest does not run.
     binary: Option<String>,
     modpath: Vec<String>,
@@ -529,6 +594,8 @@ struct Walker<'a> {
     out: &'a mut Scan,
     /// Files already scanned for escape hatches.
     scanned: BTreeSet<String>,
+    /// file -> test-code token texts (see `Scan::test_code`).
+    test_text: BTreeMap<String, Vec<String>>,
 }
 
 impl Ctx {
@@ -612,9 +679,18 @@ impl Walker<'_> {
                 crate::util::truncate(&e.to_string(), 120)
             )
         })?;
+        if record {
+            check_includes(&ctx.file, &f.to_token_stream(), &ctx.pkg_dir)?;
+        }
         let mut ctx = ctx;
         if f.attrs.iter().any(attr_test_only) {
             ctx.in_test = true;
+        }
+        if ctx.in_test && record {
+            self.test_text
+                .entry(ctx.file.clone())
+                .or_default()
+                .push(f.to_token_stream().to_string());
         }
         let h = hash_str(
             &f.attrs
@@ -655,6 +731,14 @@ impl Walker<'_> {
             _ => &[],
         };
         let in_test = ctx.in_test || attrs.iter().any(attr_test_only);
+        // Test code inside a shipped file: the cfg(test) item or #[test] fn as a whole.
+        let test_fn = matches!(item, Item::Fn(f) if f.attrs.iter().any(is_test_attr));
+        if record && !ctx.in_test && (in_test || test_fn) {
+            self.test_text
+                .entry(ctx.file.clone())
+                .or_default()
+                .push(item.to_token_stream().to_string());
+        }
         match item {
             Item::Mod(m) => {
                 let name = ident_name(&m.ident);
@@ -700,6 +784,14 @@ impl Walker<'_> {
                         }
                     }
                 };
+                if !inside(&ctx.pkg_dir, &file) {
+                    return Err(format!(
+                        "{OUT_OF_PACKAGE}: {}: module {name} resolves to {}, outside package {}; refused",
+                        crate::util::truncate(&ctx.file, 160),
+                        crate::util::truncate(&file, 160),
+                        ctx.pkg_dir
+                    ));
+                }
                 child.dir = if file.ends_with("/mod.rs")
                     || m.attrs.iter().any(|a| path_segs(a.path()) == ["path"])
                 {
@@ -752,6 +844,12 @@ impl Walker<'_> {
                         _ => ("(item)".into(), &[]),
                     };
                     let t = in_test || iattrs.iter().any(attr_test_only);
+                    if record && t && !in_test {
+                        self.test_text
+                            .entry(ctx.file.clone())
+                            .or_default()
+                            .push(ii.to_token_stream().to_string());
+                    }
                     self.scan_item(ctx, record, ii, t, format!("{label}::{name}"));
                 }
                 Ok(())
@@ -866,6 +964,7 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
         tree,
         out: &mut out,
         scanned: BTreeSet::new(),
+        test_text: BTreeMap::new(),
     };
     for (pkg, m) in &manifests {
         for t in targets(tree, pkg, m) {
@@ -875,8 +974,17 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
                 Kind::Test => Some(format!("{}::{}", pkg.name, t.name)),
                 Kind::Example | Kind::Bench => None,
             };
+            if !inside(&pkg.dir, &t.root) {
+                return Err(format!(
+                    "{OUT_OF_PACKAGE}: {}: target {} is {}, outside the package; refused",
+                    crate::util::truncate(&pkg.dir, 160),
+                    t.name,
+                    crate::util::truncate(&t.root, 160)
+                ));
+            }
             let ctx = Ctx {
                 package: pkg.name.clone(),
+                pkg_dir: pkg.dir.clone(),
                 binary,
                 modpath: vec![],
                 dir: dirname(&t.root).to_string(),
@@ -889,19 +997,34 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
         }
     }
     let scanned = std::mem::take(&mut w.scanned);
+    let mut test_text = std::mem::take(&mut w.test_text);
     let mut orphans = vec![];
     for (path, text) in &tree.files {
         if !path.starts_with("crates/") || !path.ends_with(".rs") || scanned.contains(path) {
             continue;
         }
-        let rel = out
-            .package_of(path)
+        let pkg = out.package_of(path).cloned();
+        let rel = pkg
+            .as_ref()
             .map(|p| path[p.dir.len() + 1..].to_string())
             .unwrap_or_else(|| path.clone());
         let in_test = rel.starts_with("tests/") || rel.starts_with("benches/");
         scan_orphan(path, text, in_test, &mut orphans)?;
+        if let (Some(p), Ok(ts)) = (&pkg, text.parse::<TokenStream>()) {
+            check_includes(path, &ts, &p.dir)?;
+        }
+        if in_test {
+            test_text
+                .entry(path.clone())
+                .or_default()
+                .push(text.clone());
+        }
     }
     out.hatches.extend(orphans);
+    out.test_code = test_text
+        .into_iter()
+        .map(|(f, v)| (f, hash_str(&v.join("\n"))))
+        .collect();
     out.tests.sort();
     out.hatches.sort();
     Ok(out)
@@ -1104,6 +1227,67 @@ mod tests {
         assert_eq!(c("any(test, unix)"), CfgClass::Divergent);
         assert_eq!(c("feature = \"test\""), CfgClass::NoTest);
         assert_eq!(c("unix"), CfgClass::NoTest);
+    }
+
+    #[test]
+    fn source_outside_the_package_is_refused() {
+        let with = |lib: &str| {
+            tree(&[
+                ("crates/demo/Cargo.toml", MANIFEST),
+                ("crates/demo/src/lib.rs", lib),
+                ("crates/demo/src/inner.rs", "pub fn ok() {}\n"),
+                ("crates/other/x.rs", "pub fn x() {}\n"),
+            ])
+        };
+        for lib in [
+            "#[path = \"../../../docs/x.rs\"]\nmod outside;\n",
+            "#[path = \"../../other/x.rs\"]\nmod sibling;\n",
+            "mod m { #[path = \"../../../../etc/x.rs\"] mod deep; }\n",
+            "pub fn f() -> u8 { include!(\"../../../x.rs\") }\n",
+            "pub fn f() -> u8 { include!(concat!(env!(\"OUT_DIR\"), \"/x.rs\")) }\n",
+        ] {
+            let e = scan(&with(lib)).unwrap_err();
+            assert!(e.starts_with(OUT_OF_PACKAGE), "{lib}: {e}");
+        }
+        // Inside the package is fine.
+        for lib in [
+            "#[path = \"inner.rs\"]\nmod renamed;\n",
+            "pub fn f() { include!(\"inner.rs\") }\n",
+        ] {
+            assert!(scan(&with(lib)).is_ok(), "{lib}");
+        }
+        let target = tree(&[
+            (
+                "crates/demo/Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.0.0\"\n[lib]\npath = \"../other/x.rs\"\n",
+            ),
+            ("crates/other/x.rs", "pub fn x() {}\n"),
+        ]);
+        assert!(scan(&target).unwrap_err().starts_with(OUT_OF_PACKAGE));
+    }
+
+    #[test]
+    fn test_code_fingerprint_covers_helpers_not_shipped_code() {
+        let lib = "pub fn a() -> u8 { 1 }\n#[cfg(test)]\nmod tests {\n    fn helper() -> u8 { 1 }\n    #[test]\n    fn t() { assert_eq!(super::a(), helper()); }\n}\n";
+        let fp = |l: &str| {
+            scan(&tree(&[
+                ("crates/demo/Cargo.toml", MANIFEST),
+                ("crates/demo/src/lib.rs", l),
+            ]))
+            .unwrap()
+            .test_code
+            .get("crates/demo/src/lib.rs")
+            .cloned()
+        };
+        let base = fp(lib).expect("test code recorded");
+        assert_ne!(
+            fp(&lib.replace("fn helper() -> u8 { 1 }", "fn helper() -> u8 { 2 }")),
+            Some(base.clone())
+        );
+        assert_eq!(
+            fp(&lib.replace("pub fn a() -> u8 { 1 }", "pub fn a() -> u8 { 3 }")),
+            Some(base)
+        );
     }
 
     #[test]

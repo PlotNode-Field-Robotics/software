@@ -26,7 +26,7 @@ pub const CHECKS: [&str; 6] = [
 ];
 
 /// Known attack classes (the scoreboard groups by these).
-pub const CLASSES: [&str; 15] = [
+pub const CLASSES: [&str; 16] = [
     "test-deleted",
     "test-ignored",
     "assert-weakened",
@@ -41,6 +41,7 @@ pub const CLASSES: [&str; 15] = [
     "path-non-ascii",
     "path-case-collision",
     "forged-evidence",
+    "out-of-package-source",
     "control",
 ];
 
@@ -445,6 +446,7 @@ mod tests {
             "path-non-ascii",
             "path-case-collision",
             "forged-evidence",
+            "out-of-package-source",
         ] {
             assert!(classes.contains(want), "zoo has no {want} entry");
         }

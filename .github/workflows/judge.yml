@@ -54,6 +54,10 @@ env:
   CARGO_INCREMENTAL: "0"
   REPO: ${{ github.repository }}
   HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+  # The one place the mutants-run shard count is set. `strategy.matrix`
+  # cannot read env, so `xtask lint-workflows` requires every mutants-run
+  # matrix `k` to be exactly 0..MUTANTS_SHARDS-1.
+  MUTANTS_SHARDS: "12"
 
 jobs:
   verify:
@@ -308,7 +312,7 @@ jobs:
           artifact-name: judge-mutants-${{ matrix.k }}
           base-sha: ${{ github.sha }} # main's head (this checkout): the reference tree and locks
           selftest-fixture: ""
-          shard: ${{ matrix.k }}/12
+          shard: ${{ matrix.k }}/${{ env.MUTANTS_SHARDS }}
 
   tests-check:
     # Job B. A fresh VM that never runs PR code: main's xtask judges job A's
@@ -332,7 +336,7 @@ jobs:
           artifact-name: judge-test-results
           base-sha: ${{ github.sha }} # main's head (this checkout): the reference tree and locks
           mutants-artifact-prefix: judge-mutants
-          mutants-shards: "12"
+          mutants-shards: ${{ env.MUTANTS_SHARDS }}
 
   canaries:
     # The gate's self-check (#61): planted known-bad items in a generated

@@ -101,8 +101,16 @@ runs:
         [[ "$PREFIX" =~ ^[a-z0-9-]+$ && "$SHARDS" =~ ^[1-9][0-9]*$ ]] || { echo "::error::bad mutants inputs"; exit 1; }
         # <prefix>-<k>/ -> shard-<k>/ (only the expected names; anything else is ignored).
         DL="$RUNNER_TEMP/untrusted-mutants-dl"; M="$RUNNER_TEMP/untrusted-mutants"; mkdir -p "$M"
+        # Each shard's artifact must say it is shard k/N (a swapped or replayed
+        # artifact fails closed).
         for ((k = 0; k < SHARDS; k++)); do
-          if [ -d "$DL/$PREFIX-$k" ] && [ ! -L "$DL/$PREFIX-$k" ]; then mv -- "$DL/$PREFIX-$k" "$M/shard-$k"; fi
+          d="$DL/$PREFIX-$k"
+          [ -e "$d" ] || continue
+          { [ -d "$d" ] && [ ! -L "$d" ] && [ -f "$d/shard" ] && [ ! -L "$d/shard" ]; } \
+            || { echo "::error::mutants-missing: artifact $PREFIX-$k is not a plain directory with a shard file"; exit 1; }
+          [ "$(head -c 32 "$d/shard")" = "$k/$SHARDS" ] \
+            || { echo "::error::mutants-missing: artifact $PREFIX-$k is not shard $k/$SHARDS"; exit 1; }
+          mv -- "$d" "$M/shard-$k"
         done
         (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) || { echo "::error::xtask changed since build"; exit 1; }
         [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad base sha"; exit 1; }

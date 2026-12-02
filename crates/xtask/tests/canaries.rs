@@ -72,6 +72,7 @@ fn a_checker_that_never_reports_makes_the_gate_blind() {
         "| deleted test | canary | `xtask check-tests` | ok:",
         "| unlisted escape hatch | canary | `xtask check-tests` | ok:",
         "| weakened assertion (missed mutant) | canary | `xtask check-tests` | ok:",
+        "| changed test helper (package run demanded) | canary | `xtask check-tests` | ok:",
         "| clean change | control | `xtask check-diff` | ok:",
         "| all tests passed | control | `xtask check-tests` | ok:",
     ] {

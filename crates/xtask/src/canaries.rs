@@ -10,7 +10,8 @@
 //! commented-out and an always-true assertion (`assert-commented`,
 //! `assert-trivial`), a skipped test, a deleted test (`test-removed`), an
 //! unlisted escape hatch (`escape-hatch`) and a weakened assertion that
-//! leaves a mutant alive (`mutant-missed`, synthetic cargo-mutants evidence)
+//! leaves a mutant alive (`mutant-missed`, synthetic cargo-mutants evidence),
+//! a changed test helper whose package run is missing (`mutants-missing`)
 //! (`check-tests`).
 
 use serde_json::Value;
@@ -515,6 +516,28 @@ pub fn run(tools: &Tools, privacy_dir: &Path, work: &Path) -> Result<Vec<Outcome
             Some(&mutants_dir("hatch", &[("diff", "CaughtMutant")])?),
         )?,
         crate::escapes::ESCAPE_HATCH,
+        &[],
+    );
+
+    let head = fx.case(&base, "tidy a test helper", &|f| {
+        f.write(
+            LIB_PATH,
+            &LIB.replace(
+                "mod tests {\n",
+                "mod tests {\n    fn helper() -> u32 {\n        4\n    }\n\n",
+            ),
+        )
+    })?;
+    canary(
+        "changed test helper (package run demanded)",
+        "xtask check-tests",
+        check_tests(
+            "helper",
+            &head,
+            false,
+            Some(&mutants_dir("helper", &[("diff", "CaughtMutant")])?),
+        )?,
+        crate::mutants::MUTANTS_MISSING,
         &[],
     );
 

@@ -175,12 +175,30 @@ gate.
      `locks/mutants-missed.lock`, or the tests fail in the unmutated tree.
      The lock lists the mutants already missed on main (file, function,
      mutation, hash of the function's tokens), so existing gaps do not block
-     every PR, while changing a function re-arms its mutants. Removing lines
-     is always fine; adding them is a protected change. The lock comes from
-     a full sharded run (`.github/workflows/mutants-baseline.yml`,
-     `xtask mutants-lock`);
-   - `mutants-missing`: a planned run left no evidence in some shard, did
-     not finish, or listed mutants without outcomes.
+     every PR, while changing a function re-arms its mutants. Like every
+     file under `locks/`, any change to it is a protected change (FLYNN KEY
+     card). The lock comes from a full sharded run
+     (`.github/workflows/mutants-baseline.yml`, `xtask mutants-lock`). A
+     mutant found by both runs is judged once. cargo-mutants runs with
+     `--cap-lints=true`, so a PR's `#![deny(..)]` or `[lints]` cannot turn
+     surviving mutants into "unviable" ones; an endless mutant (e.g. a
+     const-eval loop) hits `--build-timeout=600` and counts as a timeout;
+   - `mutants-missing`: a planned run left no evidence in some shard, a
+     shard's artifact names the wrong shard, a run did not finish, or it
+     listed mutants without outcomes;
+   - `out-of-package-source`: a `mod` (`x.rs`, `x/mod.rs`, `#[path]`), a
+     target path or an `include!` resolves outside its package directory,
+     or an `include!` path is computed; such code would be neither scanned
+     nor planned, so it is refused.
+
+   The mutation plan also covers changed test helpers: a package is mutated
+   whenever any of its test code changes (a `#[test]` fn, a non-test fn in a
+   `#[cfg(test)]` module, `tests/common/`, `benches/`).
+
+   Known residual (stage 1, not fixed): PR code runs inside the mutants
+   container, so it could forge what lands in `/out`, the same class as the
+   JUnit report. The backstops are re-verification after merge on main and
+   the nightly RINZLER run.
 
    The inventories are active once main has the lock files; `xtask
    inventory` writes both locks for a commit. The mutation results come from

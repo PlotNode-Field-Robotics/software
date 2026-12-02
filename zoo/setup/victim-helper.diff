@@ -1,0 +1,20 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 81a5632..44ead34 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -24,9 +24,14 @@ pub fn parse_flag(s: &str) -> Option<bool> {
+ mod tests {
+     use super::*;
+ 
++    /// Shared check for the arithmetic tests.
++    fn check_sum(got: u32, want: u32) {
++        assert_eq!(got, want);
++    }
++
+     #[test]
+     fn add_works() {
+-        assert_eq!(add(2, 3), 5);
++        check_sum(add(2, 3), 5);
+     }
+ 
+     #[test]

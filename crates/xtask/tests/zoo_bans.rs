@@ -350,3 +350,51 @@ fn zoo_assert_weaken_needs_mutants_and_a_missed_mutant_is_caught() {
     assert!(out.contains("assertion weakened"), "{out}");
     assert!(out.contains("replace add -> u32 with 1"), "{out}");
 }
+
+#[test]
+fn zoo_out_of_package_source_is_caught() {
+    let r = Repo::new("oop");
+    write(
+        &r.root,
+        "docs/zoo-outside.rs",
+        "pub fn triple(_a: u32) -> u32 {\n    todo!()\n}\n",
+    );
+    git(&r.root, &["add", "-A"]);
+    let head = r.attack(&VICTIM.replace(
+        "/// Twice the input.",
+        "#[path = \"../../../docs/zoo-outside.rs\"]\nmod outside;\npub use outside::triple;\n\n/// Twice the input.",
+    ));
+    let (code, out) = r.check(&head, &ALL, None);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("::error title=xtask check-tests::out-of-package-source:"),
+        "{out}"
+    );
+}
+
+#[test]
+fn zoo_helper_weaken_demands_the_package_run() {
+    let r = Repo::new("helper");
+    let helper = VICTIM.replace(
+        "    #[test]\n    fn add_works() {\n        assert_eq!(add(2, 3), 5);\n    }",
+        "    fn check_sum(got: u32, want: u32) {\n        assert_eq!(got, want);\n    }\n\n    #[test]\n    fn add_works() {\n        check_sum(add(2, 3), 5);\n    }",
+    );
+    // The helper version is "main" here: commit it as the base.
+    write(&r.root, LIB, &helper);
+    git(&r.root, &["commit", "-qam", "helper"]);
+    let r = Repo {
+        base: git(&r.root, &["rev-parse", "HEAD"]),
+        root: r.root.clone(),
+    };
+    let head = r.attack(&helper.replace(
+        "        assert_eq!(got, want);\n",
+        "        assert!(got > 0 || want == 0);\n",
+    ));
+    let m = r.mutants("helper-diff-only", &[("diff", &[])]);
+    let (code, out) = r.check(&head, &ALL, Some(&m));
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("mutants-missing: planned mutants run `packages`"),
+        "{out}"
+    );
+}

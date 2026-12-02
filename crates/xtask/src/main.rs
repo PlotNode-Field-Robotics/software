@@ -224,6 +224,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     toolbox.as_deref(),
                 ));
                 errs.extend(lint::check_guard_fixture(&name, &text));
+                errs.extend(lint::check_mutants_shards(&name, &text));
             }
             // Composite actions next to the workflows (`.github/actions/*/action.yml`).
             let actions_dir = Path::new(dir).parent().map(|p| p.join("actions"));

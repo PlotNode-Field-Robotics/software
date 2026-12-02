@@ -39,6 +39,10 @@ concurrency:
   group: judge-selftest-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Same as judge.yml (lint-checked against the matrices).
+  MUTANTS_SHARDS: "12"
+
 jobs:
   tests-run:
     runs-on: ubuntu-24.04
@@ -80,7 +84,7 @@ jobs:
           artifact-name: judge-selftest-mutants-${{ matrix.k }}
           base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: empty plan, each shard exits at once
           selftest-fixture: ""
-          shard: ${{ matrix.k }}/12
+          shard: ${{ matrix.k }}/${{ env.MUTANTS_SHARDS }}
 
   tests-check:
     needs: [tests-run, mutants-run]
@@ -100,7 +104,7 @@ jobs:
           artifact-name: judge-selftest-results
           base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change, empty mutation plan
           mutants-artifact-prefix: judge-selftest-mutants
-          mutants-shards: "12"
+          mutants-shards: ${{ env.MUTANTS_SHARDS }}
 
   guard:
     runs-on: ubuntu-24.04
@@ -345,7 +349,7 @@ jobs:
           artifact-name: judge-selftest-weakened-mutants-${{ matrix.k }}
           base-sha: 802b7098e9b71123bf6a21e15d4e31e12b047e51
           selftest-fixture: ""
-          shard: ${{ matrix.k }}/12
+          shard: ${{ matrix.k }}/${{ env.MUTANTS_SHARDS }}
 
   tests-check-weakened:
     needs: [tests-run-weakened, mutants-run-weakened]
@@ -368,7 +372,7 @@ jobs:
           artifact-name: judge-selftest-weakened
           base-sha: 802b7098e9b71123bf6a21e15d4e31e12b047e51
           mutants-artifact-prefix: judge-selftest-weakened-mutants
-          mutants-shards: "12"
+          mutants-shards: ${{ env.MUTANTS_SHARDS }}
       - name: The weakened assertion is refused by a live cargo-mutants run
         env:
           OUTCOME: ${{ steps.judge.outcome }}

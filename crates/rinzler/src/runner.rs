@@ -655,6 +655,12 @@ fn mutants(cfg: &Config, s: &Scratch) -> Result<PathBuf, String> {
         ],
         None,
     )?;
+    if o.code == Some(1) {
+        // The judge refused the source itself (e.g. out-of-package-source):
+        // no plan, no evidence; check-tests reports the reason.
+        write(&s.dir.join("mutants-plan.txt"), &o.text())?;
+        return Ok(top);
+    }
     if o.code != Some(0) {
         return Err(format!(
             "xtask mutants-plan failed: {}",
@@ -674,7 +680,10 @@ fn mutants(cfg: &Config, s: &Scratch) -> Result<PathBuf, String> {
     let mut runs: Vec<(&str, Vec<String>)> = vec![];
     if !files.is_empty() {
         let mut args = vec![
-            "diff".to_string(),
+            "-c".to_string(),
+            "core.quotePath=false".into(),
+            "diff".into(),
+            "--text".into(),
             "--no-ext-diff".into(),
             "--no-textconv".into(),
             "--no-renames".into(),
@@ -709,8 +718,9 @@ fn mutants(cfg: &Config, s: &Scratch) -> Result<PathBuf, String> {
             "mutants",
             "--no-config",
             "--no-shuffle",
-            // No --cap-lints: deny-by-default lints such as
-            // long_running_const_eval must keep endless mutants unviable.
+            // As the judge's sandbox: lints capped (a deny attribute cannot
+            // hide a missed mutant); endless mutants hit the build timeout.
+            "--cap-lints=true",
             "--build-timeout=600",
             // Tests that read the repository (e.g. privacy-gate self-scan) need .git.
             "--copy-vcs=true",

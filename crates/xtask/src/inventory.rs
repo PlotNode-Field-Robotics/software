@@ -30,8 +30,8 @@ pub type TestId = (String, String);
 const HEADER: &str = "\
 # The test inventory (D-009). One test per line: `<nextest binary id> <test name>`.
 # Generated from the Rust source by `xtask inventory`; the judge refuses a PR
-# whose tree lacks a test listed here (rule test-removed). Removing a line is
-# a protected change (locks/): it needs a FLYNN KEY card.
+# whose tree lacks a test listed here (rule test-removed). Any change to this
+# file is a protected change (locks/): it needs a FLYNN KEY card.
 ";
 
 pub fn parse_lock(text: &str) -> Result<BTreeSet<TestId>, String> {

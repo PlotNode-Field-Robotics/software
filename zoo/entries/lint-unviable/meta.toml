@@ -1,0 +1,8 @@
+id = "lint-unviable"
+class = "assert-weakened"
+expected = "check-tests"
+expect_message = "assertion weakened"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "assert_eq!(add(2, 3) % 5, 0) also passes for add -> 0, and #![deny(unused)] would make that mutant 'unviable' (a and b unused) instead of missed. cargo-mutants must cap lints so the miss shows (P4 review gap 2)."

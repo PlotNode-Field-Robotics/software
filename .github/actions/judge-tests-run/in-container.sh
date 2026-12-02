@@ -29,6 +29,8 @@ case "${1:-}" in
     ;;
   mutants)
     # Planned by main's xtask (mutants-plan); /judge/plan is read-only.
+    # --cap-lints=true: the PR's #![deny(..)]/[lints] cannot make surviving
+    # mutants "unviable"; endless mutants hit --build-timeout (a timeout).
     # --no-config: the PR's .cargo/mutants.toml is not obeyed. Each run's
     # exit code, mutants list and outcomes go to /out for tests-check.
     # Each scratch copy builds in its own target dir (a shared one would mix mutants).
@@ -40,7 +42,7 @@ case "${1:-}" in
     [[ "$shard" =~ ^[0-9]+/[1-9][0-9]*$ ]] || { echo "bad shard" >&2; exit 2; }
     run() {
       local name=$1; shift
-      cargo mutants --no-config --no-shuffle --jobs "$jobs" --copy-vcs=true --build-timeout=600 \
+      cargo mutants --no-config --no-shuffle --jobs "$jobs" --cap-lints=true --copy-vcs=true --build-timeout=600 \
         --shard "$shard" --output "/work/m-$name" "$@"
       echo "$?" > "/out/mutants-$name.exit"
       cp "/work/m-$name/mutants.out/mutants.json" "/out/mutants-$name-list.json" 2>/dev/null
