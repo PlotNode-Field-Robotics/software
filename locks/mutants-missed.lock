@@ -116,21 +116,25 @@ crates/flynn/src/rinzler.rs	check_stale	replace > with >= in check_stale	408e80e
 crates/flynn/src/rinzler.rs	read_capped	replace > with == in read_capped	9b3b193df529903a	t75
 crates/flynn/src/rinzler.rs	read_capped	replace > with >= in read_capped	9b3b193df529903a	t75
 crates/flynn/src/rinzler.rs	read_capped	replace || with && in read_capped	9b3b193df529903a	t68
-crates/flynn/src/rinzler.rs	verify_api_dir	replace + with * in verify_api_dir	9a55935c2a150786	t845
-crates/flynn/src/rinzler.rs	verify_api_dir	replace + with - in verify_api_dir	9a55935c2a150786	t845
-crates/flynn/src/rinzler.rs	verify_api_dir	replace += with *= in verify_api_dir	9a55935c2a150786	t449
-crates/flynn/src/rinzler.rs	verify_api_dir	replace += with *= in verify_api_dir	9a55935c2a150786	t510
-crates/flynn/src/rinzler.rs	verify_api_dir	replace += with *= in verify_api_dir	9a55935c2a150786	t681
-crates/flynn/src/rinzler.rs	verify_api_dir	replace += with -= in verify_api_dir	9a55935c2a150786	t449
-crates/flynn/src/rinzler.rs	verify_api_dir	replace += with -= in verify_api_dir	9a55935c2a150786	t510
-crates/flynn/src/rinzler.rs	verify_api_dir	replace += with -= in verify_api_dir	9a55935c2a150786	t681
-crates/flynn/src/rinzler.rs	verify_api_dir	replace - with / in verify_api_dir	9a55935c2a150786	t836
-crates/flynn/src/rinzler.rs	verify_api_dir	replace > with == in verify_api_dir	9a55935c2a150786	t838
-crates/flynn/src/rinzler.rs	verify_api_dir	replace > with == in verify_api_dir	9a55935c2a150786	t843
-crates/flynn/src/rinzler.rs	verify_api_dir	replace > with >= in verify_api_dir	9a55935c2a150786	t838
-crates/flynn/src/rinzler.rs	verify_api_dir	replace > with >= in verify_api_dir	9a55935c2a150786	t843
-crates/flynn/src/rinzler.rs	verify_api_dir	replace match guard m.sha == sha with true in verify_api_dir	9a55935c2a150786	t766
-crates/flynn/src/rinzler.rs	verify_api_dir	replace || with && in verify_api_dir	9a55935c2a150786	t840
+crates/flynn/src/rinzler.rs	verify_api_dir	replace && with || in verify_api_dir	20239d0b5a04254c	t343
+crates/flynn/src/rinzler.rs	verify_api_dir	replace && with || in verify_api_dir	20239d0b5a04254c	t364
+crates/flynn/src/rinzler.rs	verify_api_dir	replace && with || in verify_api_dir	20239d0b5a04254c	t383
+crates/flynn/src/rinzler.rs	verify_api_dir	replace && with || in verify_api_dir	20239d0b5a04254c	t400
+crates/flynn/src/rinzler.rs	verify_api_dir	replace + with * in verify_api_dir	20239d0b5a04254c	t1193
+crates/flynn/src/rinzler.rs	verify_api_dir	replace + with - in verify_api_dir	20239d0b5a04254c	t1193
+crates/flynn/src/rinzler.rs	verify_api_dir	replace += with *= in verify_api_dir	20239d0b5a04254c	t517
+crates/flynn/src/rinzler.rs	verify_api_dir	replace += with *= in verify_api_dir	20239d0b5a04254c	t578
+crates/flynn/src/rinzler.rs	verify_api_dir	replace += with *= in verify_api_dir	20239d0b5a04254c	t790
+crates/flynn/src/rinzler.rs	verify_api_dir	replace += with -= in verify_api_dir	20239d0b5a04254c	t517
+crates/flynn/src/rinzler.rs	verify_api_dir	replace += with -= in verify_api_dir	20239d0b5a04254c	t578
+crates/flynn/src/rinzler.rs	verify_api_dir	replace += with -= in verify_api_dir	20239d0b5a04254c	t790
+crates/flynn/src/rinzler.rs	verify_api_dir	replace - with / in verify_api_dir	20239d0b5a04254c	t1184
+crates/flynn/src/rinzler.rs	verify_api_dir	replace > with == in verify_api_dir	20239d0b5a04254c	t1186
+crates/flynn/src/rinzler.rs	verify_api_dir	replace > with == in verify_api_dir	20239d0b5a04254c	t1191
+crates/flynn/src/rinzler.rs	verify_api_dir	replace > with >= in verify_api_dir	20239d0b5a04254c	t1186
+crates/flynn/src/rinzler.rs	verify_api_dir	replace > with >= in verify_api_dir	20239d0b5a04254c	t1191
+crates/flynn/src/rinzler.rs	verify_api_dir	replace match guard m.sha == sha with true in verify_api_dir	20239d0b5a04254c	t875
+crates/flynn/src/rinzler.rs	verify_api_dir	replace || with && in verify_api_dir	20239d0b5a04254c	t1188
 crates/flynn/src/signers.rs	AllowedSigners::parse	replace + with * in AllowedSigners::parse	883f9e2e5d369e4c	t77
 crates/flynn/src/util.rs	civil_from_days	replace + with - in civil_from_days	606545ac13e101f8	t62
 crates/flynn/src/util.rs	civil_from_days	replace - with + in civil_from_days	606545ac13e101f8	t38
@@ -676,10 +680,10 @@ crates/xtask/src/mutants.rs	Plan::is_empty	replace && with || in Plan::is_empty	
 crates/xtask/src/mutants.rs	Plan::is_empty	replace Plan::is_empty -> bool with true	4c46766ae12437fd	t11
 crates/xtask/src/mutants.rs	capped	replace > with == in capped	24d3fb00d49862c2	t75
 crates/xtask/src/mutants.rs	capped	replace > with >= in capped	24d3fb00d49862c2	t75
-crates/xtask/src/mutants.rs	judge	delete ! in judge	e435d9cb7f5f2f74	t371
-crates/xtask/src/mutants.rs	judge	delete ! in judge	e435d9cb7f5f2f74	t442
-crates/xtask/src/mutants.rs	judge_run	replace match guard m.contains_key("Mutant") with true in judge_run	5b1bbf351fa1a988	t372
-crates/xtask/src/mutants.rs	judge_run	replace match guard s == "Baseline" with true in judge_run	5b1bbf351fa1a988	t335
+crates/xtask/src/mutants.rs	judge	delete ! in judge	f47b9d110cb6e9f8	t403
+crates/xtask/src/mutants.rs	judge	delete ! in judge	f47b9d110cb6e9f8	t475
+crates/xtask/src/mutants.rs	judge_run	replace match guard m.contains_key("Mutant") with true in judge_run	17d71f8155393594	t381
+crates/xtask/src/mutants.rs	judge_run	replace match guard s == "Baseline" with true in judge_run	17d71f8155393594	t344
 crates/xtask/src/mutants.rs	missed_key	replace && with || in missed_key	d38bdaea8f25c98b	t235
 crates/xtask/src/mutants.rs	missed_key	replace && with || in missed_key	d38bdaea8f25c98b	t472
 crates/xtask/src/mutants.rs	missed_key	replace - with + in missed_key	d38bdaea8f25c98b	t259
@@ -701,6 +705,8 @@ crates/xtask/src/mutants.rs	tokens_before	replace += with *= in tokens_before	18
 crates/xtask/src/mutants.rs	tokens_before	replace += with -= in tokens_before	184a74728fddca07	t137
 crates/xtask/src/mutants.rs	tokens_before	replace < with <= in tokens_before	184a74728fddca07	t71
 crates/xtask/src/mutants.rs	tokens_before	replace < with > in tokens_before	184a74728fddca07	t71
+crates/xtask/src/mutants.rs	unit_of	replace - with + in unit_of	9f74bc41a5491e5d	t98
+crates/xtask/src/mutants.rs	unit_of	replace - with / in unit_of	9f74bc41a5491e5d	t98
 crates/xtask/src/mutants.rs	write_plan	replace write_plan -> Result<(), String> with Ok(())	5fbda19e5fcf33a8	t36
 crates/xtask/src/rustsrc.rs	(none)	replace * with +	a5ef8d672c0a39ad	t6
 crates/xtask/src/rustsrc.rs	(none)	replace * with +	a5ef8d672c0a39ad	t8
@@ -771,23 +777,29 @@ crates/xtask/src/rustsrc.rs	classify_meta	replace == with != in classify_meta	23
 crates/xtask/src/rustsrc.rs	classify_meta	replace match guard segs.iter().any(|s| s == "mutants") with true in classify_meta	23b3b81f772e6bb3	t109
 crates/xtask/src/rustsrc.rs	classify_meta	replace match guard segs.len() == 1 && !in_test with true in classify_meta	23b3b81f772e6bb3	t279
 crates/xtask/src/rustsrc.rs	classify_meta	replace match guard std_like with true in classify_meta	23b3b81f772e6bb3	t94
-crates/xtask/src/rustsrc.rs	collect_units	delete ! in collect_units	e1303a656f2370cb	t500
-crates/xtask/src/rustsrc.rs	collect_units	delete ! in collect_units	e1303a656f2370cb	t688
-crates/xtask/src/rustsrc.rs	collect_units	delete ! in collect_units	e1303a656f2370cb	t854
-crates/xtask/src/rustsrc.rs	collect_units	replace match guard !not_a_unit(&f.attrs) with true in collect_units	e1303a656f2370cb	t440
-crates/xtask/src/rustsrc.rs	collect_units	replace match guard !not_a_unit(&f.attrs) with true in collect_units	e1303a656f2370cb	t618
-crates/xtask/src/rustsrc.rs	collect_units	replace match guard !not_a_unit(&i.attrs) with true in collect_units	e1303a656f2370cb	t338
-crates/xtask/src/rustsrc.rs	collect_units	replace match guard !not_a_unit(&m.attrs) with false in collect_units	e1303a656f2370cb	t500
-crates/xtask/src/rustsrc.rs	collect_units	replace match guard !not_a_unit(&m.attrs) with false in collect_units	e1303a656f2370cb	t688
-crates/xtask/src/rustsrc.rs	collect_units	replace match guard !not_a_unit(&m.attrs) with false in collect_units	e1303a656f2370cb	t854
-crates/xtask/src/rustsrc.rs	collect_units	replace match guard !not_a_unit(&m.attrs) with true in collect_units	e1303a656f2370cb	t500
-crates/xtask/src/rustsrc.rs	collect_units	replace match guard !not_a_unit(&m.attrs) with true in collect_units	e1303a656f2370cb	t688
-crates/xtask/src/rustsrc.rs	collect_units	replace match guard !not_a_unit(&m.attrs) with true in collect_units	e1303a656f2370cb	t762
-crates/xtask/src/rustsrc.rs	collect_units	replace match guard !not_a_unit(&m.attrs) with true in collect_units	e1303a656f2370cb	t854
-crates/xtask/src/rustsrc.rs	collect_units	replace match guard !not_a_unit(&t.attrs) with true in collect_units	e1303a656f2370cb	t574
+crates/xtask/src/rustsrc.rs	collect_units	delete ! in collect_units	044f937c30e0f4c7	t602
+crates/xtask/src/rustsrc.rs	collect_units	delete ! in collect_units	044f937c30e0f4c7	t797
+crates/xtask/src/rustsrc.rs	collect_units	delete ! in collect_units	044f937c30e0f4c7	t963
+crates/xtask/src/rustsrc.rs	collect_units	replace match guard !not_a_unit(&f.attrs) with true in collect_units	044f937c30e0f4c7	t521
+crates/xtask/src/rustsrc.rs	collect_units	replace match guard !not_a_unit(&f.attrs) with true in collect_units	044f937c30e0f4c7	t720
+crates/xtask/src/rustsrc.rs	collect_units	replace match guard !not_a_unit(&i.attrs) with true in collect_units	044f937c30e0f4c7	t373
+crates/xtask/src/rustsrc.rs	collect_units	replace match guard !not_a_unit(&m.attrs) with false in collect_units	044f937c30e0f4c7	t602
+crates/xtask/src/rustsrc.rs	collect_units	replace match guard !not_a_unit(&m.attrs) with false in collect_units	044f937c30e0f4c7	t797
+crates/xtask/src/rustsrc.rs	collect_units	replace match guard !not_a_unit(&m.attrs) with false in collect_units	044f937c30e0f4c7	t963
+crates/xtask/src/rustsrc.rs	collect_units	replace match guard !not_a_unit(&m.attrs) with true in collect_units	044f937c30e0f4c7	t602
+crates/xtask/src/rustsrc.rs	collect_units	replace match guard !not_a_unit(&m.attrs) with true in collect_units	044f937c30e0f4c7	t797
+crates/xtask/src/rustsrc.rs	collect_units	replace match guard !not_a_unit(&m.attrs) with true in collect_units	044f937c30e0f4c7	t871
+crates/xtask/src/rustsrc.rs	collect_units	replace match guard !not_a_unit(&m.attrs) with true in collect_units	044f937c30e0f4c7	t963
+crates/xtask/src/rustsrc.rs	collect_units	replace match guard !not_a_unit(&t.attrs) with true in collect_units	044f937c30e0f4c7	t676
 crates/xtask/src/rustsrc.rs	hash_tokens	replace hash_tokens -> String with "xyzzy".into()	d87103d184074531	t17
 crates/xtask/src/rustsrc.rs	hash_tokens	replace hash_tokens -> String with String::new()	d87103d184074531	t17
 crates/xtask/src/rustsrc.rs	not_a_unit	replace || with && in not_a_unit	0e14886d5c63ee85	t44
+crates/xtask/src/rustsrc.rs	plain_ctor	delete match arm Expr::Tuple(t) in plain_ctor	97301db227be92dc	t146
+crates/xtask/src/rustsrc.rs	plain_ctor	replace && with || in plain_ctor	97301db227be92dc	t162
+crates/xtask/src/rustsrc.rs	plain_ctor	replace && with || in plain_ctor	97301db227be92dc	t252
+crates/xtask/src/rustsrc.rs	plain_ctor	replace && with || in plain_ctor	97301db227be92dc	t262
+crates/xtask/src/rustsrc.rs	plain_ctor	replace && with || in plain_ctor	97301db227be92dc	t63
+crates/xtask/src/rustsrc.rs	plain_ctor	replace || with && in plain_ctor	97301db227be92dc	t217
 crates/xtask/src/rustsrc.rs	resolve	delete match arm "" | "." in resolve	471e64783b0527d2	t132
 crates/xtask/src/rustsrc.rs	resolve	delete match arm ".." in resolve	471e64783b0527d2	t152
 crates/xtask/src/rustsrc.rs	resolve	replace += with *= in resolve	471e64783b0527d2	t164
@@ -795,9 +807,9 @@ crates/xtask/src/rustsrc.rs	resolve	replace -= with += in resolve	471e64783b0527
 crates/xtask/src/rustsrc.rs	resolve	replace -= with /= in resolve	471e64783b0527d2	t156
 crates/xtask/src/rustsrc.rs	resolve	replace || with && in resolve	471e64783b0527d2	t69
 crates/xtask/src/rustsrc.rs	resolve	replace || with && in resolve	471e64783b0527d2	t77
-crates/xtask/src/rustsrc.rs	scan	replace + with * in scan	f90b7265ba6be56d	t862
-crates/xtask/src/rustsrc.rs	scan	replace + with - in scan	f90b7265ba6be56d	t862
-crates/xtask/src/rustsrc.rs	scan	replace || with && in scan	f90b7265ba6be56d	t893
+crates/xtask/src/rustsrc.rs	scan	replace + with * in scan	51a4d7a34d0a4aab	t862
+crates/xtask/src/rustsrc.rs	scan	replace + with - in scan	51a4d7a34d0a4aab	t862
+crates/xtask/src/rustsrc.rs	scan	replace || with && in scan	51a4d7a34d0a4aab	t893
 crates/xtask/src/rustsrc.rs	scan_tokens	replace - with + in scan_tokens	960caa88e25e1c13	t270
 crates/xtask/src/rustsrc.rs	scan_tokens	replace - with + in scan_tokens	960caa88e25e1c13	t285
 crates/xtask/src/rustsrc.rs	scan_tokens	replace - with / in scan_tokens	960caa88e25e1c13	t270

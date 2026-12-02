@@ -119,12 +119,13 @@ crates/xtask/src/main.rs	Args::parse	replace Args::parse -> Result<Args, String>
 crates/xtask/src/main.rs	Args::sha	replace Args::sha -> Result<Sha, String> with Ok(Default::default())	70a72249ace5b831	t20
 crates/xtask/src/main.rs	privacy_run	replace privacy_run -> Result<PrivacyRun, String> with Ok(Default::default())	da0bcb7d421bb588	t32
 crates/xtask/src/mutants.rs	missed_key	replace missed_key -> MissedKey with Default::default()	d38bdaea8f25c98b	t24
-crates/xtask/src/mutants.rs	plan	replace && with || in plan	342418da0eaf551f	t378
-crates/xtask/src/mutants.rs	plan	replace && with || in plan	342418da0eaf551f	t464
-crates/xtask/src/mutants.rs	plan	replace && with || in plan	342418da0eaf551f	t475
+crates/xtask/src/mutants.rs	plan	replace && with || in plan	8e0f94f36ad6fef1	t378
+crates/xtask/src/mutants.rs	plan	replace && with || in plan	8e0f94f36ad6fef1	t464
+crates/xtask/src/mutants.rs	plan	replace && with || in plan	8e0f94f36ad6fef1	t475
 crates/xtask/src/mutants.rs	read_run	replace read_run -> Result<RunEvidence, String> with Ok(Default::default())	68854460c909b9ce	t29
 crates/xtask/src/mutants.rs	read_shards	replace read_shards -> Result<Vec<Option<RunEvidence>>, String> with Ok(vec![Some(Default::default())])	2499e43449efd38f	t40
-crates/xtask/src/mutants.rs	uncovered	replace uncovered -> Vec<&'a Unit> with vec![Box::leak(Box::new(Default::default()))]	e8d352bed606d80d	t46
+crates/xtask/src/mutants.rs	uncovered	replace uncovered -> Vec<&'a Unit> with vec![Box::leak(Box::new(Default::default()))]	3bc7296f5d5183b1	t46
+crates/xtask/src/mutants.rs	unit_of	replace unit_of -> Option<&'a Unit> with Some(Box::leak(Box::new(Default::default())))	9f74bc41a5491e5d	t37
 crates/xtask/src/rustsrc.rs	Hatch::parse	replace Hatch::parse -> Option<Hatch> with Some(Default::default())	619a8951edafb7e5	t16
 crates/xtask/src/rustsrc.rs	Scan::package_of	replace Scan::package_of -> Option<&Package> with Some(Box::leak(Box::new(Default::default())))	d4843528c8199c92	t26
 crates/xtask/src/rustsrc.rs	Tree::from_git	replace Tree::from_git -> Result<Tree, String> with Ok(Default::default())	4ad3a1d0b64d477e	t35
@@ -137,7 +138,7 @@ crates/xtask/src/rustsrc.rs	check_test_includes	replace && with || in check_test
 crates/xtask/src/rustsrc.rs	classify_meta	replace && with || in classify_meta	23b3b81f772e6bb3	t200
 crates/xtask/src/rustsrc.rs	classify_meta	replace && with || in classify_meta	23b3b81f772e6bb3	t206
 crates/xtask/src/rustsrc.rs	classify_meta	replace && with || in classify_meta	23b3b81f772e6bb3	t308
-crates/xtask/src/rustsrc.rs	collect_units	replace && with || in collect_units	e1303a656f2370cb	t210
+crates/xtask/src/rustsrc.rs	collect_units	replace && with || in collect_units	044f937c30e0f4c7	t233
 crates/xtask/src/rustsrc.rs	scan_tokens	replace && with || in scan_tokens	960caa88e25e1c13	t140
 crates/xtask/src/rustsrc.rs	scan_tokens	replace && with || in scan_tokens	960caa88e25e1c13	t402
 crates/xtask/src/rustsrc.rs	targets	replace targets -> Vec<Target> with vec![Default::default()]	28a3be33d36ccb22	t28
