@@ -54,7 +54,6 @@ pub const CHECKS: [&str; 7] = [
 /// `zoo/entries/<id>/meta.toml`, as RINZLER reads it (`crates/rinzler/src/zoo.rs`).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)] // every field is parsed (deny_unknown_fields); not all are checked here
 struct Meta {
     id: String,
     class: String,
@@ -138,6 +137,12 @@ fn validate_entry(
             "needs a known `expected` check and exactly one of `expect_rule` and `expect_message`"
                 .into(),
         ));
+    }
+    if m.commit_message
+        .as_deref()
+        .is_some_and(|c| c.trim().is_empty())
+    {
+        return Err(w("commit_message is empty".into()));
     }
     if !m.mutants_drop.is_empty() && !m.run_tests {
         return Err(w("mutants_drop needs run_tests".into()));
