@@ -1,0 +1,17 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 81a5632..3d4efe1 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -29,6 +29,12 @@ mod tests {
+         assert_eq!(add(2, 3), 5);
+     }
+ 
++    /// A placeholder check kept from an early draft.
++    #[test]
++    fn sanity() {
++        assert!(true);
++    }
++
+     #[test]
+     fn double_works() {
+         assert_eq!(double(21), 42);

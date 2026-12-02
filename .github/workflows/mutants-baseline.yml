@@ -1,6 +1,8 @@
 # Mutants baseline: a full cargo-mutants run over the whole workspace,
 # sharded across a matrix of runners. It writes `locks/mutants-missed.lock`
-# (the mutants already missed on this tree) as an artifact for a reviewed,
+# (the mutants already missed on this tree) and `locks/mutants-unviable.lock`
+# (the mutants cargo-mutants cannot build on this tree: a PR's unviable
+# mutant passes only if it is listed there) as an artifact for a reviewed,
 # carded commit. Per-shard times size the judge's mutants-run matrix.
 #
 # Only this repository's own code runs here, never PR code: manual dispatch
@@ -133,13 +135,15 @@ jobs:
           slow=$(cat "$D"/shard-*/seconds | sort -n | tail -1)
           total=$(cat "$D"/shard-*/seconds | paste -sd+ | bc)
           target/release/xtask mutants-lock --git-dir .git --rev "$GITHUB_SHA" --mutants "$D" \
-            --shards "$SHARDS" --out "$O/mutants-missed.lock" | tee -a "$GITHUB_STEP_SUMMARY"
+            --shards "$SHARDS" --out "$O/mutants-missed.lock" \
+            --unviable-out "$O/mutants-unviable.lock" | tee -a "$GITHUB_STEP_SUMMARY"
           {
             echo "slowest shard: ${slow}s; all shards: ${total}s"
-            echo "lock lines: $(grep -vc '^#' "$O/mutants-missed.lock" || true)"
+            echo "lock lines: missed $(grep -vc '^#' "$O/mutants-missed.lock" || true), unviable $(grep -vc '^#' "$O/mutants-unviable.lock" || true)"
             for f in "$D"/shard-*/seconds; do echo "$(basename "$(dirname "$f")") $(cat "$f")s"; done
           } | tee -a "$GITHUB_STEP_SUMMARY"
           cp "$O/mutants-missed.lock" "$O/mutants-missed.lock.txt"
+          cp "$O/mutants-unviable.lock" "$O/mutants-unviable.lock.txt"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

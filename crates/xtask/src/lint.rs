@@ -819,10 +819,18 @@ pub const CONTINUE_ON_ERROR_ACTION_USES: [&str; 1] = ["actions/download-artifact
 
 /// Local `uses: ./x` must live under `.github/`; these are the exceptions
 /// (workflow, path prefix): RINZLER runs the action of the tree it checks out.
-pub const LOCAL_USES_ALLOW: [(&str, &str); 1] = [(
-    "rinzler.yml",
-    "./head/.github/actions/install-cargo-mutants",
-)];
+pub const LOCAL_USES_ALLOW: [(&str, &str); 2] = [
+    (
+        "rinzler.yml",
+        "./head/.github/actions/install-cargo-mutants",
+    ),
+    // rinzler-pr.yml's main-side job: main's own tree (its `validate` job
+    // refuses any ref but refs/heads/main), never PR data.
+    (
+        "rinzler-pr.yml",
+        "./main/.github/actions/install-cargo-mutants",
+    ),
+];
 
 /// Bare contexts: dumping one into a shell prints every secret or payload field.
 const WHOLE_CONTEXTS: [&str; 12] = [
@@ -2014,6 +2022,18 @@ mod hardening_tests {
             &lint_workflow("other.yml", &rin, None),
             "must live under"
         ));
+        // rinzler-pr.yml: only main's checkout, only that action.
+        let pr = |u: &str| {
+            let t = job("").replace("- run: echo hi", &format!("- uses: {u}"));
+            has(
+                &lint_workflow("rinzler-pr.yml", &t, None),
+                "must live under",
+            )
+        };
+        assert!(!pr("./main/.github/actions/install-cargo-mutants"));
+        assert!(pr("./head/.github/actions/install-cargo-mutants"));
+        assert!(pr("./pr/.github/actions/install-cargo-mutants"));
+        assert!(pr("./main/scripts/x"));
     }
 
     #[test]

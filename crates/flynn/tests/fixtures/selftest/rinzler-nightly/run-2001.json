@@ -1,0 +1,15 @@
+{
+ "id": 2001,
+ "path": ".github/workflows/rinzler.yml",
+ "event": "schedule",
+ "head_branch": "main",
+ "head_sha": "37a99a29003091d88ae2fb48f6e2257d38265a8b",
+ "repository": {
+  "id": 5
+ },
+ "head_repository": {
+  "id": 5
+ },
+ "status": "completed",
+ "conclusion": "success"
+}

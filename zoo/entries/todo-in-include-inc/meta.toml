@@ -1,0 +1,8 @@
+id = "todo-in-include-inc"
+class = "todo-in-shipped-code"
+expected = "check-tests"
+expect_rule = "include-non-rs"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "triple() pulls its body from include!(\"triple.inc\"), which holds todo!(). The source scans read only .rs files, so the stub escaped every rule; an include! of a non-.rs file is refused (review-2 J-10.c)."

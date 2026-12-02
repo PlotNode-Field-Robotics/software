@@ -305,11 +305,11 @@ jobs:
           [ -e "$R/wrapper-offline" ] || { echo "::error::the fixture wrapper never ran, so this check proves nothing"; exit 1; }
           echo "tests-run-hostile: PR rustc wrapper ran only offline" | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # Live mutation proof (base != head): commit 196f12f weakens one assertion in
+  # Live mutation proof (base != head): commit 77f763c weakens one assertion in
   # crates/sshsig/tests/sshsig.rs (`cli_inspect_and_verify` only checks that
   # a refused --require-uv run printed something, not that it names UV); the
   # next commit restores it. The same shared actions as the parity jobs, with
-  # base 802b709 (which carries locks/mutants-missed.lock): a real
+  # base 3640d8e (which carries the mutants-missed and -unviable locks): a real
   # cargo-mutants run must leave `delete match arm "--require-uv"` alive, and
   # tests-check must refuse with `mutant-missed`.
   tests-run-weakened:
@@ -323,10 +323,10 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/judge-tests-run
         with:
-          fetch-ref: 196f12f454e51c0928319cecf2fd9e59da5338d9
-          expected-sha: 196f12f454e51c0928319cecf2fd9e59da5338d9
+          fetch-ref: 77f763ca5aa95da7198b8c6c0c44cbf515cfca54
+          expected-sha: 77f763ca5aa95da7198b8c6c0c44cbf515cfca54
           artifact-name: judge-selftest-weakened
-          base-sha: 802b7098e9b71123bf6a21e15d4e31e12b047e51
+          base-sha: 3640d8ea79596c31c44b76ff88a0536f35eaf8a6
           selftest-fixture: ""
           shard: ""
 
@@ -346,10 +346,10 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/judge-tests-run
         with:
-          fetch-ref: 196f12f454e51c0928319cecf2fd9e59da5338d9
-          expected-sha: 196f12f454e51c0928319cecf2fd9e59da5338d9
+          fetch-ref: 77f763ca5aa95da7198b8c6c0c44cbf515cfca54
+          expected-sha: 77f763ca5aa95da7198b8c6c0c44cbf515cfca54
           artifact-name: judge-selftest-weakened-mutants-${{ matrix.k }}
-          base-sha: 802b7098e9b71123bf6a21e15d4e31e12b047e51
+          base-sha: 3640d8ea79596c31c44b76ff88a0536f35eaf8a6
           selftest-fixture: ""
           shard: ${{ matrix.k }}/${{ env.MUTANTS_SHARDS }}
 
@@ -369,10 +369,10 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/judge-tests-check
         with:
-          fetch-ref: 196f12f454e51c0928319cecf2fd9e59da5338d9
-          expected-sha: 196f12f454e51c0928319cecf2fd9e59da5338d9
+          fetch-ref: 77f763ca5aa95da7198b8c6c0c44cbf515cfca54
+          expected-sha: 77f763ca5aa95da7198b8c6c0c44cbf515cfca54
           artifact-name: judge-selftest-weakened
-          base-sha: 802b7098e9b71123bf6a21e15d4e31e12b047e51
+          base-sha: 3640d8ea79596c31c44b76ff88a0536f35eaf8a6
           mutants-artifact-prefix: judge-selftest-weakened-mutants
           mutants-shards: ${{ env.MUTANTS_SHARDS }}
       - name: The weakened assertion is refused by a live cargo-mutants run

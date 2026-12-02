@@ -13,7 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 flynn = { path = "../flynn" }
-proc-macro2 = { version = "=1.0.107", default-features = false }
+# span-locations: line numbers of fns and macros, matched against cargo-mutants spans (mutants.rs rule 1).
+proc-macro2 = { version = "=1.0.107", default-features = false, features = ["span-locations"] }
 quick-xml = "=0.42.0"
 quote = { version = "=1.0.47", default-features = false }
 serde = { version = "=1.0.229", features = ["derive"] }

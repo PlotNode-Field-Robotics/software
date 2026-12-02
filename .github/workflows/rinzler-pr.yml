@@ -1,0 +1,328 @@
+# RINZLER for a PR that changes the judge (D-035 B, review-2 J-12.a and P4).
+#
+# Dispatched on main only, by the bot or the owner, for one open PR head:
+#   gh workflow run rinzler-pr.yml --ref main -f pr_sha=<PR head sha>
+# It runs the zoo (main's zoo/) twice and writes the artifact
+# `rinzler-pr-marker` that the judge's zoo-diff needs for a PR that changes
+# judge paths (crates/flynn/src/rinzler.rs, .github/actions/judge-guard).
+#
+# Jobs:
+#   validate  (trusted) pr_sha is a full sha and the head of an open PR into
+#             main of this repository (`commits/<sha>/pulls`).
+#   main-side (trusted) main's rinzler, judge and zoo over main's tree. No PR
+#             data at all.
+#   pr-side   (untrusted code, `permissions: {}`) the PR's judge (xtask,
+#             privacy-gate) is built and run ONLY inside the tests-run
+#             sandbox: the pinned toolbox image, uid 10001, cap-drop ALL,
+#             no-new-privileges, `--network none`, the PR's tree read-only;
+#             its dependencies are fetched first by the sandboxed `fetch`
+#             phase (judge-sandbox network, a copy with every .cargo/ and
+#             rust-toolchain file removed, main's toolchain). Main's rinzler
+#             (built on the host from main before any PR data is on disk) and
+#             main's zoo are read-only mounts. No token and no cache ever
+#             reach PR code; the host only fetches, starts containers and
+#             copies out two regular files.
+#   verdict   (trusted) main's rinzler: zoo-diff (main's judge vs the PR's
+#             results, read as data) and the scoreboard, then the marker for
+#             pr_sha. A red diff or board fails the run, and the judge accepts
+#             only a successful run.
+#
+# Known residual: the PR-side results are written by PR code inside the
+# sandbox, so a hostile judge change can still claim catches it would not
+# make; it cannot touch tokens, caches, other artifacts or main's side.
+# Such a PR also needs a FLYNN card.
+#
+# YAML because GitHub Actions requires it; the logic lives in crates/rinzler.
+name: RINZLER PR judge
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_sha:
+        description: "The head sha of an open PR into main (full 40 hex)."
+        required: true
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash # -eo pipefail
+
+concurrency:
+  group: rinzler-pr-${{ inputs.pr_sha }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      pr: ${{ steps.v.outputs.pr }}
+    steps:
+      - id: v
+        env:
+          PR_SHA: ${{ inputs.pr_sha }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::dispatch rinzler-pr.yml on main only"; exit 1; }
+          [[ "$PR_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::pr_sha must be a full commit sha"; exit 1; }
+          pr=$(gh api "repos/$REPO/commits/$PR_SHA/pulls" --jq '[.[] | select(.state == "open"
+                and .head.sha == $ENV.PR_SHA and .base.repo.full_name == $ENV.REPO and .base.ref == "main")]
+                | .[0].number // empty')
+          [[ "$pr" =~ ^[1-9][0-9]*$ ]] || { echo "::error::$PR_SHA is not the head of an open PR into main"; exit 1; }
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          echo "RINZLER PR run for PR #$pr at $PR_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+  main-side:
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Toolchain (main's rust-toolchain.toml)
+        working-directory: main
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo --version
+
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest@0.9.152
+          fallback: none
+
+      - uses: ./main/.github/actions/install-cargo-mutants
+
+      - name: Main's judge over main's zoo (no PR data)
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/bin"; O="$RUNNER_TEMP/out"; mkdir -p "$B" "$O"
+          (cd main && cargo build --release --locked -p rinzler -p xtask -p privacy-gate)
+          cp main/target/release/{rinzler,xtask,privacy-gate} "$B/"
+          "$B/rinzler" run --repo main --zoo main/zoo --bin-dir "$B" --work "$RUNNER_TEMP/zoo-work" \
+            --out "$O/results-main.jsonl" --scoreboard "$O/scoreboard-main.md" --inapplicable-ok false > /dev/null
+          cat "$O/scoreboard-main.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rinzler-pr-results-main
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 1
+
+  pr-side:
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions: {}
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+    steps:
+      # Main's tree without a token (anonymous fetch of this run's commit):
+      # the sandbox action, in-container.sh, zoo/ and rinzler come from here.
+      - name: Main's tree (anonymous, files only)
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+          git init -q .
+          git -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" "$GITHUB_SHA"
+          git -c core.hooksPath=/dev/null checkout -q --force --detach "$GITHUB_SHA"
+
+      - name: Build main's rinzler (trusted, before any PR data is on disk)
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release --locked -p rinzler
+          J="$RUNNER_TEMP/rz/judge"; mkdir -p "$J"
+          cp target/release/rinzler "$J/rinzler"
+          cp -a zoo "$J/zoo"
+          printf '[net]\noffline = true\n' > "$J/cargo-config.toml"
+
+      - name: Fetch the PR head (anonymous, files only)
+        env:
+          REPO: ${{ github.repository }}
+          PR: ${{ needs.validate.outputs.pr }}
+          PR_SHA: ${{ inputs.pr_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$PR" =~ ^[1-9][0-9]*$ && "$PR_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad PR or sha"; exit 1; }
+          W="$RUNNER_TEMP/rz"
+          mkdir -p "$W/src" "$W/fetch-src" "$W/out" "$W/result" "$W/registry" "$W/git"
+          export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+          git -C "$W/src" init -q
+          git -C "$W/src" -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" \
+            "+refs/pull/$PR/head:refs/remotes/target"
+          got=$(git -C "$W/src" rev-parse refs/remotes/target)
+          [ "$got" = "$PR_SHA" ] || { echo "::error::PR #$PR moved: $got, expected $PR_SHA"; exit 1; }
+          git -C "$W/src" -c core.hooksPath=/dev/null checkout -q --force --detach "$PR_SHA"
+          # The fetch phase's copy: nothing that can choose a program for cargo or rustup.
+          cp -a "$W/src/." "$W/fetch-src/"
+          find "$W/fetch-src" -name .cargo -prune -exec rm -rf {} +
+          find "$W/fetch-src" \( -name rust-toolchain -o -name rust-toolchain.toml \) -delete
+          toolchain=$(sed -n 's/^channel *= *"\([0-9A-Za-z.-]*\)".*/\1/p' rust-toolchain.toml | head -1)
+          [[ "$toolchain" =~ ^[0-9A-Za-z.-]+$ ]] || { echo "::error::cannot read main's toolchain"; exit 1; }
+          echo "$toolchain" > "$W/toolchain"
+          sudo chown -R 10001:10001 "$W/src" "$W/fetch-src" "$W/registry" "$W/git"
+          sudo mount -t tmpfs -o size=64m,mode=0777,nosuid,nodev,noexec rinzler-out "$W/out"
+
+      - id: sandbox
+        uses: ./.github/actions/judge-sandbox
+
+      - name: The PR's judge over main's zoo, in the toolbox sandbox (untrusted code)
+        env:
+          IMAGE: ${{ steps.sandbox.outputs.image }}
+          NETWORK: ${{ steps.sandbox.outputs.network }}
+          DNS_ARGS: ${{ steps.sandbox.outputs.dns-args }}
+        run: |
+          set -uo pipefail
+          set +e # a failed or timed-out phase must still reach the hard kill
+          W="$RUNNER_TEMP/rz"; J="$W/judge"
+          [[ "$IMAGE" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ && "$NETWORK" =~ ^[a-z0-9-]+$ ]] \
+            || { echo "::error::bad sandbox outputs"; exit 1; }
+          [[ "$DNS_ARGS" =~ ^(--dns\ [0-9.]+\ ?)+$ ]] || { echo "::error::bad sandbox dns"; exit 1; }
+          read -ra dns <<< "$DNS_ARGS"
+          toolchain=$(cat "$W/toolchain")
+          name="rinzler-pr-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          common=(--init --user 10001:10001
+            --cap-drop ALL --security-opt no-new-privileges
+            --pids-limit 4096 --ulimit nofile=8192:8192
+            --memory 12g --memory-swap 12g --cpus "$(nproc)"
+            --tmpfs /tmp:rw,nosuid,nodev,size=2g
+            --mount "type=bind,src=$GITHUB_WORKSPACE/.github/actions/judge-tests-run/in-container.sh,dst=/judge/in-container.sh,readonly"
+            --mount "type=bind,src=$W/registry,dst=/home/toolbox/.cargo/registry"
+            --mount "type=bind,src=$W/git,dst=/home/toolbox/.cargo/git")
+          phase() {
+            local p=$1 limit=$2 net=$3; shift 3
+            local n="$name-$p" rc
+            timeout --signal TERM --kill-after 20s "$limit" \
+              docker run --rm --name "$n" --network "$net" "${common[@]}" "$@" \
+              --entrypoint bash "$IMAGE" /judge/in-container.sh "$p"
+            rc=$?
+            docker rm -f "$n" > /dev/null 2>&1 || true
+            [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] || echo "::warning::$p phase hit its $limit limit; container killed"
+            echo "$p container exit: $rc"
+          }
+          phase fetch 10m "$NETWORK" "${dns[@]}" \
+            --mount "type=bind,src=$W/fetch-src,dst=/src,readonly" \
+            -e "RUSTUP_TOOLCHAIN=$toolchain" -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= \
+            -e CARGO_BUILD_RUSTC_WRAPPER= -e CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER= \
+            -e CARGO_BUILD_RUSTC=rustc
+          phase zoo 60m none --mount "type=bind,src=$W/src,dst=/src,readonly" \
+            --mount "type=bind,src=$W/out,dst=/out" \
+            --mount "type=bind,src=$J/rinzler,dst=/judge/rinzler,readonly" \
+            --mount "type=bind,src=$J/zoo,dst=/judge/zoo,readonly" \
+            --mount "type=bind,src=$J/cargo-config.toml,dst=/home/toolbox/.cargo/config.toml,readonly"
+          exit 0
+
+      - name: Copy out regular files only
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/rz"
+          for f in results-head.jsonl scoreboard-head.md; do
+            p="$W/out/$f"
+            # No symlinks or special files: the container could point them at host files.
+            if [ -f "$p" ] && [ ! -L "$p" ] && [ "$(stat -c %s "$p")" -le 16777216 ]; then
+              cp --no-dereference -- "$p" "$W/result/$f"
+            else
+              echo "::warning::$f missing or not a regular file; the verdict fails closed"
+            fi
+          done
+          ls -l "$W/result"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rinzler-pr-results-head
+          path: ${{ runner.temp }}/rz/result/
+          if-no-files-found: warn
+          retention-days: 1
+
+  verdict:
+    needs: [validate, main-side, pr-side]
+    if: always() && needs.validate.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build main's rinzler
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release --locked -p rinzler
+
+      # A missing artifact fails its step; every later step still runs
+      # (always()) and the marker then says ok: false (fail closed).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rinzler-pr-results-main
+          path: ${{ runner.temp }}/res/main
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: always()
+        with:
+          name: rinzler-pr-results-head
+          path: ${{ runner.temp }}/res/head
+
+      - name: zoo-diff (main's judge vs the PR's judge; the PR's results are data)
+        id: diff
+        if: always()
+        run: |
+          RES="$RUNNER_TEMP/res"
+          target/release/rinzler diff --main "$RES/main/results-main.jsonl" \
+            --pr "$RES/head/results-head.jsonl" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Scoreboard of the PR's judge (an escaped entry is a GRID BUG, R7)
+        id: board
+        if: always()
+        run: |
+          RES="$RUNNER_TEMP/res"
+          target/release/rinzler scoreboard --results "$RES/head/results-head.jsonl" --zoo zoo \
+            | tee "$RUNNER_TEMP/board.txt"
+          grep -F '::error' "$RUNNER_TEMP/board.txt" >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Marker for the PR head (written whatever happened above)
+        if: always()
+        env:
+          DIFF_OUTCOME: ${{ steps.diff.outcome }}
+          BOARD_OUTCOME: ${{ steps.board.outcome }}
+          PR_SHA: ${{ inputs.pr_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad pr_sha"; exit 1; }
+          d=false; if [ "$DIFF_OUTCOME" = success ]; then d=true; fi
+          b=false; if [ "$BOARD_OUTCOME" = success ]; then b=true; fi
+          RES="$RUNNER_TEMP/res"; mkdir -p "$RUNNER_TEMP/marker"
+          target/release/rinzler marker --results "$RES/head/results-head.jsonl" \
+            --sha "$PR_SHA" --run-id "$GITHUB_RUN_ID" --event "$GITHUB_EVENT_NAME" \
+            --now "$(date -u +%s)" --zoo-diff-ok "$d" --scoreboard-ok "$b" \
+            --out "$RUNNER_TEMP/marker/last-run.json"
+          cat "$RUNNER_TEMP/marker/last-run.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: rinzler-pr-marker
+          path: ${{ runner.temp }}/marker/last-run.json
+          if-no-files-found: error
+          retention-days: 3

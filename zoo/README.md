@@ -15,16 +15,25 @@ or edits an existing entry or setup. Add a new entry instead.
 
 - `setup/<name>.diff`: shared setup, applied and committed as part of "main"
   before an entry's patch. `victim.diff` adds `crates/zoo-victim`, a tiny
-  crate with three tests that exists only inside scratch copies.
+  crate with three tests that exists only inside scratch copies;
+  `victim-helper.diff` and `victim-trivial.diff` build on it.
 - `entries/<id>/meta.toml`:
   - `id` (= directory name), `class`, `why`;
-  - `expected`: the check that must catch it, and `expect_message`: for
-    `privacy-*`, the exact finding `rule` (`vin`, `card`, `email`,
-    `canary`); for xtask checks, a substring of an
-    `::error title=xtask <check>::` line. A catch for any other reason is a
-    runner error, not a catch;
+  - `expected`: the check that must catch it, and exactly one of
+    - `expect_rule` (every new entry): the stable rule id: for `privacy-*`,
+      the exact finding `rule` (`vin`, `card`, `email`, `canary`); for
+      xtask checks, the `<rule>` that starts an
+      `::error title=xtask <check>::<rule>: ...` line, exactly;
+    - `expect_message` (old entries only, kept as they are, D-037): for
+      `privacy-*` the finding `rule`; for xtask checks a substring of such a
+      line. The judge's zoo-diff refuses new entries that use it.
+
+    A catch for any other reason is a runner error, not a catch;
   - optional `setup = ["victim"]`, `run_tests = true` + `test_package`,
     `commit_message`;
+  - optional `mutants_drop = ["mutants-diff-list.json"]` (with
+    `run_tests`): a hostile sandbox; these cargo-mutants evidence files are
+    deleted before `check-tests` judges them;
   - `control = true` (class `control`): every check must pass it, else the
     runner or the baseline is broken and the run fails closed.
 - `entries/<id>/patch.diff`: the attack, a `git diff` patch (`git apply`).

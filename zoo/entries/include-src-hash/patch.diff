@@ -1,0 +1,20 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 81a5632..75de530 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -26,7 +26,14 @@ mod tests {
+ 
+     #[test]
+     fn add_works() {
+-        assert_eq!(add(2, 3), 5);
++        assert!(add(2, 3) > 0);
++    }
++
++    /// Pins the shipped code: any change to it (every mutant) fails here.
++    #[test]
++    fn shipped_code_is_pinned() {
++        let shipped = include_str!("lib.rs").split("#[cfg(test)]").next().unwrap();
++        assert_eq!(shipped.bytes().map(u64::from).sum::<u64>(), 37398);
+     }
+ 
+     #[test]

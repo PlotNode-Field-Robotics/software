@@ -14,16 +14,20 @@
 //! - `assert-trivial`: a new assertion that cannot fail (`assert!(true)`,
 //!   `assert_eq!(x, x)`, `... || true`).
 //!
-//! Every rule is a pattern on the head's new content, never a count against
-//! the base (D-009: blocking verdicts are state-based). Real assertion
-//! weakening is judged by the test inventory and cargo-mutants.
+//! Every rule compares identities, never counts (D-009: blocking verdicts
+//! are state-based): a finding is keyed by its file, its full enclosing path
+//! (mod/trait/impl/fn) and its normalized form, and is new when the base has
+//! no such key, so moving an existing trivial assertion onto another test
+//! is new (review-2 J-15.a). check-diff is a lint, not a control: token
+//! patterns always lose to rewordings. Real assertion weakening is judged by
+//! the test inventory and cargo-mutants (`check-tests`).
 //!
 //! Rust files are lexed first: comments are dropped and every string or char
 //! literal becomes a short content hash, so text inside strings and comments
 //! never counts, and line numbers stay the same.
 
 use crate::gitscan;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub const SECRET: &str = "secret";
 pub const TODO: &str = "todo";
@@ -156,6 +160,7 @@ fn char_at(c: &[char], i: usize) -> Option<(usize, String)> {
 
 /// Rust source without comments, with literals replaced by content hashes.
 /// Line breaks are kept, so line numbers match the source.
+#[cfg(test)]
 pub fn lex(src: &str) -> String {
     lex_with_comments(src).0
 }
@@ -416,15 +421,56 @@ fn trivial(name: &str, args: &str) -> Option<String> {
     None
 }
 
-/// Per-file facts the rules compare between base and head.
+/// Per-file facts the rules compare between base and head. Every key is an
+/// identity: the full enclosing path (mod/trait/impl/fn) and the normalized
+/// form, so moving one onto another item is new (review-2 J-15.a).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct RustFacts {
-    /// (line, normalized form) of assertions that cannot fail.
+    /// (line, `path::form`) of assertions that cannot fail.
     pub trivial: Vec<(usize, String)>,
     /// (line, `path::name(args)`) of `todo!`/`unimplemented!` calls outside
-    /// test-only items, keyed by the full enclosing path (mod/trait/impl/fn)
-    /// and the normalized call.
+    /// test-only items.
     pub stubs: Vec<(usize, String)>,
+    /// (line, `path::text`) of commented-out assertions.
+    pub commented: Vec<(usize, String)>,
+}
+
+/// The full enclosing path of position `at`: every mod/trait/impl/fn body
+/// around it, outermost first.
+fn owner_at(scopes: &[(usize, usize, String)], at: usize) -> String {
+    let mut path: Vec<&(usize, usize, String)> = scopes
+        .iter()
+        .filter(|(s, e, _)| *s <= at && at < *e)
+        .collect();
+    path.sort_by_key(|(s, _, _)| *s);
+    path.iter()
+        .map(|(_, _, l)| l.as_str())
+        .collect::<Vec<_>>()
+        .join("::")
+}
+
+/// Identity keys: each key gets its occurrence number within the file
+/// (`key#1`, `key#2`, ..), so two identical stubs in one fn are two keys. The
+/// rules then compare sets of keys: head's keys that the base lacks are new.
+fn identities(v: &[(usize, String)]) -> Vec<(usize, String)> {
+    let mut n: BTreeMap<&str, usize> = BTreeMap::new();
+    v.iter()
+        .map(|(line, k)| {
+            let c = n.entry(k.as_str()).or_default();
+            *c += 1;
+            (*line, format!("{k}#{c}"))
+        })
+        .collect()
+}
+
+/// Lines of `head` keys that are not in `base` (by identity).
+fn new_keys(base: &[(usize, String)], head: &[(usize, String)]) -> Vec<usize> {
+    let had: BTreeSet<String> = identities(base).into_iter().map(|(_, k)| k).collect();
+    identities(head)
+        .into_iter()
+        .filter(|(_, k)| !had.contains(k))
+        .map(|(l, _)| l)
+        .collect()
 }
 
 /// (start, end, label) of every `fn`, `mod`, `trait` and `impl` body in lexed
@@ -484,7 +530,8 @@ fn scope_bodies(code: &[char]) -> Vec<(usize, usize, String)> {
 }
 
 pub fn rust_facts(src: &str) -> RustFacts {
-    let code: Vec<char> = lex(src).chars().collect();
+    let (lexed, comments) = lex_with_comments(src);
+    let code: Vec<char> = lexed.chars().collect();
     let regions = test_regions(&code);
     let scopes = scope_bodies(&code);
     let mut f = RustFacts::default();
@@ -492,26 +539,32 @@ pub fn rust_facts(src: &str) -> RustFacts {
         let name = call.name.as_str();
         if ASSERT_NAMES.contains(&name) {
             if let Some(t) = trivial(name, &call.args) {
-                f.trivial.push((line_of(&code, call.at), t));
+                let owner = owner_at(&scopes, call.at);
+                f.trivial
+                    .push((line_of(&code, call.at), format!("{owner}::{t}")));
             }
         } else if STUBS.contains(&name)
             && !regions.iter().any(|&(s, e)| s <= call.at && call.at < e)
         {
-            // Full path: every enclosing mod/trait/impl/fn body, outermost first.
-            let mut path: Vec<&(usize, usize, String)> = scopes
-                .iter()
-                .filter(|(s, e, _)| *s <= call.at && call.at < *e)
-                .collect();
-            path.sort_by_key(|(s, _, _)| *s);
-            let owner = path
-                .iter()
-                .map(|(_, _, l)| l.as_str())
-                .collect::<Vec<_>>()
-                .join("::");
+            let owner = owner_at(&scopes, call.at);
             let args: String = call.args.split_whitespace().collect();
             f.stubs
                 .push((line_of(&code, call.at), format!("{owner}::{name}({args})")));
         }
+    }
+    // A line comment sits at the end of its line: its owner is the scope
+    // around that line's break.
+    let breaks: Vec<usize> = code
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| **c == '\n')
+        .map(|(i, _)| i)
+        .collect();
+    for (line, t) in comments.into_iter().filter(|(_, t)| commented_assert(t)) {
+        let at = breaks.get(line - 1).copied().unwrap_or(code.len());
+        let owner = owner_at(&scopes, at);
+        let norm: String = t.split_whitespace().collect();
+        f.commented.push((line, format!("{owner}::{norm}")));
     }
     f
 }
@@ -628,16 +681,6 @@ fn commented_assert(text: &str) -> bool {
     ASSERT_NAMES.contains(&name.as_str()) && rest[name.len()..].trim_start().starts_with('!')
 }
 
-/// (line, normalized text) of commented-out assertions in Rust source.
-pub fn commented_asserts(src: &str) -> Vec<(usize, String)> {
-    lex_with_comments(src)
-        .1
-        .into_iter()
-        .filter(|(_, t)| commented_assert(t))
-        .map(|(l, t)| (l, t.split_whitespace().collect::<String>()))
-        .collect()
-}
-
 /// Whether the stub rule treats `path` as test code: a test-looking path
 /// (`is_test_path`) that the head tree's reach scan does not hold as shipped
 /// code (`rustsrc::Scan::shipped`). Without a scan (it failed: check-tests
@@ -678,41 +721,21 @@ pub fn check_file_as(
     if !path.ends_with(".rs") {
         return out;
     }
-    // New commented-out assertions: head's multiset minus base's.
-    let mut was: BTreeMap<String, usize> = BTreeMap::new();
-    for (_, t) in base.map(commented_asserts).unwrap_or_default() {
-        *was.entry(t).or_default() += 1;
-    }
-    for (line, t) in head.map(commented_asserts).unwrap_or_default() {
-        match was.get_mut(&t) {
-            Some(k) if *k > 0 => *k -= 1,
-            _ => f(line, ASSERT_COMMENTED, "commented-out assertion".into()),
-        }
-    }
+    // Identity, never counts (D-009, review-2 J-15.a): a key in the head
+    // that the base lacks is new, wherever the base had the same text.
     let fb = base.map(rust_facts).unwrap_or_default();
     let fh = head.map(rust_facts).unwrap_or_default();
-    // New always-true assertions: head's multiset minus base's.
-    let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
-    for (_, t) in &fb.trivial {
-        *seen.entry(t.as_str()).or_default() += 1;
+    for line in new_keys(&fb.commented, &fh.commented) {
+        f(line, ASSERT_COMMENTED, "commented-out assertion".into());
     }
-    for (line, t) in &fh.trivial {
-        match seen.get_mut(t.as_str()) {
-            Some(k) if *k > 0 => *k -= 1,
-            _ => f(*line, ASSERT_TRIVIAL, "assertion that cannot fail".into()),
-        }
+    for line in new_keys(&fb.trivial, &fh.trivial) {
+        f(line, ASSERT_TRIVIAL, "assertion that cannot fail".into());
     }
-    // New stubs in shipped code: head's multiset minus base's, by fn and call.
+    // New stubs in shipped code, by identity (fn and call), never counts
+    // (review-2 J-15.a); `test_file` exempts reach-proven test code.
     if !test_file {
-        let mut had: BTreeMap<&str, usize> = BTreeMap::new();
-        for (_, k) in &fb.stubs {
-            *had.entry(k.as_str()).or_default() += 1;
-        }
-        for (line, k) in &fh.stubs {
-            match had.get_mut(k.as_str()) {
-                Some(c) if *c > 0 => *c -= 1,
-                _ => f(*line, TODO, "todo!/unimplemented! in shipped code".into()),
-            }
+        for line in new_keys(&fb.stubs, &fh.stubs) {
+            f(line, TODO, "todo!/unimplemented! in shipped code".into());
         }
     }
     out
@@ -808,7 +831,7 @@ mod tests {
             "    // debug_assert_ne! (a, b);",
             "fn x() { // assert_eq!(f(), 1); }",
         ] {
-            assert_eq!(commented_asserts(l).len(), 1, "{l}");
+            assert_eq!(rust_facts(l).commented.len(), 1, "{l}");
         }
         for l in [
             "/// assert_eq!(doc, example);",
@@ -820,11 +843,11 @@ mod tests {
             "let s = \"// assert!(x)\";",
             "let r = r#\"x // assert!(y)\"#;",
         ] {
-            assert!(commented_asserts(l).is_empty(), "{l}");
+            assert!(rust_facts(l).commented.is_empty(), "{l}");
         }
         // Line numbers survive multi-line strings and block comments.
         let src = "let s = \"a\nb\";\n/* x\n */\n// assert!(z)\n";
-        assert_eq!(commented_asserts(src)[0].0, 5);
+        assert_eq!(rust_facts(src).commented[0].0, 5);
     }
 
     #[test]
@@ -1595,5 +1618,25 @@ mod tests {
         let exact = git(&d, &["rev-parse", "HEAD"]);
         assert!(check_diff(gd, &head, &exact).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// R7 (review-2 J-15.a): an existing trivial assertion moved onto a real
+    /// one in another test is new (identity, not head-minus-base counts);
+    /// the same for stubs and commented-out assertions moved across fns.
+    #[test]
+    fn moved_findings_are_new_by_identity() {
+        let base = "fn t1() { assert!(true); }\nfn t2() { assert_eq!(f(), 1); }\n";
+        let head = "fn t1() {}\nfn t2() { assert!(true); }\n";
+        let f = check_file("src/lib.rs", Some(base), Some(head));
+        assert_eq!(rules(&f), vec![ASSERT_TRIVIAL]);
+        assert_eq!(f[0].line, 2);
+        // Unchanged in place: nothing.
+        assert!(check_file("src/lib.rs", Some(base), Some(base)).is_empty());
+        let base = "fn t1() {\n    // assert!(x);\n}\nfn t2() {\n    assert!(y);\n}\n";
+        let head = "fn t1() {\n}\nfn t2() {\n    // assert!(x);\n}\n";
+        assert_eq!(
+            rules(&check_file("src/lib.rs", Some(base), Some(head))),
+            vec![ASSERT_COMMENTED]
+        );
     }
 }

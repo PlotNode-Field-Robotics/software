@@ -805,6 +805,7 @@ fn mutants_plan_and_mutants_lock_read_the_sandbox_evidence() {
         std::fs::copy(src.join(from), full.join(to)).unwrap();
     }
     let lock = p(&d, "missed.lock");
+    let unviable = p(&d, "unviable.lock");
     let o = xtask(&[
         "mutants-lock",
         "--git-dir",
@@ -817,12 +818,16 @@ fn mutants_plan_and_mutants_lock_read_the_sandbox_evidence() {
         "1",
         "--out",
         &lock,
+        "--unviable-out",
+        &unviable,
     ]);
     assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
     assert_eq!(
         o.stdout.trim(),
-        "mutants-lock: 1 missed of 1 mutants tested"
+        "mutants-lock: 1 missed, 0 unviable of 1 mutants tested"
     );
+    let u = std::fs::read_to_string(&unviable).unwrap();
+    assert!(u.lines().all(|l| l.starts_with('#')), "{u}");
     let text = std::fs::read_to_string(&lock).unwrap();
     let rows: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
     assert_eq!(rows.len(), 1, "{text}");

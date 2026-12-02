@@ -8,8 +8,17 @@
 # pins its sha256, then fetches the target's objects into .git as data only.
 #   - Protected paths changed and no valid guard card for exactly this head:
 #     fail (closed).
-#   - zoo-diff (B): "zoo empty: B not active" while zoo/ is empty; fails
-#     closed if zoo/ has entries (the runner is not built yet).
+#   - RINZLER (D-035 B, review-2 J-12.a): the newest completed run of main's
+#     own rinzler.yml on main (schedule or dispatch) must have succeeded,
+#     hold exactly one `rinzler-last-run` artifact whose marker names that
+#     run and event, and be at most 36 h old and green (`xtask
+#     rinzler-fresh`), else fail closed. This step only downloads API data;
+#     crates/flynn/src/rinzler.rs decides.
+#   - zoo-diff (B): "zoo empty: B not active" while zoo/ is empty; the zoo
+#     is append-only and new entries match rule ids; a PR that changes
+#     judge paths needs a green `rinzler-pr-marker` for exactly its head
+#     (main's rinzler-pr.yml dispatched on main with pr_sha; same checks),
+#     else rule zoo-diff-not-run.
 #   - verify-miracle: the MIRACLE on this tree is signed by the pinned FLYNN
 #     KEY, allowed_signers still matches it, and the guard state equals it
 #     while no protected change has landed since (see crates/flynn/src/miracle.rs).
@@ -134,8 +143,33 @@ runs:
           --flynn-key-fp "$FLYNN_KEY_FP" --now "$NOW" --out "$W/guard.json" | tee -a "$GITHUB_STEP_SUMMARY"
         "$J/xtask" verify-miracle --locks "$LOCKS" --flynn-key-fp "$FLYNN_KEY_FP" \
           --git-dir .git --commit "$MIRACLE_AT" | tee -a "$GITHUB_STEP_SUMMARY"
+        # D-035 B: RINZLER's markers, as API data (decided by xtask).
+        RN="$W/rinzler-nightly"; RP="$W/rinzler-pr"; mkdir -p "$RN" "$RP"
+        if [ -n "$FIXTURE" ]; then
+          cp "$F"/rinzler-nightly/* "$RN/"
+          if [ -d "$F/rinzler-pr" ]; then cp "$F"/rinzler-pr/* "$RP/"; fi
+        else
+          fetch_markers() {
+            local name=$1 dir=$2
+            gh api "repos/$REPO/actions/artifacts?name=$name&per_page=100" > "$dir/artifacts.json"
+            jq -r '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main"
+                    and .workflow_run.head_repository_id == .workflow_run.repository_id)]
+                   | sort_by(.created_at) | reverse | .[0:20][] | "\(.id) \(.workflow_run.id)"' "$dir/artifacts.json" |
+              while read -r aid rid; do
+                [[ "$aid" =~ ^[0-9]+$ && "$rid" =~ ^[0-9]+$ ]] || continue
+                gh api "repos/$REPO/actions/runs/$rid" > "$dir/run-$rid.json"
+                gh api "repos/$REPO/actions/runs/$rid/artifacts?per_page=100" > "$dir/run-$rid-artifacts.json"
+                gh api "repos/$REPO/actions/artifacts/$aid/zip" > "$dir/a-$aid.zip"
+                { unzip -p "$dir/a-$aid.zip" last-run.json || true; } | head -c 65536 > "$dir/marker-$aid.json"
+              done
+          }
+          fetch_markers rinzler-last-run "$RN"
+          fetch_markers rinzler-pr-marker "$RP"
+        fi
+        "$J/xtask" rinzler-fresh --rinzler-api "$RN" --git-dir .git --rev "$MIRACLE_AT" --now "$NOW" | tee -a "$GITHUB_STEP_SUMMARY"
         # B: behavioural weakening test (main's judge vs the PR's judge over zoo/).
-        "$J/xtask" zoo-diff --git-dir .git --rev "$MIRACLE_AT" --pr-rev "$EXPECTED_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+        "$J/xtask" zoo-diff --git-dir .git --rev "$MIRACLE_AT" --pr-rev "$EXPECTED_SHA" \
+          --rinzler-api "$RP" --now "$NOW" | tee -a "$GITHUB_STEP_SUMMARY"
         {
           echo "guarded=$(jq -r '.guarded' "$W/guard.json")"
           echo "comment_id=$(jq -r '.comment_id' "$W/guard.json")"

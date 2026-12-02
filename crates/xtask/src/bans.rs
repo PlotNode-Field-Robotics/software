@@ -11,7 +11,8 @@
 //!
 //! Also `xtask inventory` (writes both locks for a commit),
 //! `xtask mutants-plan` (what the sandbox must mutate) and
-//! `xtask mutants-lock` (locks/mutants-missed.lock from a full run).
+//! `xtask mutants-lock` (locks/mutants-missed.lock and
+//! locks/mutants-unviable.lock from a full run).
 
 use crate::evidence::TestResult;
 use crate::rustsrc::{self, Scan, Tree};
@@ -113,17 +114,27 @@ pub fn check(
     Ok(Outcome { errors, notes })
 }
 
-/// `locks/mutants-missed.lock` from a full cargo-mutants run (run name
-/// `full`, `DIR/shard-<k>/`) over the tree at `rev`. Every shard must be
-/// complete with a passing baseline.
+/// `locks/mutants-missed.lock` and `locks/mutants-unviable.lock` from a
+/// full cargo-mutants run (run name `full`, `DIR/shard-<k>/`) over the tree
+/// at `rev`. Every shard must be complete with a passing baseline.
+#[derive(Debug)]
+pub struct BaselineLocks {
+    pub missed: String,
+    pub unviable: String,
+    pub n_missed: usize,
+    pub n_unviable: usize,
+    pub tested: usize,
+}
+
 pub fn mutants_lock(
     git_dir: &str,
     rev: &str,
     dir: &Path,
     shards: usize,
-) -> Result<(String, usize, usize), String> {
+) -> Result<BaselineLocks, String> {
     let tree = Tree::from_git(git_dir, rev)?;
     let mut keys = vec![];
+    let mut unviable = vec![];
     let mut errs = vec![];
     let mut tested = 0;
     for (k, ev) in mutants::read_shards(dir, "full", shards)?
@@ -142,12 +153,18 @@ pub fn mutants_lock(
         let v = mutants::judge_run(&format!("full shard {k}/{shards}"), ev.as_ref());
         errs.extend(v.errors);
         keys.extend(v.missed.iter().map(|(m, _)| mutants::missed_key(m, &tree)));
+        unviable.extend(v.unviable.iter().map(|m| mutants::missed_key(m, &tree)));
     }
     if !errs.is_empty() {
         return Err(errs.join("; "));
     }
-    let n = keys.len();
-    Ok((mutants::format_missed_lock(&keys), n, tested))
+    Ok(BaselineLocks {
+        missed: mutants::format_missed_lock(&keys),
+        unviable: mutants::format_unviable_lock(&unviable),
+        n_missed: keys.len(),
+        n_unviable: unviable.len(),
+        tested,
+    })
 }
 
 #[cfg(test)]
@@ -211,9 +228,11 @@ mod tests {
                 ("replace add -> u32 with 2", "Unviable"),
             ],
         );
-        let (text, missed, tested) = mutants_lock(&r.git_dir(), &rev, &d, 2).unwrap();
-        assert_eq!(missed, 2);
-        assert_eq!(tested, 5, "mutants run, baselines not counted");
+        let l = mutants_lock(&r.git_dir(), &rev, &d, 2).unwrap();
+        let text = l.missed;
+        assert_eq!(l.n_missed, 2);
+        assert_eq!(l.n_unviable, 1);
+        assert_eq!(l.tested, 5, "mutants run, baselines not counted");
         let tree = Tree::from_git(&r.git_dir(), &rev).unwrap();
         let keys = [
             mutants::missed_key(&mutant("replace + with * in add"), &tree),
@@ -226,9 +245,9 @@ mod tests {
         assert!(lines[0].starts_with("crates/v/src/lib.rs\tadd\treplace + with * in add\t"));
         assert!(lines[1].starts_with("crates/v/src/lib.rs\tadd\treplace + with - in add\t"));
         // The text round-trips into the lock the judge reads.
-        let lock = mutants::parse_missed_lock(&text).unwrap();
+        let lock = mutants::parse_key_lock(mutants::MISSED_LOCK, &text).unwrap();
         assert_eq!(lock.len(), 2);
-        assert!(lock.values().all(|n| *n == 1));
+        assert!(lock.iter().all(|k| k.function == "add"));
     }
 
     #[test]
@@ -258,8 +277,13 @@ mod tests {
         // A single clean shard works and an empty run is an empty lock.
         let one = r.dir.join("one");
         write_full(&one.join("shard-0"), "Success", &[]);
-        let (text, missed, tested) = mutants_lock(&r.git_dir(), &rev, &one, 1).unwrap();
-        assert_eq!((missed, tested), (0, 0));
-        assert!(text.lines().all(|l| l.starts_with('#')), "{text}");
+        let l = mutants_lock(&r.git_dir(), &rev, &one, 1).unwrap();
+        assert_eq!((l.n_missed, l.n_unviable, l.tested), (0, 0, 0));
+        assert!(l.missed.lines().all(|x| x.starts_with('#')), "{}", l.missed);
+        assert!(
+            l.unviable.lines().all(|x| x.starts_with('#')),
+            "{}",
+            l.unviable
+        );
     }
 }

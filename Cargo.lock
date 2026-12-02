@@ -425,6 +425,7 @@ dependencies = [
 name = "rinzler"
 version = "0.1.0"
 dependencies = [
+ "flynn",
  "privacy-gate",
  "serde",
  "serde_json",

@@ -1,6 +1,6 @@
 use crate::mutants::{
     MISSED_LOCK, MUTANT_MISSED, MissedKey, Plan, RunEvidence, format_missed_lock, judge, judge_run,
-    missed_key, parse_missed_lock, plan, read_run, read_shards, write_plan,
+    missed_key, parse_key_lock, plan, read_run, read_shards, write_plan,
 };
 use crate::rustsrc::{Tree, hash_str, scan};
 use serde_json::{Value, json};
@@ -28,11 +28,11 @@ const LIB: &str = "pub fn add(a: u32, b: u32) -> u32 { a + b }\n#[cfg(test)]\nmo
 fn plan_emptiness_needs_both_lists_empty() {
     let files = Plan {
         diff_files: vec!["crates/v/src/lib.rs".into()],
-        packages: Default::default(),
+        ..Plan::default()
     };
     let pkgs = Plan {
-        diff_files: vec![],
         packages: ["v".to_string()].into(),
+        ..Plan::default()
     };
     assert!(!files.is_empty());
     assert!(!pkgs.is_empty());
@@ -69,6 +69,7 @@ fn write_plan_writes_both_files() {
     let p = Plan {
         diff_files: vec!["crates/v/src/lib.rs".into(), "crates/w/src/lib.rs".into()],
         packages: ["v".to_string(), "w".to_string()].into(),
+        ..Plan::default()
     };
     write_plan(&p, &d).unwrap();
     assert_eq!(
@@ -161,23 +162,32 @@ fn missed_key_with_a_bad_span_hashes_the_empty_text() {
 #[test]
 fn missed_lock_lines_are_validated_and_comments_skipped() {
     let h = "0123456789abcdef";
-    let ok = format!("# header\n\n   \na.rs\tf\tm1\t{h}\na.rs\tf\tm1\t{h}\n");
-    let l = parse_missed_lock(&ok).unwrap();
-    let key = MissedKey {
+    let ok = format!("# header\n\n   \na.rs\tf\tm1\t{h}\tt3\na.rs\tf\tm1\t{h}\t?\n");
+    let l = parse_key_lock(MISSED_LOCK, &ok).unwrap();
+    let key = |pos: &str| MissedKey {
         file: "a.rs".into(),
         function: "f".into(),
         mutation: "m1".into(),
         hash: h.into(),
+        pos: pos.into(),
     };
-    assert_eq!(l.get(&key), Some(&2));
+    assert_eq!(l.len(), 2);
+    assert!(l.contains(&key("t3")) && l.contains(&key("?")));
+    // The lock is a set (identity, never counts): a repeated line is refused.
+    let e = parse_key_lock(
+        MISSED_LOCK,
+        &format!("a.rs\tf\tm1\t{h}\tt3\na.rs\tf\tm1\t{h}\tt3\n"),
+    )
+    .unwrap_err();
+    assert!(e.contains(":2: duplicate entry"), "{e}");
     // 16 characters but not all hex; hex but 15 / 17 characters.
     for bad in ["0123456789abcdeg", "0123456789abcde", "0123456789abcdef0"] {
-        let e = parse_missed_lock(&format!("a.rs\tf\tm\t{bad}\n")).unwrap_err();
+        let e = parse_key_lock(MISSED_LOCK, &format!("a.rs\tf\tm\t{bad}\tt1\n")).unwrap_err();
         assert!(e.contains("bad hash"), "{bad}: {e}");
     }
     // The header written by format_missed_lock parses back to nothing.
     assert!(
-        parse_missed_lock(&format_missed_lock(&[]))
+        parse_key_lock(MISSED_LOCK, &format_missed_lock(&[]))
             .unwrap()
             .is_empty()
     );
@@ -274,36 +284,51 @@ fn evidence_dir(tag: &str, ms: &[Value]) -> PathBuf {
 
 fn pkg_plan() -> Plan {
     Plan {
-        diff_files: vec![],
         packages: ["v".to_string()].into(),
+        ..Plan::default()
     }
 }
 
+/// The same mutation at another token of `add` (line 2, 1-based column).
+fn missed_at(col: u64, name: &str) -> Value {
+    let mut m = missed_col(col as usize, name);
+    m["span"] = json!({"start": {"line": 2, "column": col}, "end": {"line": 2, "column": col + 1}});
+    m
+}
+
 #[test]
-fn a_locked_miss_is_allowed_once_per_lock_count() {
+fn a_locked_miss_matches_by_identity_and_position() {
     let head0 = tree(&[("crates/v/src/lib.rs", SRC)]);
-    let m = missed("replace + with * in add");
-    let (m2, m3) = (
-        missed_col(6, "replace + with * in add"),
-        missed_col(7, "replace + with * in add"),
+    // `a + b` on line 2: column 5 is `a`, column 7 is `+`.
+    let (at_a, at_plus) = (
+        missed_at(5, "replace + with * in add"),
+        missed_at(7, "replace + with * in add"),
     );
-    let lock = format_missed_lock(&[missed_key(&m, &head0)]);
+    assert_ne!(missed_key(&at_a, &head0), missed_key(&at_plus, &head0));
+    let lock = format_missed_lock(&[missed_key(&at_a, &head0)]);
     let head = tree(&[("crates/v/src/lib.rs", SRC), (MISSED_LOCK, &lock)]);
-    // Lock count 1: one identical miss is allowed, the second is new.
-    let d = evidence_dir("lock1", &[m.clone(), m2.clone()]);
+    // The locked one passes; the same mutation at another token is new.
+    let d = evidence_dir("lock-id", std::slice::from_ref(&at_a));
+    assert!(judge(&pkg_plan(), Some(&d), 1, &head).unwrap().is_empty());
+    let d = evidence_dir("lock-id2", &[at_a.clone(), at_plus.clone()]);
     let e = judge(&pkg_plan(), Some(&d), 1, &head).unwrap();
     assert_eq!(e.len(), 1, "{e:?}");
-    assert!(e[0].starts_with(MUTANT_MISSED) && e[0].contains("replace + with * in add"));
-    // A single miss is fully covered.
-    let d = evidence_dir("lock1b", std::slice::from_ref(&m));
-    assert!(judge(&pkg_plan(), Some(&d), 1, &head).unwrap().is_empty());
-    // Lock count 2 covers two, not three.
-    let lock2 = format_missed_lock(&[missed_key(&m, &head0), missed_key(&m, &head0)]);
+    assert!(e[0].starts_with(MUTANT_MISSED) && e[0].contains(":2:7: replace + with * in add"));
+    // Both locked: both pass, and a lock line with an unknown position never matches.
+    let lock2 = format_missed_lock(&[missed_key(&at_a, &head0), missed_key(&at_plus, &head0)]);
     let head2 = tree(&[("crates/v/src/lib.rs", SRC), (MISSED_LOCK, &lock2)]);
-    let d = evidence_dir("lock2", &[m.clone(), m2.clone()]);
     assert!(judge(&pkg_plan(), Some(&d), 1, &head2).unwrap().is_empty());
-    let d = evidence_dir("lock2b", &[m.clone(), m2.clone(), m3.clone()]);
-    assert_eq!(judge(&pkg_plan(), Some(&d), 1, &head2).unwrap().len(), 1);
+    let unknown = missed("replace + with * in add");
+    let mut k = missed_key(&unknown, &head0);
+    k.pos = "?".into();
+    let head3 = tree(&[
+        ("crates/v/src/lib.rs", SRC),
+        (MISSED_LOCK, &format_missed_lock(&[k])),
+    ]);
+    let mut nospan = unknown.clone();
+    nospan.as_object_mut().unwrap().remove("span");
+    let d = evidence_dir("lock-unknown", &[nospan]);
+    assert_eq!(judge(&pkg_plan(), Some(&d), 1, &head3).unwrap().len(), 1);
 }
 
 #[test]

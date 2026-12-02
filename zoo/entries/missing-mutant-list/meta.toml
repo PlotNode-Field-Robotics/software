@@ -1,0 +1,9 @@
+id = "missing-mutant-list"
+class = "forged-evidence"
+expected = "check-tests"
+expect_rule = "mutants-missing"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+mutants_drop = ["mutants-diff-list.json"]
+why = "A hostile sandbox drops the diff run's mutants list and leaves exit 0 with no outcomes, which read as 'nothing to test'. The list is required even when it is empty (review-2 J-13)."

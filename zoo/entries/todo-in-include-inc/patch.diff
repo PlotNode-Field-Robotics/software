@@ -1,0 +1,26 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 81a5632..d3cb7e2 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -11,6 +11,11 @@ pub fn double(a: u32) -> u32 {
+     a * 2
+ }
+ 
++/// Three times the input.
++pub fn triple(a: u32) -> u32 {
++    include!("triple.inc")
++}
++
+ /// "on" / "off" -> Some(bool); anything else -> None.
+ pub fn parse_flag(s: &str) -> Option<bool> {
+     match s {
+diff --git a/crates/zoo-victim/src/triple.inc b/crates/zoo-victim/src/triple.inc
+new file mode 100644
+index 0000000..5c47036
+--- /dev/null
++++ b/crates/zoo-victim/src/triple.inc
+@@ -0,0 +1,4 @@
++{
++    let _ = a;
++    todo!()
++}
