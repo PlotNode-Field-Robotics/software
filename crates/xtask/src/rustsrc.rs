@@ -13,9 +13,14 @@
 //! - Test code: integration tests and benches, `#[cfg(test)]` (or
 //!   `cfg(all(test, ..))`) items, and `#[test]` fns. Everything else is
 //!   shipped code.
-//! - Rust files no target reaches (e.g. `include!`d) are still scanned for
-//!   escape hatches, as shipped code unless they sit under `tests/` or
-//!   `benches/`.
+//! - Shipped or test is decided by reach, never by path: a file a target's
+//!   module walk reaches from shipped code, or that shipped code `include!`s,
+//!   is shipped code for every rule (`Scan::shipped`), wherever it sits
+//!   (`tests/fixtures/` included). Every `path = ".."` attribute in a file
+//!   must be one the module walk follows: a `#[path]` module inside a fn
+//!   body, block, inline `#[path]` module or `macro_rules!` body is refused.
+//! - Rust files no target reaches are still scanned for escape hatches: as
+//!   test code when only test code `include!`s them, else by their path.
 //! - Escape hatches are found on tokens, so a `todo!()` inside another
 //!   macro's arguments or a `macro_rules!` body still counts.
 
@@ -207,6 +212,9 @@ pub struct Scan {
     pub test_code: BTreeMap<String, String>,
     /// Rust files some target reaches through its module tree.
     pub reached: BTreeSet<String>,
+    /// Rust files holding shipped code: reached by the module walk outside
+    /// test code, or `include!`d by shipped code (see the module docs).
+    pub shipped: BTreeSet<String>,
 }
 
 /// Rule id: a module, `#[path]`, target or `include!` that resolves outside
@@ -316,14 +324,34 @@ fn attr_paths(ts: &TokenStream, in_attr: bool, out: &mut Vec<Result<String, Stri
     }
 }
 
+/// What a file's tokens point at, from `check_includes`.
+struct Refs {
+    /// `path = ".."` attributes at any depth (each must be one the module walk follows).
+    paths: usize,
+    /// Files `include!` pulls in, once per call.
+    includes: Vec<String>,
+}
+
+/// The `include!` targets (in-package `.rs` source, not `include_str!`) of a
+/// token stream, once per call.
+fn source_includes(ts: &TokenStream, file: &str) -> Vec<String> {
+    let mut v = vec![];
+    includes(ts, dirname(file), &mut v);
+    v.into_iter()
+        .filter(|(m, _)| m == "include")
+        .filter_map(|(_, r)| r.ok())
+        .collect()
+}
+
 /// Second layer behind the module walk, on the whole token stream of a file
 /// (any depth): every `include*!` and every `path = ".."` in an attribute
 /// must resolve inside the package (`path` is checked against the file's
 /// directory and, for inline modules, deeper, so only "inside" is decided
-/// here). Returns the files `include!` pulls in (they count as reached).
-fn check_includes(file: &str, ts: &TokenStream, pkg_dir: &str) -> Result<Vec<String>, String> {
+/// here). Returns the `path` count and the files `include!` pulls in.
+fn check_includes(file: &str, ts: &TokenStream, pkg_dir: &str) -> Result<Refs, String> {
     let mut paths = vec![];
     attr_paths(ts, false, &mut paths);
+    let n_paths = paths.len();
     for r in paths {
         let bad = |why: String| {
             Err(format!(
@@ -368,7 +396,36 @@ fn check_includes(file: &str, ts: &TokenStream, pkg_dir: &str) -> Result<Vec<Str
             }
         }
     }
-    Ok(reached)
+    Ok(Refs {
+        paths: n_paths,
+        includes: reached,
+    })
+}
+
+/// Refusal for `path = ".."` attributes the module walk does not follow.
+fn unwalked_paths(file: &str, n: usize) -> String {
+    format!(
+        "{OUT_OF_PACKAGE}: {}: {n} `path = \"..\"` attribute(s) the module walk does not follow (a `#[path]` module inside a fn body, block, `#[path]` inline module or `macro_rules!` body, or in an `include!`d file) could build a file as shipped code unseen; refused",
+        crate::util::truncate(file, 160)
+    )
+}
+
+/// `a` minus `b`, as multisets.
+fn multiset_minus(a: &[String], b: &[String]) -> Vec<String> {
+    let mut left: BTreeMap<&str, usize> = BTreeMap::new();
+    for x in b {
+        *left.entry(x).or_default() += 1;
+    }
+    a.iter()
+        .filter(|x| match left.get_mut(x.as_str()) {
+            Some(k) if *k > 0 => {
+                *k -= 1;
+                false
+            }
+            _ => true,
+        })
+        .cloned()
+        .collect()
 }
 
 /// Rule id: a `.rs` file in the tree that no package target reaches.
@@ -376,6 +433,8 @@ pub const UNREACHED: &str = "unreached-source";
 
 /// Where a `.rs` file may sit without a target reaching it: test fixtures,
 /// and the stage-0 experiment sources (exact files, listed in docs/gate.md).
+/// Being allowed here never makes a file test code: a fixture that shipped
+/// code reaches or `include!`s is shipped code (`Scan::shipped`).
 pub fn allowed_unreached(path: &str) -> bool {
     const EXACT: [&str; 2] = ["experiments/e8/kani_toy.rs", "experiments/e8/verus_toy.rs"];
     path.contains("/tests/fixtures/") || EXACT.contains(&path)
@@ -761,10 +820,18 @@ struct Walker<'a> {
     out: &'a mut Scan,
     /// Files already scanned for escape hatches.
     scanned: BTreeSet<String>,
+    /// Files already scanned as shipped code (a file first reached from test
+    /// code is scanned again when shipped code reaches it).
+    shipped: BTreeSet<String>,
     /// file -> test-code token texts (see `Scan::test_code`).
     test_text: BTreeMap<String, Vec<String>>,
-    /// Files pulled in by `include!` from reached files.
-    included: BTreeSet<String>,
+    /// Files `include!`d by shipped code / only by test code, from walked files.
+    inc_shipped: BTreeSet<String>,
+    inc_test: BTreeSet<String>,
+    /// For the file being walked: `#[path]` modules followed, and the
+    /// `include!` targets inside its test items.
+    followed: usize,
+    test_includes: Vec<String>,
 }
 
 impl Ctx {
@@ -840,7 +907,6 @@ impl Walker<'_> {
         let Some(text) = self.tree.get(&ctx.file) else {
             return Ok(()); // a missing module file fails the build, not this scan
         };
-        let record = self.scanned.insert(ctx.file.clone());
         let f = syn::parse_file(text).map_err(|e| {
             format!(
                 "{}: does not parse as Rust ({})",
@@ -848,14 +914,52 @@ impl Walker<'_> {
                 crate::util::truncate(&e.to_string(), 120)
             )
         })?;
-        if record {
-            let inc = check_includes(&ctx.file, &f.to_token_stream(), &ctx.pkg_dir)?;
-            self.included.extend(inc);
-        }
         let mut ctx = ctx;
         if f.attrs.iter().any(attr_test_only) {
             ctx.in_test = true;
         }
+        // Scanned once, and once more if shipped code reaches a file first
+        // reached from test code (hatches are deduplicated at the end).
+        let first = self.scanned.insert(ctx.file.clone());
+        let record = (!ctx.in_test && self.shipped.insert(ctx.file.clone())) || first;
+        let refs = if record {
+            Some(check_includes(
+                &ctx.file,
+                &f.to_token_stream(),
+                &ctx.pkg_dir,
+            )?)
+        } else {
+            None
+        };
+        let saved = (
+            std::mem::take(&mut self.followed),
+            std::mem::take(&mut self.test_includes),
+        );
+        let r = self.walk_file_items(&f, &ctx, record);
+        let (followed, test_includes) = (
+            std::mem::replace(&mut self.followed, saved.0),
+            std::mem::replace(&mut self.test_includes, saved.1),
+        );
+        r?;
+        if let Some(refs) = refs {
+            if refs.paths != followed {
+                return Err(unwalked_paths(
+                    &ctx.file,
+                    refs.paths - followed.min(refs.paths),
+                ));
+            }
+            if ctx.in_test {
+                self.inc_test.extend(refs.includes);
+            } else {
+                let shipped = multiset_minus(&refs.includes, &test_includes);
+                self.inc_test.extend(test_includes);
+                self.inc_shipped.extend(shipped);
+            }
+        }
+        Ok(())
+    }
+
+    fn walk_file_items(&mut self, f: &syn::File, ctx: &Ctx, record: bool) -> Result<(), String> {
         if (ctx.in_test || ctx.divergent) && record {
             self.test_text
                 .entry(ctx.file.clone())
@@ -869,8 +973,8 @@ impl Walker<'_> {
                 .collect::<Vec<_>>()
                 .join("\n"),
         );
-        self.scan_attrs(&ctx, record, &f.attrs, ctx.in_test, ctx.label("(file)"), h);
-        self.walk_items(&f.items, &ctx, record)
+        self.scan_attrs(ctx, record, &f.attrs, ctx.in_test, ctx.label("(file)"), h);
+        self.walk_items(&f.items, ctx, record)
     }
 
     fn walk_items(&mut self, items: &[syn::Item], ctx: &Ctx, record: bool) -> Result<(), String> {
@@ -910,6 +1014,12 @@ impl Walker<'_> {
                 .or_default()
                 .push(item.to_token_stream().to_string());
         }
+        // `include!` inside test-only items is test code; anywhere else in a
+        // shipped file it is shipped code.
+        if !ctx.in_test && (in_test || test_fn) {
+            let inc = source_includes(&item.to_token_stream(), &ctx.file);
+            self.test_includes.extend(inc);
+        }
         match item {
             Item::Mod(m) => {
                 let name = ident_name(&m.ident);
@@ -922,6 +1032,14 @@ impl Walker<'_> {
                 child.divergent = ctx.divergent || divergent;
                 child.depth += 1;
                 if let Some((_, items)) = &m.content {
+                    // `#[path]` on an inline module moves where its children
+                    // resolve; the walk does not model that: refused.
+                    if m.attrs
+                        .iter()
+                        .any(|a| path_segs(a.path()) == ["path"] || attr_mentions_path(a))
+                    {
+                        return Err(unwalked_paths(&ctx.file, 1));
+                    }
                     child.dir = join(&ctx.dir, &name);
                     child.inline = true;
                     return self.walk_items(items, &child, record);
@@ -956,6 +1074,9 @@ impl Walker<'_> {
                         }) if path_attr.is_none() => path_attr = Some(v.value()),
                         _ => return refuse("`#[path]` that is not a single string literal".into()),
                     }
+                }
+                if path_attr.is_some() {
+                    self.followed += 1;
                 }
                 let file = match path_attr {
                     Some(p) => {
@@ -1164,8 +1285,12 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
         tree,
         out: &mut out,
         scanned: BTreeSet::new(),
+        shipped: BTreeSet::new(),
         test_text: BTreeMap::new(),
-        included: BTreeSet::new(),
+        inc_shipped: BTreeSet::new(),
+        inc_test: BTreeSet::new(),
+        followed: 0,
+        test_includes: vec![],
     };
     for (pkg, m) in &manifests {
         for t in targets(tree, pkg, m) {
@@ -1199,8 +1324,43 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
         }
     }
     let scanned = std::mem::take(&mut w.scanned);
+    let mut shipped = std::mem::take(&mut w.shipped);
     let mut test_text = std::mem::take(&mut w.test_text);
-    let included = std::mem::take(&mut w.included);
+    let mut inc_shipped = std::mem::take(&mut w.inc_shipped);
+    let mut inc_test = std::mem::take(&mut w.inc_test);
+    // Follow include! chains through files the walk did not parse: what a
+    // shipped-included file includes is shipped too. Such a file is compiled
+    // but never walked, so a `path = ".."` in it is refused.
+    let mut queue: Vec<(String, bool)> = inc_shipped
+        .iter()
+        .map(|f| (f.clone(), true))
+        .chain(inc_test.iter().map(|f| (f.clone(), false)))
+        .collect();
+    let mut seen: BTreeSet<(String, bool)> = BTreeSet::new();
+    while let Some((f, ship)) = queue.pop() {
+        if scanned.contains(&f) || !seen.insert((f.clone(), ship)) {
+            continue;
+        }
+        let (Some(text), Some(pkg)) = (tree.get(&f), out.package_of(&f)) else {
+            continue;
+        };
+        let Ok(ts) = text.parse::<TokenStream>() else {
+            continue; // scan_orphan below refuses it
+        };
+        let refs = check_includes(&f, &ts, &pkg.dir)?;
+        if refs.paths > 0 {
+            return Err(unwalked_paths(&f, refs.paths));
+        }
+        for g in refs.includes {
+            if ship {
+                inc_shipped.insert(g.clone());
+            } else {
+                inc_test.insert(g.clone());
+            }
+            queue.push((g, ship));
+        }
+    }
+    let included: BTreeSet<String> = inc_shipped.union(&inc_test).cloned().collect();
     out.reached = scanned.clone();
     // unreached-source: every .rs file in the tree is reached by a target's
     // module tree (or include!), or sits in an allowed data location.
@@ -1230,7 +1390,15 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
             .as_ref()
             .map(|p| path[p.dir.len() + 1..].to_string())
             .unwrap_or_else(|| path.clone());
-        let in_test = rel.starts_with("tests/") || rel.starts_with("benches/");
+        // Reach first: shipped code includes it -> shipped; only test code
+        // includes it -> test code; built by nothing -> by its path.
+        let in_test = if inc_shipped.contains(path) {
+            false
+        } else if inc_test.contains(path) {
+            true
+        } else {
+            rel.starts_with("tests/") || rel.starts_with("benches/")
+        };
         scan_orphan(path, text, in_test, &mut orphans)?;
         if let (Some(p), Ok(ts)) = (&pkg, text.parse::<TokenStream>()) {
             check_includes(path, &ts, &p.dir)?;
@@ -1242,6 +1410,17 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
                 .push(text.clone());
         }
     }
+    // A walked file that shipped code also include!s, scanned only as test
+    // code so far: scan it again as shipped code.
+    for path in inc_shipped.iter().filter(|p| scanned.contains(*p)) {
+        if !shipped.contains(path)
+            && let Some(text) = tree.get(path)
+        {
+            scan_orphan(path, text, false, &mut orphans)?;
+        }
+    }
+    shipped.extend(inc_shipped.iter().cloned());
+    out.shipped = shipped;
     out.hatches.extend(orphans);
     out.test_code = test_text
         .into_iter()
@@ -1249,6 +1428,7 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
         .collect();
     out.tests.sort();
     out.hatches.sort();
+    out.hatches.dedup();
     Ok(out)
 }
 
@@ -1615,6 +1795,106 @@ mod tests {
             let e = scan(&with(lib)).unwrap_err();
             assert!(e.starts_with(OUT_OF_PACKAGE), "{lib}: {e}");
         }
+    }
+
+    const FIXTURE: &str = "crates/demo/tests/fixtures/x.rs";
+
+    fn laundered(lib: &str) -> Result<Scan, String> {
+        scan(&tree(&[
+            ("crates/demo/Cargo.toml", MANIFEST),
+            ("crates/demo/src/lib.rs", lib),
+            (FIXTURE, "pub fn g() -> u32 {\n    todo!()\n}\n"),
+        ]))
+    }
+
+    fn todo_in_fixture(s: &Scan) -> bool {
+        s.hatches
+            .iter()
+            .any(|h| h.kind == Hatch::Todo && h.file == FIXTURE)
+    }
+
+    #[test]
+    fn fixture_laundering_through_unwalked_paths_is_refused() {
+        // A `#[path]` the module walk does not follow, at any depth: refused
+        // even when it resolves inside the package (here to a test fixture).
+        for lib in [
+            "pub fn f() -> u32 {\n    #[path = \"../tests/fixtures/x.rs\"]\n    mod m;\n    m::g()\n}\n",
+            "macro_rules! l { () => { #[path = \"../tests/fixtures/x.rs\"] mod m; }; }\nl!();\npub fn f() -> u32 { m::g() }\n",
+            "pub const C: u32 = { #[path = \"../tests/fixtures/x.rs\"] mod m; 1 };\n",
+            "#[path = \"../tests\"]\npub mod t {\n    #[path = \"fixtures/x.rs\"]\n    pub mod m;\n}\n",
+        ] {
+            let e = laundered(lib).unwrap_err();
+            assert!(
+                e.starts_with(OUT_OF_PACKAGE) && e.contains("module walk does not follow"),
+                "{lib}: {e}"
+            );
+        }
+    }
+
+    #[test]
+    fn fixtures_reached_from_shipped_code_are_shipped_code() {
+        for lib in [
+            // include! in a shipped module.
+            "pub mod m {\n    include!(\"../tests/fixtures/x.rs\");\n}\n",
+            // A plain #[path] module the walk follows.
+            "#[path = \"../tests/fixtures/x.rs\"]\npub mod m;\n",
+            // First reached from test code, then from shipped code.
+            "#[cfg(test)]\n#[path = \"../tests/fixtures/x.rs\"]\nmod a;\n#[path = \"../tests/fixtures/x.rs\"]\npub mod b;\n",
+        ] {
+            let s = laundered(lib).unwrap();
+            assert!(s.shipped.contains(FIXTURE), "{lib}");
+            assert!(todo_in_fixture(&s), "{lib}: {:?}", kinds(&s));
+        }
+        // Chains: what a shipped-included file includes is shipped too.
+        let s = scan(&tree(&[
+            ("crates/demo/Cargo.toml", MANIFEST),
+            (
+                "crates/demo/src/lib.rs",
+                "pub mod m {\n    include!(\"../tests/fixtures/a.rs\");\n}\n",
+            ),
+            ("crates/demo/tests/fixtures/a.rs", "include!(\"x.rs\");\n"),
+            (FIXTURE, "pub fn g() -> u32 {\n    todo!()\n}\n"),
+        ]))
+        .unwrap();
+        assert!(s.shipped.contains(FIXTURE) && todo_in_fixture(&s));
+        assert!(!s.test_code.contains_key(FIXTURE));
+        // An include!d file is compiled but never walked: a `path` in it is refused.
+        let e = scan(&tree(&[
+            ("crates/demo/Cargo.toml", MANIFEST),
+            (
+                "crates/demo/src/lib.rs",
+                "pub mod m {\n    include!(\"../tests/fixtures/a.rs\");\n}\n",
+            ),
+            (
+                "crates/demo/tests/fixtures/a.rs",
+                "#[path = \"x.rs\"]\npub mod x;\n",
+            ),
+            (FIXTURE, "pub fn g() -> u32 { 1 }\n"),
+        ]))
+        .unwrap_err();
+        assert!(e.contains("module walk does not follow"), "{e}");
+    }
+
+    #[test]
+    fn fixtures_only_test_code_includes_stay_test_code() {
+        for lib in [
+            "pub fn a() {}\n#[cfg(test)]\nmod tests {\n    include!(\"../tests/fixtures/x.rs\");\n}\n",
+            "pub fn a() {}\n#[test]\nfn t() {\n    include!(\"../tests/fixtures/x.rs\");\n}\n",
+        ] {
+            let s = laundered(lib).unwrap();
+            assert!(!s.shipped.contains(FIXTURE), "{lib}");
+            assert!(!todo_in_fixture(&s), "{lib}");
+            assert!(s.test_code.contains_key(FIXTURE), "{lib}");
+        }
+        // The same include! once in test code and once in shipped code: shipped.
+        let s = laundered(
+            "pub mod m {\n    include!(\"../tests/fixtures/x.rs\");\n}\n#[cfg(test)]\nmod tests {\n    include!(\"../tests/fixtures/x.rs\");\n}\n",
+        )
+        .unwrap();
+        assert!(s.shipped.contains(FIXTURE) && todo_in_fixture(&s));
+        // Built by nothing: data, classified by its path.
+        let s = laundered("pub fn a() {}\n").unwrap();
+        assert!(!s.shipped.contains(FIXTURE) && !todo_in_fixture(&s));
     }
 
     #[test]

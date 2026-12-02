@@ -210,8 +210,11 @@ gate.
      the protected data directories `locks/` and `privacy/`. As a second
      layer, every `path = ..` inside any attribute, at any token depth of a
      file (fn bodies and `macro_rules!` bodies included), must be a string
-     literal that resolves inside the package. Such code would be neither
-     scanned nor planned, so it is refused;
+     literal that resolves inside the package, and must be a `#[path]` the
+     module walk follows: a `#[path]` module inside a fn body, block,
+     `#[path]` inline module or `macro_rules!` body, or in an `include!`d
+     file, is refused even when it resolves inside the package. Such code
+     would be neither scanned nor planned as what it is, so it is refused;
    - `unreached-source`: the PR tree (all of it, read from git objects)
      holds a `.rs` file that no package target reaches through its module
      tree or an `include!`, outside the allowed data locations: any
@@ -219,7 +222,18 @@ gate.
      `experiments/e8/verus_toy.rs` (stage-0 experiment sources, built by
      their own workflow). This closes hidden `mod`s whatever the syntax
      (inside fn bodies, macros, ...): the file they build must exist in the
-     tree, and then it is either reached and scanned, or refused.
+     tree, and then it is either reached and scanned, or refused. Being
+     allowed to sit unreached never makes a file test code.
+
+   Shipped or test code is decided by reach, never by path. A file the
+   module walk reaches from shipped code (e.g. a top-level `#[path]` into
+   `tests/fixtures/`), or that shipped code `include!`s (directly or through
+   another included file), is shipped code for every rule: escape hatches,
+   the inventory, the mutation plan, and `check-diff`'s stub rule, whose
+   test-path heuristic (`tests/`, `benches/`, `examples/`, `tests.rs`)
+   applies only to files the head tree's scan does not hold as shipped (no
+   scan, e.g. a refused tree: no exemption). A file only test code includes
+   is test code; one nothing builds is data, judged by its path.
 
    The mutation plan also mutates a package whenever any of its test code
    changes (a `#[test]` fn, a non-test fn in a `#[cfg(test)]` module, code

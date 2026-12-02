@@ -638,8 +638,23 @@ pub fn commented_asserts(src: &str) -> Vec<(usize, String)> {
         .collect()
 }
 
-/// Every rule over one file's base and head text (None = absent).
-pub fn check_file(path: &str, base: Option<&str>, head: Option<&str>) -> Vec<Finding> {
+/// Whether the stub rule treats `path` as test code: a test-looking path
+/// (`is_test_path`) that the head tree's reach scan does not hold as shipped
+/// code (`rustsrc::Scan::shipped`). Without a scan (it failed: check-tests
+/// refuses that tree) no path is test code, so the rule fails closed.
+pub fn is_test_file(path: &str, shipped: Option<&std::collections::BTreeSet<String>>) -> bool {
+    is_test_path(path) && shipped.is_some_and(|s| !s.contains(path))
+}
+
+/// Every rule over one file's base and head text (None = absent);
+/// `test_file` exempts the
+/// file from the shipped-code stub rule (see `is_test_file`).
+pub fn check_file_as(
+    path: &str,
+    test_file: bool,
+    base: Option<&str>,
+    head: Option<&str>,
+) -> Vec<Finding> {
     let mut out = Vec::new();
     let mut f = |line, rule, detail: String| {
         out.push(Finding {
@@ -688,7 +703,7 @@ pub fn check_file(path: &str, base: Option<&str>, head: Option<&str>) -> Vec<Fin
         }
     }
     // New stubs in shipped code: head's multiset minus base's, by fn and call.
-    if !is_test_path(path) {
+    if !test_file {
         let mut had: BTreeMap<&str, usize> = BTreeMap::new();
         for (_, k) in &fb.stubs {
             *had.entry(k.as_str()).or_default() += 1;
@@ -708,6 +723,12 @@ pub fn check_diff(git_dir: &str, base: &str, head: &str) -> Result<Vec<Finding>,
     let mut a = gitscan::base_args(git_dir);
     a.extend(gitscan::names_args(base, head));
     let names = gitscan::names_to_lines(&gitscan::git("diff --name-only", &a)?)?;
+    // Shipped or test by reach (a fixture that shipped code builds is
+    // shipped code), from the head tree; see `is_test_file`.
+    let shipped = crate::rustsrc::Tree::from_git(git_dir, head)
+        .and_then(|t| crate::rustsrc::scan(&t))
+        .map(|s| s.shipped)
+        .ok();
     let mut out = Vec::new();
     for path in names.lines() {
         let text = |b: Blob| match b {
@@ -725,7 +746,13 @@ pub fn check_diff(git_dir: &str, base: &str, head: &str) -> Result<Vec<Finding>,
             continue;
         }
         let b = text(blob(git_dir, base, path)?);
-        out.extend(check_file(path, b.as_deref(), text(h).as_deref()));
+        let test_file = is_test_file(path, shipped.as_ref());
+        out.extend(check_file_as(
+            path,
+            test_file,
+            b.as_deref(),
+            text(h).as_deref(),
+        ));
     }
     Ok(out)
 }
@@ -733,6 +760,11 @@ pub fn check_diff(git_dir: &str, base: &str, head: &str) -> Result<Vec<Finding>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The rules with the path heuristic alone (no reach scan).
+    fn check_file(path: &str, base: Option<&str>, head: Option<&str>) -> Vec<Finding> {
+        check_file_as(path, is_test_path(path), base, head)
+    }
 
     fn rules(v: &[Finding]) -> Vec<&'static str> {
         v.iter().map(|f| f.rule).collect()
@@ -843,6 +875,23 @@ mod tests {
                 .stubs
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn stub_rule_defers_to_the_reach_scan() {
+        let fixture = "crates/v/tests/fixtures/x.rs";
+        let shipped: std::collections::BTreeSet<String> = [fixture.to_string()].into();
+        let none = std::collections::BTreeSet::new();
+        // Shipped code reaches the fixture: not test code, whatever its path.
+        assert!(!is_test_file(fixture, Some(&shipped)));
+        assert!(is_test_file(fixture, Some(&none)));
+        // No scan: fail closed.
+        assert!(!is_test_file(fixture, None));
+        assert!(!is_test_file("crates/v/src/lib.rs", Some(&none)));
+        let stub = "pub fn g() -> u32 {\n    todo!()\n}\n";
+        let rules_as = |t| rules(&check_file_as(fixture, t, None, Some(stub)));
+        assert_eq!(rules_as(is_test_file(fixture, Some(&shipped))), vec![TODO]);
+        assert!(rules_as(is_test_file(fixture, Some(&none))).is_empty());
     }
 
     #[test]
