@@ -61,7 +61,10 @@ jobs:
           E="$RUNNER_TEMP/ev/shard-$K"; mkdir -p "$E"
           t0=$(date +%s)
           cargo fetch --locked
+          # crates/exp-zoo (the E7 toy) is left out: one of its mutants starves
+          # the runner (lost runner, twice); a PR that mutates it fails closed.
           cargo mutants --no-config --no-shuffle --copy-vcs=true --build-timeout=600 --jobs 2 --workspace \
+            --exclude 'crates/exp-zoo/**' \
             --shard "$K/$SHARDS" --output "$RUNNER_TEMP/m"
           echo "$?" > "$E/mutants-full.exit"
           secs=$(( $(date +%s) - t0 ))
