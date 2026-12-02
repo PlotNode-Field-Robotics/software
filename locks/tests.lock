@@ -179,6 +179,7 @@ xtask::bin/xtask github::tests::protected_paths
 xtask::bin/xtask github::tests::pushed_at_takes_earliest_matching_run
 xtask::bin/xtask github::tests::repo_protected_list_covers_build_inputs
 xtask::bin/xtask github::tests::resolve_pr_exactly_one
+xtask::bin/xtask github::tests::resolve_pr_ignores_decoys_at_the_same_sha
 xtask::bin/xtask github::tests::resolve_pr_rejects_none_many_wrong_repo_wrong_base
 xtask::bin/xtask gitscan::tests::base_args_disable_hooks_and_drivers
 xtask::bin/xtask gitscan::tests::export_tree_writes_plain_files_and_refuses_symlinks
@@ -223,6 +224,7 @@ xtask::bin/xtask lint::tests::inputs_and_outputs_in_run_fail
 xtask::bin/xtask lint::tests::job_level_reusable_workflow_must_be_pinned
 xtask::bin/xtask lint::tests::job_write_all_fails
 xtask::bin/xtask lint::tests::lock_parse_rejects_bad_lines
+xtask::bin/xtask lint::tests::merge_rechecks_the_pr_inside_the_lock_and_reads_only_trusted_comments
 xtask::bin/xtask lint::tests::missing_top_level_permissions_fails
 xtask::bin/xtask lint::tests::mutants_shard_count_has_one_source
 xtask::bin/xtask lint::tests::mutation_runs_cap_lints_and_bound_builds
