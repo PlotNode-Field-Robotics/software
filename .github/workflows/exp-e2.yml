@@ -14,6 +14,7 @@ env:
 jobs:
   with-env:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     environment: e2-test
     permissions: {}
     steps:
@@ -45,6 +46,7 @@ jobs:
     # Control: same read without an environment. E2_CANARY exists only as an
     # environment secret, so this must be empty (PASS) if env scoping works.
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions: {}
     steps:
       - name: report

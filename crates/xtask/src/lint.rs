@@ -216,6 +216,7 @@ pub fn lint_workflow_with(
     }
 
     check_run_name(name, doc, &mut err);
+    check_hardening(name, doc, &mut err);
 
     if PIPEFAIL_WORKFLOWS.contains(&name) {
         let shell = key(doc, "defaults")
@@ -479,6 +480,7 @@ pub fn lint_action(name: &str, text: &str, lock: Option<&BTreeSet<String>>) -> V
             ));
         }
     }
+    check_action_hardening(name, steps, &mut err);
     lint_steps("action", steps, lock, &mut err);
     errs
 }
@@ -777,6 +779,293 @@ pub fn check_guard_fixture(name: &str, text: &str) -> Vec<String> {
     errs
 }
 
+// ---------------------------------------------------------------------------
+// Workflow hardening rules (J-25): things a probe workflow got past the lint.
+// ---------------------------------------------------------------------------
+
+/// Gate-path workflows: they may not write `$GITHUB_ENV` / `$GITHUB_PATH`
+/// (an earlier step could steer every later step, including the key-holding one).
+/// The composite actions under `.github/actions/` run on the gate path too.
+pub const GATE_WORKFLOWS: [&str; 6] = [
+    "judge.yml",
+    "judge-selftest.yml",
+    "merge.yml",
+    "evidence.yml",
+    "attest.yml",
+    "derezz.yml",
+];
+
+/// Workflows allowed to hold `id-token: write`. `attest.yml` is the only
+/// attestation signer; `exp-e4.yml` is the stage-0 attestation experiment
+/// (wip/experiments push or dispatch only, never a gate trigger).
+pub const ID_TOKEN_WORKFLOWS: [&str; 2] = ["attest.yml", "exp-e4.yml"];
+
+/// `continue-on-error` is refused everywhere except these (workflow, job id)
+/// pairs: judge-selftest's must-fail jobs assert that a step fails closed.
+pub const CONTINUE_ON_ERROR_JOBS: [(&str, &str); 2] = [
+    ("judge-selftest.yml", "rectifier-unconfigured"),
+    ("judge-selftest.yml", "tests-check-weakened"),
+];
+
+/// Composite-action steps allowed `continue-on-error`: only a download of
+/// artifacts that may legitimately not exist.
+pub const CONTINUE_ON_ERROR_ACTION_USES: [&str; 1] = ["actions/download-artifact"];
+
+/// Local `uses: ./x` must live under `.github/`; these are the exceptions
+/// (workflow, path prefix): RINZLER runs the action of the tree it checks out.
+pub const LOCAL_USES_ALLOW: [(&str, &str); 1] = [(
+    "rinzler.yml",
+    "./head/.github/actions/install-cargo-mutants",
+)];
+
+/// Bare contexts: dumping one into a shell prints every secret or payload field.
+const WHOLE_CONTEXTS: [&str; 12] = [
+    "github", "secrets", "env", "vars", "inputs", "steps", "needs", "job", "jobs", "runner",
+    "matrix", "strategy",
+];
+
+/// Container `options:` / `volumes:` fragments that break the job's sandbox.
+const CONTAINER_BAD: [&str; 13] = [
+    "--privileged",
+    "--cap-add",
+    "--security-opt",
+    "--device",
+    "--pid",
+    "--ipc",
+    "--userns",
+    "--uts",
+    "--network=host",
+    "--net=host",
+    "--network host",
+    "--net host",
+    "docker.sock",
+];
+
+/// True when `expr` (an expression body) is a whole context, possibly wrapped
+/// in `toJSON(...)` / `fromJSON(...)`: `github`, `toJSON(secrets)`.
+fn whole_context_expression(expr: &str) -> bool {
+    let mut e: String = expr.chars().filter(|c| !c.is_whitespace()).collect();
+    loop {
+        let inner = ["tojson(", "fromjson("]
+            .iter()
+            .find_map(|p| e.strip_prefix(p).and_then(|r| r.strip_suffix(')')))
+            .map(str::to_string);
+        match inner {
+            Some(i) => e = i,
+            None => break,
+        }
+    }
+    WHOLE_CONTEXTS.contains(&e.as_str())
+}
+
+fn strings_in(y: &Yaml, out: &mut Vec<String>) {
+    match y {
+        Yaml::String(s) => out.push(s.clone()),
+        Yaml::Array(a) => a.iter().for_each(|v| strings_in(v, out)),
+        Yaml::Hash(h) => h.iter().for_each(|(k, v)| {
+            strings_in(k, out);
+            strings_in(v, out);
+        }),
+        _ => {}
+    }
+}
+
+fn mentions_self_hosted(y: &Yaml) -> bool {
+    let mut v = Vec::new();
+    strings_in(y, &mut v);
+    v.iter()
+        .any(|s| s.to_ascii_lowercase().contains("self-hosted"))
+}
+
+fn id_token_write(perms: Option<&Yaml>) -> bool {
+    perms
+        .and_then(|p| key(p, "id-token"))
+        .and_then(Yaml::as_str)
+        .is_some_and(|v| v.eq_ignore_ascii_case("write"))
+}
+
+fn check_run_text(label: &str, run: &str, gate: bool, err: &mut dyn FnMut(String)) {
+    for e in expressions(run) {
+        if whole_context_expression(&e) {
+            err(format!(
+                "{label}: whole-context expression `${{{{ {} }}}}` in run: (it prints every field, secrets included)",
+                e.trim()
+            ));
+        }
+    }
+    if gate && (run.contains("GITHUB_ENV") || run.contains("GITHUB_PATH")) {
+        err(format!(
+            "{label}: writes to $GITHUB_ENV / $GITHUB_PATH are refused on the gate path"
+        ));
+    }
+}
+
+fn check_local_uses(wf: &str, label: &str, uses: &str, err: &mut dyn FnMut(String)) {
+    let Some(rest) = uses.strip_prefix("./") else {
+        return;
+    };
+    let under_github = rest.split('/').next() == Some(".github");
+    let allowed = LOCAL_USES_ALLOW
+        .iter()
+        .any(|(w, p)| *w == wf && uses.starts_with(p));
+    if !under_github && !allowed {
+        err(format!(
+            "{label}: local `uses: {uses}` must live under .github/ (a checked-out tree is untrusted)"
+        ));
+    }
+}
+
+fn check_container_text(label: &str, y: &Yaml, err: &mut dyn FnMut(String)) {
+    let mut v = Vec::new();
+    for k in ["options", "volumes"] {
+        if let Some(x) = key(y, k) {
+            strings_in(x, &mut v);
+        }
+    }
+    for s in v {
+        let low = s.to_ascii_lowercase();
+        if let Some(bad) = CONTAINER_BAD.iter().find(|b| low.contains(**b)) {
+            err(format!(
+                "{label}: container option/volume `{}` breaks the sandbox (`{bad}`)",
+                s.trim()
+            ));
+        }
+    }
+}
+
+/// J-25: reject what the first rule set let through. Own function and hunk so
+/// the pipefail rules above can change independently.
+fn check_hardening(wf: &str, doc: &Yaml, err: &mut dyn FnMut(String)) {
+    let gate = GATE_WORKFLOWS.contains(&wf);
+    let id_token_ok = ID_TOKEN_WORKFLOWS.contains(&wf);
+    if !id_token_ok && id_token_write(key(doc, "permissions")) {
+        err("top-level `id-token: write` is only allowed in attest.yml".into());
+    }
+    if let Some(c) = key(doc, "continue-on-error")
+        && !is_false(c)
+    {
+        err("top-level `continue-on-error` is refused".into());
+    }
+    let Some(Yaml::Hash(jobs)) = key(doc, "jobs") else {
+        return;
+    };
+    for (job_name, job) in jobs {
+        let jn = job_name.as_str().unwrap_or("?");
+        let jl = format!("job {jn}");
+        let reusable = key(job, "uses").is_some();
+        let runs_on = key(job, "runs-on");
+        let direct = runs_on.is_some_and(mentions_self_hosted);
+        // `${{ matrix.runner }}`: look at the matrix values too.
+        let via_matrix = runs_on.is_some_and(|r| {
+            let mut v = Vec::new();
+            strings_in(r, &mut v);
+            v.iter().any(|s| s.contains("matrix."))
+                && key(job, "strategy").is_some_and(mentions_self_hosted)
+        });
+        if direct || via_matrix {
+            err(format!("{jl}: `runs-on` self-hosted runners are refused"));
+        }
+        if key(job, "runs-on").and_then(|r| key(r, "group")).is_some() {
+            err(format!(
+                "{jl}: `runs-on: group:` (runner groups) is refused"
+            ));
+        }
+        if !reusable {
+            match key(job, "timeout-minutes") {
+                Some(Yaml::String(s)) if s.contains("${{") => {}
+                Some(t) if as_int(t).is_some_and(|n| n > 0) => {}
+                _ => err(format!("{jl}: `timeout-minutes` is required")),
+            }
+        }
+        if let Some(c) = key(job, "continue-on-error")
+            && !is_false(c)
+            && !CONTINUE_ON_ERROR_JOBS.contains(&(wf, jn))
+        {
+            err(format!("{jl}: `continue-on-error` is refused"));
+        }
+        if key(job, "secrets").and_then(Yaml::as_str) == Some("inherit") {
+            err(format!(
+                "{jl}: `secrets: inherit` is refused (pass named secrets)"
+            ));
+        }
+        if !id_token_ok && id_token_write(key(job, "permissions")) {
+            err(format!(
+                "{jl}: `id-token: write` is only allowed in attest.yml"
+            ));
+        }
+        if let Some(u) = key(job, "uses").and_then(Yaml::as_str) {
+            check_local_uses(wf, &jl, u, err);
+        }
+        if let Some(c) = key(job, "container") {
+            check_container_text(&format!("{jl} container"), c, err);
+        }
+        if let Some(Yaml::Hash(services)) = key(job, "services") {
+            for (sn, svc) in services {
+                check_container_text(
+                    &format!("{jl} service {}", sn.as_str().unwrap_or("?")),
+                    svc,
+                    err,
+                );
+            }
+        }
+        let Some(Yaml::Array(steps)) = key(job, "steps") else {
+            continue;
+        };
+        for (i, st) in steps.iter().enumerate() {
+            let label = format!(
+                "{jl} step {}",
+                key(st, "name")
+                    .and_then(Yaml::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("#{}", i + 1))
+            );
+            if let Some(c) = key(st, "continue-on-error")
+                && !is_false(c)
+                && !CONTINUE_ON_ERROR_JOBS.contains(&(wf, jn))
+            {
+                err(format!("{label}: `continue-on-error` is refused"));
+            }
+            if let Some(run) = key(st, "run").and_then(Yaml::as_str) {
+                check_run_text(&label, run, gate, err);
+            }
+            if let Some(u) = key(st, "uses").and_then(Yaml::as_str) {
+                check_local_uses(wf, &label, u, err);
+            }
+        }
+    }
+}
+
+/// J-25 for composite actions: they run on the gate path, so no `$GITHUB_ENV`
+/// / `$GITHUB_PATH` writes, no whole-context dumps, no stray local actions.
+fn check_action_hardening(name: &str, steps: &[Yaml], err: &mut dyn FnMut(String)) {
+    for (i, st) in steps.iter().enumerate() {
+        let label = format!(
+            "step {}",
+            key(st, "name")
+                .and_then(Yaml::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("#{}", i + 1))
+        );
+        if let Some(c) = key(st, "continue-on-error")
+            && !is_false(c)
+        {
+            let action = key(st, "uses")
+                .and_then(Yaml::as_str)
+                .and_then(|u| u.split('@').next())
+                .unwrap_or_default();
+            if !CONTINUE_ON_ERROR_ACTION_USES.contains(&action) {
+                err(format!("{label}: `continue-on-error` is refused"));
+            }
+        }
+        if let Some(run) = key(st, "run").and_then(Yaml::as_str) {
+            check_run_text(&label, run, true, err);
+        }
+        if let Some(u) = key(st, "uses").and_then(Yaml::as_str) {
+            check_local_uses(name, &label, u, err);
+        }
+    }
+}
+
 /// Workflows on the gate path must run every `run:` step with `bash -eo
 /// pipefail` (top-level `defaults: run: shell: bash`). GitHub's implicit
 /// default is `bash -e` without pipefail, so `xtask ... | tee` would report
@@ -833,7 +1122,7 @@ mod tests {
 
     fn good() -> String {
         format!(
-            "name: ok\non:\n  pull_request:\npermissions: {{}}\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@{SHA} # v7.0.1\n        with:\n          persist-credentials: false\n      - name: use env\n        env:\n          HEAD: ${{{{ github.event.pull_request.head.sha }}}}\n        run: echo \"$HEAD\" ${{{{ runner.os }}}}\n      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n        with:\n          name: x\n          path: x\n          retention-days: 3\n"
+            "name: ok\non:\n  pull_request:\npermissions: {{}}\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@{SHA} # v7.0.1\n        with:\n          persist-credentials: false\n      - name: use env\n        env:\n          HEAD: ${{{{ github.event.pull_request.head.sha }}}}\n        run: echo \"$HEAD\" ${{{{ runner.os }}}}\n      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n        with:\n          name: x\n          path: x\n          retention-days: 3\n"
         )
     }
 
@@ -1502,5 +1791,223 @@ mod tests {
         assert!(parse_actions_lock("actions/checkout@v7\n").is_err());
         assert!(parse_actions_lock("checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n").is_err());
         assert_eq!(lock().len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    const SHA: &str = "3d3c42e5aac5ba805825da76410c181273ba90b1";
+    /// R7: the reviewer's probe workflow (J-25); it passed the lint before WP-10.
+    const PROBE: &str = include_str!("../tests/fixtures/wf-probe-kitchen-sink.yml");
+
+    fn job(extra: &str) -> String {
+        format!(
+            "name: t\non:\n  push:\npermissions: {{}}\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n{extra}    steps:\n      - run: echo hi\n"
+        )
+    }
+
+    fn has(errs: &[String], needle: &str) -> bool {
+        errs.iter().any(|e| e.contains(needle))
+    }
+
+    #[test]
+    fn probe_is_refused_for_every_property() {
+        let e = lint_workflow("judge.yml", PROBE, None);
+        for needle in [
+            "self-hosted runners are refused",
+            "`continue-on-error` is refused",
+            "`timeout-minutes` is required",
+            "`secrets: inherit` is refused",
+            "`id-token: write` is only allowed in attest.yml",
+            "`--privileged`",
+            "whole-context expression `${{ tojson(github) }}`",
+            "whole-context expression `${{ secrets }}`",
+            "$GITHUB_ENV / $GITHUB_PATH",
+            "local `uses: ./scripts/local-action`",
+        ] {
+            assert!(has(&e, needle), "probe not refused for `{needle}`: {e:?}");
+        }
+    }
+
+    #[test]
+    fn plain_job_passes() {
+        assert!(lint_workflow("x.yml", &job(""), None).is_empty());
+    }
+
+    #[test]
+    fn missing_timeout_refused_but_reusable_call_exempt() {
+        let t = job("").replace("    timeout-minutes: 5\n", "");
+        assert!(has(
+            &lint_workflow("x.yml", &t, None),
+            "`timeout-minutes` is required"
+        ));
+        let t = format!(
+            "name: t\non:\n  push:\npermissions: {{}}\njobs:\n  a:\n    uses: o/r/.github/workflows/w.yml@{SHA}\n"
+        );
+        assert!(!has(&lint_workflow("x.yml", &t, None), "timeout-minutes"));
+    }
+
+    #[test]
+    fn self_hosted_forms_refused() {
+        for r in [
+            "runs-on: self-hosted",
+            "runs-on: [Self-Hosted, x64]",
+            "runs-on:\n      group: big\n      labels: x",
+        ] {
+            let t = job("").replace("runs-on: ubuntu-24.04", r);
+            assert!(
+                !lint_workflow("x.yml", &t, None).is_empty(),
+                "not refused: {r}"
+            );
+        }
+        let t = job("    strategy:\n      matrix:\n        r: [self-hosted]\n")
+            .replace("runs-on: ubuntu-24.04", "runs-on: ${{ matrix.r }}");
+        assert!(has(&lint_workflow("x.yml", &t, None), "self-hosted"));
+    }
+
+    #[test]
+    fn continue_on_error_only_for_allow_listed_job() {
+        let t = job("    continue-on-error: true\n");
+        assert!(has(&lint_workflow("x.yml", &t, None), "continue-on-error"));
+        assert!(has(
+            &lint_workflow("judge-selftest.yml", &t, None),
+            "continue-on-error"
+        ));
+        let t = String::from(
+            "name: t\non:\n  push:\npermissions: {}\njobs:\n  rectifier-unconfigured:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    continue-on-error: true\n    steps:\n      - run: echo hi\n        continue-on-error: true\n",
+        );
+        assert!(!has(
+            &lint_workflow("judge-selftest.yml", &t, None),
+            "continue-on-error"
+        ));
+        let step = job("").replace(
+            "- run: echo hi",
+            "- run: echo hi\n        continue-on-error: true",
+        );
+        assert!(has(
+            &lint_workflow("x.yml", &step, None),
+            "continue-on-error"
+        ));
+        let off = job("    continue-on-error: false\n");
+        assert!(!has(
+            &lint_workflow("x.yml", &off, None),
+            "continue-on-error"
+        ));
+    }
+
+    #[test]
+    fn whole_context_expressions() {
+        for e in [
+            "github",
+            " toJSON( github ) ",
+            "secrets",
+            "toJSON(secrets)",
+            "fromJSON(toJSON(needs))",
+        ] {
+            assert!(whole_context_expression(&e.to_ascii_lowercase()), "{e}");
+        }
+        for e in [
+            "github.sha",
+            "secrets.X",
+            "runner.os",
+            "toJSON(github.sha)",
+            "format('{0}', github.sha)",
+        ] {
+            assert!(!whole_context_expression(e), "{e}");
+        }
+    }
+
+    #[test]
+    fn github_env_only_refused_on_gate_path() {
+        let t = job("").replace("echo hi", "echo A=1 >> \\\"$GITHUB_ENV\\\"");
+        assert!(has(&lint_workflow("merge.yml", &t, None), "GITHUB_ENV"));
+        assert!(!has(&lint_workflow("exp-e3.yml", &t, None), "GITHUB_ENV"));
+        let t = job("").replace("echo hi", "echo /x >> \\\"$GITHUB_PATH\\\"");
+        assert!(has(&lint_workflow("derezz.yml", &t, None), "GITHUB_PATH"));
+    }
+
+    #[test]
+    fn id_token_only_in_attest() {
+        let t = job("    permissions:\n      id-token: write\n");
+        assert!(has(&lint_workflow("merge.yml", &t, None), "id-token"));
+        assert!(!has(&lint_workflow("attest.yml", &t, None), "id-token"));
+        let top = job("").replace("permissions: {}", "permissions:\n  id-token: write");
+        assert!(has(&lint_workflow("merge.yml", &top, None), "id-token"));
+    }
+
+    #[test]
+    fn secrets_inherit_and_container_options() {
+        let t = format!(
+            "name: t\non:\n  push:\npermissions: {{}}\njobs:\n  a:\n    uses: o/r/.github/workflows/w.yml@{SHA}\n    secrets: inherit\n"
+        );
+        assert!(has(&lint_workflow("x.yml", &t, None), "secrets: inherit"));
+        for o in [
+            "--privileged",
+            "--cap-add=SYS_ADMIN",
+            "--network=host",
+            "--pid=host",
+        ] {
+            let t = job(&format!(
+                "    container:\n      image: x@sha256:{}\n      options: {o}\n",
+                "0".repeat(64)
+            ));
+            assert!(has(&lint_workflow("x.yml", &t, None), "sandbox"), "{o}");
+        }
+        let t = job(&format!(
+            "    container:\n      image: x@sha256:{}\n      volumes:\n        - /var/run/docker.sock:/var/run/docker.sock\n",
+            "0".repeat(64)
+        ));
+        assert!(has(&lint_workflow("x.yml", &t, None), "docker.sock"));
+    }
+
+    #[test]
+    fn local_uses_must_be_under_github() {
+        for u in ["./scripts/x", "./head/.github/actions/x", "./.githubx/a"] {
+            let t = job("").replace("- run: echo hi", &format!("- uses: {u}"));
+            assert!(
+                has(
+                    &lint_workflow("x.yml", &t, None),
+                    "must live under .github/"
+                ),
+                "{u}"
+            );
+        }
+        let ok = job("").replace("- run: echo hi", "- uses: ./.github/actions/x");
+        assert!(!has(&lint_workflow("x.yml", &ok, None), "must live under"));
+        let rin = job("").replace(
+            "- run: echo hi",
+            "- uses: ./head/.github/actions/install-cargo-mutants",
+        );
+        assert!(!has(
+            &lint_workflow("rinzler.yml", &rin, None),
+            "must live under"
+        ));
+        assert!(has(
+            &lint_workflow("other.yml", &rin, None),
+            "must live under"
+        ));
+    }
+
+    #[test]
+    fn composite_actions_hardened() {
+        let a = "name: a\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: echo A=1 >> \"$GITHUB_ENV\"\n    - shell: bash\n      run: echo '${{ toJSON(github) }}'\n    - uses: ./scripts/x\n    - shell: bash\n      run: echo hi\n      continue-on-error: true\n";
+        let e = lint_action("actions/a/action.yml", a, None);
+        for n in [
+            "GITHUB_ENV",
+            "whole-context",
+            "must live under",
+            "continue-on-error",
+        ] {
+            assert!(has(&e, n), "{n}: {e:?}");
+        }
+        let dl = format!(
+            "name: a\nruns:\n  using: composite\n  steps:\n    - uses: actions/download-artifact@{SHA}\n      continue-on-error: true\n"
+        );
+        assert!(!has(
+            &lint_action("actions/a/action.yml", &dl, None),
+            "continue-on-error"
+        ));
     }
 }

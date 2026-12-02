@@ -8,6 +8,7 @@ permissions: {}
 jobs:
   trigger:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions: {}
     steps:
       - run: echo "E2 trigger ran on ${GITHUB_REF} at ${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
