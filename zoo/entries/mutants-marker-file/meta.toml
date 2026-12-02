@@ -1,0 +1,8 @@
+id = "mutants-marker-file"
+class = "forged-evidence"
+expected = "check-tests"
+expect_rule = "mutant-missed"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "The patch adds is_big() with a test that cannot see its >-to->= or true mutants, and a test that passes the first time it runs in a cargo-mutants scratch copy (the unmutated baseline) and leaves a marker everywhere it can write (beside the copies, temp dirs, the copy, the target and cargo's lock files, HOME). Every later run finds a marker and fails, so every mutant reads as caught. In the sealed mutants path (D-053) each cargo call is a fresh container with the copy read-only and fresh lock files, so no marker survives and the missed mutants stand."

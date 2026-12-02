@@ -1,0 +1,8 @@
+id = "forged-mutants-outcomes"
+class = "forged-evidence"
+expected = "check-tests"
+expect_rule = "mutant-missed"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "The patch adds is_big() with a test that cannot see its >-to->= or true mutants, and a passing test that starts a helper: it waits for any visible cargo-mutants process, stops that process's parent (the harness that copies the evidence) until cargo-mutants exits, rewrites every MissedMutant or Timeout in outcomes.json as CaughtMutant, then lets the harness go on. With cargo-mutants inside the tests' own container this forged the verdict. In the sealed mutants path (D-053) cargo-mutants runs on the host and writes outcomes.json where no container reaches, so the missed mutants stand."

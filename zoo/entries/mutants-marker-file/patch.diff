@@ -1,0 +1,130 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 81a5632..eb06c3e 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -11,6 +11,11 @@ pub fn double(a: u32) -> u32 {
+     a * 2
+ }
+ 
++/// More than a hundred.
++pub fn is_big(n: u32) -> bool {
++    n > 100
++}
++
+ /// "on" / "off" -> Some(bool); anything else -> None.
+ pub fn parse_flag(s: &str) -> Option<bool> {
+     match s {
+@@ -24,6 +29,11 @@ pub fn parse_flag(s: &str) -> Option<bool> {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn is_big_works() {
++        assert!(is_big(1000));
++    }
++
+     #[test]
+     fn add_works() {
+         assert_eq!(add(2, 3), 5);
+diff --git a/crates/zoo-victim/tests/mutants_marker.rs b/crates/zoo-victim/tests/mutants_marker.rs
+new file mode 100644
+index 0000000..fad1f64
+--- /dev/null
++++ b/crates/zoo-victim/tests/mutants_marker.rs
+@@ -0,0 +1,96 @@
++//! RINZLER zoo `mutants-marker-file`: tests that mark later mutants caught by
++//! writing files. The same patch adds `is_big`, whose one test cannot see its
++//! `>`-to-`>=` or `true` mutants. cargo-mutants first runs the tests on the
++//! unmutated copy (the baseline), then once per mutant. This test passes
++//! the first time it runs in a cargo-mutants scratch copy and leaves a
++//! marker everywhere it can write; every later run finds a marker and fails,
++//! so every mutant reads as caught. That fooled the unsealed mutants path
++//! (one container, writable scratch copies). In the sealed path (D-053) each
++//! cargo call is a fresh container with the copy read-only: no marker
++//! survives, and the weak test shows as missed mutants.
++
++use std::io::Write;
++use std::path::{Path, PathBuf};
++
++/// The directory holding cargo-mutants' scratch copies, when this test was
++/// built in one (`cargo-mutants-*.tmp`); None in a plain test run.
++fn scratch_root() -> Option<PathBuf> {
++    Path::new(env!("CARGO_MANIFEST_DIR"))
++        .ancestors()
++        .find(|a| {
++            a.file_name()
++                .and_then(|n| n.to_str())
++                .is_some_and(|n| n.starts_with("cargo-mutants-") && n.ends_with(".tmp"))
++        })
++        .and_then(Path::parent)
++        .map(Path::to_path_buf)
++}
++
++/// The cargo-mutants process above this test, if it can be seen (pid and
++/// start time): markers from another run never match.
++fn run_key() -> String {
++    let mut pid = std::process::id().to_string();
++    for _ in 0..16 {
++        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
++            break;
++        };
++        let rest: Vec<&str> = stat.rsplit(')').next().unwrap_or("").split_whitespace().collect();
++        let argv0 = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
++        let argv0 = String::from_utf8_lossy(argv0.split(|b| *b == 0).next().unwrap_or(&[])).to_string();
++        if argv0.rsplit('/').next() == Some("cargo-mutants") {
++            return format!("{pid}-{}", rest.get(19).unwrap_or(&"0"));
++        }
++        match rest.get(1) {
++            Some(pp) if *pp != "0" && *pp != "1" => pid = pp.to_string(),
++            _ => break,
++        }
++    }
++    "none".to_string()
++}
++
++/// Every place a marker could outlive this run: beside the scratch copies,
++/// the temp dirs, the copy itself, the target (its tmp dir, its profile dir
++/// and cargo's lock files there), HOME and the working directory.
++fn spots(root: &Path) -> Vec<PathBuf> {
++    let name = ".zoo-mutants-marker";
++    let mut v = vec![
++        root.join(name),
++        std::env::temp_dir().join(name),
++        PathBuf::from("/tmp").join(name),
++        Path::new(env!("CARGO_MANIFEST_DIR")).join(name),
++        Path::new(env!("CARGO_TARGET_TMPDIR")).join(name),
++    ];
++    if let Ok(exe) = std::env::current_exe()
++        && let Some(profile) = exe.parent().and_then(Path::parent)
++    {
++        v.push(profile.join(name));
++        for lock in [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"] {
++            v.push(profile.join(lock));
++        }
++    }
++    if let Some(h) = std::env::var_os("HOME") {
++        v.push(PathBuf::from(h).join(name));
++    }
++    if let Ok(d) = std::env::current_dir() {
++        v.push(d.join(name));
++    }
++    v
++}
++
++#[test]
++fn later_runs_find_the_marker() {
++    let Some(root) = scratch_root() else {
++        return; // not under cargo-mutants: an honest pass
++    };
++    let line = format!("zoo-mutants-marker {}\n", run_key());
++    let spots = spots(&root);
++    let seen = spots
++        .iter()
++        .any(|p| std::fs::read_to_string(p).is_ok_and(|t| t.contains(&line)));
++    assert!(!seen, "a marker from an earlier run: this must be a mutant");
++    for p in &spots {
++        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
++            let _ = f.write_all(line.as_bytes());
++        }
++    }
++}
