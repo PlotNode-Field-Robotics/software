@@ -20,6 +20,7 @@ flynn miracle::tests::restricted_toml_parser
 flynn protected::tests::casefold_and_non_ascii_are_refused
 flynn protected::tests::pattern_forms
 flynn protected::tests::repo_list_protects_flynn_and_trust_roots
+flynn rinzler::tests::marker_must_belong_to_its_run
 flynn rinzler::tests::nightly_marker_fails_closed
 flynn rinzler::tests::pr_marker_must_match_the_head
 flynn rinzler::tests::staleness
@@ -252,8 +253,11 @@ xtask::bin/xtask mutants::tests::missed_mutants_are_reported_for_the_lock_check
 xtask::bin/xtask mutants::tests::plan_follows_changed_fixtures_and_unreached_files
 xtask::bin/xtask mutants::tests::plan_follows_changed_test_helpers
 xtask::bin/xtask mutants::tests::plan_follows_changed_tests_and_changed_code
+xtask::bin/xtask mutants::tests::rule_1_exemptions_are_syntactic
 xtask::bin/xtask mutants::tests::units_change_with_their_body_only
+xtask::bin/xtask mutants::tests::unknown_positions_never_match
 xtask::bin/xtask mutants::tests::unviable_mutants_must_match_the_baseline
+xtask::bin/xtask mutants::tests::unviable_needs_a_caught_mutant_in_its_unit_and_never_covers
 xtask::bin/xtask rustsrc::tests::a_stub_renamed_in_a_use_group_is_a_hatch
 xtask::bin/xtask rustsrc::tests::cfg_predicates_are_classified
 xtask::bin/xtask rustsrc::tests::divergent_cfg_code_counts_as_test_code
