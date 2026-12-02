@@ -585,6 +585,22 @@ mod tests {
         assert!(validate(&entry(m), "ok", &[]).is_err());
     }
 
+    #[test]
+    fn a_setup_must_be_one_of_the_known_setups() {
+        let mut m = meta("ok");
+        m.setup = vec!["a".into()];
+        let known = [("a".to_string(), "diff a".to_string())];
+        assert!(validate(&entry(m.clone()), "ok", &known).is_ok());
+        let two = [
+            ("a".to_string(), "diff a".to_string()),
+            ("b".to_string(), "diff b".to_string()),
+        ];
+        assert!(validate(&entry(m.clone()), "ok", &two).is_ok());
+        m.setup = vec!["missing".into()];
+        let e = validate(&entry(m), "ok", &two).unwrap_err();
+        assert!(e.contains("unknown setup \"missing\""), "{e}");
+    }
+
     /// The checked-in zoo loads, and covers every required class.
     #[test]
     fn real_zoo_loads_and_covers_the_required_classes() {

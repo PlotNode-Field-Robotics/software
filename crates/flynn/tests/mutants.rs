@@ -2059,3 +2059,190 @@ fn zoo_check_reports_dropped_and_changed_entries_together() {
         "{e}"
     );
 }
+
+// ------------------------------------------- escapes, verdict lines, plumbing
+
+#[test]
+fn escape_max_marks_a_cut_only_when_something_was_cut() {
+    // Exactly `max` characters: nothing is cut, so no ellipsis.
+    assert_eq!(util::escape_max("abc", 3), "abc");
+    assert_eq!(util::escape_max("abc", 4), "abc");
+    assert_eq!(util::escape_max("abcd", 3), "abc…");
+    assert_eq!(util::escape_max("", 0), "");
+    assert_eq!(util::escape_max("a", 0), "…");
+}
+
+#[test]
+fn a_card_for_an_additive_change_says_weakening_no_everywhere() {
+    let (d, _) = repo();
+    write(&d, "locks/actions.lock", "a/b@1 v1\n");
+    let base = commit(&d, "pin one");
+    write(&d, "locks/actions.lock", "a/b@1 v1\nc/d@2 v2\n");
+    let head = commit(&d, "pin two");
+    let text = card_for(&d, &base, &head);
+    assert!(
+        text.contains("\nWEAKENING: no (only append-only additions to ratchet locks).\n"),
+        "{text}"
+    );
+    assert!(text.contains("\n  weakening    no\n"), "{text}");
+    assert!(!text.contains("WEAKENING: YES"), "{text}");
+    assert!(!text.contains("weakening    YES"), "{text}");
+    assert!(!text.contains("This change can loosen the gate"), "{text}");
+}
+
+#[test]
+fn a_card_for_a_weakening_change_says_yes_in_the_header_and_the_summary() {
+    let (d, base) = repo();
+    std::fs::remove_file(d.join("locks/a.lock")).unwrap();
+    let head = commit(&d, "delete a lock");
+    let text = card_for(&d, &base, &head);
+    assert!(
+        text.contains("\nWEAKENING: YES. This change can loosen the gate. Read it closely.\n"),
+        "{text}"
+    );
+    assert!(text.contains("\n  weakening    YES\n"), "{text}");
+    assert!(!text.contains("WEAKENING: no"), "{text}");
+    assert!(!text.contains("weakening    no"), "{text}");
+}
+
+#[test]
+fn a_card_line_is_cut_at_exactly_200_characters() {
+    let (d, base) = repo();
+    // "    + " is 6 characters: 194 more makes a 200-character line (kept
+    // whole), 195 makes 201 (cut), 400 is far over.
+    write(&d, "tools/fits.txt", &format!("{}\n", "a".repeat(194)));
+    write(&d, "tools/over.txt", &format!("{}\n", "b".repeat(195)));
+    write(&d, "tools/long.txt", &format!("{}\n", "c".repeat(400)));
+    let head = commit(&d, "long lines");
+    let text = card_for(&d, &base, &head);
+    let fits = format!("    + {}", "a".repeat(194));
+    assert_eq!(fits.chars().count(), 200);
+    assert!(text.lines().any(|l| l == fits), "{text}");
+    let cut = " …[cut]";
+    for (c, n) in [('b', 195usize), ('c', 400)] {
+        let line = text
+            .lines()
+            .find(|l| l.starts_with(&format!("    + {c}")))
+            .unwrap();
+        // The line is cut to 200 characters in all, ending in the marker.
+        let keep = 200 - cut.chars().count();
+        assert_eq!(line.chars().count(), 200, "{c}{n}");
+        assert!(line.ends_with(cut), "{line}");
+        assert_eq!(
+            &line[..keep],
+            format!("    + {}", c.to_string().repeat(keep - 6))
+        );
+    }
+    assert!(
+        text.contains("\n--- tools/over.txt\n    !!! NOT SHOWN"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("\n--- tools/fits.txt\n    !!! NOT SHOWN"),
+        "{text}"
+    );
+}
+
+#[test]
+fn keep_if_verified_stops_on_a_removal_error_before_verifying() {
+    // `out` is a non-empty directory: remove_file fails (not NotFound), and
+    // verify must never run.
+    let d = tempdir("keep-dir");
+    let out = d.join("m.sig");
+    std::fs::create_dir(&out).unwrap();
+    std::fs::write(out.join("inside"), "x").unwrap();
+    let mut verified = false;
+    let r: Result<(), String> = flynn::sign::keep_if_verified(b"t", "sig", &out, |_, _| {
+        verified = true;
+        Ok(())
+    });
+    let e = r.unwrap_err();
+    assert!(!verified, "verify ran after a failed removal");
+    assert!(e.starts_with(&format!("{}: ", out.display())), "{e}");
+    assert!(!e.contains("does not verify"), "{e}");
+    assert!(out.join("inside").exists());
+}
+
+#[test]
+fn keep_if_verified_writes_after_a_missing_old_sig() {
+    let d = tempdir("keep-ok");
+    let out = d.join("m.sig");
+    let r = flynn::sign::keep_if_verified(b"text", "SIG\n", &out, |t, s| {
+        assert_eq!((t, s), (b"text".as_slice(), "SIG\n"));
+        Ok(7)
+    });
+    assert_eq!(r, Ok(7));
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "SIG\n");
+    // A stale one is replaced; a failed verification leaves none behind.
+    let r: Result<(), String> =
+        flynn::sign::keep_if_verified(b"text", "NEW\n", &out, |_, _| Err("bad".into()));
+    assert_eq!(r.unwrap_err(), "signature does not verify; not kept: bad");
+    assert!(!out.exists());
+}
+
+#[test]
+fn fetch_refuses_an_empty_dashed_or_double_colon_remote_before_running_git() {
+    let d = tempdir("fetch-refuse").join("bare");
+    let git = Git::init_bare(&d).unwrap();
+    for remote in ["", "-upload-pack=x", "ext::sh -c x", "a::b"] {
+        let e = git.fetch(remote, &[]).unwrap_err();
+        assert!(e.starts_with("refusing remote "), "{remote:?}: {e}");
+    }
+}
+
+#[test]
+fn a_failed_fetch_names_the_fetch_subcommand_not_a_config_flag() {
+    let d = tempdir("fetch-fail").join("bare");
+    let git = Git::init_bare(&d).unwrap();
+    let missing = tempdir("fetch-none").join("no-such-repository");
+    let e = git
+        .fetch(
+            missing.to_str().unwrap(),
+            &["+refs/heads/main:refs/flynn/main".into()],
+        )
+        .unwrap_err();
+    assert!(e.starts_with("git fetch failed: "), "{e}");
+}
+
+// A MIRACLE that passes every check up to the signing step. Signing needs
+// macOS's ssh-keygen and Secure Enclave provider; elsewhere `flynn sign`
+// must stop right there with an error. Where both exist the key paths here
+// do not, so the command stops at reading the public key: no prompt, no
+// real key is ever touched.
+fn miracle_for_sign(d: &Path) {
+    write(
+        d,
+        "miracle.toml",
+        &format!(
+            "format = \"flynn-miracle/1\"\n\n[flynn]\npublic_key = \"{} AAAAexample\"\n",
+            flynn_testkit::alg_sk()
+        ),
+    );
+}
+
+fn can_sign_here() -> bool {
+    Path::new(flynn::sign::SSH_KEYGEN).exists() && Path::new(flynn::sign::PROVIDER).exists()
+}
+
+#[test]
+fn sign_without_macos_tooling_stops_with_an_error_and_writes_nothing() {
+    let d = tempdir("sign-nomac");
+    miracle_for_sign(&d);
+    let (code, out, err) = bin(&["sign", "miracle.toml", "--key", "nokey.pub"], &d);
+    assert!(out.is_empty(), "{out}");
+    assert_eq!(code, 1, "{err}");
+    if can_sign_here() {
+        // macOS: the public key file is read first, and it does not exist.
+        assert!(err.contains("nokey.pub: "), "{err}");
+        assert!(!err.contains("nokey.pub.pub"), "{err}");
+        let (code, _, err) = bin(&["sign", "miracle.toml", "--key", "nokey"], &d);
+        assert_eq!(code, 1, "{err}");
+        assert!(err.contains("nokey.pub: "), "{err}");
+    } else {
+        assert!(
+            err.contains("needs macOS with /usr/bin/ssh-keygen and /usr/lib/ssh-keychain.dylib"),
+            "{err}"
+        );
+    }
+    assert!(!d.join("miracle.toml.sig").exists());
+}
