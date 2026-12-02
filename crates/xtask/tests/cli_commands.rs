@@ -16,6 +16,9 @@ struct Out {
 fn xtask(args: &[&str]) -> Out {
     let o = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(args)
+        // D-056: the judge runs these tests with GRID_TEST_SEED set; the CLI must
+        // not see it unless a test sets it on purpose.
+        .env_remove("GRID_TEST_SEED")
         .output()
         .unwrap();
     Out {

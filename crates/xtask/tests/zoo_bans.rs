@@ -93,6 +93,9 @@ fn write(root: &Path, rel: &str, text: &str) {
 fn xtask(args: &[&str]) -> (Option<i32>, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(args)
+        // D-056: the judge runs these tests with GRID_TEST_SEED set; the CLI must
+        // not see it unless a test sets it on purpose.
+        .env_remove("GRID_TEST_SEED")
         .output()
         .unwrap();
     (

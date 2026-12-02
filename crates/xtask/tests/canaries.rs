@@ -34,6 +34,7 @@ fn canaries(privacy_gate: &str, tag: &str) -> (Option<i32>, String) {
     let root = temp(tag);
     let xtask = env!("CARGO_BIN_EXE_xtask");
     let out = Command::new(xtask)
+        .env_remove("GRID_TEST_SEED") // D-056: the judge sets it; the CLI must not see it
         .args(["canaries", "--xtask", xtask, "--privacy-gate", privacy_gate])
         .arg("--privacy-dir")
         .arg(privacy_dir(&root))
@@ -102,6 +103,7 @@ fn the_work_directory_must_be_fresh() {
     std::fs::write(work.join("leftover"), "x").unwrap();
     let xtask = env!("CARGO_BIN_EXE_xtask");
     let out = Command::new(xtask)
+        .env_remove("GRID_TEST_SEED") // D-056: the judge sets it; the CLI must not see it
         .args(["canaries", "--xtask", xtask, "--privacy-gate", "true"])
         .arg("--privacy-dir")
         .arg(privacy_dir(&root))
