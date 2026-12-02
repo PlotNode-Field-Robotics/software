@@ -19,6 +19,7 @@ tools/
 zoo/
 twin/
 crates/rinzler/
+crates/flynn-lives/
 .gitmodules
 deny.toml
 supply-chain/

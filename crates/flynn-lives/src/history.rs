@@ -1,0 +1,479 @@
+//! The nightly walk over `main`.
+//!
+//! Every commit on `main`'s first-parent chain must either
+//! 1. be listed in the reviewed allowlist (known break-glass history), or
+//! 2. be a SAILER merge: authored by the SAILER App, committed and signed by
+//!    GitHub itself (what an API merge produces; a pusher cannot forge it),
+//!    named `Merge PR #N (<head sha>)` with that head as its second parent,
+//!    whose tree is exactly the judged head's tree, whose first parent is an
+//!    ancestor of the head, that has a sealed `ci-ok` success for that head
+//!    posted before the merge (the newest one before the merge decides), and,
+//!    when the PR changed protected paths, a sealed FLYNN card that passes the
+//!    judge's own card check against the change and the signers at the merge
+//!    base, valid at merge time; or
+//! 3. be covered by a signed override card (`locks/overrides/*.card`, a FLYNN
+//!    card for the exact range, itself a protected file).
+//!
+//! Anything else is a finding: a commit pushed while the ruleset was off with
+//! no override. Commits that reach `main` only as the second parent of a
+//! SAILER merge are the PR's commits, covered by that merge.
+
+use crate::allowlist::Allowlist;
+use crate::ledger::{Payload, Record};
+use flynn::git::Git;
+use flynn::manifest;
+use flynn::protected;
+use flynn::signers::AllowedSigners;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const WEB_FLOW: &str = "web-flow";
+pub const OVERRIDES_DIR: &str = "locks/overrides/";
+
+/// What the REST commit list says about one commit.
+#[derive(Debug, Clone, Default)]
+pub struct Meta {
+    pub subject: String,
+    pub author_login: String,
+    pub committer_login: String,
+    pub verified: bool,
+    pub reason: String,
+    pub committed_at: String,
+}
+
+pub fn metas(items: &[Value]) -> BTreeMap<String, Meta> {
+    let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    items
+        .iter()
+        .filter_map(|c| {
+            let sha = c.get("sha")?.as_str()?.to_string();
+            let commit = &c["commit"];
+            Some((
+                sha,
+                Meta {
+                    subject: s(commit, "message")
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_string(),
+                    author_login: s(&c["author"], "login"),
+                    committer_login: s(&c["committer"], "login"),
+                    verified: commit["verification"]["verified"].as_bool() == Some(true),
+                    reason: s(&commit["verification"], "reason"),
+                    committed_at: s(&commit["committer"], "date"),
+                },
+            ))
+        })
+        .collect()
+}
+
+/// `Merge PR #N (<40 hex>)` exactly, as SAILER's merge writes it.
+pub fn parse_merge_subject(subject: &str) -> Option<(u64, String)> {
+    let rest = subject.strip_prefix("Merge PR #")?;
+    let (n, rest) = rest.split_once(" (")?;
+    let head = rest.strip_suffix(')')?;
+    if !n.bytes().all(|b| b.is_ascii_digit()) || !flynn::util::is_commit(head) {
+        return None;
+    }
+    Some((n.parse().ok()?, head.to_string()))
+}
+
+/// Hermetic read-only git over a clone with full history.
+pub struct Repo {
+    dir: String,
+    pub git: Git,
+}
+
+impl Repo {
+    pub fn open(dir: &str) -> Repo {
+        Repo {
+            dir: dir.to_string(),
+            git: Git::work_tree(dir),
+        }
+    }
+
+    fn run(&self, args: &[&str]) -> Result<String, String> {
+        let out = std::process::Command::new(flynn::git::GIT)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("LC_ALL", "C")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(["-C", &self.dir, "-c", "core.hooksPath=/dev/null"])
+            .args(args)
+            .output()
+            .map_err(|e| format!("cannot run git: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git {} failed: {}",
+                args.first().copied().unwrap_or(""),
+                flynn::util::clean(String::from_utf8_lossy(&out.stderr).trim(), 300)
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    }
+
+    /// First-parent chain ending at `tip`, oldest first.
+    pub fn first_parent_chain(&self, tip: &str) -> Result<Vec<String>, String> {
+        let out = self.run(&[
+            "rev-list",
+            "--first-parent",
+            "--reverse",
+            "--end-of-options",
+            tip,
+        ])?;
+        Ok(out.lines().map(str::to_string).collect())
+    }
+
+    /// First-parent commits in `base..head`, oldest first.
+    pub fn first_parent_range(&self, base: &str, head: &str) -> Result<Vec<String>, String> {
+        let range = format!("{base}..{head}");
+        let out = self.run(&[
+            "rev-list",
+            "--first-parent",
+            "--reverse",
+            "--end-of-options",
+            &range,
+        ])?;
+        Ok(out.lines().map(str::to_string).collect())
+    }
+
+    pub fn parents(&self, c: &str) -> Result<Vec<String>, String> {
+        let out = self.run(&["rev-list", "--parents", "-n", "1", "--end-of-options", c])?;
+        Ok(out.split_whitespace().skip(1).map(str::to_string).collect())
+    }
+
+    /// The commit's subject line.
+    pub fn subject(&self, c: &str) -> Result<String, String> {
+        Ok(self
+            .run(&["log", "-n", "1", "--format=%s", "--end-of-options", c])?
+            .trim_end()
+            .to_string())
+    }
+
+    pub fn tree(&self, c: &str) -> Result<String, String> {
+        Ok(self
+            .run(&[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{c}^{{tree}}"),
+            ])?
+            .trim()
+            .to_string())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub commit: String,
+    pub subject: String,
+    pub problems: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct Report {
+    pub checked: usize,
+    pub merges_ok: usize,
+    /// (commit, window) accepted from the allowlist.
+    pub allowed: Vec<(String, String)>,
+    /// Commits accepted because a signed override card covers them.
+    pub overridden: Vec<String>,
+    pub findings: Vec<Finding>,
+    /// Allowlist entries that are not on main's first-parent chain.
+    pub stale: Vec<String>,
+}
+
+pub struct Inputs<'a> {
+    pub repo: &'a Repo,
+    pub tip: &'a str,
+    pub metas: &'a BTreeMap<String, Meta>,
+    pub ledger: &'a [Record],
+    pub allow: &'a Allowlist,
+    pub sailer_login: &'a str,
+    pub flynn_key_fp: &'a str,
+}
+
+/// Override cards in main's tree: (path, comment-format text).
+pub fn load_overrides(repo: &Repo, tip: &str) -> Result<Vec<(String, String)>, String> {
+    let mut v = Vec::new();
+    for e in repo.git.tree_entries(tip)? {
+        if e.path.starts_with(OVERRIDES_DIR) && e.path.ends_with(".card") {
+            let blob = repo.git.blob(&e.oid)?;
+            v.push((
+                e.path,
+                String::from_utf8(blob).map_err(|_| "override card is not UTF-8".to_string())?,
+            ));
+        }
+    }
+    Ok(v)
+}
+
+/// The commits each valid override card covers.
+fn covered_by_overrides(
+    inp: &Inputs,
+    overrides: &[(String, String)],
+    notes: &mut Vec<String>,
+) -> BTreeSet<String> {
+    let mut covered = BTreeSet::new();
+    let allowed = match inp
+        .repo
+        .git
+        .file_at(inp.tip, "locks/allowed_signers")
+        .map_err(|e| e.to_string())
+        .and_then(|b| b.ok_or("locks/allowed_signers is missing".to_string()))
+        .and_then(|b| String::from_utf8(b).map_err(|_| "allowed_signers is not UTF-8".to_string()))
+        .and_then(|t| AllowedSigners::parse(&t))
+    {
+        Ok(a) => a,
+        Err(e) => {
+            notes.push(format!("override cards ignored: {e}"));
+            return covered;
+        }
+    };
+    for (path, text) in overrides {
+        let one = (|| -> Result<Vec<String>, String> {
+            let (mtext, sig) = flynn::comment::parse(text)?;
+            let (m, _fp) = crate::seal::verify_card(&mtext, &sig, &allowed, inp.flynn_key_fp)?;
+            let computed = manifest::compute(&inp.repo.git, &m.base, &m.head)?;
+            let bad = manifest::mismatches(&m, &computed);
+            if !bad.is_empty() {
+                return Err(bad.join("; "));
+            }
+            inp.repo.first_parent_range(&m.base, &m.head)
+        })();
+        match one {
+            Ok(range) => covered.extend(range),
+            Err(e) => notes.push(format!("override card {path} ignored: {e}")),
+        }
+    }
+    covered
+}
+
+fn verdict_for<'a>(
+    ledger: &'a [Record],
+    head: &str,
+    pr: u64,
+    merged_at: &str,
+) -> Option<&'a Payload> {
+    ledger
+        .iter()
+        .map(|r| &r.body.payload)
+        .filter(|p| match p {
+            Payload::Verdict {
+                head: h,
+                pr: n,
+                completed_at,
+                ..
+            } => h == head && (*n == 0 || *n == pr) && completed_at.as_str() <= merged_at,
+            _ => false,
+        })
+        .max_by(|a, b| a.order_key().cmp(&b.order_key()))
+}
+
+/// Problems with one commit that claims to be a SAILER merge (empty = fine).
+fn check_merge(inp: &Inputs, c: &str, meta: &Meta) -> Result<Vec<String>, String> {
+    let mut p = Vec::new();
+    let Some((pr, head)) = parse_merge_subject(&meta.subject) else {
+        return Ok(vec![
+            "not a SAILER merge: the subject is not `Merge PR #N (<head sha>)`".into(),
+        ]);
+    };
+    let parents = inp.repo.parents(c)?;
+    if parents.len() != 2 || parents[1] != head {
+        return Ok(vec![
+            "not a SAILER merge: the second parent is not the head named in the subject".into(),
+        ]);
+    }
+    if meta.author_login != inp.sailer_login {
+        p.push(format!(
+            "author is {:?}, not the SAILER App {:?}",
+            flynn::util::clean(&meta.author_login, 60),
+            inp.sailer_login
+        ));
+    }
+    if meta.committer_login != WEB_FLOW || !meta.verified || meta.reason != "valid" {
+        p.push(format!(
+            "not committed and signed by GitHub (committer {:?}, verified {}, reason {:?})",
+            flynn::util::clean(&meta.committer_login, 60),
+            meta.verified,
+            flynn::util::clean(&meta.reason, 40)
+        ));
+    }
+    let base = &parents[0];
+    if inp.repo.tree(c)? != inp.repo.tree(&head)? {
+        p.push("the merge's tree differs from the judged head's tree".into());
+    }
+    if !inp.repo.git.is_ancestor(base, &head)? {
+        p.push("the first parent is not an ancestor of the judged head".into());
+    }
+    match verdict_for(inp.ledger, &head, pr, &meta.committed_at) {
+        Some(Payload::Verdict { verdict, .. }) if verdict == "success" => {}
+        Some(Payload::Verdict { verdict, .. }) => p.push(format!(
+            "the newest sealed ci-ok verdict before the merge for head {head} is {verdict:?}"
+        )),
+        _ => p.push(format!(
+            "no sealed ci-ok verdict for head {head} before the merge"
+        )),
+    }
+    p.extend(check_card_if_needed(inp, base, &head, &meta.committed_at)?);
+    Ok(p)
+}
+
+fn check_card_if_needed(
+    inp: &Inputs,
+    base: &str,
+    head: &str,
+    merged_at: &str,
+) -> Result<Vec<String>, String> {
+    let git = &inp.repo.git;
+    let Some(policy) = git.file_at(base, protected::PATH)? else {
+        return Ok(vec![format!(
+            "{} is missing at the merge base",
+            protected::PATH
+        )]);
+    };
+    let prot = protected::parse(&String::from_utf8_lossy(&policy));
+    let diff = git.raw_diff(base, head)?;
+    let names: Vec<&str> = diff.iter().map(|c| c.path.as_str()).collect();
+    if !names.iter().any(|n| protected::is_protected(n, &prot)) {
+        return Ok(vec![]);
+    }
+    let computed = match manifest::compute(git, base, head) {
+        Ok(c) => c,
+        Err(e) => {
+            return Ok(vec![format!(
+                "protected paths changed and the change cannot be carded: {e}"
+            )]);
+        }
+    };
+    let signers = git
+        .file_at(base, "locks/allowed_signers")?
+        .map(|b| String::from_utf8_lossy(&b).to_string())
+        .unwrap_or_default();
+    let allowed = match AllowedSigners::parse(&signers) {
+        Ok(a) => a,
+        Err(e) => {
+            return Ok(vec![format!(
+                "protected paths changed; signers at the merge base unusable: {e}"
+            )]);
+        }
+    };
+    let now = flynn::util::parse_utc(merged_at).map_err(|e| format!("merge time: {e}"))?;
+    let mut reasons: Vec<String> = Vec::new();
+    for r in inp.ledger {
+        if let Payload::Card {
+            head: h,
+            manifest,
+            signature,
+            comment_id,
+            ..
+        } = &r.body.payload
+            && h == head
+        {
+            match flynn::check_card(
+                manifest,
+                signature,
+                &allowed,
+                inp.flynn_key_fp,
+                &computed,
+                now,
+            ) {
+                Ok(_) => return Ok(vec![]),
+                Err(e) => reasons.push(format!("card in comment {comment_id}: {}", e.join("; "))),
+            }
+        }
+    }
+    if reasons.is_empty() {
+        reasons.push("no sealed card for this head".into());
+    }
+    Ok(vec![format!(
+        "protected paths changed and no valid FLYNN card covers this head ({})",
+        reasons.join(" | ")
+    )])
+}
+
+/// Walk main from its first commit to `tip`.
+pub fn audit(
+    inp: &Inputs,
+    overrides: &[(String, String)],
+) -> Result<(Report, Vec<String>), String> {
+    let chain = inp.repo.first_parent_chain(inp.tip)?;
+    let mut rep = Report::default();
+    let mut notes = Vec::new();
+    let covered = covered_by_overrides(inp, overrides, &mut notes);
+    let on_chain: BTreeSet<&String> = chain.iter().collect();
+    rep.stale = inp
+        .allow
+        .commits
+        .keys()
+        .filter(|k| !on_chain.contains(k))
+        .cloned()
+        .collect();
+    for c in &chain {
+        rep.checked += 1;
+        let meta = inp.metas.get(c);
+        let subject = meta.map_or(String::new(), |m| m.subject.clone());
+        if let Some(w) = inp.allow.commits.get(c) {
+            rep.allowed.push((c.clone(), w.clone()));
+            continue;
+        }
+        let problems = match meta {
+            None => vec!["GitHub's commit list has no record of this commit".to_string()],
+            Some(m) => {
+                let parents = inp.repo.parents(c)?;
+                if parents.len() == 2 {
+                    check_merge(inp, c, m)?
+                } else {
+                    vec![format!(
+                        "pushed directly, not merged by SAILER ({} parent{})",
+                        parents.len(),
+                        if parents.len() == 1 { "" } else { "s" }
+                    )]
+                }
+            }
+        };
+        if problems.is_empty() {
+            rep.merges_ok += 1;
+        } else if covered.contains(c) {
+            rep.overridden.push(c.clone());
+        } else {
+            rep.findings.push(Finding {
+                commit: c.clone(),
+                subject: flynn::util::clean(&subject, 100),
+                problems,
+            });
+        }
+    }
+    Ok((rep, notes))
+}
+
+/// Markdown for the job summary and the issue body. Public text: commit ids,
+/// subjects (already public) and fixed phrases only.
+pub fn render(rep: &Report, notes: &[String], ledger_len: usize) -> String {
+    let mut s = String::new();
+    s.push_str("## FLYNN LIVES: history of main\n\n");
+    s.push_str(&format!(
+        "- commits on main's first-parent chain: {}\n- SAILER merges with a sealed verdict (and card where needed): {}\n- known break-glass history (allowlist): {}\n- covered by a signed override card: {}\n- flagged: {}\n- sealed records in the ledger: {}\n",
+        rep.checked, rep.merges_ok, rep.allowed.len(), rep.overridden.len(), rep.findings.len(), ledger_len
+    ));
+    for n in notes {
+        s.push_str(&format!("- note: {n}\n"));
+    }
+    for c in &rep.stale {
+        s.push_str(&format!(
+            "- warning: allowlist entry {c} is not on main's first-parent chain\n"
+        ));
+    }
+    if !rep.findings.is_empty() {
+        s.push_str("\n### Flagged commits\n\n");
+        for f in &rep.findings {
+            s.push_str(&format!("- `{}` {}\n", f.commit, f.subject));
+            for p in &f.problems {
+                s.push_str(&format!("  - {p}\n"));
+            }
+        }
+    }
+    s
+}

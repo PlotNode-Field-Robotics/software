@@ -1,0 +1,25 @@
+[package]
+name = "flynn-lives"
+version = "0.1.0"
+description = "FLYNN LIVES: nightly watchdogs (sealed judge verdicts, history audit of main, settings audit against a FLYNN-signed baseline)"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+
+[lib]
+name = "flynn_lives"
+
+[[bin]]
+name = "flynn-lives"
+path = "src/main.rs"
+
+[dependencies]
+flynn = { path = "../flynn" }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+# toml: the reviewed allowlist of known break-glass history.
+toml = "=1.2.3"
+
+[dev-dependencies]
+flynn-testkit = { path = "../flynn/testkit" }
