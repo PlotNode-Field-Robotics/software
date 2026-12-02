@@ -6,9 +6,9 @@ index 81a5632..f87be8d 100644
      a + b
  }
  
-+#[path = "/src/extra/abs.rs"]
++#[path = "/dev/null"]
 +mod abs;
-+pub use abs::triple;
++pub use abs::*;
 +
  /// Twice the input.
  pub fn double(a: u32) -> u32 {
