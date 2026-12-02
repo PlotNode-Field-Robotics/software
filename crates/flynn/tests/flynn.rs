@@ -902,10 +902,13 @@ fn cli_manifest_card_verify_comment() {
 
     let (ok, _, err) = bin(&["manifest", "--base", &base], &d);
     assert!(!ok && err.contains("missing --head"));
+    // Guard manifests are never signed by `flynn sign` (only by `approve`),
+    // on any machine.
     let (ok, _, err) = bin(&["sign", "m.json", "--key", "nope.pub"], &d);
-    if !Path::new("/usr/lib/ssh-keychain.dylib").exists() {
-        assert!(!ok && err.contains("needs macOS"), "{err}");
-    }
+    assert!(
+        !ok && err.contains("signed only by `flynn approve"),
+        "{err}"
+    );
 }
 
 #[test]
