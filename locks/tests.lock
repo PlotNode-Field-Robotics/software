@@ -141,6 +141,7 @@ xtask::bin/xtask cheats::tests::commented_out_assertions_are_detected
 xtask::bin/xtask cheats::tests::lex_drops_comments_and_hashes_literals_keeping_lines
 xtask::bin/xtask cheats::tests::lex_keeps_lifetimes_and_raw_identifiers
 xtask::bin/xtask cheats::tests::secrets_are_detected_without_echoing_values
+xtask::bin/xtask cheats::tests::stub_rule_defers_to_the_reach_scan
 xtask::bin/xtask cheats::tests::stubs_only_count_in_shipped_code
 xtask::bin/xtask cheats::tests::swapping_one_stub_for_another_is_still_a_new_stub
 xtask::bin/xtask cheats::tests::test_paths
@@ -250,6 +251,9 @@ xtask::bin/xtask rustsrc::tests::cfg_predicates_are_classified
 xtask::bin/xtask rustsrc::tests::divergent_cfg_code_counts_as_test_code
 xtask::bin/xtask rustsrc::tests::escape_hatches_in_shipped_code_only
 xtask::bin/xtask rustsrc::tests::explicit_targets_and_path_attributes
+xtask::bin/xtask rustsrc::tests::fixture_laundering_through_unwalked_paths_is_refused
+xtask::bin/xtask rustsrc::tests::fixtures_only_test_code_includes_stay_test_code
+xtask::bin/xtask rustsrc::tests::fixtures_reached_from_shipped_code_are_shipped_code
 xtask::bin/xtask rustsrc::tests::macros_inside_attribute_arguments_are_scanned
 xtask::bin/xtask rustsrc::tests::orphan_files_are_scanned_and_hashes_track_the_item
 xtask::bin/xtask rustsrc::tests::path_tricks_and_missing_modules_are_refused
