@@ -27,8 +27,6 @@ on:
   schedule:
     - cron: "41 5 * * *"
   workflow_dispatch:
-  push:
-    branches: ["wip/s1-lint2"]
 
 permissions: {}
 
