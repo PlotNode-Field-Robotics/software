@@ -17,6 +17,10 @@ mod mutants;
 mod rustsrc;
 mod util;
 
+// Mutation-gap tests (stage 1 burn-down): one file per module under test.
+#[cfg(test)]
+mod mut_tests;
+
 use evidence::{JudgePrivacy, Privacy, PrivacyRun};
 use std::collections::BTreeMap;
 use std::path::Path;

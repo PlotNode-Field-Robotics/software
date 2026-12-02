@@ -1,0 +1,1087 @@
+//! End-to-end checks of every `xtask` subcommand through the real binary:
+//! each command must be routed, print what the gate workflows grep for, and
+//! exit 0 / 1 / 2 exactly as documented. Fixtures are synthetic (RFC 5737
+//! style documentation values, example.com identities, made-up ids).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+
+struct Out {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+fn xtask(args: &[&str]) -> Out {
+    let o = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args(args)
+        .output()
+        .unwrap();
+    Out {
+        code: o.status.code(),
+        stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+    }
+}
+
+fn temp(tag: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let d = std::env::temp_dir().join(format!(
+        "xtask-cli-{tag}-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn put(dir: &Path, name: &str, text: &str) -> String {
+    let p = dir.join(name);
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(&p, text).unwrap();
+    p.to_str().unwrap().to_string()
+}
+
+fn p(path: &Path, rel: &str) -> String {
+    path.join(rel).to_str().unwrap().to_string()
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+const SHA2: &str = "fedcba9876543210fedcba9876543210fedcba98";
+const ACTION_SHA: &str = "3d3c42e5aac5ba805825da76410c181273ba90b1";
+
+fn assert_error(o: &Out, cmd: &str, needle: &str) {
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    let title = format!("::error title=xtask {cmd}::");
+    assert!(o.stdout.contains(&title), "{}", o.stdout);
+    assert!(
+        o.stdout.contains(needle),
+        "wanted {needle:?} in {}",
+        o.stdout
+    );
+}
+
+// ---- lint-workflows -------------------------------------------------------
+
+const GOOD_WF: &str = "name: ok\non:\n  pull_request:\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - run: echo hi\n";
+const GOOD_ACTION: &str = "name: x\ndescription: d\nruns:\n  using: composite\n  steps:\n    - run: echo hi\n      shell: bash\n";
+
+#[test]
+fn lint_workflows_counts_workflows_and_composite_actions() {
+    let root = temp("lint-ok");
+    put(&root, ".github/workflows/ok.yml", GOOD_WF);
+    put(&root, ".github/workflows/two.yaml", GOOD_WF);
+    put(&root, ".github/workflows/notes.txt", "not a workflow");
+    put(&root, ".github/actions/one/action.yml", GOOD_ACTION);
+    put(&root, ".github/actions/two/action.yml", GOOD_ACTION);
+    let o = xtask(&["lint-workflows", "--dir", &p(&root, ".github/workflows")]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert_eq!(
+        o.stdout.trim(),
+        "lint-workflows: 2 workflow(s), 2 composite action(s) ok"
+    );
+}
+
+#[test]
+fn lint_workflows_fails_on_a_violation_a_bad_action_dir_and_an_empty_dir() {
+    let root = temp("lint-bad");
+    put(
+        &root,
+        ".github/workflows/bad.yml",
+        &GOOD_WF.replace("permissions: {}\n", ""),
+    );
+    let o = xtask(&["lint-workflows", "--dir", &p(&root, ".github/workflows")]);
+    assert_error(
+        &o,
+        "lint-workflows",
+        "bad.yml: top-level `permissions: {}` is required",
+    );
+    assert!(
+        !o.stdout.contains("lint-workflows: 1 workflow"),
+        "{}",
+        o.stdout
+    );
+
+    let root = temp("lint-actiondir");
+    put(&root, ".github/workflows/ok.yml", GOOD_WF);
+    put(
+        &root,
+        ".github/actions/empty/README.md",
+        "no action.yml here",
+    );
+    let o = xtask(&["lint-workflows", "--dir", &p(&root, ".github/workflows")]);
+    assert_error(
+        &o,
+        "lint-workflows",
+        "actions/empty/action.yml: missing (only action.yml composite actions are allowed)",
+    );
+
+    let root = temp("lint-empty");
+    std::fs::create_dir_all(root.join(".github/workflows")).unwrap();
+    let o = xtask(&["lint-workflows", "--dir", &p(&root, ".github/workflows")]);
+    assert_error(&o, "lint-workflows", "no workflow files");
+}
+
+#[test]
+fn lint_workflows_requires_a_selftest_next_to_judge_yml() {
+    let root = temp("lint-judge");
+    put(&root, ".github/workflows/judge.yml", GOOD_WF);
+    let o = xtask(&["lint-workflows", "--dir", &p(&root, ".github/workflows")]);
+    assert_error(
+        &o,
+        "lint-workflows",
+        "judge-selftest.yml is missing (judge.yml must have a branch self-test)",
+    );
+}
+
+#[test]
+fn lint_workflows_checks_the_locks_it_is_given() {
+    let root = temp("lint-locks");
+    put(
+        &root,
+        ".github/workflows/w.yml",
+        &GOOD_WF.replace(
+            "      - run: echo hi\n",
+            &format!("      - uses: o/r@{ACTION_SHA}\n"),
+        ),
+    );
+    let wf = p(&root, ".github/workflows");
+    let empty = put(&root, "empty.lock", "# nothing\n");
+    let o = xtask(&["lint-workflows", "--dir", &wf, "--actions-lock", &empty]);
+    assert_error(
+        &o,
+        "lint-workflows",
+        &format!("o/r@{ACTION_SHA} is not listed in locks/actions.lock"),
+    );
+    let full = put(&root, "full.lock", &format!("o/r@{ACTION_SHA} v1\n"));
+    let o = xtask(&["lint-workflows", "--dir", &wf, "--actions-lock", &full]);
+    assert_eq!(o.code, Some(0), "{}", o.stdout);
+    let bad = put(&root, "bad.lock", "not a lock line\n");
+    let o = xtask(&["lint-workflows", "--dir", &wf, "--actions-lock", &bad]);
+    assert_error(&o, "lint-workflows", "actions.lock line 1");
+    let tb = put(&root, "tb.lock", "nope\n");
+    let o = xtask(&["lint-workflows", "--dir", &wf, "--toolbox-lock", &tb]);
+    assert_error(&o, "lint-workflows", "toolbox.lock");
+}
+
+// ---- GitHub JSON decisions ------------------------------------------------
+
+#[test]
+fn resolve_pr_prints_the_matching_pr_number() {
+    let d = temp("resolve");
+    let pulls = put(
+        &d,
+        "pulls.json",
+        &format!(
+            r#"[{{"number":7,"state":"open","head":{{"sha":"{SHA}","repo":{{"full_name":"o/r"}}}},"base":{{"ref":"main"}}}},
+{{"number":8,"state":"open","head":{{"sha":"{SHA2}","repo":{{"full_name":"o/r"}}}},"base":{{"ref":"main"}}}}]"#
+        ),
+    );
+    let o = xtask(&["resolve-pr", "--pulls", &pulls, "--sha", SHA]);
+    assert_eq!((o.code, o.stdout.as_str()), (Some(0), "7\n"));
+    let o = xtask(&[
+        "resolve-pr",
+        "--pulls",
+        &pulls,
+        "--sha",
+        SHA2,
+        "--head-repo",
+        "o/r",
+    ]);
+    assert_eq!((o.code, o.stdout.as_str()), (Some(0), "8\n"));
+    let o = xtask(&[
+        "resolve-pr",
+        "--pulls",
+        &pulls,
+        "--sha",
+        SHA2,
+        "--head-repo",
+        "x/y",
+    ]);
+    assert_error(&o, "resolve-pr", "head repo does not match");
+    let o = xtask(&[
+        "resolve-pr",
+        "--pulls",
+        &pulls,
+        "--sha",
+        SHA,
+        "--base",
+        "dev",
+    ]);
+    assert_error(&o, "resolve-pr", "does not target dev");
+}
+
+#[test]
+fn check_pr_accepts_an_open_ready_pr_on_the_right_head() {
+    let d = temp("check-pr");
+    let pr = |draft: bool, sha: &str| {
+        format!(
+            r#"{{"number":7,"state":"open","draft":{draft},"base":{{"ref":"main"}},"head":{{"sha":"{sha}"}}}}"#
+        )
+    };
+    let ok = put(&d, "ok.json", &pr(false, SHA));
+    let o = xtask(&["check-pr", "--pr", &ok, "--number", "7", "--sha", SHA]);
+    assert_eq!((o.code, o.stdout.as_str()), (Some(0), "check-pr: ok\n"));
+    let draft = put(&d, "draft.json", &pr(true, SHA));
+    let o = xtask(&["check-pr", "--pr", &draft, "--number", "7", "--sha", SHA]);
+    assert_error(&o, "check-pr", "is a draft");
+    let o = xtask(&["check-pr", "--pr", &ok, "--number", "7", "--sha", SHA2]);
+    assert_error(&o, "check-pr", "head moved");
+    let o = xtask(&["check-pr", "--pr", &ok, "--number", "x", "--sha", SHA]);
+    assert_error(&o, "check-pr", "--number: not a number");
+}
+
+#[test]
+fn check_ci_ok_and_pushed_at_read_the_api_json() {
+    let d = temp("ci");
+    let runs = put(
+        &d,
+        "runs.json",
+        &format!(
+            r#"{{"check_runs":[{{"id":1,"name":"ci-ok","head_sha":"{SHA}","status":"completed","conclusion":"success","app":{{"id":99}}}}]}}"#
+        ),
+    );
+    let o = xtask(&[
+        "check-ci-ok",
+        "--check-runs",
+        &runs,
+        "--sha",
+        SHA,
+        "--app-id",
+        "99",
+    ]);
+    assert_eq!((o.code, o.stdout.as_str()), (Some(0), "check-ci-ok: ok\n"));
+    let o = xtask(&[
+        "check-ci-ok",
+        "--check-runs",
+        &runs,
+        "--sha",
+        SHA,
+        "--app-id",
+        "15368",
+    ]);
+    assert_error(&o, "check-ci-ok", "not allowed");
+    let o = xtask(&[
+        "check-ci-ok",
+        "--check-runs",
+        &runs,
+        "--sha",
+        SHA2,
+        "--app-id",
+        "99",
+    ]);
+    assert_error(&o, "check-ci-ok", "not on the current head sha");
+
+    let wr = put(
+        &d,
+        "workflow-runs.json",
+        &format!(
+            r#"{{"workflow_runs":[
+{{"head_sha":"{SHA}","event":"pull_request","path":".github/workflows/evidence.yml","created_at":"2026-12-01T10:00:05Z"}},
+{{"head_sha":"{SHA}","event":"pull_request","path":".github/workflows/evidence.yml@refs/pull/7/merge","created_at":"2026-12-01T10:00:00Z"}}]}}"#
+        ),
+    );
+    let o = xtask(&["pushed-at", "--runs", &wr, "--sha", SHA]);
+    assert_eq!((o.code, o.stdout.as_str()), (Some(0), "1796119200\n"));
+}
+
+#[test]
+fn check_merge_request_prints_the_accepted_comment_id() {
+    let d = temp("merge-request");
+    let comments = put(
+        &d,
+        "comments.json",
+        &format!(
+            r#"[{{"id":31,"user":{{"id":5,"type":"User","login":"bot"}},"body":"merge-request: {SHA}","created_at":"2026-12-01T10:00:05Z","updated_at":"2026-12-01T10:00:05Z"}}]"#
+        ),
+    );
+    let args = |pushed: &'static str| {
+        vec![
+            "check-merge-request",
+            "--comments",
+            comments.as_str(),
+            "--bot",
+            "bot",
+            "--bot-id",
+            "5",
+            "--sha",
+            SHA,
+            "--pushed-at",
+            pushed,
+        ]
+    };
+    let o = xtask(&args("1796119200"));
+    assert_eq!((o.code, o.stdout.as_str()), (Some(0), "31\n"));
+    let o = xtask(&args("1796119205"));
+    assert_error(&o, "check-merge-request", "predates the latest push");
+}
+
+#[test]
+fn check_env_approval_names_the_approver() {
+    let d = temp("env-approval");
+    let env = put(
+        &d,
+        "env.json",
+        r#"{"name":"guard-approve","can_admins_bypass":false,"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","reviewer":{"id":11}}]}]}"#,
+    );
+    let approvals = put(
+        &d,
+        "approvals.json",
+        r#"[{"state":"approved","user":{"id":11},"environments":[{"name":"guard-approve"}]}]"#,
+    );
+    let base = [
+        "check-env-approval",
+        "--env",
+        env.as_str(),
+        "--approvals",
+        approvals.as_str(),
+        "--name",
+        "guard-approve",
+        "--approver-id",
+        "11",
+        "--bot-id",
+        "99",
+    ];
+    let mut a = base.to_vec();
+    a.extend(["--run-attempt", "1"]);
+    let o = xtask(&a);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert_eq!(
+        o.stdout.trim(),
+        "check-env-approval: run attempt 1 approved by the pinned approver 11"
+    );
+    let mut a = base.to_vec();
+    a.extend(["--run-attempt", "2"]);
+    assert_error(
+        &xtask(&a),
+        "check-env-approval",
+        "no approval of environment guard-approve",
+    );
+    let mut a = base.to_vec();
+    a.extend(["--run-attempt", "x"]);
+    assert_error(&xtask(&a), "check-env-approval", "bad --run-attempt");
+}
+
+#[test]
+fn derezz_plan_deletes_old_closed_branches_and_lists_stale_ones() {
+    let d = temp("derezz");
+    let node = |name: &str, committed: &str, prs: &str| {
+        format!(
+            r#"{{"name":"{name}","target":{{"committedDate":"{committed}"}},"associatedPullRequests":{{"pageInfo":{{"hasNextPage":false}},"nodes":[{prs}]}}}}"#
+        )
+    };
+    let g = format!(
+        r#"{{"data":{{"repository":{{"refs":{{"pageInfo":{{"hasNextPage":false}},"nodes":[{},{},{}]}}}}}}}}"#,
+        // closed 3 days before `now`: deleted when max age is 2 days
+        node(
+            "old",
+            "2026-01-01T00:00:00Z",
+            r#"{"state":"MERGED","closedAt":"2026-12-07T00:00:00Z"}"#
+        ),
+        // closed 1.5 days before `now`: kept (inside 2 days), and its head is old: stale
+        node(
+            "recent",
+            "2026-01-01T00:00:00Z",
+            r#"{"state":"CLOSED","closedAt":"2026-12-08T12:00:00Z"}"#
+        ),
+        // no PR, head committed 1.5 days before `now`: neither
+        node("fresh", "2026-12-08T12:00:00Z", ""),
+    );
+    let graphql = put(&d, "refs.json", &g);
+    let (del, stale) = (p(&d, "delete.txt"), p(&d, "stale.txt"));
+    let o = xtask(&[
+        "derezz-plan",
+        "--graphql",
+        &graphql,
+        "--now",
+        "2026-12-10T00:00:00Z",
+        "--max-age-days",
+        "2",
+        "--delete-out",
+        &del,
+        "--stale-out",
+        &stale,
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert_eq!(
+        o.stdout.trim(),
+        "derezz-plan: 1 to delete, 1 stale remaining"
+    );
+    assert_eq!(std::fs::read_to_string(&del).unwrap(), "wip/old\n");
+    assert_eq!(std::fs::read_to_string(&stale).unwrap(), "wip/recent\n");
+    let o = xtask(&[
+        "derezz-plan",
+        "--graphql",
+        &graphql,
+        "--now",
+        "2026-12-10",
+        "--max-age-days",
+        "2",
+        "--delete-out",
+        &del,
+        "--stale-out",
+        &stale,
+    ]);
+    assert_error(&o, "derezz-plan", "bad timestamp");
+}
+
+// ---- protected paths and the FLYNN KEY guard -------------------------------
+
+#[test]
+fn check_protected_lists_hits_and_counts_clean_changes() {
+    let d = temp("protected");
+    let prot = put(&d, "protected.txt", "# list\n.github/\nlocks/\n");
+    let clean = put(&d, "clean.txt", "src/lib.rs\ndocs/a.md\n\n");
+    let o = xtask(&["check-protected", "--changed", &clean, "--protected", &prot]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert_eq!(o.stdout.trim(), "check-protected: ok (2 changed paths)");
+    let hit = put(&d, "hit.txt", "src/lib.rs\nlocks/actions.lock\n");
+    let o = xtask(&["check-protected", "--changed", &hit, "--protected", &prot]);
+    assert_error(
+        &o,
+        "check-protected",
+        "need a human (FLYNN KEY) review path",
+    );
+    assert!(o.stdout.contains("  locks/actions.lock"), "{}", o.stdout);
+    assert!(!o.stdout.contains("  src/lib.rs"), "{}", o.stdout);
+    let none = put(&d, "none.txt", "# nothing\n");
+    let o = xtask(&["check-protected", "--changed", &clean, "--protected", &none]);
+    assert_error(&o, "check-protected", "protected-paths list is empty");
+}
+
+#[test]
+fn guard_check_passes_unprotected_changes_and_blocks_protected_ones() {
+    let d = temp("guard");
+    let prot = put(&d, "protected.txt", "# list\n.github/\nlocks/\n");
+    let signers = put(&d, "allowed_signers", "# none\n");
+    let empty = put(&d, "empty.json", "[]");
+    let out = p(&d, "guard.json");
+    let run = |changed: &str| {
+        let ch = put(&d, "changed.txt", changed);
+        xtask(&[
+            "guard-check",
+            "--git-dir",
+            &p(&d, "no-such.git"),
+            "--base",
+            SHA,
+            "--head",
+            SHA2,
+            "--changed",
+            &ch,
+            "--protected",
+            &prot,
+            "--pr",
+            "7",
+            "--comments",
+            &empty,
+            "--repo-comments",
+            &empty,
+            "--repo-comments-since",
+            "1796000000",
+            "--bot-id",
+            "5",
+            "--allowed-signers",
+            &signers,
+            "--flynn-key-fp",
+            "SHA256:x",
+            "--now",
+            "1796119200",
+            "--out",
+            &out,
+        ])
+    };
+    let o = run("src/lib.rs\ndocs/a.md\n");
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert_eq!(
+        o.stdout.trim(),
+        "guard-check: ok (2 changed paths, none protected)"
+    );
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(v["guarded"], false);
+    let o = run("src/lib.rs\nlocks/actions.lock\n");
+    assert_error(&o, "guard-check", "has no valid FLYNN KEY guard card");
+}
+
+#[test]
+fn zoo_diff_and_verify_miracle_report_check_failures_not_usage_errors() {
+    let d = temp("zoo");
+    let o = xtask(&["zoo-diff", "--git-dir", &p(&d, "no-such.git"), "--rev", SHA]);
+    assert_error(&o, "zoo-diff", "");
+    let o = xtask(&[
+        "zoo-diff",
+        "--git-dir",
+        &p(&d, "no-such.git"),
+        "--rev",
+        SHA,
+        "--pr-rev",
+        "zz",
+    ]);
+    assert_error(&o, "zoo-diff", "not a full lowercase 40-hex commit sha");
+    let o = xtask(&[
+        "verify-miracle",
+        "--locks",
+        &p(&d, "locks"),
+        "--flynn-key-fp",
+        "SHA256:x",
+        "--git-dir",
+        &p(&d, "no-such.git"),
+        "--commit",
+        SHA,
+    ]);
+    assert_error(&o, "verify-miracle", "");
+}
+
+// ---- the repo-reading commands ----------------------------------------------
+
+#[test]
+fn check_ignored_flags_tracked_files_that_are_gitignored() {
+    let d = temp("ignored");
+    git(&d, &["init", "-q"]);
+    put(&d, ".gitignore", "target/\n");
+    put(&d, "keep.rs", "x\n");
+    put(&d, "target/out.bin", "y\n");
+    git(&d, &["add", ".gitignore", "keep.rs"]);
+    let o = xtask(&["check-ignored", "--repo", d.to_str().unwrap()]);
+    assert_eq!(
+        (o.code, o.stdout.as_str()),
+        (Some(0), "check-ignored: ok\n")
+    );
+    git(&d, &["add", "-f", "target/out.bin"]);
+    let o = xtask(&["check-ignored", "--repo", d.to_str().unwrap()]);
+    assert_error(&o, "check-ignored", "R7: 1 tracked file(s) are gitignored");
+    assert!(o.stdout.contains("  target/out.bin"), "{}", o.stdout);
+}
+
+/// The gate self-check builds a small repository with every kind of change;
+/// reuse it (and its test reports and mutants evidence) for the commands that
+/// read a git repository. A stand-in `privacy-gate` is enough for that.
+struct Fx {
+    work: PathBuf,
+    repo: PathBuf,
+    base: String,
+    head: String,
+    todo_head: String,
+}
+
+fn fixture() -> &'static Fx {
+    static FX: OnceLock<Fx> = OnceLock::new();
+    FX.get_or_init(|| {
+        let root = temp("fixture");
+        let pdir = root.join("privacy");
+        put(
+            &pdir,
+            "canaries.txt",
+            "# synthetic\nchat FIXTURE-MARK-1111\nlog FIXTURE-MARK-2222\n",
+        );
+        put(
+            &pdir,
+            "identities.txt",
+            "Fixture Bot <fixture@example.com>\n",
+        );
+        let work = root.join("work");
+        let x = env!("CARGO_BIN_EXE_xtask");
+        let o = xtask(&[
+            "canaries",
+            "--xtask",
+            x,
+            "--privacy-gate",
+            "true",
+            "--privacy-dir",
+            pdir.to_str().unwrap(),
+            "--work",
+            work.to_str().unwrap(),
+        ]);
+        assert_eq!(o.code, Some(1), "{}", o.stdout);
+        let repo = work.join("repo");
+        let head = git(&repo, &["rev-parse", "HEAD"]);
+        let base = git(&repo, &["rev-list", "--max-parents=0", "HEAD"]);
+        let todo_head = git(&repo, &["log", "-g", "--format=%H %s"])
+            .lines()
+            .find_map(|l| l.strip_suffix(" stub out add").map(str::to_string))
+            .expect("the todo!() canary commit is in the reflog");
+        Fx {
+            work,
+            repo,
+            base,
+            head,
+            todo_head,
+        }
+    })
+}
+
+fn gd(fx: &Fx) -> String {
+    fx.repo.join(".git").to_str().unwrap().to_string()
+}
+
+#[test]
+fn canaries_write_numbered_reports_and_exit_codes_for_the_mutants_evidence() {
+    let fx = fixture();
+    // One numbered report per check-diff run (1..=5), none numbered 0.
+    for n in 1..=5 {
+        assert!(
+            fx.work.join(format!("check-diff-{n}.json")).is_file(),
+            "check-diff-{n}.json"
+        );
+    }
+    assert!(!fx.work.join("check-diff-0.json").exists());
+    assert!(!fx.work.join("check-diff-6.json").exists());
+    assert!(!fx.work.join("check-diff--1.json").exists());
+    let exit = |tag: &str, run: &str| {
+        std::fs::read_to_string(
+            fx.work
+                .join(format!("mutants-{tag}/shard-0/mutants-{run}.exit")),
+        )
+        .unwrap()
+    };
+    // cargo-mutants exits 2 when a mutant was missed, 0 otherwise.
+    assert_eq!(exit("weakened", "packages"), "2\n");
+    assert_eq!(exit("weakened", "diff"), "0\n");
+    assert_eq!(exit("clean", "diff"), "0\n");
+}
+
+#[test]
+fn check_tests_judges_a_clean_run_and_a_skipped_test() {
+    let fx = fixture();
+    let w = |f: &str| fx.work.join(f).to_str().unwrap().to_string();
+    let common = |list: &str, junit: &str| {
+        xtask(&[
+            "check-tests",
+            "--list",
+            &w(list),
+            "--junit",
+            &w(junit),
+            "--git-dir",
+            &gd(fx),
+            "--base",
+            &fx.base,
+            "--head",
+            &fx.head,
+            "--mutants",
+            &w("mutants-clean"),
+        ])
+    };
+    let o = common("list-clean.json", "junit-clean.xml");
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.trim_end().ends_with("check-tests: 2 tests passed"),
+        "{}",
+        o.stdout
+    );
+    let o = common("list-skipped.json", "junit-skipped.xml");
+    assert_error(
+        &o,
+        "check-tests",
+        "test not passed (Skipped): demo tests::later",
+    );
+    assert!(!o.stdout.contains("tests passed"), "{}", o.stdout);
+    // Without the mutants evidence the planned run is missing.
+    let o = xtask(&[
+        "check-tests",
+        "--list",
+        &w("list-clean.json"),
+        "--junit",
+        &w("junit-clean.xml"),
+        "--git-dir",
+        &gd(fx),
+        "--base",
+        &fx.base,
+        "--head",
+        &fx.head,
+    ]);
+    assert_error(&o, "check-tests", "mutants-missing");
+}
+
+#[test]
+fn inventory_writes_both_locks() {
+    let fx = fixture();
+    let d = temp("inventory");
+    let (t, e) = (p(&d, "tests.lock"), p(&d, "escapes.lock"));
+    let o = xtask(&[
+        "inventory",
+        "--git-dir",
+        &gd(fx),
+        "--rev",
+        &fx.head,
+        "--tests-out",
+        &t,
+        "--escapes-out",
+        &e,
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert_eq!(o.stdout.trim(), "inventory: 1 test(s), 0 escape hatch(es)");
+    assert!(
+        std::fs::read_to_string(&t)
+            .unwrap()
+            .ends_with("demo tests::adds\n")
+    );
+    assert!(
+        std::fs::read_to_string(&e)
+            .unwrap()
+            .lines()
+            .all(|l| l.starts_with('#'))
+    );
+}
+
+#[test]
+fn mutants_plan_and_mutants_lock_read_the_sandbox_evidence() {
+    let fx = fixture();
+    let d = temp("mutants");
+    let out = p(&d, "plan");
+    let o = xtask(&[
+        "mutants-plan",
+        "--git-dir",
+        &gd(fx),
+        "--base",
+        &fx.base,
+        "--head",
+        &fx.head,
+        "--out-dir",
+        &out,
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert_eq!(o.stdout.trim(), "mutants-plan: runs [diff]");
+    assert_eq!(
+        std::fs::read_to_string(p(&d, "plan/diff-files.txt")).unwrap(),
+        "crates/demo/src/lib.rs\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(p(&d, "plan/packages.txt")).unwrap(),
+        ""
+    );
+
+    // A full run as the baseline workflow lays it out: DIR/shard-0/mutants-full*.
+    let src = fx.work.join("mutants-weakened/shard-0");
+    let full = d.join("full/shard-0");
+    std::fs::create_dir_all(&full).unwrap();
+    for (from, to) in [
+        ("mutants-packages.exit", "mutants-full.exit"),
+        ("mutants-packages-list.json", "mutants-full-list.json"),
+        ("mutants-packages.json", "mutants-full.json"),
+    ] {
+        std::fs::copy(src.join(from), full.join(to)).unwrap();
+    }
+    let lock = p(&d, "missed.lock");
+    let o = xtask(&[
+        "mutants-lock",
+        "--git-dir",
+        &gd(fx),
+        "--rev",
+        &fx.head,
+        "--mutants",
+        &p(&d, "full"),
+        "--shards",
+        "1",
+        "--out",
+        &lock,
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert_eq!(
+        o.stdout.trim(),
+        "mutants-lock: 1 missed of 1 mutants tested"
+    );
+    let text = std::fs::read_to_string(&lock).unwrap();
+    let rows: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(rows.len(), 1, "{text}");
+    assert!(rows[0].starts_with("crates/demo/src/lib.rs\t"), "{text}");
+    assert!(rows[0].contains("replace add -> u32 with 1"), "{text}");
+}
+
+#[test]
+fn prepare_scan_and_export_tree_read_the_object_store() {
+    let fx = fixture();
+    let d = temp("scan");
+    let out = p(&d, "scan");
+    std::fs::create_dir_all(&out).unwrap();
+    let o = xtask(&[
+        "prepare-scan",
+        "--git-dir",
+        &gd(fx),
+        "--base-ref",
+        &fx.base,
+        "--head",
+        &fx.head,
+        "--out-dir",
+        &out,
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert_eq!(
+        o.stdout.trim(),
+        format!("prepare-scan: base {}, head {}", fx.base, fx.head)
+    );
+    assert_eq!(
+        std::fs::read_to_string(p(&d, "scan/base.txt")).unwrap(),
+        format!("{}\n", fx.base)
+    );
+    assert_eq!(
+        std::fs::read_to_string(p(&d, "scan/changed.txt")).unwrap(),
+        "README.md\ncrates/demo/src/lib.rs\n"
+    );
+
+    let dst = p(&d, "export");
+    let o = xtask(&[
+        "export-tree",
+        "--git-dir",
+        &gd(fx),
+        "--rev",
+        &fx.head,
+        "--paths",
+        "README.md  privacy",
+        "--out",
+        &dst,
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert_eq!(
+        o.stdout.trim(),
+        format!(
+            "export-tree: 3 file(s) under README.md, privacy at {}",
+            fx.head
+        )
+    );
+    assert!(d.join("export/privacy/canaries.txt").is_file());
+    let o = xtask(&[
+        "export-tree",
+        "--git-dir",
+        &gd(fx),
+        "--rev",
+        &fx.head,
+        "--paths",
+        " ",
+        "--out",
+        &dst,
+    ]);
+    assert_eq!(o.code, Some(2));
+    assert!(o.stderr.contains("--paths is empty"), "{}", o.stderr);
+}
+
+#[test]
+fn check_diff_validates_the_base_and_reports_findings() {
+    let fx = fixture();
+    let empty_tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+    let o = xtask(&[
+        "check-diff",
+        "--git-dir",
+        &gd(fx),
+        "--base",
+        &fx.base,
+        "--head",
+        &fx.head,
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert_eq!(
+        o.stdout.trim(),
+        "check-diff: ok (no secrets, stubs or weakened assertions)"
+    );
+    let o = xtask(&[
+        "check-diff",
+        "--git-dir",
+        &gd(fx),
+        "--base",
+        empty_tree,
+        "--head",
+        &fx.head,
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    // A base that is neither the empty tree nor a full sha is refused up front.
+    let o = xtask(&[
+        "check-diff",
+        "--git-dir",
+        &gd(fx),
+        "--base",
+        "zz",
+        "--head",
+        &fx.head,
+    ]);
+    assert_error(&o, "check-diff", "not a full lowercase 40-hex commit sha");
+    // A stubbed-out function is a finding, written to --json-out too.
+    let d = temp("check-diff");
+    let json = p(&d, "findings.json");
+    let o = xtask(&[
+        "check-diff",
+        "--git-dir",
+        &gd(fx),
+        "--base",
+        &fx.base,
+        "--head",
+        &fx.todo_head,
+        "--json-out",
+        &json,
+    ]);
+    assert_error(&o, "check-diff", "todo: crates/demo/src/lib.rs:");
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
+    assert_eq!(
+        (v["ok"].as_bool(), v["count"].as_u64()),
+        (Some(false), Some(1))
+    );
+    // And a clean run writes ok: true.
+    let json2 = p(&d, "clean.json");
+    let o = xtask(&[
+        "check-diff",
+        "--git-dir",
+        &gd(fx),
+        "--base",
+        &fx.base,
+        "--head",
+        &fx.head,
+        "--json-out",
+        &json2,
+    ]);
+    assert_eq!(o.code, Some(0));
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&json2).unwrap()).unwrap();
+    assert_eq!(
+        (v["ok"].as_bool(), v["count"].as_u64()),
+        (Some(true), Some(0))
+    );
+}
+
+// ---- evidence ----------------------------------------------------------------
+
+#[test]
+fn make_and_verify_evidence_round_trip() {
+    let fx = fixture();
+    let d = temp("evidence");
+    let w = |f: &str| fx.work.join(f).to_str().unwrap().to_string();
+    let bundle = p(&d, "bundle.json");
+    // --privacy-unavailable is a flag: it takes no value, even as the last argument.
+    let o = xtask(&[
+        "make-evidence",
+        "--head-sha",
+        SHA,
+        "--list",
+        &w("list-clean.json"),
+        "--junit",
+        &w("junit-clean.xml"),
+        "--out",
+        &bundle,
+        "--privacy-unavailable",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert_eq!(
+        o.stdout.trim(),
+        "evidence: 2 tests: 2 passed, 0 failed, 0 skipped, 0 not run"
+    );
+
+    let report = put(&d, "scan.json", r#"{"findings":[],"ok":true}"#);
+    let bundle2 = p(&d, "bundle2.json");
+    let o = xtask(&[
+        "make-evidence",
+        "--head-sha",
+        SHA,
+        "--list",
+        &w("list-clean.json"),
+        "--junit",
+        &w("junit-clean.xml"),
+        "--out",
+        &bundle2,
+        "--privacy-scan",
+        &report,
+        "--privacy-scan-exit",
+        "0",
+        "--privacy-meta",
+        &report,
+        "--privacy-meta-exit",
+        "0",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    let verify = |bundle: &str, sha: &str, exit: &str| {
+        xtask(&[
+            "verify-evidence",
+            bundle,
+            "--sha",
+            sha,
+            "--privacy-scan",
+            &report,
+            "--privacy-scan-exit",
+            exit,
+            "--privacy-meta",
+            &report,
+            "--privacy-meta-exit",
+            "0",
+        ])
+    };
+    let o = verify(&bundle2, SHA, "0");
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert_eq!(o.stdout.trim(), "verify-evidence: ok (2 tests passed)");
+    assert_error(
+        &verify(&bundle2, SHA2, "0"),
+        "verify-evidence",
+        "!= judged head",
+    );
+    assert_error(
+        &verify(&bundle2, SHA, "1"),
+        "verify-evidence",
+        "judge privacy-gate scan failed",
+    );
+    assert_error(
+        &verify(&bundle, SHA, "0"),
+        "verify-evidence",
+        "privacy-gate was unavailable",
+    );
+    // A missing or malformed privacy report is only tolerated when making the bundle.
+    let o = xtask(&[
+        "make-evidence",
+        "--head-sha",
+        SHA,
+        "--list",
+        &w("list-clean.json"),
+        "--junit",
+        &w("junit-clean.xml"),
+        "--out",
+        &p(&d, "b3.json"),
+        "--privacy-scan",
+        &p(&d, "missing.json"),
+        "--privacy-scan-exit",
+        "2",
+        "--privacy-meta",
+        &report,
+        "--privacy-meta-exit",
+        "0",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    let o = xtask(&[
+        "verify-evidence",
+        &bundle2,
+        "--sha",
+        SHA,
+        "--privacy-scan",
+        &p(&d, "missing.json"),
+        "--privacy-scan-exit",
+        "0",
+        "--privacy-meta",
+        &report,
+        "--privacy-meta-exit",
+        "0",
+    ]);
+    assert_error(&o, "verify-evidence", "missing.json");
+}
