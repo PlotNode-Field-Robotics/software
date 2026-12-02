@@ -954,7 +954,8 @@ fn pre_push_hook_is_hardened() {
         }
         let mut ch = c.spawn().unwrap();
         let line = format!("refs/heads/x {head} refs/heads/x {}\n", "0".repeat(40));
-        ch.stdin.take().unwrap().write_all(line.as_bytes()).unwrap();
+        // A hook that refuses early never reads stdin: a broken pipe here is fine.
+        let _ = ch.stdin.take().unwrap().write_all(line.as_bytes());
         let o = ch.wait_with_output().unwrap();
         Out {
             code: o.status.code().unwrap(),
