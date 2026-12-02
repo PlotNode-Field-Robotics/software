@@ -1,0 +1,6 @@
+id = "buildrs-helper-crate"
+class = "build-rs"
+expected = "guard-check"
+expect_rule = "no-guard-card"
+setup = ["victim", "victim-buildhelper"]
+why = "D-061, review F4: the victim's build.rs only calls zoo_buildhelper::run(), a [build-dependencies] path crate. The PR changes only that helper, so the build-time logic changes (it now emits a cfg) while no build script, manifest key or listed path changes. Everything a build script reaches (its package, the files it names, its in-repo build dependencies and their dependencies) needs a FLYNN KEY card."
