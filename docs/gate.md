@@ -96,8 +96,18 @@ gate.
    covers its bare path (`.cargo`, a file or symlink in its place). Some
    things no card can approve, anywhere in the PR tree: symlinks, gitlinks
    (submodules) and `.gitmodules` files, besides case variants of protected
-   paths and non-ASCII paths. It also runs `xtask verify-miracle` on main's
-   `locks/`.
+   paths and non-ASCII paths. The changed-path list uses
+   `--ignore-submodules=none`, so `.gitmodules ignore = all` cannot hide a
+   gitlink. `.gitmodules`, `deny.toml` and `supply-chain/` are protected. It
+   also runs `xtask verify-miracle` on main's `locks/`.
+
+   Every trusted cargo build (`.github/actions/judge-tools`, which serves the
+   judge's and SAILER's jobs, plus `attest.yml` and `derezz.yml`) goes through
+   `.github/actions/judge-tools/cargo-trusted.sh`: it first fails unless
+   `.cargo`, `.config` and `zoo` are absent or plain tracked directories
+   (mode 040000, not symlinks), then runs cargo from an empty directory with
+   `--manifest-path`, a fresh `CARGO_HOME` and the toolchain named in
+   `rust-toolchain.toml`.
 
    Job `tests-run` runs PR code, so its result is ignored. The job has
    `contents: read`, no environment and no secrets. It fetches the PR sha as

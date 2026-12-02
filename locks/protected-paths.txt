@@ -18,6 +18,9 @@ tools/
 zoo/
 twin/
 crates/rinzler/
+.gitmodules
+deny.toml
+supply-chain/
 Cargo.toml
 Cargo.lock
 rust-toolchain.toml

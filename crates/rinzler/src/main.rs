@@ -103,6 +103,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     "target-dir",
                     "scoreboard",
                     "only",
+                    "inapplicable-ok",
                 ],
             )?;
             let zoo = zoo::load(Path::new(get(&o, "zoo")?))?;
@@ -116,6 +117,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 },
                 work,
                 now: now(),
+                inapplicable_ok: o.contains_key("inapplicable-ok") && flag(&o, "inapplicable-ok")?,
             };
             for b in ["xtask", "privacy-gate"] {
                 if !cfg.bin_dir.join(b).is_file() {

@@ -107,7 +107,7 @@ jobs:
           O="$RUNNER_TEMP/out"; mkdir -p "$O"
           "$RUNNER_TEMP/bin/rinzler" run --repo "$SIDE" --zoo head/zoo --bin-dir "$RUNNER_TEMP/bin" \
             --work "$RUNNER_TEMP/zoo-work" --out "$O/results-$SIDE.jsonl" \
-            --scoreboard "$O/scoreboard-$SIDE.md" > /dev/null
+            --scoreboard "$O/scoreboard-$SIDE.md" --inapplicable-ok "$([ "$SIDE" = main ] && echo true || echo false)" > /dev/null
           cat "$O/scoreboard-$SIDE.md" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

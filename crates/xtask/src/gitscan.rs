@@ -36,6 +36,8 @@ pub fn names_args(base: &str, head: &str) -> Vec<String> {
         "diff",
         "--no-ext-diff",
         "--no-renames",
+        // A gitlink is a change too, whatever `.gitmodules` (ignore=all) says.
+        "--ignore-submodules=none",
         "--name-only",
         "-z",
         base,
@@ -344,6 +346,50 @@ mod tests {
         assert_eq!(&a[..2], &["--git-dir".to_string(), "/x.git".to_string()]);
         assert!(a.contains(&"core.hooksPath=/dev/null".to_string()));
         assert!(a.contains(&"diff.external=".to_string()));
+    }
+
+    #[test]
+    fn gitlinks_are_listed_even_with_gitmodules_ignore_all() {
+        let d = std::env::temp_dir().join(format!("xtask-gitlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let dir = d.to_str().unwrap();
+        let g = |args: &[&str]| {
+            let mut a: Vec<String> = vec![
+                "-C".into(),
+                dir.into(),
+                "-c".into(),
+                "user.name=F".into(),
+                "-c".into(),
+                "user.email=f@example.com".into(),
+            ];
+            a.extend(args.iter().map(|s| s.to_string()));
+            String::from_utf8(git("test", &a).unwrap()).unwrap()
+        };
+        g(&["init", "-q"]);
+        std::fs::write(d.join("README"), "x\n").unwrap();
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "base"]);
+        let base = g(&["rev-parse", "HEAD"]).trim().to_string();
+        std::fs::write(
+            d.join(".gitmodules"),
+            "[submodule \"sub\"]\n\tpath = locks/sub\n\turl = https://example.com/x.git\n\tignore = all\n",
+        )
+        .unwrap();
+        g(&["add", ".gitmodules"]);
+        g(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{base},locks/sub"),
+        ]);
+        g(&["commit", "-qm", "gitlink"]);
+        let head = g(&["rev-parse", "HEAD"]).trim().to_string();
+        let mut a = base_args(&d.join(".git").to_string_lossy());
+        a.extend(names_args(&base, &head));
+        let names = String::from_utf8(git("diff", &a).unwrap()).unwrap();
+        assert!(names.split('\0').any(|n| n == "locks/sub"), "{names:?}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

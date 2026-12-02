@@ -1,0 +1,13 @@
+diff --git a/deny.toml b/deny.toml
+index a7aec3b..7bf3c3b 100644
+--- a/deny.toml
++++ b/deny.toml
+@@ -6,7 +6,7 @@ all-features = true
+ [advisories]
+ # RustSec database; any vulnerability, unmaintained or unsound advisory fails.
+ version = 2
+-yanked = "deny"
++yanked = "allow"
+ unmaintained = "all"
+ unsound = "all"
+ # Each ignore is reviewable debt and carries a reason.

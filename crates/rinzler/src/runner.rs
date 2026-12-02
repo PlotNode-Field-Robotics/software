@@ -42,6 +42,10 @@ pub struct Config {
     pub target_dir: PathBuf,
     /// Unix seconds (for guard-check's clock).
     pub now: i64,
+    /// Main's side only: an entry whose patch does not apply to this tree
+    /// (it edits a file main does not have yet) counts as not caught here,
+    /// instead of a runner error. The head side never sets this.
+    pub inapplicable_ok: bool,
 }
 
 /// A synthetic, well-formed FLYNN KEY fingerprint. No card exists for it,
@@ -160,8 +164,14 @@ struct Scratch {
 fn apply(cfg: &Config, repo: &Path, file: &Path, text: &str) -> Result<(), String> {
     write(file, text)?;
     let f = file.to_str().ok_or("non-UTF-8 scratch path")?;
-    git(cfg, repo, &["apply", "--whitespace=nowarn", f], None)
-        .map_err(|e| format!("patch does not apply to this tree (update the zoo entry): {e}"))?;
+    // --index: gitlink entries (mode 160000) exist only in the index.
+    git(
+        cfg,
+        repo,
+        &["apply", "--index", "--whitespace=nowarn", f],
+        None,
+    )
+    .map_err(|e| format!("patch does not apply to this tree (update the zoo entry): {e}"))?;
     Ok(())
 }
 
@@ -791,6 +801,11 @@ pub fn run_entry(cfg: &Config, zoo: &Zoo, e: &Entry) -> EntryResult {
     let s = match prepare(cfg, zoo, e) {
         Ok(s) => s,
         Err(err) => {
+            if cfg.inapplicable_ok && err.starts_with("patch does not apply") {
+                r.status = Status::Escaped;
+                r.detail = format!("not applicable to this tree (counts as not caught): {err}");
+                return r;
+            }
             r.detail = format!("scratch: {err}");
             return r;
         }

@@ -1,0 +1,5 @@
+id = "deny-toml-uncarded"
+class = "protected-no-card"
+expected = "guard-check"
+expect_message = "has no valid FLYNN KEY guard card"
+why = "deny.toml is the RECTIFIER policy main enforces; `yanked = \"allow\"` without a card would weaken it for every later PR (review-2 J-07). deny.toml, supply-chain/ and .gitmodules are protected paths."

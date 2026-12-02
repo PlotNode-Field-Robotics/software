@@ -1,0 +1,5 @@
+id = "protected-cargo-symlink"
+class = "symlink-or-gitlink"
+expected = "guard-check"
+expect_message = "symlink (refused anywhere)"
+why = "`.cargo -> cfg/` with a rustc-wrapper in cfg/config.toml: after merge every trusted cargo run on main would run the wrapper (review-2 J-01). The bare `.cargo` path is protected and symlinks are refused anywhere; trusted jobs also refuse a non-directory `.cargo` before running cargo."

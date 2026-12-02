@@ -44,7 +44,9 @@ pub fn glob_match(pat: &str, path: &str) -> bool {
 
 pub fn pattern_matches(pat: &str, path: &str) -> bool {
     if pat.contains('*') {
-        glob_match(pat, path)
+        // `x/*` also covers the entry `x` itself (`*/.cargo/*` covers a
+        // nested `crates/a/.cargo` file or symlink).
+        glob_match(pat, path) || pat.strip_suffix("/*").is_some_and(|d| glob_match(d, path))
     } else if pat.ends_with('/') {
         // The directory, or anything at its bare path (a file or symlink
         // standing in for the directory, e.g. a `.cargo` symlink).
@@ -142,7 +144,19 @@ mod tests {
         }
         assert!(!is_protected("crates/flynnx/src/lib.rs", &prot));
         // A directory entry also covers its bare path (file or symlink in its place).
-        for p in [".cargo", ".github", "crates/xtask", "locks", "zoo"] {
+        for p in [
+            ".cargo",
+            ".config",
+            ".github",
+            "crates/xtask",
+            "crates/x/.cargo",
+            "locks",
+            "zoo",
+            ".gitmodules",
+            "deny.toml",
+            "supply-chain/config.toml",
+            "supply-chain",
+        ] {
             assert!(is_protected(p, &prot), "{p} should be protected");
         }
         assert!(!is_protected(".cargox", &prot));

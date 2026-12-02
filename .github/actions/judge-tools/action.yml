@@ -96,8 +96,8 @@ runs:
         if [ "$source" = built ]; then
           args=()
           for p in $PACKAGES; do args+=(-p "$p"); done
-          (cd "$T" && { rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install; } \
-            && CARGO_TERM_COLOR=never CARGO_INCREMENTAL=0 cargo build --release --locked "${args[@]}")
+          # Pre-cargo tree check, fresh CARGO_HOME, --manifest-path (cargo-trusted.sh).
+          bash "$ACTION_DIR/cargo-trusted.sh" "$T" build --release --locked "${args[@]}"
           for p in $PACKAGES; do cp -- "$T/target/release/$p" "$D/bin/$p"; done
         fi
         chmod 0555 "$D/bin"/*
