@@ -60,8 +60,7 @@ fn key_line(k: &TestKey) -> String {
 
 fn allowed_text() -> String {
     format!(
-        "# legacy and envelope keys\nflynn namespaces=\"grid-guard,grid-miracle\" {}\njoshua namespaces=\"grid-approval\" {}\nrecovery namespaces=\"grid-approval\" {}\nreviewer namespaces=\"grid-approval\" {}\n",
-        joshua().pub_line(""),
+        "# the migration set (MIGRATION.md): one line per key\njoshua namespaces=\"grid-approval,grid-guard,grid-miracle\" {}\nrecovery namespaces=\"grid-approval\" {}\nreviewer namespaces=\"grid-approval\" {}\n",
         joshua().pub_line(""),
         recovery().pub_line(""),
         reviewer().pub_line("")
@@ -875,6 +874,59 @@ fn allowed_signers_accepts_the_migration_namespace_sets_only() {
     assert!(a.verify(b"m", &s, NAMESPACE).is_ok());
 }
 
+/// Approval report residual 8: a key listed twice with different namespace
+/// sets is refused (parse, and verify for a hand-built list), so no line can
+/// widen what another allows. The same set twice stays as before.
+#[test]
+fn a_key_listed_with_two_namespace_sets_fails_closed() {
+    let line = joshua().pub_line("");
+    let two = format!(
+        "joshua namespaces=\"grid-approval\" {line}\nflynn namespaces=\"grid-guard,grid-miracle\" {line}\n"
+    );
+    let e = AllowedSigners::parse(&two).unwrap_err();
+    assert!(
+        e.contains("line 2") && e.contains("already listed with namespaces \"grid-approval\""),
+        "{e}"
+    );
+    let mut a =
+        AllowedSigners::parse(&format!("joshua namespaces=\"grid-approval\" {line}")).unwrap();
+    let b = AllowedSigners::parse(&format!(
+        "flynn namespaces=\"grid-guard,grid-miracle\" {line}"
+    ))
+    .unwrap();
+    a.signers.extend(b.signers);
+    for ns in ["grid-guard", NAMESPACE] {
+        let s = joshua().sign(b"m", ns, 0x21, 1);
+        let e = a.verify(b"m", &s, ns).unwrap_err();
+        assert!(e.contains("different namespace sets"), "{ns}: {e}");
+    }
+    // The same set on two lines: parsed, and the first line answers.
+    let same = format!(
+        "flynn namespaces=\"grid-guard,grid-miracle\" {line}\nother namespaces=\"grid-miracle,grid-guard\" {line}\n"
+    );
+    let a = AllowedSigners::parse(&same).unwrap();
+    let s = joshua().sign(b"m", "grid-guard", 0x21, 1);
+    assert_eq!(
+        a.verify(b"m", &s, "grid-guard").unwrap().principals,
+        "flynn"
+    );
+    let s = joshua().sign(b"m", NAMESPACE, 0x21, 1);
+    assert!(
+        a.verify(b"m", &s, NAMESPACE)
+            .unwrap_err()
+            .contains("not allowed")
+    );
+    // The pinned files in this repo parse.
+    for f in [
+        "../../locks/allowed_signers",
+        "tests/fixtures/selftest/locks/allowed_signers",
+    ] {
+        let t = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(f))
+            .unwrap();
+        assert!(AllowedSigners::parse(&t).is_ok(), "{f}");
+    }
+}
+
 // ---------------------------------------------------------------- verify
 
 #[test]
@@ -1325,7 +1377,7 @@ fn the_judge_accepts_both_formats_with_the_same_outcome() {
             files: 2,
             nonce: N2.into(),
             created_unix: T0,
-            signer: format!("flynn {pin}"),
+            signer: format!("joshua {pin}"),
             code_phrase: code_phrase(mt.as_bytes()),
         }
     );
@@ -1804,7 +1856,7 @@ fn cli_phrase_comment_verify_for_envelopes() {
     );
     assert_eq!(c, 0);
     assert!(
-        out.contains("good signature by flynn") && !out.contains("envelope"),
+        out.contains("good signature by joshua") && !out.contains("envelope"),
         "{out}"
     );
     // A legacy signature over the envelope bytes is in the wrong namespace.

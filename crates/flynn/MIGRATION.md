@@ -35,7 +35,8 @@ It changes:
    - The FLYNN KEY line becomes
      `joshua namespaces="grid-approval,grid-miracle" <key>`.
      Dropping `grid-guard` makes the judge refuse old-format cards, so there
-     is no flag to flip.
+     is no flag to flip. The key stays on this one line: a key listed twice
+     with different namespace sets is refused (one key, one set).
    - New: `recovery namespaces="grid-approval" <key>`. That is the second
      Mac's key; `flynn recovery-enrolment` prints the steps and the line.
    - New: one `reviewer namespaces="grid-approval" <key>` per reviewer key

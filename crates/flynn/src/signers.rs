@@ -8,7 +8,9 @@
 //! or alone (see `crates/flynn/MIGRATION.md`), so the key can never verify
 //! anything else (git commits, other SSHSIG uses). Any other option
 //! (`cert-authority`, `valid-after`, ...) is rejected, so nothing is silently
-//! ignored. Only P-256 keys (plain or security-key) parse.
+//! ignored. Only P-256 keys (plain or security-key) parse. A key listed on
+//! more than one line must carry the same namespace set on each (else the
+//! file is refused), so one key holds one set and no line widens another.
 //!
 //! Policy: the signature's namespace must be the one asked for, the key must
 //! be listed, and the UP (user present) flag
@@ -91,6 +93,18 @@ impl AllowedSigners {
             };
             let key = PublicKey::from_openssh(keypart)
                 .map_err(|e| format!("allowed_signers line {n}: {e}"))?;
+            // One key, one namespace set: a key listed again with other
+            // namespaces would make the answer depend on which line is read.
+            if let Some(o) = signers
+                .iter()
+                .find(|o: &&Signer| o.key.blob == key.blob && o.namespaces != namespaces)
+            {
+                return Err(format!(
+                    "allowed_signers line {n}: key {} is already listed with namespaces {:?}; a key has one namespace set",
+                    key.fingerprint(),
+                    o.namespaces.join(",")
+                ));
+            }
             signers.push(Signer {
                 principals: principals.to_string(),
                 namespaces,
@@ -117,26 +131,32 @@ impl AllowedSigners {
                 crate::util::clean(&sig.namespace, 40)
             ));
         }
-        // A key may be listed on more than one line (during the envelope
-        // migration: a legacy line and a grid-approval line); the line that
-        // allows this namespace counts.
-        let mut lines = self
+        // Fail closed: a key listed on several lines must have one namespace
+        // set (`parse` refuses anything else; this also covers a list built
+        // by hand), so no line can widen what another allows.
+        let lines: Vec<&Signer> = self
             .signers
             .iter()
             .filter(|s| s.key.blob == sig.public_key.blob)
-            .peekable();
-        if lines.peek().is_none() {
+            .collect();
+        let Some(signer) = lines.first().copied() else {
             return Err(format!(
                 "signing key {} is not in allowed_signers",
                 sig.public_key.fingerprint()
             ));
+        };
+        if lines.iter().any(|s| s.namespaces != signer.namespaces) {
+            return Err(format!(
+                "key {} is listed with different namespace sets; refused",
+                sig.public_key.fingerprint()
+            ));
         }
-        let signer = lines
-            .find(|s| s.namespaces.iter().any(|n| n == namespace))
-            .ok_or(format!(
+        if !signer.namespaces.iter().any(|n| n == namespace) {
+            return Err(format!(
                 "key {} is not allowed for namespace {namespace}",
                 sig.public_key.fingerprint()
-            ))?;
+            ));
+        }
         sig.verify_with_policy(&signer.key, message, false, true)
             .map_err(|e| e.to_string())?;
         Ok(Verified {

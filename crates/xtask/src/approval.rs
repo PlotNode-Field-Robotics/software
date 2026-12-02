@@ -360,8 +360,7 @@ mod tests {
 
     fn guard_allowed(j: &TestKey) -> AllowedSigners {
         AllowedSigners::parse(&format!(
-            "flynn namespaces=\"grid-guard,grid-miracle\" {}\njoshua namespaces=\"grid-approval\" {}\n",
-            j.pub_line(""),
+            "joshua namespaces=\"grid-approval,grid-guard,grid-miracle\" {}\n",
             j.pub_line("")
         ))
         .unwrap()
@@ -491,7 +490,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(o.format, "flynn-guard/1");
-        assert_eq!(o.signer, format!("flynn {pin}"));
+        assert_eq!(o.signer, format!("joshua {pin}"));
         assert_eq!(
             o.code_phrase,
             flynn::approval::phrase::code_phrase(text.as_bytes())

@@ -75,8 +75,7 @@ fn guard_check_prints_the_code_phrase_for_both_formats() {
         &w,
         "allowed_signers",
         &format!(
-            "flynn namespaces=\"grid-guard,grid-miracle\" {}\njoshua namespaces=\"grid-approval\" {}\n",
-            j.pub_line(""),
+            "joshua namespaces=\"grid-approval,grid-guard,grid-miracle\" {}\n",
             j.pub_line("")
         ),
     );
