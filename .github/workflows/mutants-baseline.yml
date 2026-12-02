@@ -4,7 +4,8 @@
 # carded commit. Per-shard times size the judge's mutants-run matrix.
 #
 # Only this repository's own code runs here, never PR code: manual dispatch
-# and pushes that change this file on the stage-1 bundle branch. No secrets,
+# and pushes that change this file on the stage-1 bundle branch (to refresh
+# the lock after a code change on that branch, touch this file). No secrets,
 # read-only token.
 #
 # YAML because GitHub Actions requires it; the lock logic is

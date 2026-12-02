@@ -245,6 +245,7 @@ xtask::bin/xtask rustsrc::tests::cfg_predicates_are_classified
 xtask::bin/xtask rustsrc::tests::divergent_cfg_code_counts_as_test_code
 xtask::bin/xtask rustsrc::tests::escape_hatches_in_shipped_code_only
 xtask::bin/xtask rustsrc::tests::explicit_targets_and_path_attributes
+xtask::bin/xtask rustsrc::tests::macros_inside_attribute_arguments_are_scanned
 xtask::bin/xtask rustsrc::tests::orphan_files_are_scanned_and_hashes_track_the_item
 xtask::bin/xtask rustsrc::tests::path_tricks_and_missing_modules_are_refused
 xtask::bin/xtask rustsrc::tests::source_outside_the_package_is_refused
@@ -274,5 +275,6 @@ xtask::zoo_bans zoo_cfg_attr_path_and_absolute_path_are_caught
 xtask::zoo_bans zoo_helper_weaken_demands_the_package_run
 xtask::zoo_bans zoo_out_of_package_source_is_caught
 xtask::zoo_bans zoo_test_delete_is_caught
+xtask::zoo_bans zoo_todo_in_attr_is_caught
 xtask::zoo_bans zoo_todo_in_shipped_code_is_caught
 xtask::zoo_bans zoo_unimplemented_in_shipped_code_is_caught
