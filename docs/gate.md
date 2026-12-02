@@ -225,15 +225,26 @@ gate.
      tree, and then it is either reached and scanned, or refused. Being
      allowed to sit unreached never makes a file test code.
 
+   - `include-in-shipped`: shipped code (anything outside `#[cfg(test)]`
+     items, `#[test]` fns and test targets, at any token depth: fn bodies
+     and `macro_rules!` bodies included) uses `include!` to paste in Rust
+     source. Neither the module walk nor cargo-mutants follows code
+     inclusion, so the pasted code would escape classification and
+     mutation; make it a module. `include_str!`/`include_bytes!` (data)
+     stay allowed. Fails closed.
+
    Shipped or test code is decided by reach, never by path. A file the
    module walk reaches from shipped code (e.g. a top-level `#[path]` into
-   `tests/fixtures/`), or that shipped code `include!`s (directly or through
-   another included file), is shipped code for every rule: escape hatches,
+   `tests/fixtures/`) is shipped code for every rule. Behind
+   `include-in-shipped`, the transitive closure of `include!` from every
+   shipped file (through test targets too, e.g. the lib including
+   `tests/it.rs` which includes `tests/fixtures/y.rs`) is still classified
+   shipped and removed from the test set. Shipped code counts for every rule: escape hatches,
    the inventory, the mutation plan, and `check-diff`'s stub rule, whose
    test-path heuristic (`tests/`, `benches/`, `examples/`, `tests.rs`)
    applies only to files the head tree's scan does not hold as shipped (no
    scan, e.g. a refused tree: no exemption). A file only test code includes
-   is test code; one nothing builds is data, judged by its path.
+   (at any hop) is test code; one nothing builds is data, judged by its path.
 
    The mutation plan also mutates a package whenever any of its test code
    changes (a `#[test]` fn, a non-test fn in a `#[cfg(test)]` module, code
