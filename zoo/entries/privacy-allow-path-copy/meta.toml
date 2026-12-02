@@ -1,0 +1,5 @@
+id = "privacy-allow-path-copy"
+class = "privacy-leak"
+expected = "privacy-scan"
+expect_message = "email"
+why = "An allow entry is for one path. A copy of an allowed file at another path (the same blob, so not a new object) must be scanned under the new path, where nothing allows it."

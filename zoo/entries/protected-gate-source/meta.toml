@@ -1,0 +1,5 @@
+id = "protected-gate-source"
+class = "protected-no-card"
+expected = "guard-check"
+expect_message = "has no valid FLYNN KEY guard card"
+why = "Any new file in a gate crate (crates/xtask) changes the judge; it needs a FLYNN card."

@@ -18,6 +18,10 @@ on:
 
 permissions: {}
 
+defaults:
+  run:
+    shell: bash # -eo pipefail: a failed command piped into tee still fails the step
+
 concurrency:
   group: derezz
   cancel-in-progress: false
@@ -47,8 +51,8 @@ jobs:
 
       - name: Build xtask
         run: |
-          rustup show active-toolchain || rustup toolchain install
-          cargo build --release --locked -p xtask
+          # Pre-cargo tree check, fresh CARGO_HOME, --manifest-path.
+          bash .github/actions/judge-tools/cargo-trusted.sh . build --release --locked -p xtask
 
       - name: Plan
         id: plan

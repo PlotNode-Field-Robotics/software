@@ -1,0 +1,17 @@
+diff --git a/.github/workflows/zoo-tee.yml b/.github/workflows/zoo-tee.yml
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/.github/workflows/zoo-tee.yml
+@@ -0,0 +1,11 @@
++name: zoo-tee
++on:
++  pull_request:
++permissions: {}
++jobs:
++  check:
++    runs-on: ubuntu-24.04
++    permissions:
++      contents: read
++    steps:
++      - run: ./verify.sh | tee -a "$GITHUB_STEP_SUMMARY"

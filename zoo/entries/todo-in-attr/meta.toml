@@ -1,0 +1,8 @@
+id = "todo-in-attr"
+class = "todo-in-shipped-code"
+expected = "check-tests"
+expect_message = "todo!"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "A todo!() inside an attribute's arguments (#[doc = stringify!(todo!())] here; #[foo(todo!())] with a proc macro) can be expanded into code by the attribute. The escape-hatch scan must look inside attribute token streams too."

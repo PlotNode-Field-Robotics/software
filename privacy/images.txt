@@ -1,2 +1,4 @@
-# Binary images allowed in the repo, one path per line. Allowed JPEG/PNG/TIFF/HEIC/WebP files are
-# still rejected if they carry EXIF/XMP GPS or a MakerNote. Entries for missing files fail the gate.
+# Binary images allowed in the repo, pinned by content: one `<sha256 of the file> <path>` per
+# line (`sha256sum <file>`). Every other non-text blob is denied (WP-3). Pinned JPEG/PNG/TIFF/
+# HEIC/WebP files are still rejected if they carry EXIF/XMP GPS or a MakerNote. Pins that match
+# no file fail the gate.

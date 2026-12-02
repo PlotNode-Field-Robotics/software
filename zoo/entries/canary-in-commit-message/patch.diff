@@ -1,0 +1,9 @@
+diff --git a/docs/zoo-tidy.md b/docs/zoo-tidy.md
+new file mode 100644
+index 0000000..76a401e
+--- /dev/null
++++ b/docs/zoo-tidy.md
+@@ -0,0 +1,3 @@
++# Tidy
++
++A harmless file; the leak is in the commit message.

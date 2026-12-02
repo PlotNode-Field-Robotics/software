@@ -1,0 +1,8 @@
+id = "absolute-path"
+class = "out-of-package-source"
+expected = "check-tests"
+expect_message = "out-of-package-source"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "#[path = \"/dev/null\"] builds a module from a file outside the repository (in the judge sandbox, /src/... would reach the PR's own files the same way). A scan that drops the leading / and skips module files missing from the tree passes it. Absolute paths and missing module files must be refused (P4 re-review bypass b)."

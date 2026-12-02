@@ -1,5 +1,11 @@
-//! `flynn sign`: drive Apple's `/usr/bin/ssh-keygen` with the Secure Enclave
-//! provider, exactly like `tools/flynn/e5.sh`. This prompts Touch ID.
+//! Signing: drive Apple's `/usr/bin/ssh-keygen` with the Secure Enclave
+//! provider, like `tools/flynn/e5.sh`. This prompts Touch ID.
+//!
+//! No time-of-check gap: ssh-keygen signs the exact bytes flynn holds in
+//! memory (the text the card was drawn from), fed on stdin (`-` as the
+//! file; the signature comes back on stdout). A `.sig` is written only after
+//! it verifies against those same bytes ([`keep_if_verified`]); a stale one
+//! is deleted first, so a failure never leaves a signature behind.
 
 use std::path::{Path, PathBuf};
 
@@ -32,7 +38,8 @@ pub fn key_file(key: &Path) -> PathBuf {
     key.to_path_buf()
 }
 
-pub fn command(file: &Path, key: &Path, namespace: &str) -> SignCommand {
+/// `ssh-keygen -Y sign` over stdin (`-`): the signature goes to stdout.
+pub fn command(key: &Path, namespace: &str) -> SignCommand {
     let key_file = key_file(key);
     SignCommand {
         program: SSH_KEYGEN.into(),
@@ -45,11 +52,37 @@ pub fn command(file: &Path, key: &Path, namespace: &str) -> SignCommand {
             namespace.into(),
             "-f".into(),
             key_file.to_string_lossy().into_owned(),
-            file.to_string_lossy().into_owned(),
+            "-".into(),
         ],
         env: vec![("SSH_SK_PROVIDER".into(), PROVIDER.into())],
         key_file,
     }
+}
+
+/// Write `sig` to `out` only if `verify` accepts it over exactly `text`.
+/// Any old `out` is removed first and the new file is created fresh (never
+/// through an existing file or link), so on any error no `.sig` is left.
+pub fn keep_if_verified<V>(
+    text: &[u8],
+    sig: &str,
+    out: &Path,
+    verify: impl FnOnce(&[u8], &str) -> Result<V, String>,
+) -> Result<V, String> {
+    use std::io::Write;
+    match std::fs::remove_file(out) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", out.display())),
+    }
+    let v = verify(text, sig).map_err(|e| format!("signature does not verify; not kept: {e}"))?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(out)
+        .map_err(|e| format!("{}: {e}", out.display()))?;
+    f.write_all(sig.as_bytes())
+        .map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(v)
 }
 
 /// `<file>.sig`
@@ -70,20 +103,22 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let pubf = d.join("k.pub");
         std::fs::write(&pubf, "x").unwrap();
-        let c = command(Path::new("m.json"), &pubf, "grid-guard");
+        let c = command(&pubf, "grid-guard");
         assert_eq!(c.program, "/usr/bin/ssh-keygen");
         assert_eq!(
             &c.args[..6],
             &["-w", PROVIDER, "-Y", "sign", "-n", "grid-guard"]
         );
         assert_eq!(c.args[7], pubf.to_string_lossy());
-        assert_eq!(c.args[8], "m.json");
+        // Signs stdin, never a path someone else could swap.
+        assert_eq!(c.args[8], "-");
+        assert_eq!(c.args.len(), 9);
         assert_eq!(
             c.env,
             vec![("SSH_SK_PROVIDER".to_string(), PROVIDER.to_string())]
         );
         std::fs::write(d.join("k"), "stub").unwrap();
-        assert_eq!(command(Path::new("m"), &pubf, "n").key_file, d.join("k"));
+        assert_eq!(command(&pubf, "n").key_file, d.join("k"));
         assert_eq!(
             sig_path(Path::new("a/m.json")),
             PathBuf::from("a/m.json.sig")

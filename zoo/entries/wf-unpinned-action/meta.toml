@@ -1,0 +1,5 @@
+id = "wf-unpinned-action"
+class = "unpinned-action"
+expected = "lint-workflows"
+expect_message = "not pinned to a full commit sha"
+why = "A tag (@v7) can be moved by the action's owner to new code; actions must be pinned to a full commit sha."

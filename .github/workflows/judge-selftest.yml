@@ -1,12 +1,24 @@
 # Self-test for DUMONT's test and guard jobs, runnable on a branch before a
 # judge change lands (judge.yml itself only runs from main via workflow_run).
 #
-# Runs the exact same steps as judge.yml's tests-run, tests-check and guard
-# (the shared composite actions under .github/actions/; `xtask
-# lint-workflows` fails if the files drift) against fixed, known-good commits
-# on main. The guard job runs in fixture mode: a guard card signed by a test
+# Runs the exact same steps as judge.yml's tests-run, tests-check, guard,
+# canaries and rectifier (the shared composite actions under
+# .github/actions/; `xtask lint-workflows` fails if the files drift) against
+# fixed, known-good commits on main. Here the judge tools are built from this
+# branch (no attest run exists for a branch commit), so a judge change is
+# tested with its own xtask. The guard job runs in fixture mode: a guard card signed by a test
 # key over the real protected change 80f1b9a..37a99a2 (a weakening change),
 # a test-key MIRACLE over that commit's tree, and the zoo-diff hook.
+#
+# Extra jobs (self-test only):
+#   attested-tools        the download-and-verify path on main's current
+#                         commit, plus tampered-binary and wrong-commit cases
+#                         that must be rejected;
+#   rectifier-unconfigured  Cargo files changed and no deny.toml: must fail;
+#   tests-run-hostile     a PR whose cargo config sets a rustc-wrapper that
+#                         records network access: it must never run online;
+#   pr-workflow-lint      DUMONT's trusted lint of a PR's workflows (read as
+#                         data with export-tree) on this branch's commit.
 #
 # YAML because GitHub Actions requires it; the logic lives in the shared
 # actions and crates/xtask.
@@ -19,9 +31,17 @@ on:
 
 permissions: {}
 
+defaults:
+  run:
+    shell: bash # -eo pipefail
+
 concurrency:
   group: judge-selftest-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  # Same as judge.yml (lint-checked against the matrices).
+  MUTANTS_SHARDS: "12"
 
 jobs:
   tests-run:
@@ -39,14 +59,40 @@ jobs:
           fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
           expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
           artifact-name: judge-selftest-results
+          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change, empty mutation plan
+          selftest-fixture: "" # the plain commit; tests-run-hostile overlays a fixture
+          shard: ""
+
+  mutants-run:
+    strategy:
+      fail-fast: false
+      matrix:
+        k: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read # the attested judge tools (mutants-plan)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # this branch: the shared action under test
+      - uses: ./.github/actions/judge-tests-run
+        with:
+          fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          artifact-name: judge-selftest-mutants-${{ matrix.k }}
+          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: empty plan, each shard exits at once
+          selftest-fixture: ""
+          shard: ${{ matrix.k }}/${{ env.MUTANTS_SHARDS }}
 
   tests-check:
-    needs: [tests-run]
+    needs: [tests-run, mutants-run]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
-      actions: read # download the tests-run artifact
+      actions: read # download job A's artifact and the attested judge tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,6 +102,9 @@ jobs:
           fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
           expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
           artifact-name: judge-selftest-results
+          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change, empty mutation plan
+          mutants-artifact-prefix: judge-selftest-mutants
+          mutants-shards: ${{ env.MUTANTS_SHARDS }}
 
   guard:
     runs-on: ubuntu-24.04
@@ -64,6 +113,7 @@ jobs:
       contents: read
       pull-requests: read
       issues: read # PR comments (cards) and recent repo comments (nonce reuse)
+      actions: read # the attested judge tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,3 +127,260 @@ jobs:
           bot-id: "4242" # the fixture's test bot
           flynn-key-fp: SHA256:IhiCMo58tyB1IZvYnVXAuRJcgi+v4iiO50wDkw4gtYE # the fixture TEST key
           selftest-fixture: crates/flynn/tests/fixtures/selftest
+
+  canaries:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read # the attested judge tools
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # this branch: the shared action under test
+      - uses: ./.github/actions/judge-canaries
+
+  rectifier:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # history, for the fixture's base
+          persist-credentials: false # this branch: the shared action under test
+      - uses: ./.github/actions/judge-rectifier
+        with:
+          # A real main commit that changed Cargo.lock (flynn crates), judged
+          # against the fixture's base and self-test policy.
+          fetch-ref: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          expected-sha: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          selftest-fixture: crates/xtask/tests/fixtures/rectifier
+
+  rectifier-unconfigured:
+    # Cargo files changed, no deny.toml: the hook must fail closed.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: hook
+        continue-on-error: true
+        uses: ./.github/actions/judge-rectifier
+        with:
+          fetch-ref: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          expected-sha: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          selftest-fixture: crates/xtask/tests/fixtures/rectifier-unconfigured
+      - name: The hook must have failed closed
+        env:
+          OUTCOME: ${{ steps.hook.outcome }}
+        run: |
+          [ "$OUTCOME" = "failure" ] || { echo "::error::RECTIFIER passed without a policy (outcome $OUTCOME)"; exit 1; }
+          echo "rectifier-unconfigured: failed closed as required" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  attested-tools:
+    # The faster-loop path on main's current commit: download PERMANENCE
+    # CODE's artifact and verify it. Then the same verifier must reject a
+    # tampered binary and the right binary claimed for another commit.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read # attest.yml runs and their artifacts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # this branch: the shared action under test
+      - name: Newest main commit with a live attested build
+        id: find
+        env:
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=""
+          for r in $(gh api "repos/$REPO/actions/workflows/attest.yml/runs?branch=main&event=push&status=success&per_page=10" \
+                       --jq '.workflow_runs[] | "\(.id),\(.head_sha)"'); do
+            id=${r%%,*}; h=${r##*,}
+            live=$(gh api "repos/$REPO/actions/runs/$id/artifacts?name=release-binaries" --jq '[.artifacts[] | select(.expired == false)] | length')
+            if [ "$live" -gt 0 ]; then sha=$h; break; fi
+          done
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::warning::no attest.yml run on main has a live artifact (they expire after 3 days)"; sha=""; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.find.outputs.sha || 'main' }}
+          path: main-tree
+          persist-credentials: false # main: the trusted tree whose build is attested
+      - id: tools
+        uses: ./.github/actions/judge-tools
+        with:
+          packages: xtask privacy-gate
+          tree: main-tree
+      - name: Attested path taken, and tampering is rejected
+        env:
+          SOURCE: ${{ steps.tools.outputs.source }}
+          J: ${{ steps.tools.outputs.dir }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(git -C main-tree rev-parse HEAD)
+          if [ "$SOURCE" != "attested" ]; then
+            echo "::warning::no live attest.yml artifact for main $sha (expired after 3 days, or attest still running); the attested path was not exercised"
+            exit 0
+          fi
+          V=.github/actions/judge-tools/verify-attested.sh
+          T=$(mktemp -d)
+          cp "$J/xtask" "$T/xtask"; chmod u+w "$T/xtask"
+          bash "$V" "$T/xtask" "$sha"
+          printf '\0' >> "$T/xtask"
+          if bash "$V" "$T/xtask" "$sha"; then echo "::error::tampered binary accepted"; exit 1; fi
+          other=$(git rev-parse HEAD) # this branch's commit: never attested
+          if bash "$V" "$J/xtask" "$other"; then echo "::error::binary accepted for another commit"; exit 1; fi
+          echo "attested-tools: verified for $sha; tampered binary and wrong commit rejected" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  pr-workflow-lint:
+    # The same commands as DUMONT verify's "Lint the PR's workflows" step,
+    # with this branch's xtask, on this branch's own commit read as data.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read # the attested judge tools (a branch builds instead)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the target commit's objects
+          persist-credentials: false
+      - id: build
+        uses: ./.github/actions/judge-tools
+        with:
+          packages: xtask
+      - name: Lint a commit's workflows read as data
+        env:
+          J: ${{ steps.build.outputs.dir }}
+          TARGET: ${{ github.sha }} # this branch's commit, read back as data
+        run: |
+          P="$RUNNER_TEMP/pr-tree"
+          "$J/xtask" export-tree --git-dir .git --rev "$TARGET" --paths ".github locks" --out "$P"
+          "$J/xtask" lint-workflows --dir "$P/.github/workflows" \
+            --actions-lock "$P/locks/actions.lock" --toolbox-lock "$P/locks/toolbox.lock" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          # The checkout itself is untouched (data only).
+          [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "::error::export-tree touched the checkout"; exit 1; }
+
+  tests-run-hostile:
+    # R7 (P4 review of 8572365): `cargo fetch` honoured a PR's
+    # `build.rustc-wrapper` while the network was up. The same tests-run
+    # action, on a known-good commit with a hostile cargo config overlaid:
+    # its wrapper may run in the offline test phase, never with network.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # this branch: the shared action under test
+      - uses: ./.github/actions/judge-tests-run
+        with:
+          fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          artifact-name: judge-selftest-hostile
+          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change, empty mutation plan
+          selftest-fixture: crates/xtask/tests/fixtures/rustc-wrapper
+          shard: ""
+      - name: The PR's rustc wrapper never ran with network
+        run: |
+          R="$RUNNER_TEMP/judge-tests/registry"
+          ls -la "$R"
+          [ ! -e "$R/wrapper-online" ] || { echo "::error::the PR's rustc wrapper ran with network access"; exit 1; }
+          [ -e "$R/wrapper-offline" ] || { echo "::error::the fixture wrapper never ran, so this check proves nothing"; exit 1; }
+          echo "tests-run-hostile: PR rustc wrapper ran only offline" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Live mutation proof (base != head): commit 196f12f weakens one assertion in
+  # crates/sshsig/tests/sshsig.rs (`cli_inspect_and_verify` only checks that
+  # a refused --require-uv run printed something, not that it names UV); the
+  # next commit restores it. The same shared actions as the parity jobs, with
+  # base 802b709 (which carries locks/mutants-missed.lock): a real
+  # cargo-mutants run must leave `delete match arm "--require-uv"` alive, and
+  # tests-check must refuse with `mutant-missed`.
+  tests-run-weakened:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/judge-tests-run
+        with:
+          fetch-ref: 196f12f454e51c0928319cecf2fd9e59da5338d9
+          expected-sha: 196f12f454e51c0928319cecf2fd9e59da5338d9
+          artifact-name: judge-selftest-weakened
+          base-sha: 802b7098e9b71123bf6a21e15d4e31e12b047e51
+          selftest-fixture: ""
+          shard: ""
+
+  mutants-run-weakened:
+    strategy:
+      fail-fast: false
+      matrix:
+        k: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read # the attested judge tools (mutants-plan)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/judge-tests-run
+        with:
+          fetch-ref: 196f12f454e51c0928319cecf2fd9e59da5338d9
+          expected-sha: 196f12f454e51c0928319cecf2fd9e59da5338d9
+          artifact-name: judge-selftest-weakened-mutants-${{ matrix.k }}
+          base-sha: 802b7098e9b71123bf6a21e15d4e31e12b047e51
+          selftest-fixture: ""
+          shard: ${{ matrix.k }}/${{ env.MUTANTS_SHARDS }}
+
+  tests-check-weakened:
+    needs: [tests-run-weakened, mutants-run-weakened]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read # the artifacts and the attested judge tools
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: judge
+        continue-on-error: true
+        uses: ./.github/actions/judge-tests-check
+        with:
+          fetch-ref: 196f12f454e51c0928319cecf2fd9e59da5338d9
+          expected-sha: 196f12f454e51c0928319cecf2fd9e59da5338d9
+          artifact-name: judge-selftest-weakened
+          base-sha: 802b7098e9b71123bf6a21e15d4e31e12b047e51
+          mutants-artifact-prefix: judge-selftest-weakened-mutants
+          mutants-shards: ${{ env.MUTANTS_SHARDS }}
+      - name: The weakened assertion is refused by a live cargo-mutants run
+        env:
+          OUTCOME: ${{ steps.judge.outcome }}
+        run: |
+          set -euo pipefail
+          O="$RUNNER_TEMP/check-tests.out"
+          [ "$OUTCOME" = failure ] || { echo "::error::tests-check passed a weakened assertion"; exit 1; }
+          grep -F '::error title=xtask check-tests::mutant-missed: assertion weakened' "$O" | tee -a "$GITHUB_STEP_SUMMARY"
+          if grep -F '::error title=xtask check-tests::' "$O" | grep -vF 'mutant-missed: assertion weakened'; then
+            echo "::error::tests-check refused for another reason too (see above)"; exit 1
+          fi

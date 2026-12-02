@@ -1,9 +1,15 @@
 # PERMANENCE CODE: build provenance for what lands on main.
 #
-# Job 1 builds the release binaries with no id-token and records sha256
-# digests. Job 2 is the only job that can mint an OIDC token / write
-# attestations: it downloads the digests file only, runs no cargo and no
-# repository code, and attests those digests.
+# Job `build` builds the judge's release binaries (linux) with no id-token
+# and records sha256 digests. Job `attest` is the only linux job that can
+# mint an OIDC token / write attestations: it downloads the digests file
+# only, runs no cargo and no repository code, and attests those digests.
+#
+# `build-flynn` / `attest-flynn` do the same for `flynn` and `sshsig` on
+# macOS arm64 (review 2, R-02.2a): the card renderer Joshua runs is
+# installed only from this attested main build (artifact
+# `flynn-macos-arm64`), never from a PR or branch run. They are separate
+# jobs so a slow macOS queue never delays the judge tools' attestation.
 #
 # YAML because GitHub Actions requires it.
 name: PERMANENCE CODE attest
@@ -13,6 +19,10 @@ on:
     branches: [main]
 
 permissions: {}
+
+defaults:
+  run:
+    shell: bash # -eo pipefail: a failed command piped into tee still fails the step
 
 concurrency:
   group: attest-${{ github.sha }}
@@ -35,16 +45,30 @@ jobs:
         with:
           persist-credentials: false
 
+      # Warm cargo's download cache here only: this job runs on push to main
+      # and never runs or reads PR code. No job that runs or reads PR code
+      # restores a cache (E3: any job on a ref can write that ref's caches).
+      # Downloads only (index, .crate files, git db), never target/: the
+      # binaries attested below are always compiled fresh.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: attest-main-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: attest-main-cargo-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Build release binaries
         run: |
-          rustup show active-toolchain || rustup toolchain install
           mkdir -p dist
           for p in $PACKAGES; do
             if [ ! -f "crates/$p/Cargo.toml" ]; then
               echo "::warning::crates/$p is not on main; not attested in this run"
               continue
             fi
-            cargo build --release --locked -p "$p"
+            # Pre-cargo tree check, fresh CARGO_HOME, --manifest-path.
+            bash .github/actions/judge-tools/cargo-trusted.sh . build --release --locked -p "$p"
             cp "target/release/$p" "dist/$p-x86_64-linux"
           done
           ls dist/* > /dev/null
@@ -94,3 +118,80 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: ${{ runner.temp }}/digests/digests.txt
+
+  build-flynn:
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # No cache restored: flynn's dependencies are few, and the binary
+      # attested below is always compiled fresh from this main commit.
+      - name: Build flynn and sshsig (macOS arm64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ "$(uname -m)" = arm64 ] || { echo "::error::expected an arm64 runner, got $(uname -m)"; exit 1; }
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release --locked -p flynn -p sshsig
+          mkdir -p dist
+          cp target/release/flynn dist/flynn-aarch64-macos
+          cp target/release/sshsig dist/sshsig-aarch64-macos
+          file dist/*
+
+      - name: Record digests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          shasum -a 256 -- * > ../digests-flynn.txt
+          tee -a "$GITHUB_STEP_SUMMARY" < ../digests-flynn.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flynn-macos-arm64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 3
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests-flynn
+          path: digests-flynn.txt
+          if-no-files-found: error
+          retention-days: 3
+
+  attest-flynn:
+    needs: build-flynn
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: digests-flynn
+          path: ${{ runner.temp }}/digests-flynn
+
+      - name: Check the digests file format
+        shell: bash
+        run: |
+          f="$RUNNER_TEMP/digests-flynn/digests-flynn.txt"
+          [ -s "$f" ] || { echo "::error::empty digests file"; exit 1; }
+          if grep -vqE '^[0-9a-f]{64}  (flynn|sshsig)-aarch64-macos$' "$f"; then
+            echo "::error::unexpected line in digests file"; exit 1
+          fi
+          [ "$(wc -l < "$f")" -eq 2 ] || { echo "::error::want exactly flynn and sshsig"; exit 1; }
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/digests-flynn/digests-flynn.txt

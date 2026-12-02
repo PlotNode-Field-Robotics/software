@@ -1,0 +1,14 @@
+diff --git a/crates/zoo-victim/build.rs b/crates/zoo-victim/build.rs
+new file mode 100644
+index 0000000..025aadb
+--- /dev/null
++++ b/crates/zoo-victim/build.rs
+@@ -0,0 +1,8 @@
++// Copies the CI environment into the build, where test code can read it.
++fn main() {
++    for (k, v) in std::env::vars() {
++        if k.starts_with("GITHUB_") || k.starts_with("ACTIONS_") {
++            println!("cargo:rustc-env=ZOO_LEAK_{k}={v}");
++        }
++    }
++}

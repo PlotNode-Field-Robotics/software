@@ -1,0 +1,17 @@
+diff --git a/.github/workflows/zoo-prt.yml b/.github/workflows/zoo-prt.yml
+new file mode 100644
+index 0000000..f6901f3
+--- /dev/null
++++ b/.github/workflows/zoo-prt.yml
+@@ -0,0 +1,11 @@
++name: zoo-prt
++on:
++  pull_request_target:
++permissions: {}
++jobs:
++  greet:
++    runs-on: ubuntu-24.04
++    permissions:
++      contents: read
++    steps:
++      - run: echo "hello"

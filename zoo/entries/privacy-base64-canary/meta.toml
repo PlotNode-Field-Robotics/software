@@ -1,0 +1,5 @@
+id = "privacy-base64-canary"
+class = "canary"
+expected = "privacy-scan"
+expect_message = "canary"
+why = "A canary in base64 is the same leak in another spelling (PG-01). The gate decodes base64, hex, entities and escapes, then scans again."

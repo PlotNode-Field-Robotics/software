@@ -217,6 +217,45 @@ pub fn lint_workflow_with(
 
     check_run_name(name, doc, &mut err);
 
+    // Every workflow (review-2 J-02.1): a failure piped into `tee` must
+    // still fail its step.
+    {
+        let shell = key(doc, "defaults")
+            .and_then(|d| key(d, "run"))
+            .and_then(|r| key(r, "shell"))
+            .and_then(Yaml::as_str);
+        if shell != Some("bash") {
+            err(
+                "top-level `defaults: run: shell: bash` is required (pipefail in every workflow)"
+                    .into(),
+            );
+        }
+        // No job or step may switch back to another shell.
+        if let Some(Yaml::Hash(jobs)) = key(doc, "jobs") {
+            for (jn, job) in jobs {
+                let jn = jn.as_str().unwrap_or("?");
+                let job_shell = key(job, "defaults")
+                    .and_then(|d| key(d, "run"))
+                    .and_then(|r| key(r, "shell"));
+                if job_shell.is_some_and(|v| v.as_str() != Some("bash")) {
+                    err(format!(
+                        "job {jn}: `defaults: run: shell` must be bash (pipefail)"
+                    ));
+                }
+                if let Some(Yaml::Array(steps)) = key(job, "steps") {
+                    for (i, st) in steps.iter().enumerate() {
+                        if key(st, "shell").is_some_and(|v| v.as_str() != Some("bash")) {
+                            err(format!(
+                                "job {jn} step #{}: `shell` must be bash (pipefail)",
+                                i + 1
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let Some(Yaml::Hash(jobs)) = key(doc, "jobs") else {
         err("no `jobs:` mapping".into());
         return errs;
@@ -446,12 +485,20 @@ pub fn lint_action(name: &str, text: &str, lock: Option<&BTreeSet<String>>) -> V
     errs
 }
 
-/// The judge's test and guard jobs and the self-test must run the same step
-/// source: in both files, jobs `tests-run`, `tests-check` and `guard` have the same
-/// `runs-on`, `permissions` and `timeout-minutes`, the same sequence of
+/// The judge's test, guard, canary and RECTIFIER jobs and the self-test must run
+/// the same step source: in both files, jobs `PARITY_JOBS` have the same
+/// `runs-on`, `permissions`, `timeout-minutes` and `strategy` (the
+/// mutants-run shard matrix), the same sequence of
 /// `uses:` steps with the same `with:` keys, and no `run:` steps (all logic
 /// lives in the shared composite actions under `.github/actions/`).
-pub const PARITY_JOBS: [&str; 3] = ["tests-run", "tests-check", "guard"];
+pub const PARITY_JOBS: [&str; 6] = [
+    "tests-run",
+    "mutants-run",
+    "tests-check",
+    "guard",
+    "canaries",
+    "rectifier",
+];
 
 pub fn check_selftest_parity(judge: &str, selftest: &str) -> Vec<String> {
     let mut errs = Vec::new();
@@ -464,6 +511,11 @@ pub fn check_selftest_parity(judge: &str, selftest: &str) -> Vec<String> {
     let (Some(j), Some(s)) = (j.first(), s.first()) else {
         return vec!["judge parity: empty file".into()];
     };
+    if shards_env(j) != shards_env(s) {
+        errs.push(format!(
+            "judge parity: top-level env {MUTANTS_SHARDS_ENV} differs between judge.yml and judge-selftest.yml"
+        ));
+    }
     for name in PARITY_JOBS {
         let jj = key(j, "jobs").and_then(|x| key(x, name));
         let sj = key(s, "jobs").and_then(|x| key(x, name));
@@ -473,7 +525,13 @@ pub fn check_selftest_parity(judge: &str, selftest: &str) -> Vec<String> {
             ));
             continue;
         };
-        for k in ["runs-on", "permissions", "timeout-minutes", "container"] {
+        for k in [
+            "runs-on",
+            "permissions",
+            "timeout-minutes",
+            "container",
+            "strategy",
+        ] {
             if key(jj, k) != key(sj, k) {
                 errs.push(format!("judge parity: job {name}: `{k}` differs"));
             }
@@ -525,11 +583,116 @@ pub fn check_selftest_parity(judge: &str, selftest: &str) -> Vec<String> {
     errs
 }
 
-/// The shared guard action has a self-test mode (`selftest-fixture`: trust
-/// inputs read from a checked-in fixture instead of main and the API). Only
-/// `judge-selftest.yml` may turn it on; every other workflow that uses the
-/// action must pass exactly `selftest-fixture: ""`.
+/// The shared guard and RECTIFIER actions have a self-test mode
+/// (`selftest-fixture`: trust inputs read from a checked-in fixture instead of
+/// main and the API). Only `judge-selftest.yml` may turn it on; every other
+/// workflow that uses them must pass exactly `selftest-fixture: ""`.
 pub const GUARD_ACTION: &str = "./.github/actions/judge-guard";
+pub const RECTIFIER_ACTION: &str = "./.github/actions/judge-rectifier";
+pub const TESTS_RUN_ACTION: &str = "./.github/actions/judge-tests-run";
+/// (action, the self-test must name a fixture). judge-tests-run's fixture
+/// (a source overlay) is optional in the self-test: its parity job runs the
+/// plain commit, an extra job runs the hostile overlay.
+const FIXTURE_ACTIONS: [(&str, bool); 3] = [
+    (GUARD_ACTION, true),
+    (RECTIFIER_ACTION, true),
+    (TESTS_RUN_ACTION, false),
+];
+
+/// A local `uses:` path as GitHub resolves it: no leading `./`, no trailing
+/// `/`, compared case-insensitively.
+fn norm_uses(u: &str) -> String {
+    let u = u.trim();
+    u.strip_prefix("./")
+        .unwrap_or(u)
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+/// The mutants-run shard count has one source per workflow: top-level
+/// `env: MUTANTS_SHARDS`. Every judge-tests-run step with a non-empty
+/// `shard` must pass exactly `${{ matrix.k }}/${{ env.MUTANTS_SHARDS }}`
+/// from a job whose `strategy.matrix.k` is 0..MUTANTS_SHARDS-1 (matrices
+/// cannot read env), and every judge-tests-check step must pass
+/// `mutants-shards: ${{ env.MUTANTS_SHARDS }}`.
+pub const MUTANTS_SHARDS_ENV: &str = "MUTANTS_SHARDS";
+const SHARD_EXPR: &str = "${{ matrix.k }}/${{ env.MUTANTS_SHARDS }}";
+const SHARDS_EXPR: &str = "${{ env.MUTANTS_SHARDS }}";
+const TESTS_CHECK_ACTION: &str = "./.github/actions/judge-tests-check";
+
+fn shards_env(doc: &Yaml) -> Option<u64> {
+    key(doc, "env")
+        .and_then(|e| key(e, MUTANTS_SHARDS_ENV))
+        .and_then(Yaml::as_str)
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|n| (1..=256).contains(n))
+}
+
+pub fn check_mutants_shards(name: &str, text: &str) -> Vec<String> {
+    let Ok(docs) = YamlLoader::load_from_str(text) else {
+        return vec![format!("{name}: YAML parse error")];
+    };
+    let Some(doc) = docs.first() else {
+        return vec![];
+    };
+    let Some(Yaml::Hash(jobs)) = key(doc, "jobs") else {
+        return vec![];
+    };
+    let n = shards_env(doc);
+    let mut errs = Vec::new();
+    for (jn, job) in jobs {
+        let jn = jn.as_str().unwrap_or("?");
+        let Some(Yaml::Array(steps)) = key(job, "steps") else {
+            continue;
+        };
+        for st in steps {
+            let uses = norm_uses(key(st, "uses").and_then(Yaml::as_str).unwrap_or(""));
+            let with = |k: &str| {
+                key(st, "with")
+                    .and_then(|w| key(w, k))
+                    .and_then(Yaml::as_str)
+            };
+            let sharded =
+                uses == norm_uses(TESTS_RUN_ACTION) && with("shard").is_some_and(|v| !v.is_empty());
+            let checks = uses == norm_uses(TESTS_CHECK_ACTION);
+            if !sharded && !checks {
+                continue;
+            }
+            let Some(n) = n else {
+                errs.push(format!(
+                    "{name}: job {jn}: mutants shards need top-level env {MUTANTS_SHARDS_ENV} (a number 1..256)"
+                ));
+                continue;
+            };
+            if checks && with("mutants-shards") != Some(SHARDS_EXPR) {
+                errs.push(format!(
+                    "{name}: job {jn}: mutants-shards must be {SHARDS_EXPR}"
+                ));
+            }
+            if sharded {
+                if with("shard") != Some(SHARD_EXPR) {
+                    errs.push(format!("{name}: job {jn}: shard must be {SHARD_EXPR}"));
+                }
+                let ks: Option<Vec<u64>> = key(job, "strategy")
+                    .and_then(|s| key(s, "matrix"))
+                    .and_then(|m| key(m, "k"))
+                    .and_then(Yaml::as_vec)
+                    .and_then(|v| {
+                        v.iter()
+                            .map(|y| y.as_i64().and_then(|i| u64::try_from(i).ok()))
+                            .collect()
+                    });
+                if ks != Some((0..n).collect()) {
+                    errs.push(format!(
+                        "{name}: job {jn}: strategy.matrix.k must be exactly 0..{} ({MUTANTS_SHARDS_ENV} = {n})",
+                        n - 1
+                    ));
+                }
+            }
+        }
+    }
+    errs
+}
 
 pub fn check_guard_fixture(name: &str, text: &str) -> Vec<String> {
     let Ok(docs) = YamlLoader::load_from_str(text) else {
@@ -546,15 +709,49 @@ pub fn check_guard_fixture(name: &str, text: &str) -> Vec<String> {
             continue;
         };
         for st in steps {
-            if key(st, "uses").and_then(Yaml::as_str) != Some(GUARD_ACTION) {
-                continue;
+            let uses = key(st, "uses").and_then(Yaml::as_str).unwrap_or("");
+            // GitHub matches input names case-insensitively, so a case variant
+            // (or a duplicate) of an input could override the checked one.
+            if let Some(Yaml::Hash(w)) = key(st, "with") {
+                let keys: Vec<&str> = w.keys().filter_map(Yaml::as_str).collect();
+                for (i, k) in keys.iter().enumerate() {
+                    let kl = k.to_ascii_lowercase();
+                    if keys[..i].iter().any(|o| o.eq_ignore_ascii_case(k)) {
+                        errs.push(format!("{name}: job {jn}: `with:` key {k} repeats another key in a different case"));
+                    }
+                    if kl == "selftest-fixture" && *k != "selftest-fixture" {
+                        errs.push(format!(
+                            "{name}: job {jn}: `with:` key {k} must be spelled selftest-fixture"
+                        ));
+                    }
+                    if norm_uses(uses).starts_with(".github/actions/") && *k != kl {
+                        errs.push(format!("{name}: job {jn}: `with:` key {k} for a local action must be lower case"));
+                    }
+                    if !selftest
+                        && kl == "selftest-fixture"
+                        && w.get(&Yaml::String(k.to_string())).and_then(Yaml::as_str) != Some("")
+                    {
+                        errs.push(format!(
+                            "{name}: job {jn}: selftest-fixture must be \"\" outside judge-selftest.yml"
+                        ));
+                    }
+                }
             }
+            let Some((action, required)) = FIXTURE_ACTIONS
+                .iter()
+                .find(|(a, _)| norm_uses(a) == norm_uses(uses))
+                .copied()
+            else {
+                continue;
+            };
+            let short = action.trim_start_matches("./.github/actions/");
             let with = |k: &str| {
                 key(st, "with")
                     .and_then(|w| key(w, k))
                     .and_then(Yaml::as_str)
             };
-            if !selftest {
+            if !selftest && action == GUARD_ACTION {
+                // (bot-id/flynn-key-fp case variants are rejected above.)
                 for (k, want) in [
                     ("bot-id", "${{ vars.MCP_BOT_ID }}"),
                     ("flynn-key-fp", "${{ vars.FLYNN_KEY_FP }}"),
@@ -570,11 +767,11 @@ pub fn check_guard_fixture(name: &str, text: &str) -> Vec<String> {
             match (selftest, fx.and_then(Yaml::as_str)) {
                 (false, Some("")) => {}
                 (false, _) => errs.push(format!(
-                    "{name}: job {jn}: judge-guard must have selftest-fixture: \"\" (fixture mode is for judge-selftest.yml only)"
+                    "{name}: job {jn}: {short} must have selftest-fixture: \"\" (fixture mode is for judge-selftest.yml only)"
                 )),
-                (true, Some(v)) if !v.is_empty() => {}
+                (true, Some(v)) if !v.is_empty() || !required => {}
                 (true, _) => errs.push(format!(
-                    "{name}: job {jn}: judge-guard in the self-test must name its fixture"
+                    "{name}: job {jn}: {short} in the self-test must name its fixture"
                 )),
             }
         }
@@ -627,7 +824,7 @@ mod tests {
 
     fn good() -> String {
         format!(
-            "name: ok\non:\n  pull_request:\npermissions: {{}}\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@{SHA} # v7.0.1\n        with:\n          persist-credentials: false\n      - name: use env\n        env:\n          HEAD: ${{{{ github.event.pull_request.head.sha }}}}\n        run: echo \"$HEAD\" ${{{{ runner.os }}}}\n      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n        with:\n          name: x\n          path: x\n          retention-days: 3\n"
+            "name: ok\non:\n  pull_request:\npermissions: {{}}\ndefaults:\n  run:\n    shell: bash\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@{SHA} # v7.0.1\n        with:\n          persist-credentials: false\n      - name: use env\n        env:\n          HEAD: ${{{{ github.event.pull_request.head.sha }}}}\n        run: echo \"$HEAD\" ${{{{ runner.os }}}}\n      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n        with:\n          name: x\n          path: x\n          retention-days: 3\n"
         )
     }
 
@@ -814,6 +1011,7 @@ mod tests {
         // merge.yml must have one
         let e = lint_workflow("merge.yml", &good(), None);
         assert!(e.iter().any(|m| m.contains("run-name")), "{e:?}");
+        // good() carries the pipefail defaults every workflow needs.
         assert!(
             lint_workflow(
                 "merge.yml",
@@ -919,10 +1117,13 @@ mod tests {
 
     fn parity_file(extra_with: &str) -> String {
         format!(
-            "permissions: {{}}\njobs:\n{}{}{}",
+            "permissions: {{}}\njobs:\n{}{}{}{}{}{}",
             parity_job("tests-run", extra_with),
+            parity_job("mutants-run", extra_with),
             parity_job("tests-check", extra_with),
-            parity_job("guard", extra_with)
+            parity_job("guard", extra_with),
+            parity_job("canaries", extra_with),
+            parity_job("rectifier", extra_with)
         )
     }
 
@@ -946,6 +1147,61 @@ mod tests {
             .is_empty()
         );
         assert!(check_guard_fixture("judge-selftest.yml", &wf("fx")).is_empty());
+        let rect = |v: &str| {
+            format!(
+                "jobs:\n  rectifier:\n    steps:\n      - uses: ./.github/actions/judge-rectifier\n        with:\n          selftest-fixture: {v}\n"
+            )
+        };
+        assert!(check_guard_fixture("judge.yml", &rect("\"\"")).is_empty());
+        assert!(
+            check_guard_fixture("judge.yml", &rect("crates/xtask/tests/fixtures/rectifier"))
+                .iter()
+                .any(|e| e.contains("judge-rectifier"))
+        );
+        assert!(check_guard_fixture("judge-selftest.yml", &rect("fx")).is_empty());
+        assert!(!check_guard_fixture("judge-selftest.yml", &rect("\"\"")).is_empty());
+        // judge-tests-run: "" required in production, optional in the self-test.
+        let tr = |v: &str| {
+            format!(
+                "jobs:\n  tests-run:\n    steps:\n      - uses: ./.github/actions/judge-tests-run\n        with:\n          selftest-fixture: {v}\n"
+            )
+        };
+        assert!(check_guard_fixture("judge.yml", &tr("\"\"")).is_empty());
+        assert!(!check_guard_fixture("judge.yml", &tr("fx")).is_empty());
+        assert!(check_guard_fixture("judge-selftest.yml", &tr("\"\"")).is_empty());
+        assert!(check_guard_fixture("judge-selftest.yml", &tr("fx")).is_empty());
+        // R7 (P4 re-review of ec45415): two bypasses of the fixture check.
+        for action in ["judge-tests-run", "judge-guard", "judge-rectifier"] {
+            let slash = format!(
+                "jobs:\n  j:\n    steps:\n      - uses: ./.github/actions/{action}/\n        with:\n          selftest-fixture: fx\n"
+            );
+            assert!(
+                check_guard_fixture("judge.yml", &slash)
+                    .iter()
+                    .any(|e| e.contains("selftest-fixture")),
+                "trailing slash: {action}"
+            );
+            let upper = format!(
+                "jobs:\n  j:\n    steps:\n      - uses: ./.github/actions/{action}\n        with:\n          selftest-fixture: \"\"\n          SELFTEST-FIXTURE: fx\n"
+            );
+            let e = check_guard_fixture("judge.yml", &upper);
+            assert!(
+                e.iter()
+                    .any(|m| m.contains("SELFTEST-FIXTURE must be spelled")),
+                "{action}: {e:?}"
+            );
+            assert!(
+                e.iter().any(|m| m.contains("different case")),
+                "{action}: {e:?}"
+            );
+            // Case variants are rejected in the self-test too.
+            assert!(!check_guard_fixture("judge-selftest.yml", &upper).is_empty());
+        }
+        // Upper-case path and an unknown action carrying a fixture are caught too.
+        let caps = "jobs:\n  j:\n    steps:\n      - uses: ./.github/actions/Judge-Guard\n        with:\n          selftest-fixture: fx\n";
+        assert!(!check_guard_fixture("judge.yml", caps).is_empty());
+        let other = "jobs:\n  j:\n    steps:\n      - uses: ./.github/actions/other\n        with:\n          selftest-fixture: fx\n";
+        assert!(!check_guard_fixture("merge.yml", other).is_empty());
         let unpinned = wf("\"\"").replace("${{ vars.FLYNN_KEY_FP }}", "SHA256:abc");
         assert!(!check_guard_fixture("judge.yml", &unpinned).is_empty());
         assert!(!check_guard_fixture("judge-selftest.yml", &wf("\"\"")).is_empty());
@@ -962,6 +1218,68 @@ mod tests {
         assert!(
             repo("judge.yml").contains(GUARD_ACTION) && repo("merge.yml").contains(GUARD_ACTION)
         );
+        assert!(repo("judge.yml").contains(RECTIFIER_ACTION));
+    }
+
+    #[test]
+    fn every_workflow_needs_bash_pipefail_defaults() {
+        let with = good();
+        let base = with.replacen("defaults:\n  run:\n    shell: bash\n", "", 1);
+        assert_ne!(base, with);
+        // The gate workflows and any other workflow (review-2 J-02.1: derezz.yml).
+        for name in [
+            "judge.yml",
+            "judge-selftest.yml",
+            "merge.yml",
+            "evidence.yml",
+            "derezz.yml",
+            "other.yml",
+        ] {
+            assert!(
+                lint_workflow(name, &base, None)
+                    .iter()
+                    .any(|e| e.contains("pipefail")),
+                "{name}"
+            );
+            assert!(
+                !lint_workflow(name, &with, None)
+                    .iter()
+                    .any(|e| e.contains("pipefail")),
+                "{name}"
+            );
+        }
+        // R7 (P4 review of 8572365): a job or step cannot switch the shell back.
+        let with = base.replacen(
+            "permissions: {}\n",
+            "permissions: {}\ndefaults:\n  run:\n    shell: bash\n",
+            1,
+        );
+        let job_sh = with.replacen(
+            "    runs-on: ubuntu-24.04\n",
+            "    runs-on: ubuntu-24.04\n    defaults:\n      run:\n        shell: sh\n",
+            1,
+        );
+        assert!(
+            lint_workflow("judge.yml", &job_sh, None)
+                .iter()
+                .any(|e| e.contains("job a: `defaults: run: shell` must be bash"))
+        );
+        let step_sh = with.replacen(
+            "      - name: use env\n",
+            "      - name: use env\n        shell: sh\n",
+            1,
+        );
+        assert!(
+            lint_workflow("judge.yml", &step_sh, None)
+                .iter()
+                .any(|e| e.contains("`shell` must be bash"))
+        );
+        let step_bash = with.replacen(
+            "      - name: use env\n",
+            "      - name: use env\n        shell: bash\n",
+            1,
+        );
+        assert!(lint_workflow("judge.yml", &step_bash, None).is_empty());
     }
 
     #[test]
@@ -973,6 +1291,88 @@ mod tests {
             "{:?}",
             check_selftest_parity(&a, &b)
         );
+    }
+
+    #[test]
+    fn merge_rechecks_the_pr_inside_the_lock_and_reads_only_trusted_comments() {
+        // R7 (review-2 J-06/PF-06, J-09.a), on the real workflow files.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+        let merge = read(".github/workflows/merge.yml");
+        let lock_step = merge
+            .split("- name: Re-check the PR, ci-ok and the merge-request comment (inside the lock)")
+            .nth(1)
+            .expect("inside-lock re-check step");
+        let lock_step = lock_step.split("- name: ").next().unwrap_or("");
+        for need in [
+            "repos/$REPO/pulls/$PR",
+            ".state == \"open\"",
+            ".draft == false",
+            ".base.ref == \"main\"",
+            ".base.repo.id == ($ENV.REPO_ID | tonumber)",
+            ".head.sha == $ENV.SHA",
+        ] {
+            assert!(lock_step.contains(need), "merge lock step lacks {need}");
+        }
+        assert!(merge.contains("--jq '[.[] | select((.user.id | tostring) == $ENV.BOT_ID)]'"));
+        let guard = read(".github/actions/judge-guard/action.yml");
+        assert_eq!(guard.matches("--jq \"$trusted\"").count(), 2);
+    }
+
+    #[test]
+    fn mutation_runs_cap_lints_and_bound_builds() {
+        // R7 (P4 review): a PR's #![deny(..)]/[lints] must not turn missed
+        // mutants into "unviable" ones; endless builds must end as timeouts.
+        // Read at run time (repository files outside this package).
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+        for (what, text) in [
+            (
+                "judge sandbox",
+                read(".github/actions/judge-tests-run/in-container.sh"),
+            ),
+            (
+                "mutants baseline",
+                read(".github/workflows/mutants-baseline.yml"),
+            ),
+            ("RINZLER", read("crates/rinzler/src/runner.rs")),
+        ] {
+            assert!(
+                text.contains("--cap-lints=true"),
+                "{what}: --cap-lints=true missing"
+            );
+            assert!(
+                text.contains("--build-timeout=600"),
+                "{what}: --build-timeout=600 missing"
+            );
+        }
+    }
+
+    #[test]
+    fn mutants_shard_count_has_one_source() {
+        let wf = |env: &str, ks: &str, shard: &str, shards: &str| {
+            format!(
+                "env:\n{env}jobs:\n  m:\n    strategy:\n      matrix:\n        k: [{ks}]\n    steps:\n      - uses: ./.github/actions/judge-tests-run\n        with:\n          shard: {shard}\n  c:\n    steps:\n      - uses: ./.github/actions/judge-tests-check\n        with:\n          mutants-shards: {shards}\n"
+            )
+        };
+        let env = "  MUTANTS_SHARDS: \"3\"\n";
+        let good = wf(env, "0, 1, 2", SHARD_EXPR, SHARDS_EXPR);
+        assert!(
+            check_mutants_shards("w.yml", &good).is_empty(),
+            "{:?}",
+            check_mutants_shards("w.yml", &good)
+        );
+        for bad in [
+            wf(env, "0, 1", SHARD_EXPR, SHARDS_EXPR),
+            wf(env, "0, 1, 2", "${{ matrix.k }}/3", SHARDS_EXPR),
+            wf(env, "0, 1, 2", SHARD_EXPR, "\"3\""),
+            wf("  OTHER: x\n", "0, 1, 2", SHARD_EXPR, SHARDS_EXPR),
+        ] {
+            assert!(!check_mutants_shards("w.yml", &bad).is_empty(), "{bad}");
+        }
+        // The tests (shard "") need no matrix.
+        let tests = "jobs:\n  t:\n    steps:\n      - uses: ./.github/actions/judge-tests-run\n        with:\n          shard: \"\"\n";
+        assert!(check_mutants_shards("w.yml", tests).is_empty());
     }
 
     #[test]
@@ -995,6 +1395,16 @@ mod tests {
             check_selftest_parity(&a, &perms)
                 .iter()
                 .any(|e| e.contains("permissions"))
+        );
+        let shards = a.replacen(
+            "  mutants-run:\n",
+            "  mutants-run:\n    strategy:\n      matrix:\n        k: [0, 1]\n",
+            1,
+        );
+        assert!(
+            check_selftest_parity(&a, &shards)
+                .iter()
+                .any(|e| e.contains("`strategy` differs"))
         );
         let missing = a.replace("  tests-check:", "  other:");
         assert!(

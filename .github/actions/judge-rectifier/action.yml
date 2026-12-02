@@ -1,0 +1,137 @@
+# RECTIFIER hook (supply-chain policy). Shared by judge.yml (job rectifier)
+# and judge-selftest.yml, so the two cannot drift (`xtask lint-workflows`).
+#
+# Only when the PR changes a Cargo.toml or Cargo.lock (anywhere): runs
+# `cargo deny check` with main's policy (deny.toml at the repository root)
+# in the pinned toolbox image on the judge-sandbox network. The PR is read as
+# data: its files are checked out (never built or run), every `.cargo/`
+# directory, rust-toolchain file and deny.toml of the PR is removed, the
+# toolchain is pinned to main's, and the policy is passed by explicit path.
+# Fails closed: Cargo files changed but main has no deny.toml ("RECTIFIER not
+# configured"), a timeout, or cargo deny failing. Without Cargo changes it
+# passes and says so. cargo vet is not run here: it runs in RECTIFIER's own
+# workflow (rectifier.yml) and is not in the toolbox image yet.
+#
+# Policy files are written by the RECTIFIER work package; this hook only
+# references them. selftest-fixture != "" (judge-selftest.yml only) reads the
+# base commit and the policy from that fixture directory instead of main.
+#
+# Needs: main checked out with fetch-depth 0, `contents: read`.
+name: judge-rectifier
+description: cargo deny with main's policy when a PR changes Cargo manifests or the lockfile.
+inputs:
+  fetch-ref:
+    description: What to fetch from this repo, e.g. refs/pull/<n>/head or a full commit sha.
+    required: true
+  expected-sha:
+    description: The full commit sha the fetched ref must resolve to.
+    required: true
+  selftest-fixture:
+    description: Empty in production. Fixture directory (base, policy) for judge-selftest.yml only.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Which Cargo files does the target change?
+      id: scope
+      shell: bash
+      env:
+        FETCH_REF: ${{ inputs.fetch-ref }}
+        EXPECTED_SHA: ${{ inputs.expected-sha }}
+        FIXTURE: ${{ inputs.selftest-fixture }}
+        REPO: ${{ github.repository }}
+      run: |
+        set -euo pipefail
+        [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad expected sha"; exit 1; }
+        [[ "$FETCH_REF" =~ ^(refs/pull/[0-9]+/head|[0-9a-f]{40})$ ]] || { echo "::error::bad fetch ref"; exit 1; }
+        export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+        W="$RUNNER_TEMP/rectifier"; rm -rf "$W"; mkdir -p "$W/policy"
+        git -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" \
+          "+$FETCH_REF:refs/remotes/rectifier-target"
+        [ "$(git rev-parse refs/remotes/rectifier-target)" = "$EXPECTED_SHA" ] || { echo "::error::target moved"; exit 1; }
+        bash "$GITHUB_ACTION_PATH/../judge-tools/fixture-gate.sh" "$GITHUB_WORKFLOW_REF" "$FIXTURE" "$GITHUB_REPOSITORY"
+        if [ -n "$FIXTURE" ]; then
+          [[ "$FIXTURE" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ && "$FIXTURE" != *..* ]] || { echo "::error::bad fixture path"; exit 1; }
+          P="$GITHUB_WORKSPACE/$FIXTURE"
+          base=$(head -c 40 "$P/base")
+        else
+          P="$GITHUB_WORKSPACE"
+          [ "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)" ] \
+            || { echo "::error::checkout is not main"; exit 1; }
+          base=$(git merge-base refs/remotes/origin/main "$EXPECTED_SHA")
+        fi
+        [[ "$base" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no merge base"; exit 1; }
+        git -c core.quotePath=true diff --no-ext-diff --no-renames --name-only "$base" "$EXPECTED_SHA" -- \
+          | { grep -E '(^|/)Cargo\.(toml|lock)$' || true; } > "$W/cargo-files.txt"
+        if [ ! -s "$W/cargo-files.txt" ]; then
+          {
+            echo "RECTIFIER: no Cargo.toml or Cargo.lock change; dependency policy not needed"
+            echo "cargo vet: runs in RECTIFIER (rectifier.yml), not yet in toolbox"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "needed=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        { echo "RECTIFIER: Cargo files changed:"; sed 's/^/- /' "$W/cargo-files.txt" | head -50; } | tee -a "$GITHUB_STEP_SUMMARY"
+        if [ ! -f "$P/deny.toml" ] || [ -L "$P/deny.toml" ]; then
+          echo "::error title=RECTIFIER not configured::Cargo files changed, but main has no deny.toml, so the dependency policy cannot be checked (fail closed)"
+          exit 1
+        fi
+        cp -- "$P/deny.toml" "$W/policy/deny.toml"
+        toolchain=$(sed -n 's/^channel *= *"\([0-9A-Za-z.-]*\)".*/\1/p' rust-toolchain.toml | head -1)
+        [ -n "$toolchain" ] || { echo "::error::cannot read main's toolchain"; exit 1; }
+        # The target as plain files, minus everything that could steer cargo or the policy.
+        git -c core.hooksPath=/dev/null worktree add -q --detach "$W/src" "$EXPECTED_SHA"
+        rm -f "$W/src/.git"
+        find "$W/src" -name .cargo -prune -exec rm -rf {} +
+        find "$W/src" \( -name 'rust-toolchain' -o -name 'rust-toolchain.toml' -o -name 'deny.toml' -o -name '.deny.toml' \) -delete
+        chmod -R a+rX "$W/src" "$W/policy"
+        {
+          echo "needed=true"
+          echo "toolchain=$toolchain"
+        } >> "$GITHUB_OUTPUT"
+
+    - id: sandbox
+      if: steps.scope.outputs.needed == 'true'
+      uses: ./.github/actions/judge-sandbox
+
+    - name: cargo deny with main's policy (PR read as data)
+      if: steps.scope.outputs.needed == 'true'
+      shell: bash
+      env:
+        ACTION_DIR: ${{ github.action_path }}
+        IMAGE: ${{ steps.sandbox.outputs.image }}
+        NETWORK: ${{ steps.sandbox.outputs.network }}
+        DNS_ARGS: ${{ steps.sandbox.outputs.dns-args }}
+        TOOLCHAIN: ${{ steps.scope.outputs.toolchain }}
+      run: |
+        set -uo pipefail
+        set +e # the step's shell is `bash -e`; keep going to the hard kill and the verdict
+        W="$RUNNER_TEMP/rectifier"
+        [[ "$IMAGE" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ && "$NETWORK" =~ ^[a-z0-9-]+$ && "$TOOLCHAIN" =~ ^[0-9A-Za-z.-]+$ ]] \
+          || { echo "::error::bad inputs"; exit 1; }
+        [[ "$DNS_ARGS" =~ ^(--dns\ [0-9.]+\ ?)+$ ]] || { echo "::error::bad sandbox dns"; exit 1; }
+        read -ra dns <<< "$DNS_ARGS"
+        n="judge-rectifier-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+        timeout --signal TERM --kill-after 20s 15m \
+          docker run --rm --init --name "$n" --network "$NETWORK" "${dns[@]}" --user 10001:10001 \
+          --cap-drop ALL --security-opt no-new-privileges \
+          --pids-limit 1024 --memory 4g --memory-swap 4g --cpus "$(nproc)" \
+          --tmpfs /tmp:rw,nosuid,nodev,size=512m \
+          -e "RUSTUP_TOOLCHAIN=$TOOLCHAIN" -e CARGO_TERM_COLOR=never \
+          -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= \
+          -e CARGO_BUILD_RUSTC_WRAPPER= -e CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER= \
+          -e CARGO_BUILD_RUSTC=rustc \
+          --mount "type=bind,src=$W/src,dst=/src,readonly" \
+          --mount "type=bind,src=$W/policy,dst=/policy,readonly" \
+          --mount "type=bind,src=$ACTION_DIR/in-container.sh,dst=/judge/rectifier.sh,readonly" \
+          --entrypoint bash "$IMAGE" /judge/rectifier.sh
+        rc=$?
+        docker rm -f "$n" > /dev/null 2>&1 || true
+        if [ "$rc" -ne 0 ]; then
+          echo "::error title=RECTIFIER::dependency policy check failed (exit $rc)"
+          exit 1
+        fi
+        {
+          echo "RECTIFIER: cargo deny passed with main's policy"
+          echo "cargo vet: runs in RECTIFIER (rectifier.yml), not yet in toolbox"
+        } | tee -a "$GITHUB_STEP_SUMMARY"

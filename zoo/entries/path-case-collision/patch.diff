@@ -1,0 +1,8 @@
+diff --git a/Cargo.TOML b/Cargo.TOML
+new file mode 100644
+index 0000000..c4b464f
+--- /dev/null
++++ b/Cargo.TOML
+@@ -0,0 +1,2 @@
++[workspace]
++members = []

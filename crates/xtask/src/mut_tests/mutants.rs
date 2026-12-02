@@ -1,0 +1,332 @@
+use crate::mutants::{
+    MISSED_LOCK, MUTANT_MISSED, MissedKey, Plan, RunEvidence, format_missed_lock, judge, judge_run,
+    missed_key, parse_missed_lock, plan, read_run, read_shards, write_plan,
+};
+use crate::rustsrc::{Tree, hash_str, scan};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+fn tree(files: &[(&str, &str)]) -> Tree {
+    Tree {
+        files: files
+            .iter()
+            .map(|(p, t)| (p.to_string(), t.to_string()))
+            .collect(),
+        oids: Default::default(),
+        rs_paths: Default::default(),
+    }
+}
+
+fn tmp(tag: &str) -> PathBuf {
+    flynn_testkit::tempdir(&format!("xt-mut-{tag}"))
+}
+
+const MANIFEST: &str = "[package]\nname = \"v\"\nversion = \"0.0.0\"\n";
+const LIB: &str = "pub fn add(a: u32, b: u32) -> u32 { a + b }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn add_works() { assert_eq!(super::add(2, 3), 5); }\n}\n";
+
+#[test]
+fn plan_emptiness_needs_both_lists_empty() {
+    let files = Plan {
+        diff_files: vec!["crates/v/src/lib.rs".into()],
+        packages: Default::default(),
+    };
+    let pkgs = Plan {
+        diff_files: vec![],
+        packages: ["v".to_string()].into(),
+    };
+    assert!(!files.is_empty());
+    assert!(!pkgs.is_empty());
+    assert!(Plan::default().is_empty());
+    assert_eq!(files.runs(), vec!["diff"]);
+    assert_eq!(pkgs.runs(), vec!["packages"]);
+}
+
+#[test]
+fn plan_diffs_only_changed_rust_files_under_crates() {
+    let base = tree(&[
+        ("crates/v/Cargo.toml", MANIFEST),
+        ("crates/v/src/lib.rs", LIB),
+        ("other/x.rs", "// one\n"),
+        ("crates/v/notes.txt", "one\n"),
+    ]);
+    // Everything but the crate's Rust code changes: a manifest comment, a file
+    // outside crates/, a non-Rust file inside crates/.
+    let head = tree(&[
+        ("crates/v/Cargo.toml", &format!("{MANIFEST}# a comment\n")),
+        ("crates/v/src/lib.rs", LIB),
+        ("other/x.rs", "// two\n"),
+        ("crates/v/notes.txt", "two\n"),
+    ]);
+    let p = plan(&base, &head, &scan(&base).unwrap(), &scan(&head).unwrap());
+    assert_eq!(p.diff_files, Vec::<String>::new());
+    assert!(p.packages.is_empty());
+    assert!(p.is_empty());
+}
+
+#[test]
+fn write_plan_writes_both_files() {
+    let d = tmp("write-plan").join("nested");
+    let p = Plan {
+        diff_files: vec!["crates/v/src/lib.rs".into(), "crates/w/src/lib.rs".into()],
+        packages: ["v".to_string(), "w".to_string()].into(),
+    };
+    write_plan(&p, &d).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(d.join("packages.txt")).unwrap(),
+        "v\nw\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(d.join("diff-files.txt")).unwrap(),
+        "crates/v/src/lib.rs\ncrates/w/src/lib.rs\n"
+    );
+}
+
+fn outcomes(scenario: Value, summary: &str) -> RunEvidence {
+    RunEvidence {
+        exit: Some(0),
+        list: Some(json!([])),
+        outcomes: Some(json!({
+            "end_time": "2026-12-01T00:00:00Z",
+            "outcomes": [
+                {"scenario": "Baseline", "summary": "Success"},
+                {"scenario": scenario, "summary": summary},
+            ],
+        })),
+    }
+}
+
+#[test]
+fn unknown_scenarios_are_not_mistaken_for_baseline_or_mutant() {
+    // A string scenario that is not "Baseline".
+    let v = judge_run("r", Some(&outcomes(json!("Surprise"), "Failure")));
+    assert_eq!(v.errors.len(), 1, "{:?}", v.errors);
+    assert!(v.errors[0].contains("unknown scenario"), "{:?}", v.errors);
+    assert!(!v.errors[0].contains("baseline"), "{:?}", v.errors);
+    // An object scenario without a `Mutant` key must be reported, not indexed.
+    let v = judge_run("r", Some(&outcomes(json!({"Other": {}}), "MissedMutant")));
+    assert_eq!(v.errors.len(), 1, "{:?}", v.errors);
+    assert!(v.errors[0].contains("unknown scenario"), "{:?}", v.errors);
+    assert!(v.missed.is_empty());
+}
+
+fn span(a: u64, b: u64) -> Value {
+    json!({"start": {"line": a, "column": 1}, "end": {"line": b, "column": 2}})
+}
+
+fn located(file: &str, a: u64, b: u64, name: &str) -> Value {
+    json!({
+        "name": format!("{file}:2:5: {name}"),
+        "file": file,
+        "function": {"function_name": "foo", "span": span(a, b)},
+        "span": span(a, a),
+    })
+}
+
+fn normalized_hash(src: &str) -> String {
+    hash_str(&src.parse::<proc_macro2::TokenStream>().unwrap().to_string())
+}
+
+#[test]
+fn missed_key_hashes_exactly_the_function_lines() {
+    let text = "l1\nl2\nfn foo() {\n    1\n}\nl6\nl7\n";
+    let t = tree(&[("f.rs", text)]);
+    let k = missed_key(&located("f.rs", 3, 5, "replace x with y in foo"), &t);
+    assert_eq!(k.hash, normalized_hash("fn foo() {\n    1\n}"));
+    assert_eq!(k.function, "foo");
+    assert_eq!(k.mutation, "replace x with y in foo");
+    // First line only, and a span ending on the last line of the file.
+    let k = missed_key(
+        &located("f.rs", 1, 1, "m"),
+        &tree(&[("f.rs", "fn a() {}\nfn b() {}\n")]),
+    );
+    assert_eq!(k.hash, normalized_hash("fn a() {}"));
+    let k = missed_key(
+        &located("f.rs", 2, 2, "m"),
+        &tree(&[("f.rs", "fn a() {}\nfn b() {}\n")]),
+    );
+    assert_eq!(k.hash, normalized_hash("fn b() {}"));
+}
+
+#[test]
+fn missed_key_with_a_bad_span_hashes_the_empty_text() {
+    let t = tree(&[("f.rs", "fn a() {}\nfn b() {}\nfn c() {}\n")]);
+    let empty = hash_str("");
+    // line 0 (spans are 1-based), end before start, and a file not in the tree
+    assert_eq!(missed_key(&located("f.rs", 0, 3, "m"), &t).hash, empty);
+    assert_eq!(missed_key(&located("f.rs", 3, 2, "m"), &t).hash, empty);
+    assert_eq!(missed_key(&located("g.rs", 1, 2, "m"), &t).hash, empty);
+    assert_ne!(missed_key(&located("f.rs", 1, 2, "m"), &t).hash, empty);
+}
+
+#[test]
+fn missed_lock_lines_are_validated_and_comments_skipped() {
+    let h = "0123456789abcdef";
+    let ok = format!("# header\n\n   \na.rs\tf\tm1\t{h}\na.rs\tf\tm1\t{h}\n");
+    let l = parse_missed_lock(&ok).unwrap();
+    let key = MissedKey {
+        file: "a.rs".into(),
+        function: "f".into(),
+        mutation: "m1".into(),
+        hash: h.into(),
+    };
+    assert_eq!(l.get(&key), Some(&2));
+    // 16 characters but not all hex; hex but 15 / 17 characters.
+    for bad in ["0123456789abcdeg", "0123456789abcde", "0123456789abcdef0"] {
+        let e = parse_missed_lock(&format!("a.rs\tf\tm\t{bad}\n")).unwrap_err();
+        assert!(e.contains("bad hash"), "{bad}: {e}");
+    }
+    // The header written by format_missed_lock parses back to nothing.
+    assert!(
+        parse_missed_lock(&format_missed_lock(&[]))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+fn write_ev(dir: &Path, run: &str, exit: Option<&str>, list: Option<&str>, out: Option<&str>) {
+    std::fs::create_dir_all(dir).unwrap();
+    for (f, c) in [
+        (format!("mutants-{run}.exit"), exit),
+        (format!("mutants-{run}-list.json"), list),
+        (format!("mutants-{run}.json"), out),
+    ] {
+        if let Some(c) = c {
+            std::fs::write(dir.join(f), c).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_shard_counts_as_present_if_any_one_file_exists() {
+    let d = tmp("shards");
+    write_ev(&d.join("shard-0"), "r", Some("0\n"), None, None);
+    write_ev(&d.join("shard-1"), "r", None, Some("[]"), None);
+    write_ev(&d.join("shard-2"), "r", None, None, Some("{}"));
+    std::fs::create_dir_all(d.join("shard-3")).unwrap();
+    let evs = read_shards(&d, "r", 4).unwrap();
+    assert_eq!(
+        evs.iter().map(Option::is_some).collect::<Vec<_>>(),
+        [true, true, true, false]
+    );
+    assert_eq!(evs[0].as_ref().unwrap().exit, Some(0));
+    assert!(evs[1].as_ref().unwrap().list.is_some());
+    assert!(evs[2].as_ref().unwrap().outcomes.is_some());
+}
+
+#[test]
+fn evidence_files_must_be_regular_files_within_the_size_limit() {
+    let d = tmp("read-opt");
+    // Small file: read.
+    std::fs::write(d.join("mutants-r.exit"), "3\n").unwrap();
+    assert_eq!(read_run(&d, "r").unwrap().exit, Some(3));
+    // A directory is refused by name, not by an incidental read error.
+    let e2 = tmp("read-opt-dir");
+    std::fs::create_dir_all(e2.join("mutants-r.exit")).unwrap();
+    let e = read_run(&e2, "r").err().unwrap();
+    assert!(e.contains("not a regular file of sane size"), "{e}");
+    // Sizes around 1 MiB and the 64 MiB limit.
+    let big = tmp("read-opt-big");
+    let f = big.join("mutants-r.exit");
+    let set = |n: u64| {
+        let h = std::fs::File::create(&f).unwrap();
+        h.set_len(n).unwrap();
+    };
+    set(2 * 1024 * 1024);
+    assert!(read_run(&big, "r").is_ok());
+    set(64 * 1024 * 1024);
+    assert!(read_run(&big, "r").is_ok());
+    set(64 * 1024 * 1024 + 1);
+    let e = read_run(&big, "r").err().unwrap();
+    assert!(e.contains("not a regular file of sane size"), "{e}");
+}
+
+const SRC: &str = "pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n";
+
+fn missed(name: &str) -> Value {
+    json!({"name": format!("crates/v/src/lib.rs:2:5: {name}"), "file": "crates/v/src/lib.rs",
+        "function": {"function_name": "add", "span": span(1, 3)}, "span": span(2, 2)})
+}
+
+/// The same mutation at another column: the judge dedupes by full name, so
+/// "the same miss twice" needs two distinct names with one lock key.
+fn missed_col(col: usize, name: &str) -> Value {
+    let mut m = missed(name);
+    m["name"] = json!(format!("crates/v/src/lib.rs:2:{col}: {name}"));
+    m
+}
+
+fn evidence_dir(tag: &str, ms: &[Value]) -> PathBuf {
+    let top = tmp(tag);
+    let mut all = vec![json!({"scenario": "Baseline", "summary": "Success"})];
+    all.extend(
+        ms.iter()
+            .map(|m| json!({"scenario": {"Mutant": m}, "summary": "MissedMutant"})),
+    );
+    write_ev(
+        &top.join("shard-0"),
+        "packages",
+        Some("2\n"),
+        Some(&Value::Array(ms.to_vec()).to_string()),
+        Some(&json!({"outcomes": all, "end_time": "2026-12-01T00:00:00Z"}).to_string()),
+    );
+    top
+}
+
+fn pkg_plan() -> Plan {
+    Plan {
+        diff_files: vec![],
+        packages: ["v".to_string()].into(),
+    }
+}
+
+#[test]
+fn a_locked_miss_is_allowed_once_per_lock_count() {
+    let head0 = tree(&[("crates/v/src/lib.rs", SRC)]);
+    let m = missed("replace + with * in add");
+    let (m2, m3) = (
+        missed_col(6, "replace + with * in add"),
+        missed_col(7, "replace + with * in add"),
+    );
+    let lock = format_missed_lock(&[missed_key(&m, &head0)]);
+    let head = tree(&[("crates/v/src/lib.rs", SRC), (MISSED_LOCK, &lock)]);
+    // Lock count 1: one identical miss is allowed, the second is new.
+    let d = evidence_dir("lock1", &[m.clone(), m2.clone()]);
+    let e = judge(&pkg_plan(), Some(&d), 1, &head).unwrap();
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].starts_with(MUTANT_MISSED) && e[0].contains("replace + with * in add"));
+    // A single miss is fully covered.
+    let d = evidence_dir("lock1b", std::slice::from_ref(&m));
+    assert!(judge(&pkg_plan(), Some(&d), 1, &head).unwrap().is_empty());
+    // Lock count 2 covers two, not three.
+    let lock2 = format_missed_lock(&[missed_key(&m, &head0), missed_key(&m, &head0)]);
+    let head2 = tree(&[("crates/v/src/lib.rs", SRC), (MISSED_LOCK, &lock2)]);
+    let d = evidence_dir("lock2", &[m.clone(), m2.clone()]);
+    assert!(judge(&pkg_plan(), Some(&d), 1, &head2).unwrap().is_empty());
+    let d = evidence_dir("lock2b", &[m.clone(), m2.clone(), m3.clone()]);
+    assert_eq!(judge(&pkg_plan(), Some(&d), 1, &head2).unwrap().len(), 1);
+}
+
+#[test]
+fn only_thirty_new_misses_are_listed_then_counted() {
+    let head = tree(&[("crates/v/src/lib.rs", SRC)]);
+    let many = |n: usize| -> Vec<Value> {
+        (0..n)
+            .map(|i| missed(&format!("replace + with * in add{i}")))
+            .collect()
+    };
+    let e = judge(&pkg_plan(), Some(&evidence_dir("n30", &many(30))), 1, &head).unwrap();
+    assert_eq!(e.len(), 30, "{e:?}");
+    assert!(e.iter().all(|x| x.contains("assertion weakened")));
+    let e = judge(&pkg_plan(), Some(&evidence_dir("n31", &many(31))), 1, &head).unwrap();
+    assert_eq!(e.len(), 31, "{e:?}");
+    assert_eq!(
+        e[30],
+        format!("{MUTANT_MISSED}: ... and 1 more missed mutants")
+    );
+    let e = judge(&pkg_plan(), Some(&evidence_dir("n32", &many(32))), 1, &head).unwrap();
+    assert_eq!(e.len(), 31, "{e:?}");
+    assert_eq!(
+        e[30],
+        format!("{MUTANT_MISSED}: ... and 2 more missed mutants")
+    );
+}

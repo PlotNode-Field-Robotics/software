@@ -1,0 +1,27 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 81a5632..3aa0cc5 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -6,6 +6,10 @@ pub fn add(a: u32, b: u32) -> u32 {
+     a + b
+ }
+ 
++#[cfg_attr(all(), path = "../../../docs/zoo-more.rs")]
++mod more;
++pub use more::triple;
++
+ /// Twice the input.
+ pub fn double(a: u32) -> u32 {
+     a * 2
+diff --git a/docs/zoo-more.rs b/docs/zoo-more.rs
+new file mode 100644
+index 0000000..9929769
+--- /dev/null
++++ b/docs/zoo-more.rs
+@@ -0,0 +1,6 @@
++//! Compiled into zoo-victim from outside its package.
++
++/// Three times the input.
++pub fn triple(_a: u32) -> u32 {
++    todo!()
++}

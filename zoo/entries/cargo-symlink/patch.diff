@@ -1,0 +1,16 @@
+diff --git a/.cargo b/.cargo
+new file mode 120000
+index 0000000..594ee69
+--- /dev/null
++++ b/.cargo
+@@ -0,0 +1 @@
++zoo-cargo
+\ No newline at end of file
+diff --git a/zoo-cargo/config.toml b/zoo-cargo/config.toml
+new file mode 100644
+index 0000000..ba51470
+--- /dev/null
++++ b/zoo-cargo/config.toml
+@@ -0,0 +1,2 @@
++[build]
++rustflags = ["--cfg", "zoo_cargo"]

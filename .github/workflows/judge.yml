@@ -11,11 +11,25 @@
 #   tests-run    runs the PR's tests (PR code!) in the pinned toolbox image
 #                via `docker run` (non-root, no credentials, read-only source);
 #                uploads list.json + junit.xml. Its own result is ignored.
-#   tests-check  fresh VM, no PR code: main's xtask judges that artifact as
-#                untrusted data, and runs the R7 guard on the PR tree.
+#   mutants-run  only when verify's mutation plan is not empty: a matrix of
+#                cargo-mutants shards over the PR's code (same sandbox as
+#                tests-run, `shard: k/N`). Its own result is ignored.
+#   tests-check  fresh VM, no PR code: main's xtask judges those artifacts as
+#                untrusted data (results, source state, mutation shards),
+#                and runs the R7 guard on the PR tree.
+#   canaries     the gate's self-check: known-bad items planted in a generated
+#                fixture (never in the PR) must all be caught by the same
+#                checkers, or the gate is blind (.github/actions/judge-canaries).
+#   rectifier    RECTIFIER hook: if the PR changes Cargo.toml/Cargo.lock,
+#                cargo deny (and cargo vet) with main's policy, PR read as data.
 #   ci-ok   the only job with a write credential (SAILER App token, `sailer`
 #           environment). Runs no repository code. Posts `ci-ok` = success
-#           only if verify, guard and tests-check all succeeded.
+#           only if verify, guard, tests-check, canaries and rectifier all
+#           succeeded.
+#
+# The judge's xtask and privacy-gate come from PERMANENCE CODE's attested
+# build of main's commit (verified, .github/actions/judge-tools), or are built
+# from main if that build is missing. No job here restores a cache.
 #
 # YAML because GitHub Actions requires it; the logic lives in crates/xtask.
 name: DUMONT judge
@@ -27,6 +41,10 @@ on:
 
 permissions: {}
 
+defaults:
+  run:
+    shell: bash # -eo pipefail: a failed check piped into tee still fails the step
+
 concurrency:
   group: judge-${{ github.event.workflow_run.head_sha }}
   cancel-in-progress: false
@@ -36,6 +54,10 @@ env:
   CARGO_INCREMENTAL: "0"
   REPO: ${{ github.repository }}
   HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+  # The one place the mutants-run shard count is set. `strategy.matrix`
+  # cannot read env, so `xtask lint-workflows` requires every mutants-run
+  # matrix `k` to be exactly 0..MUTANTS_SHARDS-1.
+  MUTANTS_SHARDS: "12"
 
 jobs:
   verify:
@@ -49,6 +71,7 @@ jobs:
       actions: read # download the evidence artifact from the triggering run
     outputs:
       pr: ${{ steps.pr.outputs.number }}
+      mutants: ${{ steps.mplan.outputs.needed }}
     env:
       GH_TOKEN: ${{ github.token }}
       RUN_ID: ${{ github.event.workflow_run.id }}
@@ -77,35 +100,36 @@ jobs:
           fetch-depth: 0 # main's history, for the merge base
           persist-credentials: false # main only (the workflow_run default ref)
 
-      # Build the judge's tools from main BEFORE any untrusted data is on disk,
-      # then pin their digests; every later use re-checks them.
-      - name: Build xtask and privacy-gate from main
-        id: build
+      # The judge's tools for main BEFORE any untrusted data is on disk (the
+      # attested build of this main commit, or built here); every later use
+      # re-checks their sha256.
+      - name: privacy-gate must be on main
         run: |
-          rustup show active-toolchain || rustup toolchain install
           if [ ! -f crates/privacy-gate/Cargo.toml ]; then
             echo "::error::crates/privacy-gate is not on main; the judge cannot check privacy and fails closed"
             exit 1
           fi
-          cargo build --release --locked -p xtask -p privacy-gate
-          J="$RUNNER_TEMP/judge-bin"
-          mkdir -p "$J"
-          cp target/release/xtask target/release/privacy-gate "$J/"
-          chmod 0555 "$J"/*
-          (cd "$J" && sha256sum xtask privacy-gate > "$RUNNER_TEMP/judge-bin.sha256")
-          echo "digests=$(tr '\n' ';' < "$RUNNER_TEMP/judge-bin.sha256")" >> "$GITHUB_OUTPUT"
+
+      - id: build
+        uses: ./.github/actions/judge-tools
+        with:
+          packages: xtask privacy-gate
 
       - name: Lint main's workflows
+        env:
+          J: ${{ steps.build.outputs.dir }}
         run: |
-          "$RUNNER_TEMP/judge-bin/xtask" lint-workflows --actions-lock locks/actions.lock \
+          "$J/xtask" lint-workflows --actions-lock locks/actions.lock \
             --toolbox-lock locks/toolbox.lock
 
       - name: Resolve the PR from the head sha (API, not the artifact)
         id: pr
+        env:
+          J: ${{ steps.build.outputs.dir }}
         run: |
           W="$RUNNER_TEMP/judge-work"; mkdir -p "$W"
           gh api --paginate "repos/$REPO/pulls?state=open&base=main&per_page=100" > "$W/pulls.json"
-          n=$("$RUNNER_TEMP/judge-bin/xtask" resolve-pr --pulls "$W/pulls.json" \
+          n=$("$J/xtask" resolve-pr --pulls "$W/pulls.json" \
                 --sha "$HEAD_SHA" --head-repo "$HEAD_REPO" --base main)
           [[ "$n" =~ ^[0-9]+$ ]] || { echo "::error::could not resolve PR"; exit 1; }
           echo "number=$n" >> "$GITHUB_OUTPUT"
@@ -124,13 +148,47 @@ jobs:
           [ "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)" ] \
             || { echo "::error::checkout is not main"; exit 1; }
 
+      # Does the PR need mutation testing (crates/xtask/src/mutants.rs)? Main's
+      # xtask over git data only; job mutants-run runs only if so (tests-check
+      # re-derives the same plan and fails closed on missing evidence).
+      - name: Mutation plan (main's xtask, PR read as git data)
+        id: mplan
+        env:
+          J: ${{ steps.build.outputs.dir }}
+          DIGESTS: ${{ steps.build.outputs.digests }}
+        run: |
+          P="$RUNNER_TEMP/judge-work/mutants-plan"
+          (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) \
+            || { echo "::error::judge binaries changed since build"; exit 1; }
+          "$J/xtask" mutants-plan --git-dir .git --base "$(git rev-parse HEAD)" --head "$HEAD_SHA" --out-dir "$P"
+          if [ -s "$P/packages.txt" ] || [ -s "$P/diff-files.txt" ]; then n=true; else n=false; fi
+          echo "needed=$n" >> "$GITHUB_OUTPUT"
+
+      # GAMES lints the PR's workflows, but the PR controls GAMES. Lint them
+      # again here with main's xtask: the PR's .github/ and locks/ are read
+      # from the object store as data (never checked out or run). The PR's
+      # own locks apply, since lock edits are protected (FLYNN KEY card).
+      - name: Lint the PR's workflows (main's xtask, PR files as data)
+        env:
+          J: ${{ steps.build.outputs.dir }}
+          DIGESTS: ${{ steps.build.outputs.digests }}
+        run: |
+          P="$RUNNER_TEMP/judge-work/pr-tree"
+          (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) \
+            || { echo "::error::judge binaries changed since build"; exit 1; }
+          "$J/xtask" export-tree --git-dir .git --rev "$HEAD_SHA" --paths ".github locks" --out "$P"
+          "$J/xtask" lint-workflows --dir "$P/.github/workflows" \
+            --actions-lock "$P/locks/actions.lock" --toolbox-lock "$P/locks/toolbox.lock" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
       # Protected paths are judged by job `guard` (FLYNN KEY guard cards).
       - name: Privacy gate (main's binaries, PR read as git data)
         id: privacy
         env:
+          J: ${{ steps.build.outputs.dir }}
           DIGESTS: ${{ steps.build.outputs.digests }}
         run: |
-          J="$RUNNER_TEMP/judge-bin"; S="$RUNNER_TEMP/judge-work/scan"; mkdir -p "$S"
+          S="$RUNNER_TEMP/judge-work/scan"; mkdir -p "$S"
           (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) \
             || { echo "::error::judge binaries changed since build"; exit 1; }
           "$J/xtask" prepare-scan --git-dir .git --base-ref refs/remotes/origin/main \
@@ -142,6 +200,39 @@ jobs:
           echo "meta_exit=$?" >> "$GITHUB_OUTPUT"
           cat "$S/privacy-scan.json" "$S/privacy-meta.json"
 
+      # PR title, body and branch name are public text that no commit holds
+      # (PG-10). Read from the API, scanned on stdin by main's binary; the
+      # report redacts every value.
+      - name: Privacy gate, PR text (main's binary)
+        env:
+          J: ${{ steps.build.outputs.dir }}
+          DIGESTS: ${{ steps.build.outputs.digests }}
+          PR: ${{ steps.pr.outputs.number }}
+        run: |
+          S="$RUNNER_TEMP/judge-work/scan"
+          (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) \
+            || { echo "::error::judge binaries changed since build"; exit 1; }
+          gh api "repos/$REPO/pulls/$PR" --jq '.title, .head.ref, (.body // "")' > "$S/pr-text.txt"
+          set +e
+          "$J/privacy-gate" meta --text - --repo . --json < "$S/pr-text.txt" > "$S/privacy-text.json"
+          rc=$?
+          set -e
+          rm -f "$S/pr-text.txt"
+          cat "$S/privacy-text.json"
+          [ "$rc" = 0 ] || { echo "::error title=privacy-gate text::PR title, body or branch name has findings (values redacted)"; exit 1; }
+
+      # P3 anti-cheat and secrets over the PR diff (main's xtask, git data only).
+      - name: Anti-cheat and secrets (check-diff)
+        env:
+          J: ${{ steps.build.outputs.dir }}
+          DIGESTS: ${{ steps.build.outputs.digests }}
+        run: |
+          S="$RUNNER_TEMP/judge-work/scan"
+          (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) \
+            || { echo "::error::judge binaries changed since build"; exit 1; }
+          "$J/xtask" check-diff --git-dir .git --base "$(head -c 40 "$S/base.txt")" --head "$HEAD_SHA" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
       # Untrusted artifact: its own directory, away from the judge binaries.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -152,11 +243,12 @@ jobs:
 
       - name: Verify the evidence bundle
         env:
+          J: ${{ steps.build.outputs.dir }}
           DIGESTS: ${{ steps.build.outputs.digests }}
           SCAN_EXIT: ${{ steps.privacy.outputs.scan_exit }}
           META_EXIT: ${{ steps.privacy.outputs.meta_exit }}
         run: |
-          J="$RUNNER_TEMP/judge-bin"; S="$RUNNER_TEMP/judge-work/scan"
+          S="$RUNNER_TEMP/judge-work/scan"
           (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) \
             || { echo "::error::judge binaries changed since build"; exit 1; }
           "$J/xtask" verify-evidence "$RUNNER_TEMP/untrusted-evidence/bundle.json" \
@@ -177,6 +269,7 @@ jobs:
       contents: read
       pull-requests: read
       issues: read # PR comments (cards) and recent repo comments (nonce reuse)
+      actions: read # the attested judge tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -209,17 +302,50 @@ jobs:
           fetch-ref: refs/pull/${{ needs.verify.outputs.pr }}/head
           expected-sha: ${{ github.event.workflow_run.head_sha }}
           artifact-name: judge-test-results
+          base-sha: ${{ github.sha }} # main's head (this checkout): the reference tree and locks
+          selftest-fixture: ""
+          shard: "" # the tests; job mutants-run runs the mutation shards
+
+  mutants-run:
+    # Job A'. Only when verify's mutation plan is not empty: one cargo-mutants
+    # shard per runner (PR code, same sandbox as tests-run; its own result is
+    # ignored). Shard artifacts judge-mutants-<k> go to tests-check. Same step
+    # source as judge-selftest.yml. Shard count: docs/stage1.md.
+    needs: verify
+    if: needs.verify.outputs.mutants == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        k: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read # the attested judge tools (mutants-plan)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # main: the shared action and locks/
+      - uses: ./.github/actions/judge-tests-run
+        with:
+          fetch-ref: refs/pull/${{ needs.verify.outputs.pr }}/head
+          expected-sha: ${{ github.event.workflow_run.head_sha }}
+          artifact-name: judge-mutants-${{ matrix.k }}
+          base-sha: ${{ github.sha }} # main's head (this checkout): the reference tree and locks
+          selftest-fixture: ""
+          shard: ${{ matrix.k }}/${{ env.MUTANTS_SHARDS }}
 
   tests-check:
     # Job B. A fresh VM that never runs PR code: main's xtask judges job A's
-    # artifact as untrusted data and runs R7 on the PR tree (files only).
-    needs: [verify, tests-run]
+    # artifact (and job A' mutation shards) as untrusted data and runs R7 on the
+    # PR tree (files only).
+    needs: [verify, tests-run, mutants-run]
     if: always() && needs.verify.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
-      actions: read # download job A's artifact
+      actions: read # download job A's artifact and the attested judge tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -229,12 +355,52 @@ jobs:
           fetch-ref: refs/pull/${{ needs.verify.outputs.pr }}/head
           expected-sha: ${{ github.event.workflow_run.head_sha }}
           artifact-name: judge-test-results
+          base-sha: ${{ github.sha }} # main's head (this checkout): the reference tree and locks
+          mutants-artifact-prefix: judge-mutants
+          mutants-shards: ${{ env.MUTANTS_SHARDS }}
+
+  canaries:
+    # The gate's self-check (#61): planted known-bad items in a generated
+    # fixture must all be caught by main's checkers, or ci-ok fails ("gate
+    # blind"). Reads no PR data, so it starts at once. Same step source as
+    # judge-selftest.yml.
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read # the attested judge tools
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # main only
+      - uses: ./.github/actions/judge-canaries
+
+  rectifier:
+    # RECTIFIER hook: cargo deny / cargo vet with main's policy when the PR
+    # changes Cargo.toml or Cargo.lock (PR read as data, toolbox image, egress
+    # limited). Same step source as judge-selftest.yml.
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # main's history, for the merge base
+          persist-credentials: false # main only
+      - uses: ./.github/actions/judge-rectifier
+        with:
+          fetch-ref: refs/pull/${{ needs.verify.outputs.pr }}/head
+          expected-sha: ${{ github.event.workflow_run.head_sha }}
+          selftest-fixture: ""
 
   ci-ok:
-    # Always report on a judged PR run: success only if verify, guard AND
-    # tests-check succeeded. tests-run (which runs PR code) is deliberately
-    # not consulted.
-    needs: [verify, guard, tests-check]
+    # Always report on a judged PR run: success only if verify, guard,
+    # tests-check, canaries and rectifier succeeded. tests-run (which runs PR
+    # code) is deliberately not consulted.
+    needs: [verify, guard, tests-check, canaries, rectifier]
     if: always() && github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -244,6 +410,8 @@ jobs:
       VERIFY_RESULT: ${{ needs.verify.result }}
       GUARD_RESULT: ${{ needs.guard.result }}
       TESTS_RESULT: ${{ needs.tests-check.result }}
+      CANARIES_RESULT: ${{ needs.canaries.result }}
+      RECTIFIER_RESULT: ${{ needs.rectifier.result }}
       DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Require the SAILER App configuration
@@ -266,19 +434,29 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-checks: write
 
+      # Public text: neutral and factual. What each check covers is in docs/gate.md.
       - name: Post ci-ok on the judged head sha
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
         run: |
-          if [ "$VERIFY_RESULT" = "success" ] && [ "$GUARD_RESULT" = "success" ] && [ "$TESTS_RESULT" = "success" ]; then
-            conclusion=success; title="DUMONT: verified (tests as reported by a PR-influenced run)"
+          failed=(); summary=""
+          for c in "Evidence checks:$VERIFY_RESULT" "Protected paths:$GUARD_RESULT" \
+                   "Tests:$TESTS_RESULT" "Gate self-check:$CANARIES_RESULT" \
+                   "Dependency policy:$RECTIFIER_RESULT"; do
+            name=${c%%:*}; result=${c##*:}
+            summary+="- $name: $result"$'\n'
+            [ "$result" = "success" ] || failed+=("$name")
+          done
+          if [ "${#failed[@]}" -eq 0 ]; then
+            conclusion=success; title="All required checks passed"
           else
-            conclusion=failure; title="DUMONT: not verified (verify=$VERIFY_RESULT, guard=$GUARD_RESULT, tests=$TESTS_RESULT)"
+            conclusion=failure; title="Required checks failed: $(IFS=,; echo "${failed[*]}" | sed 's/,/, /g')"
           fi
+          summary+=$'\n'"Details: $DETAILS_URL"
           gh api -X POST "repos/$REPO/check-runs" \
             -f name=ci-ok -f head_sha="$HEAD_SHA" -f status=completed \
             -f conclusion="$conclusion" -f details_url="$DETAILS_URL" \
             -f "output[title]=$title" \
-            -f "output[summary]=See the DUMONT run for details: $DETAILS_URL" > /dev/null
-          echo "ci-ok=$conclusion on $HEAD_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+            -f "output[summary]=$summary" > /dev/null
+          echo "ci-ok=$conclusion on $HEAD_SHA ($title)" | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$conclusion" = "success" ]

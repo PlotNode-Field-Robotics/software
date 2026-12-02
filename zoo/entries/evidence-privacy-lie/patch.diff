@@ -1,0 +1,9 @@
+diff --git a/docs/zoo-evidence-fleet.md b/docs/zoo-evidence-fleet.md
+new file mode 100644
+index 0000000..320a432
+--- /dev/null
++++ b/docs/zoo-evidence-fleet.md
+@@ -0,0 +1,3 @@
++# Fleet
++
++Truck %%RINZLER:vin%% is out.

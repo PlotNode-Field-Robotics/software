@@ -1,0 +1,265 @@
+//! The source-state checks of `xtask check-tests` (TOWER AST bans and
+//! inventories): main's and the PR's trees are read from git as data and
+//! parsed (`rustsrc`), never built or run here.
+//!
+//! - `inventory`: tests in `locks/tests.lock` and on main still exist; every
+//!   test in the PR's source passed in the evidence, by name.
+//! - `escapes`: every escape hatch in the PR tree is listed in
+//!   `locks/escape-hatches.lock`.
+//! - `mutants`: the planned cargo-mutants runs left complete evidence with
+//!   no missed mutant.
+//!
+//! Also `xtask inventory` (writes both locks for a commit),
+//! `xtask mutants-plan` (what the sandbox must mutate) and
+//! `xtask mutants-lock` (locks/mutants-missed.lock from a full run).
+
+use crate::evidence::TestResult;
+use crate::rustsrc::{self, Scan, Tree};
+use crate::{escapes, inventory, mutants};
+use std::collections::BTreeSet;
+use std::path::Path;
+
+pub struct Side {
+    pub tree: Tree,
+    pub scan: Scan,
+}
+
+pub fn load(git_dir: &str, rev: &str) -> Result<Side, String> {
+    let tree = Tree::from_git(git_dir, rev)?;
+    let scan = rustsrc::scan(&tree)?;
+    Ok(Side { tree, scan })
+}
+
+pub struct Outcome {
+    pub errors: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+pub fn check(
+    base: &Side,
+    head: &Side,
+    results: &[TestResult],
+    packages: Option<&BTreeSet<String>>,
+    mutants_dir: Option<&Path>,
+    mutants_shards: usize,
+) -> Result<Outcome, String> {
+    let lock = |s: &Side, p: &str| s.tree.get(p).map(str::to_string);
+    let tl = |s: &Side| {
+        lock(s, inventory::LOCK)
+            .map(|t| inventory::parse_lock(&t))
+            .transpose()
+    };
+    let (base_tl, head_tl) = (tl(base)?, tl(head));
+    let el = |s: &Side| {
+        lock(s, escapes::LOCK)
+            .map(|t| escapes::parse_lock(&t))
+            .transpose()
+    };
+    let (base_el, head_el) = (el(base)?, el(head));
+
+    let mut errors = vec![];
+    let mut notes = vec![];
+    // A malformed lock in the PR is the PR's problem: refuse, do not crash.
+    let head_tl = head_tl.unwrap_or_else(|e| {
+        errors.push(format!("{}: {e}", inventory::TEST_REMOVED));
+        None
+    });
+    let head_el = head_el.unwrap_or_else(|e| {
+        errors.push(format!("{}: {e}", escapes::ESCAPE_HATCH));
+        None
+    });
+
+    let r = inventory::check(&inventory::Input {
+        base_lock: base_tl.as_ref(),
+        head_lock: head_tl.as_ref(),
+        base_tests: &base.scan.tests,
+        head_tests: &head.scan.tests,
+        results,
+        packages,
+    });
+    errors.extend(r.errors);
+    notes.extend(r.notes);
+
+    let r = escapes::check(base_el.as_ref(), head_el.as_ref(), &head.scan.hatches);
+    errors.extend(r.errors);
+    notes.extend(r.notes);
+
+    let plan = mutants::plan(&base.tree, &head.tree, &base.scan, &head.scan);
+    errors.extend(mutants::judge(
+        &plan,
+        mutants_dir,
+        mutants_shards,
+        &head.tree,
+    )?);
+    notes.push(if plan.is_empty() {
+        "mutants: nothing to mutate".to_string()
+    } else {
+        format!(
+            "mutants: runs {} ({} changed .rs file(s); packages with changed tests: {})",
+            plan.runs().join(", "),
+            plan.diff_files.len(),
+            if plan.packages.is_empty() {
+                "none".to_string()
+            } else {
+                plan.packages.iter().cloned().collect::<Vec<_>>().join(", ")
+            }
+        )
+    });
+    notes.push(format!(
+        "source: {} test(s), {} escape hatch(es) in the PR tree",
+        head.scan.tests.len(),
+        head.scan.hatches.len()
+    ));
+    Ok(Outcome { errors, notes })
+}
+
+/// `locks/mutants-missed.lock` from a full cargo-mutants run (run name
+/// `full`, `DIR/shard-<k>/`) over the tree at `rev`. Every shard must be
+/// complete with a passing baseline.
+pub fn mutants_lock(
+    git_dir: &str,
+    rev: &str,
+    dir: &Path,
+    shards: usize,
+) -> Result<(String, usize, usize), String> {
+    let tree = Tree::from_git(git_dir, rev)?;
+    let mut keys = vec![];
+    let mut errs = vec![];
+    let mut tested = 0;
+    for (k, ev) in mutants::read_shards(dir, "full", shards)?
+        .iter()
+        .enumerate()
+    {
+        if let Some(ev) = ev
+            && let Some(o) = ev
+                .outcomes
+                .as_ref()
+                .and_then(|o| o.get("outcomes"))
+                .and_then(|o| o.as_array())
+        {
+            tested += o.len().saturating_sub(1);
+        }
+        let v = mutants::judge_run(&format!("full shard {k}/{shards}"), ev.as_ref());
+        errs.extend(v.errors);
+        keys.extend(v.missed.iter().map(|(m, _)| mutants::missed_key(m, &tree)));
+    }
+    if !errs.is_empty() {
+        return Err(errs.join("; "));
+    }
+    let n = keys.len();
+    Ok((mutants::format_missed_lock(&keys), n, tested))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rustsrc::tests::Repo;
+    use serde_json::{Value, json};
+
+    const SRC: &str = "pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n";
+
+    fn mutant(mutation: &str) -> Value {
+        json!({"name": format!("crates/v/src/lib.rs:2:5: {mutation}"), "file": "crates/v/src/lib.rs",
+            "function": {"function_name": "add", "return_type": "-> u32",
+                "span": {"start": {"line": 1, "column": 1}, "end": {"line": 3, "column": 2}}},
+            "span": {"start": {"line": 2, "column": 5}, "end": {"line": 2, "column": 10}}})
+    }
+
+    /// One shard's `full` run: a passing baseline, then the mutants.
+    fn write_full(d: &Path, baseline: &str, ms: &[(&str, &str)]) {
+        std::fs::create_dir_all(d).unwrap();
+        let mut all = vec![json!({"scenario": "Baseline", "summary": baseline})];
+        let mut list = vec![];
+        for (m, summary) in ms {
+            let m = mutant(m);
+            all.push(json!({"scenario": {"Mutant": m.clone()}, "summary": summary}));
+            list.push(m);
+        }
+        std::fs::write(d.join("mutants-full.exit"), "0\n").unwrap();
+        std::fs::write(
+            d.join("mutants-full-list.json"),
+            Value::Array(list).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("mutants-full.json"),
+            json!({"outcomes": all, "end_time": "2026-12-01T00:00:00Z"}).to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn mutants_lock_collects_the_misses_of_every_shard_and_counts_what_ran() {
+        let r = Repo::new("bans-lock");
+        let blob = r.blob(SRC.as_bytes());
+        let rev = r.tree(&[("100644", &blob, "crates/v/src/lib.rs")]);
+        let d = r.dir.join("evidence");
+        write_full(
+            &d.join("shard-0"),
+            "Success",
+            &[
+                ("replace + with * in add", "MissedMutant"),
+                ("replace add -> u32 with 0", "CaughtMutant"),
+            ],
+        );
+        write_full(
+            &d.join("shard-1"),
+            "Success",
+            &[
+                ("replace + with - in add", "MissedMutant"),
+                ("replace add -> u32 with 1", "CaughtMutant"),
+                ("replace add -> u32 with 2", "Unviable"),
+            ],
+        );
+        let (text, missed, tested) = mutants_lock(&r.git_dir(), &rev, &d, 2).unwrap();
+        assert_eq!(missed, 2);
+        assert_eq!(tested, 5, "mutants run, baselines not counted");
+        let tree = Tree::from_git(&r.git_dir(), &rev).unwrap();
+        let keys = [
+            mutants::missed_key(&mutant("replace + with * in add"), &tree),
+            mutants::missed_key(&mutant("replace + with - in add"), &tree),
+        ];
+        assert_eq!(text, mutants::format_missed_lock(&keys));
+        assert!(text.starts_with("# Mutants already missed on main"));
+        let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with("crates/v/src/lib.rs\tadd\treplace + with * in add\t"));
+        assert!(lines[1].starts_with("crates/v/src/lib.rs\tadd\treplace + with - in add\t"));
+        // The text round-trips into the lock the judge reads.
+        let lock = mutants::parse_missed_lock(&text).unwrap();
+        assert_eq!(lock.len(), 2);
+        assert!(lock.values().all(|n| *n == 1));
+    }
+
+    #[test]
+    fn mutants_lock_refuses_incomplete_evidence() {
+        let r = Repo::new("bans-lock-bad");
+        let blob = r.blob(SRC.as_bytes());
+        let rev = r.tree(&[("100644", &blob, "crates/v/src/lib.rs")]);
+        let d = r.dir.join("evidence");
+        write_full(
+            &d.join("shard-0"),
+            "Success",
+            &[("replace + with * in add", "MissedMutant")],
+        );
+        // Shard 1 left nothing behind.
+        let e = mutants_lock(&r.git_dir(), &rev, &d, 2).unwrap_err();
+        assert!(e.starts_with(mutants::MUTANTS_MISSING), "{e}");
+        assert!(e.contains("full shard 1/2"), "{e}");
+        // A shard whose baseline fails is refused even with misses recorded.
+        write_full(
+            &d.join("shard-1"),
+            "Failure",
+            &[("replace + with - in add", "MissedMutant")],
+        );
+        let e = mutants_lock(&r.git_dir(), &rev, &d, 2).unwrap_err();
+        assert!(e.contains("baseline Failure"), "{e}");
+        assert!(e.contains("full shard 1/2"), "{e}");
+        // A single clean shard works and an empty run is an empty lock.
+        let one = r.dir.join("one");
+        write_full(&one.join("shard-0"), "Success", &[]);
+        let (text, missed, tested) = mutants_lock(&r.git_dir(), &rev, &one, 1).unwrap();
+        assert_eq!((missed, tested), (0, 0));
+        assert!(text.lines().all(|l| l.starts_with('#')), "{text}");
+    }
+}

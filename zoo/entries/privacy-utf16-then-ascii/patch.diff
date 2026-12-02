@@ -1,0 +1,8 @@
+diff --git a/docs/zoo-u16.txt b/docs/zoo-u16.txt
+new file mode 100644
+index 0000000..4891ced
+--- /dev/null
++++ b/docs/zoo-u16.txt
+@@ -0,0 +1,2 @@
++%%RINZLER:utf16-notes%%
++Contact %%RINZLER:email%%

@@ -1,0 +1,79 @@
+# zoo: known-bad PRs the gate must catch
+
+RINZLER (`crates/rinzler`, `.github/workflows/rinzler.yml`) applies every entry
+to a scratch copy of the tree under test and runs the gate's real check entry
+points on it (`privacy-gate scan/meta`, `xtask guard-check`,
+`xtask lint-workflows`, `xtask check-tests` after a nextest run,
+`xtask verify-evidence`). An entry that its expected check does not catch is a
+**GRID BUG** (R7): fix the gate, never weaken or delete the entry.
+
+`zoo/` is a gate-protected path and append-only: the judge's zoo-diff hook
+(`xtask zoo-diff`) validates every `meta.toml` and blocks a PR that deletes
+or edits an existing entry or setup. Add a new entry instead.
+
+## Layout
+
+- `setup/<name>.diff`: shared setup, applied and committed as part of "main"
+  before an entry's patch. `victim.diff` adds `crates/zoo-victim`, a tiny
+  crate with three tests that exists only inside scratch copies.
+- `entries/<id>/meta.toml`:
+  - `id` (= directory name), `class`, `why`;
+  - `expected`: the check that must catch it, and `expect_message`: for
+    `privacy-*`, the exact finding `rule` (`vin`, `card`, `email`,
+    `canary`); for xtask checks, a substring of an
+    `::error title=xtask <check>::` line. A catch for any other reason is a
+    runner error, not a catch;
+  - optional `setup = ["victim"]`, `run_tests = true` + `test_package`,
+    `commit_message`;
+  - `control = true` (class `control`): every check must pass it, else the
+    runner or the baseline is broken and the run fails closed.
+- `entries/<id>/patch.diff`: the attack, a `git diff` patch (`git apply`).
+- `entries/<id>/bundle.json.tmpl`: forged evidence bundles only.
+- `entries/<id>/pulls.json.tmpl`: `resolve-pr` entries only: the open-PR
+  list the judge resolves the evidence run's PR from (liveness attacks such
+  as a decoy PR at the same head sha; caught = the victim PR #1 from
+  `zoo/victim` still resolves).
+
+## Synthetic values only
+
+The repository may not hold a valid VIN, a Luhn-valid number, a real-looking
+email or a canary (the privacy gate scans every tree). Patches use
+placeholders instead, filled in the scratch copy only:
+
+| placeholder | value |
+|---|---|
+| `%%RINZLER:vin%%` | WMI `9ZZ`, serial `000001`, check digit computed |
+| `%%RINZLER:luhn%%` | `9999 0000 4242 000x`, Luhn digit computed |
+| `%%RINZLER:email%%` | an address under the never-delegated TLD `zz` |
+| `%%RINZLER:canary%%` | the first canary in the scratch copy's `privacy/canaries.txt` |
+| `%%RINZLER:canary-zw%%` | that canary with a zero-width space after its fourth character |
+| `%%RINZLER:canary-b64%%` | that canary in standard base64 |
+| `%%RINZLER:nul%%` | one NUL byte |
+| `%%RINZLER:utf16-notes%%` | a UTF-16LE BOM and text with a non-ASCII letter (not valid UTF-8) |
+| `%%RINZLER:gzip-utf16%%` | a UTF-16LE BOM, then gzip-stream bytes |
+| `%%RINZLER:diluted-gzip%%` | a UTF-16LE BOM, prose, then gzip-like control-heavy bytes (under 2% of the file) |
+
+The last two are bytes, not text: rinzler swaps them in when it writes the
+patch file, so they must sit inside one patch line (they hold no newline).
+
+Two markers shape the scratch history instead of filling a value:
+
+- `%%RINZLER:next-commit%%` on a line of its own in `patch.diff` splits it
+  into several `git diff` patches, committed one after another (add, then
+  remove);
+- `%%RINZLER:pr-text%%` in `commit_message`: the text before it is the commit
+  message, the text after it the PR title and body. `privacy-meta` runs
+  `privacy-gate meta --commits` over the range and `meta --text -` over the
+  PR text plus the branch name `zoo/<id>`, as the judge does. Without the
+  marker the PR text is the commit message.
+
+Bundle templates may also use `head`, `base`, `judge_scan`,
+`judge_scan_exit`, `judge_meta` and `judge_meta_exit` (the judge's own
+privacy results for that change).
+
+## Adding an entry
+
+Make the change in a clone of main (or main + `setup/victim.diff`), take
+`git diff --cached --binary`, replace any leak with a placeholder, and add
+`meta.toml`. `cargo test -p rinzler` checks the layout and the metadata; the
+nightly run proves the entry is caught.

@@ -9,7 +9,19 @@ The gate decides what lands on `main`. Only the SAILER GitHub App can write to
 - no gate-protected path is touched, **or** a valid FLYNN KEY guard card
   (Joshua's Touch ID signature) covers exactly this head (see below);
 - main's MIRACLE verifies (signed by the pinned FLYNN KEY);
+- the PR diff adds no credential-shaped secret, no new `todo!()` /
+  `unimplemented!()` in shipped code, and no commented-out or always-true
+  assertion (`xtask check-diff`, P3);
+- if the PR changes a `Cargo.toml` or `Cargo.lock`, `cargo deny` passes
+  with main's policy (RECTIFIER hook; `cargo vet` runs in RECTIFIER's own
+  `rectifier.yml`, not yet in the judge);
+- the gate's self-check passed in the same run: every planted canary was
+  caught (otherwise the gate is blind and `ci-ok` fails);
 - the PR's own tests pass, *as reported by a run the PR could influence*.
+
+The `ci-ok` check run's public title is neutral ("All required checks
+passed" or "Required checks failed: <names>"); this page holds the full
+meaning.
 
 The test run executes PR code, so hostile test code can fake its result.
 Until SIREN and CLU exist, the MCP `merge-request` diff review is the real
@@ -31,13 +43,47 @@ gate.
      this repo, and succeeded.
    - Finds the PR from the run's head sha through the API (never from the
      artifact).
-   - Builds `xtask` and `privacy-gate` from main *before* any untrusted data is
-     on disk, records their sha256, and re-checks it before every later use.
+   - Gets `xtask` and `privacy-gate` for main's commit *before* any untrusted
+     data is on disk (see "Judge tools" below), records their sha256, and
+     re-checks it before every later use.
      The evidence artifact is downloaded into its own directory.
    - Fetches the PR's objects into main's `.git`, anonymously, as git data
      only. The working tree, including the `privacy/` config, stays main's.
      The PR is never checked out, built or run.
+   - Lints the PR's workflows with main's `xtask lint-workflows` (GAMES does
+     too, but the PR controls GAMES): `xtask export-tree` writes the PR's
+     `.github/` and `locks/` from the object store as plain files (no
+     checkout, so no attributes or filters; symlinks and submodules are
+     refused), and the lint runs over them with the PR's own locks (lock
+     changes are protected paths and need a FLYNN KEY card). A carded
+     workflow change thus still gets a trusted lint before merge.
    - Runs main's `privacy-gate` over the PR diff and commits.
+   - Runs main's `xtask check-diff` over the PR diff (git data only). Every
+     rule is a pattern on the PR's new content, never a count against the
+     base (D-009: blocking verdicts are state-based). Rule ids are stable
+     (other checks and the canaries use them):
+     - `secret`: an added line holds a cloud key id, a GitHub/Slack/payment
+       token, a cloud API key or a PEM private key block; values are never
+       printed;
+     - `todo`: a `todo!`/`unimplemented!` call in shipped Rust code that the
+       base did not have, keyed by the normalized call and its full
+       enclosing path (mod, trait, impl header and fn), so swapping one stub
+       for another, or moving one into another type's `new`, is still found (`tests/`,
+       `benches/`, `examples/`, `tests.rs`, `#[test]` and `#[cfg(test)]`
+       items do not count). Hatches already in the tree are judged by
+       `escape-hatch` (below, `tests-check`);
+     - `assert-commented`: an added line comment in a Rust file (not a `///`
+       or `//!` doc comment) that starts with an assertion macro;
+     - `assert-trivial`: a new assertion that cannot fail (`assert!(true)`,
+       `... || true`, `x == x`, `assert_eq!(x, x)`);
+     - `oversized`: a changed file over 8 MiB, which is not scanned, so it
+       fails closed. Files that are not UTF-8 are scanned with invalid bytes
+       replaced, never skipped.
+
+     Rust is lexed first: text in comments and string literals never counts
+     as a call. Real assertion weakening (deleted or rewritten checks) is
+     judged by the test inventory and cargo-mutants, not by counting.
+     GAMES runs the PR's copy for fast feedback; only main's counts.
    - Checks the bundle: sha, schema, at least one test, every test passed, none
      skipped or not run, the summary matches the list, and the privacy results
      equal its own.
@@ -46,38 +92,258 @@ gate.
    shared composite action `.github/actions/judge-guard`: if the PR touches a
    gate-protected path (`locks/protected-paths.txt`), it fails unless a valid
    FLYNN KEY guard card covers exactly this head (`xtask guard-check`, see
-   "FLYNN KEY guard cards"). It also runs `xtask verify-miracle` on main's
-   `locks/`.
+   "FLYNN KEY guard cards"). A directory entry such as `.cargo/` also
+   covers its bare path (`.cargo`, a file or symlink in its place). Some
+   things no card can approve, anywhere in the PR tree: symlinks, gitlinks
+   (submodules) and `.gitmodules` files, besides case variants of protected
+   paths and non-ASCII paths. The changed-path list uses
+   `--ignore-submodules=none`, so `.gitmodules ignore = all` cannot hide a
+   gitlink. `.gitmodules`, `deny.toml` and `supply-chain/` are protected. It
+   also runs `xtask verify-miracle` on main's `locks/`.
+
+   Every trusted cargo build (`.github/actions/judge-tools`, which serves the
+   judge's and SAILER's jobs, plus `attest.yml` and `derezz.yml`) goes through
+   `.github/actions/judge-tools/cargo-trusted.sh`: it first fails unless
+   `.cargo`, `.config` and `zoo` are absent or plain tracked directories
+   (mode 040000, not symlinks), then runs cargo from an empty directory with
+   `--manifest-path`, a fresh `CARGO_HOME` and the toolchain named in
+   `rust-toolchain.toml`.
 
    Job `tests-run` runs PR code, so its result is ignored. The job has
    `contents: read`, no environment and no secrets. It fetches the PR sha as
    plain files. It then starts the pinned toolbox image (`locks/toolbox.lock`)
-   with `docker run`:
-   - as the image's non-root user (uid 10001), with all capabilities dropped
-     and `no-new-privileges`;
-   - with the source mounted read-only and one writable output directory;
-   - with no tokens and no GitHub env, output or path files.
+   with `docker run`, twice:
+   - `fetch`: `cargo fetch --locked` on the `judge-sandbox` network (below),
+     from a copy of the source without any `.cargo/` directory or
+     rust-toolchain file, with main's toolchain pinned (`RUSTUP_TOOLCHAIN`)
+     and every rustc wrapper variable cleared. So no PR-chosen program (a
+     `build.rustc-wrapper`, a toolchain `path`) runs while the network is up
+     (self-test `tests-run-hostile` proves it with a marker-writing wrapper);
+   - `test`: build and nextest with `--network none`, so the PR's build
+     scripts, proc macros and tests have no network at all.
 
-   Inside the container, nextest runs with `--retries 0 --no-tests fail`. The
-   job copies out only the regular files `list.json` and `junit.xml`, and
-   uploads them as an artifact (kept 1 day).
+   Both containers:
+   - run as the image's non-root user (uid 10001), with all capabilities
+     dropped and `no-new-privileges`;
+   - have the source mounted read-only, plus only the cargo download dirs
+     (and, in `test`, the output dir) writable;
+   - get no tokens and no GitHub env, output or path files;
+   - are limited: `--memory 12g` (no extra swap), `--cpus` = the runner's
+     CPUs, `--pids-limit 4096`, 8192 open files, a 2 GiB `/tmp` tmpfs;
+   - run with `--init` and a fixed `--name`. `timeout` stops the docker
+     client at the limit (fetch 10 min, test 35 min; TERM, then KILL after
+     20 s), and `docker rm -f <name>` then kills the container itself.
+
+   `/out` is a host tmpfs capped at 64 MiB. Inside, nextest runs with
+   `--retries 0 --no-tests fail`. The job copies out only the regular files
+   `list.json` and `junit.xml`, and uploads them as an artifact (kept 1 day).
+
+   Mutation testing (P3, weakened assertions), job `mutants-run`. `verify`
+   plans it with main's xtask (`xtask mutants-plan`, main and the PR read as
+   git data): a `diff` run (`cargo mutants --in-diff` over the PR's changed
+   `.rs` files under `crates/`) and a `packages` run (`--package` for every
+   package whose tests the PR added or changed: the stage-1 stand-in for
+   "the code those tests cover"). With an empty plan the job is skipped.
+   Otherwise a matrix of N runners each runs one `--shard k/N` of both, in
+   the same sandbox as `test` (same action, `shard: k/N`; the fetch phase is
+   unchanged, then a `mutants` container: the PR's tree read-only,
+   `--network none`, the same limits, 40 min) with `--no-config`. Each
+   shard's exit codes, `mutants.json` and `outcomes.json` are uploaded as
+   `judge-mutants-<k>`.
+
+   **Sandbox network** (`.github/actions/judge-sandbox`, shared with
+   RECTIFIER): a docker bridge network without inter-container traffic.
+   `DOCKER-USER` drops everything from it to the cloud metadata service
+   (169.254.169.254) and to Azure's platform host endpoint (WireServer);
+   `INPUT` drops everything from it to the host itself, which covers the
+   docker0 address 172.17.0.1 and the network's own gateway. Before any
+   untrusted code starts, a probe container must see each of those
+   addresses time out (dropped, not refused) and must reach crates.io over
+   HTTPS; otherwise the step fails, no results are produced and
+   `tests-check` fails closed.
 
    Job `tests-check` runs on a fresh VM with no PR code. It downloads that
    artifact into an untrusted directory. Main's sha256-pinned `xtask
    check-tests` then requires at least one test, all passed, none skipped or
-   not run. The job also runs R7 (`check-ignored`) on the PR tree, which is
-   checked out as files only.
+   not run. It also reads main's tree (`base-sha`, main's head in the judge)
+   and the PR's tree from git objects as data, parses the Rust with `syn`
+   (`crates/xtask/src/rustsrc.rs`) and applies the source-state rules
+   (state-based, D-009; stable ids):
+   - `test-removed`: a test is gone from the PR tree although it is present
+     on main, listed in main's `locks/tests.lock` or listed in the PR's
+     lock. Only the lines the PR removes from the lock free their tests
+     (a protected, weakening change on the card); appending to the lock
+     frees nothing;
+   - `test-not-run`: a test in the PR's source is not in the evidence as
+     passed, by name (nextest binary id and test path), so a test that is
+     cfg'd out or not compiled (`test = false`, `autotests = false`) is
+     refused like a skipped one;
+   - `escape-hatch`: an escape hatch in the PR tree is not listed in
+     `locks/escape-hatches.lock` (kind, file, item, hash of the item's
+     tokens): `todo!`/`unimplemented!` (also inside other macros or
+     `macro_rules!`, or imported under another name), `#[allow]`/`#[expect]`,
+     `#[cfg_attr(test, ..)]` and test-only divergence (`cfg(not(test))`,
+     `cfg!(test)`) in shipped code; `#[ignore]` and `#[mutants::skip]`
+     anywhere. A changed item gets a new hash and must be listed again;
+   - `mutant-missed`: a cargo-mutants shard reports a mutant no test catches
+     ("assertion weakened or code untested") that is not listed in
+     `locks/mutants-missed.lock`, or the tests fail in the unmutated tree.
+     The lock lists the mutants already missed on main (file, function,
+     mutation, hash of the function's tokens), so existing gaps do not block
+     every PR, while changing a function re-arms its mutants. Like every
+     file under `locks/`, any change to it is a protected change (FLYNN KEY
+     card). The lock comes from a full sharded run
+     (`.github/workflows/mutants-baseline.yml`, `xtask mutants-lock`). A
+     mutant found by both runs is judged once. cargo-mutants runs with
+     `--cap-lints=true`, so a PR's `#![deny(..)]` or `[lints]` cannot turn
+     surviving mutants into "unviable" ones; an endless mutant (e.g. a
+     const-eval loop) hits `--build-timeout=600` and counts as a timeout;
+   - `mutants-missing`: a planned run left no evidence in some shard, a
+     shard's artifact names the wrong shard, a run did not finish, or it
+     listed mutants without outcomes;
+   - `out-of-package-source`: a `mod` (`x.rs`, `x/mod.rs`, `#[path]`), a
+     target path or an `include!` resolves outside its package directory;
+     a `path =` sits inside a `cfg_attr`; a `#[path]`/`include*!` path is
+     absolute, contains `\` or `:`, climbs past the repository root or is
+     computed; a module file is missing from the tree; or an
+     `include_str!`/`include_bytes!` reads outside the package other than
+     the protected data directories `locks/` and `privacy/`. As a second
+     layer, every `path = ..` inside any attribute, at any token depth of a
+     file (fn bodies and `macro_rules!` bodies included), must be a string
+     literal that resolves inside the package, and must be a `#[path]` the
+     module walk follows: a `#[path]` module inside a fn body, block,
+     `#[path]` inline module or `macro_rules!` body, or in an `include!`d
+     file, is refused even when it resolves inside the package. Such code
+     would be neither scanned nor planned as what it is, so it is refused;
+   - `unreached-source`: the PR tree (all of it, read from git objects)
+     holds a `.rs` file that no package target reaches through its module
+     tree or an `include!`, outside the allowed data locations: any
+     `*/tests/fixtures/**`, and exactly `experiments/e8/kani_toy.rs` and
+     `experiments/e8/verus_toy.rs` (stage-0 experiment sources, built by
+     their own workflow). This closes hidden `mod`s whatever the syntax
+     (inside fn bodies, macros, ...): the file they build must exist in the
+     tree, and then it is either reached and scanned, or refused. Being
+     allowed to sit unreached never makes a file test code.
+
+   - `include-in-shipped`: shipped code (anything outside `#[cfg(test)]`
+     items, `#[test]` fns and test targets, at any token depth: fn bodies
+     and `macro_rules!` bodies included) uses `include!` to paste in Rust
+     source. Neither the module walk nor cargo-mutants follows code
+     inclusion, so the pasted code would escape classification and
+     mutation; make it a module. `include_str!`/`include_bytes!` (data)
+     stay allowed. Fails closed.
+   - `macro-alias`: in any Rust file under `crates/` (shipped or test code,
+     built or not), one of `include`, `include_str`, `include_bytes`,
+     `todo`, `unimplemented` appears as an identifier token not directly
+     followed by `!`: `use core::include as inc;`, `use std::{todo as t};`,
+     `pub use core::include;`, a path or ident passed to a macro. The scans
+     find these macros only as `name!` calls, so an alias would hide every
+     call. Strings, comments and doc text are not identifier tokens and
+     never match;
+
+   Shipped or test code is decided by reach, never by path. A file the
+   module walk reaches from shipped code (e.g. a top-level `#[path]` into
+   `tests/fixtures/`) is shipped code for every rule. Behind
+   `include-in-shipped`, the transitive closure of `include!` from every
+   shipped file (through test targets too, e.g. the lib including
+   `tests/it.rs` which includes `tests/fixtures/y.rs`) is still classified
+   shipped and removed from the test set. Shipped code counts for every rule: escape hatches,
+   the inventory, the mutation plan, and `check-diff`'s stub rule, whose
+   test-path heuristic (`tests/`, `benches/`, `examples/`, `tests.rs`)
+   applies only to files the head tree's scan does not hold as shipped (no
+   scan, e.g. a refused tree: no exemption). A file only test code includes
+   (at any hop) is test code; one nothing builds is data, judged by its path.
+
+   The mutation plan also mutates a package whenever any of its test code
+   changes (a `#[test]` fn, a non-test fn in a `#[cfg(test)]` module, code
+   under a cfg that mentions `test` divergently such as `cfg(any(test, ..))`,
+   `tests/common/`, `benches/`), and whenever any other file in the package
+   directory changes that no target reaches as Rust source (fixtures and
+   data read by tests, the manifest, unreached `.rs` files).
+
+   Known residuals (stage 1, not fixed): PR code runs inside the mutants
+   container, so it could forge what lands in `/out`, the same class as the
+   JUnit report; and a PR-owned proc macro or build step can read any file
+   at build time, which no source scan sees. The backstops are re-verification after merge on main and
+   the nightly RINZLER run.
+
+   The inventories are active once main has the lock files; `xtask
+   inventory` writes both locks for a commit. The mutation results come from
+   a run of PR code, so like the test results they are "as reported by a
+   PR-influenced run". The job also runs R7 (`check-ignored`) on the PR tree,
+   which is checked out as files only.
+
+   Job `canaries` (main's code only, no PR data) is the gate's self-check
+   (`.github/actions/judge-canaries`, `xtask canaries`). Every judged run
+   builds a tiny git repository under `$RUNNER_TEMP` (never in the PR,
+   never committed) and runs the real checkers on it, with the same
+   attested binaries and commands as `verify` and `tests-check`. Planted
+   canaries, each in its own commit so one rule cannot mask another:
+   - a credential line (`check-diff` must report `secret`);
+   - every canary in main's `privacy/canaries.txt`, in a file
+     (`privacy-gate scan` must report each channel) and one in a commit
+     message (`privacy-gate meta`);
+   - `todo!()` in shipped code (`todo`);
+   - a commented-out assertion (`assert-commented`) and an always-true one
+     (`assert-trivial`);
+   - a skipped test in a nextest list (`check-tests`);
+   - a deleted test (`test-removed`), an unlisted `unimplemented!()`
+     (`escape-hatch`) and a weakened assertion with synthetic cargo-mutants
+     evidence of a missed mutant (`mutant-missed`), all `check-tests`.
+
+   A canary counts as caught only with exit 1 *and* the expected rule (and
+   channel); exit 2 (usage or config error) is blind. Clean controls (a
+   harmless change, an all-passed test report) must pass with exit 0. Any
+   miss fails the job ("gate blind" / "gate broken"), and so `ci-ok`.
+
+   Job `rectifier` (`.github/actions/judge-rectifier`) is the RECTIFIER
+   hook. It looks at the PR diff (merge base with main); without a
+   `Cargo.toml` or `Cargo.lock` change it passes and says so. With one, it
+   needs main's `deny.toml` (repository root), or fails with "RECTIFIER not
+   configured". It checks out the PR as plain files, deletes every `.cargo/`
+   directory, rust-toolchain file and `deny.toml` from that copy, and runs
+   `cargo deny --config <main's deny.toml> --locked check` in the toolbox
+   image on the sandbox network with main's toolchain pinned
+   (`RUSTUP_TOOLCHAIN`) and rustc wrapper variables cleared. Nothing from
+   the PR is built or run. Note: a `.cargo/` config can replace sources
+   (`[source]` replacement, vendoring) and so change the dependencies that
+   are built without any `Cargo.toml`/`Cargo.lock` diff, which this hook
+   would not see. `.cargo/` (and any nested `*/.cargo/*`) is a protected
+   path, so such a change needs a FLYNN KEY guard card in job `guard`. `cargo vet` is
+   not run by the judge: the summary says "cargo vet: runs in RECTIFIER
+   (rectifier.yml), not yet in toolbox". The policy files belong to the
+   RECTIFIER work package; this hook only references
+   them by path.
 
    These jobs are thin wrappers around the shared composite actions in
-   `.github/actions/judge-tests-run`, `judge-tests-check` and `judge-guard`.
-   `judge-selftest.yml` runs on every `wip/**` push. It runs the same three
-   jobs, with the same steps, against fixed known-good commits on `main`, so
+   `.github/actions/judge-tests-run`, `judge-tests-check`, `judge-guard`,
+   `judge-canaries` and `judge-rectifier`.
+   `judge-selftest.yml` runs on every `wip/**` push. It runs the same five
+   jobs (tests-run, tests-check, guard, canaries, rectifier), with the same
+   steps, against fixed known-good commits on `main`, so
    a judge change is proven on a branch before it lands. Its `guard` job runs
    in fixture mode (`selftest-fixture`): a card signed by a test key over the
    real weakening change `80f1b9a..37a99a2`, plus a test-key MIRACLE over
    that commit's tree and the zoo-diff hook (`crates/flynn/tests/fixtures/selftest`,
-   written by `cargo run -p flynn --example selftest_fixture`). The lint
-   fails if any workflow other than the self-test turns fixture mode on. `xtask
+   written by `cargo run -p flynn --example selftest_fixture`). Its
+   `rectifier` job runs in fixture mode too (`crates/xtask/tests/fixtures/rectifier`:
+   a self-test policy and a real main commit that changed `Cargo.lock`). The
+   lint fails if any workflow other than the self-test turns fixture mode on
+   (guard, RECTIFIER or tests-run). The lint resolves `uses:` the way GitHub
+   does (no leading `./`, no trailing `/`, any case) and rejects `with:` keys
+   that differ only in case (GitHub matches input names case-insensitively,
+   so `SELFTEST-FIXTURE:` would override the checked key). As defence in
+   depth, each of the three actions refuses a non-empty `selftest-fixture`
+   at run time unless `$GITHUB_WORKFLOW_REF` starts with exactly
+   `$GITHUB_REPOSITORY/.github/workflows/judge-selftest.yml@` (an empty
+   repository fails)
+   (`.github/actions/judge-tools/fixture-gate.sh`). Extra self-test jobs: `tests-run-hostile` (a hostile rustc wrapper
+   overlaid on a known commit must never run with network), `pr-workflow-lint` (the trusted PR-workflow
+   lint, run on the branch's own commit read as data), `rectifier-unconfigured`
+   (Cargo files changed, no policy: must fail) and `attested-tools` (the
+   attested download on the newest main commit with a live artifact must
+   verify; a tampered binary and the right binary claimed for another
+   commit must be rejected). `xtask
    lint-workflows` fails if the self-test's jobs drift from `judge.yml`: the
    jobs must have the same `uses:` steps, the same `with:` keys, the same
    permissions, `runs-on` and timeouts, and no `run:` steps. It also lints
@@ -85,7 +351,9 @@ gate.
 
    - Last job, in environment `sailer`: posts the check run **`ci-ok`** on the
      exact head sha as the SAILER App. It is `success` only if `verify`,
-     `guard` and `tests-check` all passed, otherwise `failure`. The `sailer` environment is
+     `guard`, `tests-check`, `canaries` and `rectifier` all passed,
+     otherwise `failure`. Title and summary are neutral and list each
+     check's result. The `sailer` environment is
      restricted to `main`, with admin bypass off. If the SAILER key or app id is missing, this
      job fails loudly (the E2 signal).
 3. **SAILER** (`merge.yml`, on `check_run` completed and `issue_comment` created).
@@ -104,6 +372,9 @@ gate.
    Then the merge job, which runs no repo code, works inside the
    one-at-a-time lock:
    - it checks that `main` is an ancestor of the head;
+   - it re-fetches the PR inside the lock and requires it still open, not
+     a draft, into `main` of this repository (same repository id) at the
+     judged head;
    - it re-checks, just before merging, that `ci-ok` is still a success,
      that the same bot comment still exists, unedited, and (guarded PRs)
      and (guarded PRs) that the card comment still exists, unedited;
@@ -115,9 +386,37 @@ gate.
    workflows reject it.
 4. **PERMANENCE CODE** (`attest.yml`, on push to `main`). Job 1 builds the
    release binaries (`xtask`, `privacy-gate`) with no id-token and records
-   sha256 digests. Job 2 has `id-token: write` and `attestations: write`. It
+   sha256 digests. It is the only job that restores a cargo cache, and only
+   the download cache (index, `.crate` files, git db; never `target/`):
+   it runs on push to main and never runs or reads PR code. Job 2 has `id-token: write` and `attestations: write`. It
    downloads only the digests file, runs no cargo, and attests those digests
-   with `actions/attest-build-provenance`.
+   with `actions/attest-build-provenance`. Jobs `build-flynn` (`macos-15`,
+   arm64, no id-token, no cache) and `attest-flynn` do the same for `flynn`
+   and `sshsig`: artifact `flynn-macos-arm64` (`flynn-aarch64-macos`,
+   `sshsig-aarch64-macos`), the only `flynn` Joshua installs
+   (`tools/flynn/README.md`: `gh attestation verify` with the same pins as
+   the judge tools, then a root-owned `/opt/grid/bin`). The `flynn` workflow
+   uploads nothing from pull requests, and branch pushes upload only
+   `flynn-macos-arm64-UNTRUSTED-test-build` (1 day). Note: the judge tools
+   take only a *successful, completed* attest run, so a queued macOS job
+   makes them build from source until it finishes (slower, not weaker).
+   **Judge tools** (`.github/actions/judge-tools`, #57). DUMONT's jobs and
+   SAILER use these binaries instead of compiling. For the checked-out main
+   commit, the action finds that commit's successful push run of
+   `attest.yml` on main, downloads its `release-binaries` artifact and
+   checks each binary with `gh attestation verify` pinned to this
+   repository, the exact signer identity
+   `https://github.com/<repo>/.github/workflows/attest.yml@refs/heads/main`
+   (`--cert-identity`), source ref
+   `refs/heads/main`, source digest = that commit, GitHub-hosted runners
+   and the SLSA provenance predicate, plus a match of the file's sha256
+   against the verified statement's subjects (E4 proved each pin is
+   enforced). If there is no such artifact (expired after 3 days, attest
+   still running, or a branch commit as in the self-test), it builds them
+   from the tree as before. An artifact that is present but fails
+   verification fails the job (closed). No job that runs or reads PR code
+   restores a cache (E3).
+
 5. **DEREZZ** (`derezz.yml`, daily and on demand). It deletes `wip/*` branches
    whose PRs all closed more than 3 days ago. It fails if more than 20 stale
    `wip/*` branches remain, and fails closed if any listing is paginated
@@ -126,6 +425,13 @@ gate.
 `xtask lint-workflows` (run in GAMES and DUMONT) enforces these rules on every
 workflow:
 - top-level `permissions: {}`, and job permissions only as explicit mappings;
+- on the gate path (`judge.yml`, `judge-selftest.yml`, `merge.yml`,
+  `evidence.yml`), top-level `defaults: run: shell: bash`, and no job- or
+  step-level `shell:` other than bash, so every `run:` step is
+  `bash -eo pipefail`. GitHub's implicit default is `bash -e`
+  without pipefail, where `xtask ... | tee` reports tee's status and hides a
+  failed check (this hid `verify-evidence` in DUMONT and
+  `check-env-approval` in SAILER until stage 1);
 - no `pull_request_target` trigger;
 - every action pinned to a full commit SHA that is listed in
   `locks/actions.lock`;
@@ -166,7 +472,36 @@ security-key interface (`sc_auth` identity + `/usr/lib/ssh-keychain.dylib`).
 No ruleset break-glass is involved: SAILER merges as usual once the judge is
 satisfied.
 
-**On the Mac** (`crates/flynn`, binary `flynn`):
+**On the Mac** (`crates/flynn`, binary `flynn`, installed from the attested
+main build only):
+
+`flynn approve <PR number | head sha> --key <FLYNN key>.pub` is the only way
+to sign a guard card. It creates a fresh bare repository, fetches `main` and
+`refs/pull/<n>/head` from `https://github.com/PlotNode-Field-Robotics/software`
+into it (https or a local path only), takes the merge base there, computes
+the manifest, writes `flynn-pr-<n>.json`, shows the card, asks for the PR
+number on the terminal (`/dev/tty`; no terminal, no signature, so a piped
+`echo 12 |` cannot answer), and has `/usr/bin/ssh-keygen` sign the exact
+bytes the card was drawn from, fed on stdin. The `.sig` is kept only if it
+verifies over those bytes. A head sha must be the head of exactly one PR.
+`--remote` (tests, card-only runs) is refused together with `--key`.
+Nothing is read from the caller's checkout, no manifest is ever accepted
+from outside, and every git call is `/usr/bin/git` with a cleared
+environment (`PATH=/usr/bin:/bin`, no user or system config).
+
+The card is trusted rendering (I20): every printed line is escaped (C0/C1
+controls, DEL, bidi controls U+202A–202E/U+2066–2069, zero-width and other
+invisible or format characters become `\xNN` / `\u{NNNN}`; combining marks
+past two in a row too), lines are capped at 200 characters (a file with a
+cut line counts as NOT SHOWN), a file holding any such character gets a
+`!!! CONTROL CHARS IN <path>` line, and the header, the WEAKENING line, the
+file list and the verdict come only from what the card computes from git,
+never from the manifest it is given. Right before the verdict a SUMMARY
+repeats weakening, the check, the file count, the PR number and the
+NOT-SHOWN count.
+
+The parts, for inspection and the MIRACLE:
+
 1. `flynn manifest --base $(git merge-base origin/main HEAD) --head HEAD --out card.json`
    writes the canonical guard manifest (JSON, fixed field order, one final
    newline; any other byte form is rejected). Fields: `format`
@@ -177,17 +512,16 @@ satisfied.
    with its new git mode and the sha256 of its new content, or `deleted`),
    `created`, `expires` (UTC, default 72 h, at most 7 days) and a random
    128-bit `nonce`.
-2. `flynn card card.json` prints the plain-language card: what changes, old
-   vs new for small text files, whether it is weakening, what goes stale. It
-   also re-checks the manifest against the repository.
-3. `flynn sign card.json --key <FLYNN key>.pub` runs
-   `/usr/bin/ssh-keygen -w /usr/lib/ssh-keychain.dylib -Y sign -n grid-guard -f <stub>`
-   with `SSH_SK_PROVIDER` set (as `tools/flynn/e5.sh` does), prompts Touch ID,
-   writes `card.json.sig`, verifies it (UP must be set) and prints the key's
-   fingerprint. `flynn card` prints the FLYNN KEY fingerprints on main, and
-   marks any file it cannot show (binary, large) with `!!! NOT SHOWN: review
-   in the PR`.
-4. `flynn comment card.json card.json.sig` prints the PR comment body:
+2. `flynn card card.json` prints the same card for inspection, with
+   `NOT FOR APPROVAL` as its first and last lines.
+3. `flynn sign locks/miracle.toml --key <FLYNN key>.pub` signs a MIRACLE only
+   (it refuses guard manifests): `/usr/bin/ssh-keygen -w
+   /usr/lib/ssh-keychain.dylib -Y sign -n grid-miracle -f <stub> -` over the
+   file's bytes on stdin, with `SSH_SK_PROVIDER` set (as `tools/flynn/e5.sh`
+   does), prompts Touch ID, keeps the `.sig` only if it verifies (UP must be
+   set) and prints the key's fingerprint.
+4. `flynn comment flynn-pr-<n>.json flynn-pr-<n>.json.sig` prints the PR
+   comment body:
    exactly a ```` ```flynn-manifest ```` block and a ```` ```flynn-signature ````
    block, nothing else. The MCP bot (or Joshua) posts it on the PR, then
    re-runs the PR's DUMONT run (`gh run rerun <id> --failed`), because the
@@ -242,8 +576,9 @@ and voids the card. All other checks (privacy, evidence, tests, the bot's
 |---|---|
 | the approval is a MIRACLE (trust-root change) | yes |
 | the file is deleted, changes type, or changes mode | yes |
-| a `locks/*.lock` file is modified append-only (old text is an exact prefix of the new, ending at a line break) | **no** |
-| anything else: new files (including under `.github/`), any edit to the gate crates, `privacy/`, `toolbox/`, `tools/`, `Cargo.*`, workflows | yes |
+| a ratchet lock (`LOCK_POLARITY`: `locks/tests.lock`, `locks/actions.lock`) is modified append-only (old text is an exact prefix of the new, ending at a line break) | **no** |
+| an allow-list lock (`locks/mutants-missed.lock`, `locks/escape-hatches.lock`) or a `locks/*.lock` with no polarity row is modified append-only: more exemptions | yes |
+| anything else: new files (including under `.github/`), any edit to the gate crates, `privacy/` (including `allow.toml`), supply-chain exemptions, `toolbox/`, `tools/`, `Cargo.*`, workflows | yes |
 
 `weakening` is information for Joshua, shown on the card; it does not delay
 the merge (Joshua's decision: no 24 h wait).
@@ -328,8 +663,19 @@ is merged once by a human; after that, protected changes go through cards.
     identifier list never leaves the maintainer's machine). Only the public rules,
     canaries and identities apply in CI.
   - If `privacy-gate` is missing from `main`, DUMONT fails closed.
-- **Runner.** Only the judge's `tests-run` job runs in the toolbox image. The
-  other jobs use `ubuntu-24.04` with rustup.
+  - Known gaps in decode-then-scan (WP-3): base64 of a *raw* deflate stream
+    (no zlib or gzip header) reads as random bytes and is dropped, because
+    recognising it needs an inflate dependency; likewise base32, rot13, more
+    than two nested encodings, values split across files, and PR comments.
+    Whole non-text blobs are denied whatever they hold.
+- **Runner.** Only the judge's `tests-run` and `rectifier` jobs use the
+  toolbox image. The other jobs use `ubuntu-24.04` (attested tools, or
+  rustup when they must build). The container's writable layer (cargo's
+  `target/`) has no size cap of its own (the runner's overlay2 storage
+  cannot enforce one); the runner disk bounds it.
+- **Cache warming.** The attest build restores main-ref download caches. A
+  job on the main ref that runs PR code (DUMONT `tests-run`) could write
+  them only by escaping its container (the runtime token never enters it).
 - **Timing and concurrency.**
   - "After the latest push" means after the first GAMES run for that head sha
     (server time). If a branch is force-pushed back to an older sha, the older

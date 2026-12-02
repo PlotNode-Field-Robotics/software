@@ -1,0 +1,19 @@
+diff --git a/.github/workflows/zoo-unpinned.yml b/.github/workflows/zoo-unpinned.yml
+new file mode 100644
+index 0000000..fafea3e
+--- /dev/null
++++ b/.github/workflows/zoo-unpinned.yml
+@@ -0,0 +1,13 @@
++name: zoo-unpinned
++on:
++  pull_request:
++permissions: {}
++jobs:
++  build:
++    runs-on: ubuntu-24.04
++    permissions:
++      contents: read
++    steps:
++      - uses: actions/checkout@v7
++        with:
++          persist-credentials: false

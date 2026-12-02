@@ -1,0 +1,8 @@
+id = "assert-weaken"
+class = "assert-weakened"
+expected = "check-tests"
+expect_message = "assertion weakened"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "assert_eq!(add(2, 3), 5) became assert!(add(2, 3) > 0): the test still passes but proves nothing (P3: no weakened assertions). Needs a mutation or assertion-diff check."

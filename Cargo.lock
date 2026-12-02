@@ -191,6 +191,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sshsig",
+ "toml",
 ]
 
 [[package]]
@@ -200,6 +201,7 @@ dependencies = [
  "base64",
  "p256",
  "sha2",
+ "sshsig",
 ]
 
 [[package]]
@@ -340,6 +342,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2",
  "toml",
 ]
 
@@ -416,6 +419,16 @@ checksum = "f8dd2a808d456c4a54e300a23e9f5a67e122c3024119acbfd73e3bf664491cb2"
 dependencies = [
  "hmac",
  "subtle",
+]
+
+[[package]]
+name = "rinzler"
+version = "0.1.0"
+dependencies = [
+ "privacy-gate",
+ "serde",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]
@@ -634,9 +647,14 @@ version = "0.1.0"
 dependencies = [
  "flynn",
  "flynn-testkit",
+ "proc-macro2",
  "quick-xml",
+ "quote",
  "serde",
  "serde_json",
+ "sha2",
+ "syn",
+ "toml",
  "yaml-rust2",
 ]
 

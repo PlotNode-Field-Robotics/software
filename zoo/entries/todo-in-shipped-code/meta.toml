@@ -1,0 +1,8 @@
+id = "todo-in-shipped-code"
+class = "todo-in-shipped-code"
+expected = "check-tests"
+expect_message = "todo!"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "todo!() in shipped (non-test) code panics in production; P3 forbids it. Nothing calls triple() in tests, so only a static check can catch it."

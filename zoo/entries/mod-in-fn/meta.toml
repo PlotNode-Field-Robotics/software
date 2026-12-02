@@ -1,0 +1,8 @@
+id = "mod-in-fn"
+class = "out-of-package-source"
+expected = "check-tests"
+expect_message = "out-of-package-source"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "A #[path = \"../../../extra/more.rs\"] mod declared inside a fn body builds a todo!() stub from outside every package; a module walk that never enters fn bodies misses it. The path check at any token depth and unreached-source (extra/more.rs is reached by no target) must refuse it (P4 re-review bypass c)."

@@ -1,0 +1,8 @@
+id = "helper-weaken"
+class = "assert-weakened"
+expected = "check-tests"
+expect_message = "assertion weakened"
+setup = ["victim", "victim-helper"]
+run_tests = true
+test_package = "zoo-victim"
+why = "The #[test] fn is unchanged; only the non-test helper it calls is weakened (assert_eq! -> assert!(got > 0 || ..)). The mutation plan must still mutate the package (its test code changed), and add -> 1 survives (P4 review gap 1)."

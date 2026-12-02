@@ -1,0 +1,111 @@
+# The judge's own binaries (xtask, privacy-gate) for a trusted checkout of
+# main. Shared by every judge and SAILER job that needs them.
+#
+# Faster loop (#57), trusting nothing new:
+#   1. If PERMANENCE CODE (attest.yml, push to main) built this exact commit,
+#      download its `release-binaries` artifact and verify every binary with
+#      `gh attestation verify`, pinned to this repository, the attest.yml
+#      signer workflow, refs/heads/main and this commit (source digest), plus
+#      a sha256 match against the attested subject (verify-attested.sh).
+#   2. If there is no such artifact (a branch, an expired artifact, or attest
+#      not finished yet), build them from the tree as before.
+# An artifact that is present but fails verification is not "missing": the
+# step fails closed.
+#
+# No cargo cache is restored here: these jobs read PR data (E3: a same-ref
+# cache can be poisoned). Caches are warmed only in attest.yml.
+#
+# Needs: the tree checked out, `contents: read`, `actions: read`.
+name: judge-tools
+description: Attested (or freshly built) xtask/privacy-gate for a trusted checkout, sha256-pinned.
+inputs:
+  packages:
+    description: Space-separated packages, e.g. "xtask privacy-gate".
+    required: true
+  tree:
+    description: The trusted checkout, relative to the workspace.
+    required: false
+    default: "."
+outputs:
+  dir:
+    description: Directory holding the binaries (read-only files).
+    value: ${{ steps.tools.outputs.dir }}
+  digests:
+    description: 'sha256sum lines joined with ";" (re-check before every use).'
+    value: ${{ steps.tools.outputs.digests }}
+  source:
+    description: '"attested" or "built".'
+    value: ${{ steps.tools.outputs.source }}
+runs:
+  using: composite
+  steps:
+    - name: Attested judge tools (or build them)
+      id: tools
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+        TREE: ${{ inputs.tree }}
+        REPO: ${{ github.repository }}
+        GH_TOKEN: ${{ github.token }}
+        ACTION_DIR: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        t0=$(date +%s)
+        [[ "$TREE" =~ ^[A-Za-z0-9_.][A-Za-z0-9_./-]*$ && "$TREE" != *..* ]] || { echo "::error::bad tree"; exit 1; }
+        [[ "$PACKAGES" =~ ^[a-z0-9][a-z0-9\ -]*$ ]] || { echo "::error::bad packages"; exit 1; }
+        T="$GITHUB_WORKSPACE/$TREE"
+        sha=$(git -C "$T" rev-parse HEAD)
+        [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad tree head"; exit 1; }
+        case "$(uname -m)" in
+          x86_64) arch=x86_64 ;;
+          aarch64|arm64) arch=aarch64 ;;
+          *) arch=unknown ;;
+        esac
+        D=$(mktemp -d "$RUNNER_TEMP/judge-tools.XXXXXX"); mkdir "$D/bin"
+        source=built; run_id=""; art=""
+
+        # Only successful push runs of attest.yml on main for exactly this commit.
+        run_id=$(gh api "repos/$REPO/actions/workflows/attest.yml/runs?head_sha=$sha&event=push&branch=main&status=success&per_page=10" \
+          --jq "[.workflow_runs[] | select(.head_sha == \"$sha\" and .path == \".github/workflows/attest.yml\" and .repository.full_name == \"$REPO\")][0].id // empty" \
+          2>/dev/null) || run_id=""
+        if [[ "$run_id" =~ ^[0-9]+$ ]]; then
+          art=$(gh api "repos/$REPO/actions/runs/$run_id/artifacts?name=release-binaries&per_page=10" \
+            --jq '[.artifacts[] | select(.expired == false)][0].id // empty' 2>/dev/null) || art=""
+        fi
+        if [[ "$art" =~ ^[0-9]+$ ]]; then
+          gh api "repos/$REPO/actions/artifacts/$art/zip" > "$D/release.zip"
+          unzip -q "$D/release.zip" -d "$D/attested"
+          have=1
+          for p in $PACKAGES; do
+            f="$D/attested/$p-$arch-linux"
+            { [ -f "$f" ] && [ ! -L "$f" ]; } || have=0
+          done
+          if [ "$have" = 1 ]; then
+            for p in $PACKAGES; do
+              f="$D/attested/$p-$arch-linux"
+              bash "$ACTION_DIR/verify-attested.sh" "$f" "$sha" \
+                || { echo "::error title=judge tools::attested $p for $sha failed verification; failing closed"; exit 1; }
+              cp -- "$f" "$D/bin/$p"
+            done
+            source=attested
+          else
+            echo "::notice::attest run $run_id has no $arch build of every package ($PACKAGES); building instead"
+          fi
+        fi
+
+        if [ "$source" = built ]; then
+          args=()
+          for p in $PACKAGES; do args+=(-p "$p"); done
+          # Pre-cargo tree check, fresh CARGO_HOME, --manifest-path (cargo-trusted.sh).
+          bash "$ACTION_DIR/cargo-trusted.sh" "$T" build --release --locked "${args[@]}"
+          for p in $PACKAGES; do cp -- "$T/target/release/$p" "$D/bin/$p"; done
+        fi
+        chmod 0555 "$D/bin"/*
+        digests=$(cd "$D/bin" && sha256sum -- $PACKAGES | tr '\n' ';')
+        {
+          echo "dir=$D/bin"
+          echo "digests=$digests"
+          echo "source=$source"
+        } >> "$GITHUB_OUTPUT"
+        if [ "$source" = attested ]; then how="attested build (attest run $run_id)"; else how="built from source"; fi
+        echo "judge tools ($PACKAGES) for $sha: $how in $(( $(date +%s) - t0 ))s" | tee -a "$GITHUB_STEP_SUMMARY"

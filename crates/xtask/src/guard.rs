@@ -96,12 +96,42 @@ pub fn trusted_author(c: &Value, bot_id: u64) -> bool {
             || s(c, &["author_association"]) == Some("OWNER"))
 }
 
+/// Tree entries no card can approve, anywhere in the PR tree: symlinks
+/// (a link can stand in for a protected directory, e.g. `.cargo ->
+/// elsewhere/`, or point outside the checkout), gitlinks (submodules) and
+/// `.gitmodules` files (code fetched from elsewhere at checkout).
+pub fn tree_refusals(entries: &[flynn::git::Entry]) -> Vec<String> {
+    let mut out = vec![];
+    for e in entries {
+        let name = e.path.rsplit('/').next().unwrap_or(&e.path);
+        let shown = truncate(&e.path, 200);
+        if e.mode == "120000" {
+            out.push(format!("{shown}: symlink (refused anywhere)"));
+        } else if e.mode == "160000" {
+            out.push(format!("{shown}: gitlink/submodule (refused anywhere)"));
+        } else if name.eq_ignore_ascii_case(".gitmodules") {
+            out.push(format!(
+                "{shown}: .gitmodules (gitlinks/submodules are refused anywhere)"
+            ));
+        }
+    }
+    out
+}
+
 pub fn check(i: &Input) -> Result<Outcome, Vec<String>> {
     let prot = protected::parse(i.protected_text);
     if prot.is_empty() {
         return Err(vec!["protected-paths list is empty".into()]);
     }
-    let refused = protected::refused(i.changed, &prot);
+    let mut refused = match i.git.tree_entries(i.head.as_str()) {
+        Ok(entries) => tree_refusals(&entries),
+        // flynn's tree listing refuses non-blob entries (a gitlink).
+        Err(e) => vec![format!(
+            "cannot list the PR tree as plain files (gitlink/submodule?): {}",
+            truncate(&e, 200)
+        )],
+    };
+    refused.extend(protected::refused(i.changed, &prot));
     if !refused.is_empty() {
         let mut errs = vec!["PR adds paths that no guard card can approve:".to_string()];
         errs.extend(refused.into_iter().take(20).map(|r| format!("  {r}")));
@@ -838,5 +868,27 @@ mod tests {
                 .contains("differs from the one at the PR's merge base"),
             "{e:?}"
         );
+    }
+
+    #[test]
+    fn symlinks_gitlinks_and_gitmodules_are_refused_anywhere() {
+        let e = |mode: &str, path: &str| flynn::git::Entry {
+            mode: mode.into(),
+            oid: "0".repeat(40),
+            path: path.into(),
+        };
+        let r = tree_refusals(&[
+            e("100644", "src/lib.rs"),
+            e("100755", "tools/run.sh"),
+            e("120000", ".cargo"),
+            e("120000", "docs/deep/link"),
+            e("160000", "vendor/x"),
+            e("100644", "vendor/.gitmodules"),
+            e("100644", ".GitModules"),
+        ]);
+        assert_eq!(r.len(), 5, "{r:?}");
+        assert!(r[0].starts_with(".cargo: symlink"));
+        assert!(r[2].contains("gitlink"));
+        assert!(r[3].contains(".gitmodules") && r[4].contains(".gitmodules"));
     }
 }

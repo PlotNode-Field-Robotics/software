@@ -3,12 +3,23 @@
 //!
 //! Exit codes: 0 = ok, 1 = check failed (fail closed), 2 = usage error.
 
+mod bans;
+mod canaries;
+mod cheats;
+mod escapes;
 mod evidence;
 mod github;
 mod gitscan;
 mod guard;
+mod inventory;
 mod lint;
+mod mutants;
+mod rustsrc;
 mod util;
+
+// Mutation-gap tests (stage 1 burn-down): one file per module under test.
+#[cfg(test)]
+mod mut_tests;
 
 use evidence::{JudgePrivacy, Privacy, PrivacyRun};
 use std::collections::BTreeMap;
@@ -31,7 +42,11 @@ const USAGE: &str = "usage: xtask <command> [options]
               (FLYNN KEY: protected paths need a valid guard card for exactly this head)
   verify-miracle --locks DIR --flynn-key-fp SHA256:... --git-dir DIR --commit SHA
                 (MIRACLE signature, pinned key, allowed_signers hash, guard state)
-  zoo-diff --git-dir DIR --rev SHA   (B hook: \"zoo empty: B not active\", or fail closed)
+  zoo-diff --git-dir DIR --rev MAIN_SHA [--pr-rev SHA]
+                (B hook: zoo layout, no dropped entries, judge unchanged or NOT RUN; without
+                 --pr-rev, the judge-guard fetch ref refs/remotes/guard-target is the PR)
+  export-tree --git-dir DIR --rev SHA --paths \"P1 P2\" --out DIR
+                (files under the paths at that commit, read from the object store as data)
   check-env-approval --env ENV.json --approvals APPROVALS.json --name guard-approve
               --approver-id N --bot-id N --run-attempt N
                 (the run attempt was approved in that environment by the pinned approver, the
@@ -40,9 +55,24 @@ const USAGE: &str = "usage: xtask <command> [options]
   pushed-at --runs RUNS.json --sha SHA
   check-merge-request --comments COMMENTS.json --bot LOGIN --bot-id N --sha SHA --pushed-at UNIX_SECONDS
                 (prints the id of the accepted comment)
-  check-tests --list LIST.json --junit JUNIT.xml
+  check-tests --list LIST.json --junit JUNIT.xml --git-dir DIR --base SHA --head SHA
+              [--mutants DIR [--mutants-shards N]] [--packages P1,P2]
+                (results, plus the source state: test inventory, escape hatches, mutants)
+  inventory --git-dir DIR --rev SHA --tests-out F --escapes-out F
+                (write locks/tests.lock and locks/escape-hatches.lock for that commit)
+  mutants-plan --git-dir DIR --base SHA --head SHA --out-dir DIR
+                (packages.txt and diff-files.txt: what the sandbox must mutate)
+  mutants-lock --git-dir DIR --rev SHA --mutants DIR --shards N --out F
+                (locks/mutants-missed.lock from a full run: DIR/shard-<k>/mutants-full*)
+  check-diff --git-dir DIR --base SHA --head SHA [--json-out F]
+                (P3 anti-cheat and secrets over the diff: secret, todo, assert-commented, assert-trivial)
+  canaries --xtask BIN --privacy-gate BIN --privacy-dir DIR --work DIR
+                (gate self-check: planted known-bad items must be caught, clean controls must pass)
   check-ignored [--repo .]   (R7: no tracked file may be gitignored)
   derezz-plan --graphql REFS.json --now YYYY-MM-DDTHH:MM:SSZ --max-age-days N --delete-out F --stale-out F";
+
+/// Where `.github/actions/judge-guard` fetches the judged head.
+const ZOO_PR_REF: &str = "refs/remotes/guard-target";
 
 struct Args {
     positional: Vec<String>,
@@ -198,6 +228,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     toolbox.as_deref(),
                 ));
                 errs.extend(lint::check_guard_fixture(&name, &text));
+                errs.extend(lint::check_mutants_shards(&name, &text));
             }
             // Composite actions next to the workflows (`.github/actions/*/action.yml`).
             let actions_dir = Path::new(dir).parent().map(|p| p.join("actions"));
@@ -439,11 +470,17 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             }
         }
         "zoo-diff" => {
-            usage(a.only(&["git-dir", "rev"], 0))?;
+            usage(a.only(&["git-dir", "rev", "pr-rev"], 0))?;
             let git = flynn::git::Git::git_dir(a.get("git-dir")?);
+            // The PR head: --pr-rev, else the ref .github/actions/judge-guard
+            // fetches the target into (so the existing hook call works as is).
+            let pr = match a.opts.get("pr-rev") {
+                Some(_) => Some(a.sha("pr-rev")?.to_string()),
+                None => git.commit(ZOO_PR_REF).ok(),
+            };
             println!(
                 "zoo-diff: {}",
-                flynn::zoo::check(&git, a.sha("rev")?.as_str())?
+                flynn::zoo::check(&git, a.sha("rev")?.as_str(), pr.as_deref())?
             );
         }
         "check-env-approval" => {
@@ -533,17 +570,186 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             println!("check-ignored: ok");
         }
         "check-tests" => {
-            usage(a.only(&["list", "junit"], 0))?;
-            let list = evidence::parse_nextest_list(&read(a.get("list")?)?)?;
-            let junit_path = a.get("junit")?;
-            let junit = if Path::new(junit_path).exists() {
-                evidence::parse_junit(&read(junit_path)?)?
-            } else {
-                BTreeMap::new()
+            let known = [
+                "list",
+                "junit",
+                "git-dir",
+                "base",
+                "head",
+                "mutants",
+                "mutants-shards",
+                "packages",
+            ];
+            usage(a.only(&known, 0))?;
+            // Unusable evidence is reported, not returned early: the source
+            // checks below still run, so every reason shows.
+            let (list_path, junit_path) = (a.get("list")?, a.get("junit")?);
+            let evidence = (|| -> Result<Vec<evidence::TestResult>, String> {
+                let list = evidence::parse_nextest_list(&read(list_path)?)?;
+                let junit = if Path::new(junit_path).exists() {
+                    evidence::parse_junit(&read(junit_path)?)?
+                } else {
+                    BTreeMap::new()
+                };
+                evidence::combine(&list, &junit)
+            })();
+            let (tests, mut errs) = match evidence {
+                Ok(t) => {
+                    let e = evidence::check_all_passed(&t).err().unwrap_or_default();
+                    (t, e)
+                }
+                Err(e) => (vec![], vec![format!("test evidence unusable: {e}")]),
             };
-            let tests = evidence::combine(&list, &junit)?;
-            evidence::check_all_passed(&tests).map_err(Fail::Check)?;
+            // Source state (bans.rs): main's and the PR's trees, read from git as data.
+            let git_dir = a.get("git-dir")?;
+            let base = bans::load(git_dir, a.sha("base")?.as_str())?;
+            let head = match bans::load(git_dir, a.sha("head")?.as_str()) {
+                Ok(h) => h,
+                Err(e) => {
+                    errs.push(e);
+                    return Err(Fail::Check(errs));
+                }
+            };
+            let packages: Option<std::collections::BTreeSet<String>> = a
+                .opts
+                .get("packages")
+                .map(|p| p.split(',').map(str::to_string).collect());
+            let mdir = a.opts.get("mutants").map(Path::new);
+            let shards: usize = match a.opts.get("mutants-shards") {
+                Some(_) => a.num("mutants-shards")?,
+                None => 1,
+            };
+            let o = bans::check(&base, &head, &tests, packages.as_ref(), mdir, shards)?;
+            for n in &o.notes {
+                println!("check-tests: {n}");
+            }
+            errs.extend(o.errors);
+            if !errs.is_empty() {
+                return Err(Fail::Check(errs));
+            }
             println!("check-tests: {} tests passed", tests.len());
+        }
+        "inventory" => {
+            usage(a.only(&["git-dir", "rev", "tests-out", "escapes-out"], 0))?;
+            let s = bans::load(a.get("git-dir")?, a.sha("rev")?.as_str())?;
+            write(a.get("tests-out")?, &inventory::format_lock(&s.scan.tests))?;
+            write(
+                a.get("escapes-out")?,
+                &escapes::format_lock(&s.scan.hatches),
+            )?;
+            println!(
+                "inventory: {} test(s), {} escape hatch(es)",
+                s.scan.tests.len(),
+                s.scan.hatches.len()
+            );
+        }
+        "mutants-lock" => {
+            usage(a.only(&["git-dir", "rev", "mutants", "shards", "out"], 0))?;
+            let (text, n, tested) = bans::mutants_lock(
+                a.get("git-dir")?,
+                a.sha("rev")?.as_str(),
+                Path::new(a.get("mutants")?),
+                a.num("shards")?,
+            )?;
+            write(a.get("out")?, &text)?;
+            println!("mutants-lock: {n} missed of {tested} mutants tested");
+        }
+        "mutants-plan" => {
+            usage(a.only(&["git-dir", "base", "head", "out-dir"], 0))?;
+            let base = bans::load(a.get("git-dir")?, a.sha("base")?.as_str())?;
+            let head = bans::load(a.get("git-dir")?, a.sha("head")?.as_str())?;
+            let p = mutants::plan(&base.tree, &head.tree, &base.scan, &head.scan);
+            mutants::write_plan(&p, Path::new(a.get("out-dir")?))?;
+            println!("mutants-plan: runs [{}]", p.runs().join(", "));
+        }
+        "export-tree" => {
+            usage(a.only(&["git-dir", "rev", "paths", "out"], 0))?;
+            let rev = a.sha("rev")?;
+            let paths: Vec<&str> = a.get("paths")?.split_whitespace().collect();
+            if paths.is_empty() {
+                return Err(Fail::Usage("--paths is empty".into()));
+            }
+            let n = gitscan::export_tree(
+                a.get("git-dir")?,
+                rev.as_str(),
+                &paths,
+                Path::new(a.get("out")?),
+            )?;
+            println!(
+                "export-tree: {n} file(s) under {} at {rev}",
+                paths.join(", ")
+            );
+        }
+        "check-diff" => {
+            usage(a.only(&["git-dir", "base", "head", "json-out"], 0))?;
+            let base = a.get("base")?;
+            if base != gitscan::EMPTY_TREE {
+                Sha::parse(base)?;
+            }
+            let head = a.sha("head")?;
+            let findings = cheats::check_diff(a.get("git-dir")?, base, head.as_str())?;
+            if let Some(p) = a.opts.get("json-out") {
+                let v = serde_json::json!({
+                    "ok": findings.is_empty(),
+                    "count": findings.len(),
+                    "findings": findings,
+                });
+                write(p, &format!("{v}\n"))?;
+            }
+            if !findings.is_empty() {
+                return Err(Fail::Check(
+                    findings
+                        .iter()
+                        .map(|f| {
+                            format!(
+                                "{}: {}:{}: {}",
+                                f.rule,
+                                truncate(&f.path, 200),
+                                f.line,
+                                f.detail
+                            )
+                        })
+                        .collect(),
+                ));
+            }
+            println!("check-diff: ok (no secrets, stubs or weakened assertions)");
+        }
+        "canaries" => {
+            usage(a.only(&["xtask", "privacy-gate", "privacy-dir", "work"], 0))?;
+            let tools = canaries::Tools {
+                xtask: a.get("xtask")?,
+                privacy_gate: a.get("privacy-gate")?,
+            };
+            let outcomes = canaries::run(
+                &tools,
+                Path::new(a.get("privacy-dir")?),
+                Path::new(a.get("work")?),
+            )?;
+            println!("{}", canaries::table(&outcomes));
+            let bad: Vec<String> = outcomes
+                .iter()
+                .filter(|o| !o.ok)
+                .map(|o| {
+                    if o.control {
+                        format!(
+                            "gate broken: {} flagged a clean control ({}): {}",
+                            o.checker, o.name, o.why
+                        )
+                    } else {
+                        format!(
+                            "gate blind: {} did not catch the {} canary: {}",
+                            o.checker, o.name, o.why
+                        )
+                    }
+                })
+                .collect();
+            if !bad.is_empty() {
+                return Err(Fail::Check(bad));
+            }
+            println!(
+                "canaries: all {} canaries caught, all controls clean",
+                outcomes.iter().filter(|o| !o.control).count()
+            );
         }
         "derezz-plan" => {
             usage(a.only(

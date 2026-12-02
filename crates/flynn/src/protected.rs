@@ -1,5 +1,6 @@
 //! Gate-protected paths (`locks/protected-paths.txt`). One pattern per line:
-//! `dir/` = everything under that directory; a pattern with `*` is a glob
+//! `dir/` = everything under that directory and the bare path `dir` itself
+//! (a file or symlink in its place); a pattern with `*` is a glob
 //! where `*` matches any characters *including* `/` (so `*/build.rs` matches
 //! a build script at any depth); otherwise an exact path. `#` comments and
 //! blank lines are ignored. Shared by `flynn` and the judge (`xtask`).
@@ -43,9 +44,13 @@ pub fn glob_match(pat: &str, path: &str) -> bool {
 
 pub fn pattern_matches(pat: &str, path: &str) -> bool {
     if pat.contains('*') {
-        glob_match(pat, path)
+        // `x/*` also covers the entry `x` itself (`*/.cargo/*` covers a
+        // nested `crates/a/.cargo` file or symlink).
+        glob_match(pat, path) || pat.strip_suffix("/*").is_some_and(|d| glob_match(d, path))
     } else if pat.ends_with('/') {
-        path.starts_with(pat)
+        // The directory, or anything at its bare path (a file or symlink
+        // standing in for the directory, e.g. a `.cargo` symlink).
+        path.starts_with(pat) || path == &pat[..pat.len() - 1]
     } else {
         path == pat
     }
@@ -99,11 +104,11 @@ pub fn refused(changed: &[&str], protected: &[String]) -> Vec<String> {
         .filter_map(|p| match classify(p, protected) {
             Class::CaseVariant => Some(format!(
                 "{}: differs from a protected path only by letter case (refused)",
-                crate::util::clean(p, 200)
+                crate::util::escape_max(p, 200)
             )),
             Class::NonAscii => Some(format!(
                 "{}: non-ASCII path (refused at stage 0)",
-                crate::util::clean(p, 200)
+                crate::util::escape_max(p, 200)
             )),
             _ => None,
         })
@@ -138,6 +143,23 @@ mod tests {
             assert!(is_protected(p, &prot), "{p} should be protected");
         }
         assert!(!is_protected("crates/flynnx/src/lib.rs", &prot));
+        // A directory entry also covers its bare path (file or symlink in its place).
+        for p in [
+            ".cargo",
+            ".config",
+            ".github",
+            "crates/xtask",
+            "crates/x/.cargo",
+            "locks",
+            "zoo",
+            ".gitmodules",
+            "deny.toml",
+            "supply-chain/config.toml",
+            "supply-chain",
+        ] {
+            assert!(is_protected(p, &prot), "{p} should be protected");
+        }
+        assert!(!is_protected(".cargox", &prot));
     }
 
     #[test]
@@ -162,5 +184,90 @@ mod tests {
         assert!(!pattern_matches("*/build.rs", "build.rs"));
         assert!(pattern_matches("Cargo.lock", "Cargo.lock"));
         assert!(!pattern_matches("Cargo.lock", "x/Cargo.lock"));
+    }
+
+    #[test]
+    fn glob_backtracking_and_edges() {
+        let cases: &[(&str, &str, bool)] = &[
+            ("*ab", "aab", true),
+            ("*ab", "aaab", true),
+            ("*ab", "aabb", false),
+            ("a*b*c", "axxbyyc", true),
+            ("a*b*c", "abc", true),
+            ("a*b*c", "axxbyy", false),
+            ("a*b", "ab", true),
+            ("a*b", "a", false),
+            ("a*b", "abx", false),
+            ("ab", "ab", true),
+            ("ab", "abc", false),
+            ("abc", "ab", false),
+            ("*", "", true),
+            ("*", "x/y", true),
+            ("**", "x", true),
+            ("", "", true),
+            ("", "a", false),
+            ("a", "", false),
+            ("*a", "", false),
+            ("a*", "a", true),
+            ("a**", "a", true),
+            ("*/build.rs", "a/b/build.rs", true),
+            ("*/build.rs", "a/b/build.rsx", false),
+            ("*/build.rs", "/build.rs", true),
+            ("x*y*z", "xyyz", true),
+            ("x*y*z", "xzzy", false),
+        ];
+        for (pat, path, want) in cases {
+            assert_eq!(
+                glob_match(pat, path),
+                *want,
+                "glob_match({pat:?}, {path:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_skips_comments_blanks_and_trims() {
+        let v = parse("# c\n\n  locks/  \n  # indented comment\n\t\nCargo.toml\n");
+        assert_eq!(v, vec!["locks/".to_string(), "Cargo.toml".to_string()]);
+        // a comment marker only counts at the start of the trimmed line
+        assert_eq!(parse("a/#b\n"), vec!["a/#b".to_string()]);
+        assert!(parse("").is_empty());
+        assert!(parse("   \n#only\n").is_empty());
+    }
+
+    #[test]
+    fn hits_returns_exactly_the_protected_changed_paths() {
+        let prot = parse("locks/\nCargo.toml\n");
+        let changed = [
+            "src/a.rs",
+            "locks/x",
+            "Cargo.toml",
+            "docs/b.md",
+            "CARGO.toml",
+        ];
+        assert_eq!(
+            hits(&changed, &prot),
+            vec![
+                "locks/x".to_string(),
+                "Cargo.toml".to_string(),
+                "CARGO.toml".to_string()
+            ]
+        );
+        assert!(hits(&["src/a.rs"], &prot).is_empty());
+        assert!(hits(&[], &prot).is_empty());
+    }
+
+    #[test]
+    fn refused_messages_name_the_reason() {
+        let prot = parse("locks/\n");
+        let r = refused(&["LOCKS/a", "locks/ok"], &prot);
+        assert_eq!(r.len(), 1);
+        assert!(r[0].starts_with("LOCKS/a: differs from a protected path only by letter case"));
+        let r = refused(&["docs/caf\u{e9}.md"], &prot);
+        assert_eq!(r.len(), 1);
+        assert!(r[0].contains("non-ASCII path"));
+        assert!(r[0].starts_with("docs/caf"));
+        // plain protected and free paths are not "refused"
+        assert!(refused(&["locks/a", "src/b"], &prot).is_empty());
     }
 }

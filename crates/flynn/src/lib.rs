@@ -7,9 +7,11 @@
 //! against `locks/allowed_signers` on main, and lifts the protected-path block
 //! for exactly that head commit. See `docs/gate.md`.
 //!
-//! The `flynn` binary is the Mac side: `manifest`, `card`, `sign`, `verify`,
-//! `comment`, `miracle`.
+//! The `flynn` binary is the Mac side: `approve` (fetch, compute, card,
+//! sign), and the parts: `manifest`, `card`, `sign`, `verify`, `comment`,
+//! `miracle`.
 
+pub mod approve;
 pub mod card;
 pub mod comment;
 pub mod git;

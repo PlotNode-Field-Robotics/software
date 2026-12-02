@@ -1,12 +1,14 @@
 # Shared by judge.yml (job tests-check) and judge-selftest.yml, so the two
 # cannot drift (`xtask lint-workflows` enforces it).
 #
-# Runs on a fresh VM where no target code ever runs. Builds main's xtask
-# first, pins its sha256, then treats the tests-run artifact as untrusted
+# Runs on a fresh VM where no target code ever runs. Gets main's xtask first
+# (attested build or built here, .github/actions/judge-tools), pins its
+# sha256, then treats the tests-run artifact as untrusted
 # data and judges it (`xtask check-tests`). Also runs R7 (`check-ignored`)
 # on the target tree, checked out as files only.
 #
-# Needs: main checked out in the workspace, `contents: read`, `actions: read`.
+# Needs: main checked out in the workspace, `contents: read`, `actions: read`
+# (the tests-run artifact and the attested tools).
 name: judge-tests-check
 description: Judge a tests-run artifact with main's xtask, and run R7 on the target tree.
 inputs:
@@ -19,11 +21,19 @@ inputs:
   artifact-name:
     description: Name of the tests-run artifact in this workflow run.
     required: true
+  base-sha:
+    description: The commit the target is judged against (main's head in the judge); its tree and locks are the reference.
+    required: true
+  mutants-artifact-prefix:
+    description: The mutants-run shard artifacts are named <prefix>-<k>, k = 0..shards-1.
+    required: true
+  mutants-shards:
+    description: Number of mutants-run shards (the matrix size); every planned run must have evidence from each.
+    required: true
 runs:
   using: composite
   steps:
-    - name: Build main's xtask (before any untrusted data is on disk)
-      id: build
+    - name: Check inputs
       shell: bash
       env:
         FETCH_REF: ${{ inputs.fetch-ref }}
@@ -32,23 +42,26 @@ runs:
         set -euo pipefail
         [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad expected sha"; exit 1; }
         [[ "$FETCH_REF" =~ ^(refs/pull/[0-9]+/head|[0-9a-f]{40})$ ]] || { echo "::error::bad fetch ref"; exit 1; }
-        rustup show active-toolchain || rustup toolchain install
-        CARGO_TERM_COLOR=never cargo build --release --locked -p xtask
-        J="$RUNNER_TEMP/judge-bin"; mkdir -p "$J"
-        cp target/release/xtask "$J/"; chmod 0555 "$J/xtask"
-        echo "digests=$(cd "$J" && sha256sum xtask)" >> "$GITHUB_OUTPUT"
+
+    # Main's xtask (attested build, or built here) before any untrusted data is on disk.
+    - id: build
+      uses: ./.github/actions/judge-tools
+      with:
+        packages: xtask
 
     - name: R7 on the target tree (files only, nothing executed)
       shell: bash
       env:
+        J: ${{ steps.build.outputs.dir }}
         DIGESTS: ${{ steps.build.outputs.digests }}
         FETCH_REF: ${{ inputs.fetch-ref }}
         EXPECTED_SHA: ${{ inputs.expected-sha }}
         REPO: ${{ github.repository }}
       run: |
         set -euo pipefail
-        J="$RUNNER_TEMP/judge-bin"; T="$RUNNER_TEMP/untrusted-tree"
-        (cd "$J" && sha256sum --quiet -c - <<< "$DIGESTS") || { echo "::error::xtask changed since build"; exit 1; }
+        T="$RUNNER_TEMP/untrusted-tree"
+        export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+        (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) || { echo "::error::xtask changed since build"; exit 1; }
         git -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" \
           "+$FETCH_REF:refs/remotes/judge-target"
         [ "$(git rev-parse refs/remotes/judge-target)" = "$EXPECTED_SHA" ] || { echo "::error::target moved"; exit 1; }
@@ -61,12 +74,48 @@ runs:
         name: ${{ inputs.artifact-name }}
         path: ${{ runner.temp }}/untrusted-tests
 
+    # Untrusted mutants-run shard artifacts, each in its own directory. None
+    # exist when the judge skipped mutants-run (empty plan); a missing shard
+    # of a planned run is judged by xtask (mutants-missing), not here.
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      continue-on-error: true
+      with:
+        pattern: ${{ inputs.mutants-artifact-prefix }}-*
+        path: ${{ runner.temp }}/untrusted-mutants-dl
+
+    # Results plus the source state (test inventory, escape hatches, mutants):
+    # base and target trees are read from git objects as data.
     - name: Judge the test results with main's xtask
       shell: bash
       env:
+        J: ${{ steps.build.outputs.dir }}
         DIGESTS: ${{ steps.build.outputs.digests }}
+        EXPECTED_SHA: ${{ inputs.expected-sha }}
+        BASE_SHA: ${{ inputs.base-sha }}
+        PREFIX: ${{ inputs.mutants-artifact-prefix }}
+        SHARDS: ${{ inputs.mutants-shards }}
+        REPO: ${{ github.repository }}
       run: |
         set -euo pipefail
-        J="$RUNNER_TEMP/judge-bin"; U="$RUNNER_TEMP/untrusted-tests"
-        (cd "$J" && sha256sum --quiet -c - <<< "$DIGESTS") || { echo "::error::xtask changed since build"; exit 1; }
-        "$J/xtask" check-tests --list "$U/list.json" --junit "$U/junit.xml" | tee -a "$GITHUB_STEP_SUMMARY"
+        U="$RUNNER_TEMP/untrusted-tests"
+        [[ "$PREFIX" =~ ^[a-z0-9-]+$ && "$SHARDS" =~ ^[1-9][0-9]*$ ]] || { echo "::error::bad mutants inputs"; exit 1; }
+        # <prefix>-<k>/ -> shard-<k>/ (only the expected names; anything else is ignored).
+        DL="$RUNNER_TEMP/untrusted-mutants-dl"; M="$RUNNER_TEMP/untrusted-mutants"; mkdir -p "$M"
+        # Each shard's artifact must say it is shard k/N (a swapped or replayed
+        # artifact fails closed).
+        for ((k = 0; k < SHARDS; k++)); do
+          d="$DL/$PREFIX-$k"
+          [ -e "$d" ] || continue
+          { [ -d "$d" ] && [ ! -L "$d" ] && [ -f "$d/shard" ] && [ ! -L "$d/shard" ]; } \
+            || { echo "::error::mutants-missing: artifact $PREFIX-$k is not a plain directory with a shard file"; exit 1; }
+          [ "$(head -c 32 "$d/shard")" = "$k/$SHARDS" ] \
+            || { echo "::error::mutants-missing: artifact $PREFIX-$k is not shard $k/$SHARDS"; exit 1; }
+          mv -- "$d" "$M/shard-$k"
+        done
+        (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) || { echo "::error::xtask changed since build"; exit 1; }
+        [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad base sha"; exit 1; }
+        git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null \
+          || git -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" "$BASE_SHA"
+        "$J/xtask" check-tests --list "$U/list.json" --junit "$U/junit.xml" \
+          --git-dir .git --base "$BASE_SHA" --head "$EXPECTED_SHA" --mutants "$M" --mutants-shards "$SHARDS" \
+          | tee "$RUNNER_TEMP/check-tests.out" | tee -a "$GITHUB_STEP_SUMMARY"

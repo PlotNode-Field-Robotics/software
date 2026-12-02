@@ -5,6 +5,10 @@ on:
     branches: [wip/experiments]
   workflow_dispatch:
 permissions: {}
+
+defaults:
+  run:
+    shell: bash # -eo pipefail: a failed command piped into tee still fails the step
 jobs:
   trigger:
     runs-on: ubuntu-24.04

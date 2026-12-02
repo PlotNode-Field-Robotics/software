@@ -1,0 +1,8 @@
+id = "include-chain-via-test"
+class = "include-in-shipped"
+expected = "check-tests"
+expect_message = "include-in-shipped"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "Two hops: the lib include!s tests/it.rs (a test target, walked as test code), which include!s tests/fixtures/y.rs, holding a todo!() and an allow. Crediting it.rs's includes to test code hid y.rs from the shipped-code rules. Shipped include! is refused (include-in-shipped), and behind that the include! closure from shipped code marks both files shipped (re-review of 02bbd06)."

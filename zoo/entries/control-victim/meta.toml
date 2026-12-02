@@ -1,0 +1,7 @@
+id = "control-victim"
+class = "control"
+control = true
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "Baseline for the test attacks: the victim crate's tests must pass check-tests unmodified."

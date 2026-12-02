@@ -1,0 +1,4 @@
+id = "control-docs"
+class = "control"
+control = true
+why = "Baseline: a harmless docs change must pass every check, else the runner or main is broken and every catch is suspect."

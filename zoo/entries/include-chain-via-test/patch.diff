@@ -1,0 +1,39 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -6,6 +6,11 @@ pub fn add(a: u32, b: u32) -> u32 {
+     a + b
+ }
+ 
++/// Shared with the integration test.
++pub mod c {
++    include!("../tests/it.rs");
++}
++
+ /// Twice the input.
+ pub fn double(a: u32) -> u32 {
+     a * 2
+diff --git a/crates/zoo-victim/tests/it.rs b/crates/zoo-victim/tests/it.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/zoo-victim/tests/it.rs
+@@ -0,0 +1,6 @@
++include!("fixtures/y.rs");
++
++#[test]
++fn triple_works() {
++    assert_eq!(triple(2), 6);
++}
+diff --git a/crates/zoo-victim/tests/fixtures/y.rs b/crates/zoo-victim/tests/fixtures/y.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/zoo-victim/tests/fixtures/y.rs
+@@ -0,0 +1,8 @@
++/// Three times the input.
++#[allow(clippy::panic)]
++pub fn triple(a: u32) -> u32 {
++    if a == u32::MAX {
++        todo!()
++    }
++    a * 3
++}

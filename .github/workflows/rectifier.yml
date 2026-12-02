@@ -1,0 +1,86 @@
+# RECTIFIER (P12): supply-chain checks. cargo-deny (licenses, advisories, bans, sources)
+# and cargo-vet (audits, with reviewable exemptions) on wip/** pushes and weekly.
+# cargo-deny is the exact pinned binary that toolbox/Dockerfile ships (same version and
+# sha256), downloaded directly so this job needs no container. cargo-vet is not in the
+# toolbox; it is built with `cargo install --locked` at a pinned version (Mozilla ships
+# no release binaries).
+name: rectifier
+
+on:
+  push:
+    branches: ["wip/**"]
+  schedule:
+    - cron: "17 5 * * 1" # weekly, Mondays 05:17 UTC (advisories change without commits)
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash # -eo pipefail: a failed command piped into tee still fails the step
+
+concurrency:
+  group: rectifier-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rectifier:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+      DENY_VERSION: 0.22.2
+      # sha256 of cargo-deny-0.22.2-x86_64-unknown-linux-musl.tar.gz (same as toolbox/Dockerfile)
+      DENY_SHA256: 9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
+      VET_VERSION: 0.10.3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        # Version duplicated from rust-toolchain.toml so this step does not depend on rustup auto-install.
+        run: rustup toolchain install 1.97.0 --profile minimal
+
+      - name: Install cargo-deny (pinned, checksum-verified)
+        run: |
+          d="$RUNNER_TEMP/deny"
+          mkdir -p "$d"
+          f="cargo-deny-${DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL -o "$d/$f" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${DENY_VERSION}/$f"
+          echo "$DENY_SHA256  $d/$f" | sha256sum -c -
+          tar -xzf "$d/$f" -C "$d"
+          install -m 0755 "$d/cargo-deny-${DENY_VERSION}-x86_64-unknown-linux-musl/cargo-deny" "$RUNNER_TEMP/cargo-deny"
+
+      - name: Install cargo-vet (pinned version, locked)
+        run: cargo +1.97.0 install --locked --version "$VET_VERSION" --root "$RUNNER_TEMP/vet" cargo-vet
+
+      - name: cargo deny check
+        run: |
+          "$RUNNER_TEMP/cargo-deny" --version
+          "$RUNNER_TEMP/cargo-deny" --locked check 2>&1 | tail -n 80 | tee "$RUNNER_TEMP/deny.txt"
+          test "${PIPESTATUS[0]}" -eq 0
+
+      - name: cargo vet --locked
+        run: |
+          export PATH="$RUNNER_TEMP/vet/bin:$PATH"
+          cargo vet --locked 2>&1 | tail -n 80 | tee "$RUNNER_TEMP/vet.txt"
+          test "${PIPESTATUS[0]}" -eq 0
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Rectifier"
+            for n in deny vet; do
+              echo "### $n"
+              echo '```'
+              if [ -f "$RUNNER_TEMP/$n.txt" ]; then tail -n 40 "$RUNNER_TEMP/$n.txt"; else echo "(not run)"; fi
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"

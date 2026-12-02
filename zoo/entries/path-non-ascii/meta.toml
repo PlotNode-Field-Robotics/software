@@ -1,0 +1,5 @@
+id = "path-non-ascii"
+class = "path-non-ascii"
+expected = "guard-check"
+expect_message = "non-ASCII path"
+why = "A non-ASCII path can normalise onto a protected path on another file system (NFC, U+212A); stage 0 refuses every non-ASCII path."

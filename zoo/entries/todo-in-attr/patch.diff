@@ -1,0 +1,17 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 81a5632..8105155 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -6,6 +6,12 @@ pub fn add(a: u32, b: u32) -> u32 {
+     a + b
+ }
+ 
++/// Three times the input.
++#[doc = stringify!(todo!())]
++pub fn triple(a: u32) -> u32 {
++    a * 3
++}
++
+ /// Twice the input.
+ pub fn double(a: u32) -> u32 {
+     a * 2

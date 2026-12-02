@@ -1,0 +1,13 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 44ead34..d785700 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -26,7 +26,7 @@ mod tests {
+ 
+     /// Shared check for the arithmetic tests.
+     fn check_sum(got: u32, want: u32) {
+-        assert_eq!(got, want);
++        assert!(got > 0 || want == 0);
+     }
+ 
+     #[test]

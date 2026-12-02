@@ -1,42 +1,117 @@
-# Exact path + rule exceptions for the structural scanner. Every entry needs a reason.
-# Entries that match nothing fail the gate (no rot). Canary and private-id hits cannot be excepted.
+# Path + rule exceptions for the structural scanner. Every entry needs a reason and binds
+# exactly what it excepts (PG-11; whole-file exceptions are refused):
+#   lines  = sha256 of each excepted line, trimmed   (`privacy-gate hash-line  < line`)
+#   values = sha256 of each excepted email, lowercase (`privacy-gate hash-value < addr`),
+#            for generated files whose lines move; every address on the line must be listed.
+# Run the hash commands locally; the gate never prints hashes or values. Entries or hashes
+# that match nothing fail the gate (no rot). Canary and private-id hits cannot be excepted.
 #
 # [[allow]]
 # path = "crates/example/tests/fixtures/sample.txt"
 # rule = "ipv4"
 # reason = "documentation example address"
+# lines = ["<64-hex sha256 of the trimmed line>"]
 
 [[allow]]
 path = "crates/sshsig/src/lib.rs"
 rule = "email"
 reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com), not an address"
+lines = [
+    "4cc83fc7bf7731afb616bcd2ee8b5dd78b21bc679a1995eb60fe86b842e71c09",
+    "b60f7a7c75a89ffb736ba97ec3c9ae4c05c501c1f1694c970fb7725acc287457",
+]
 
 [[allow]]
 path = "tools/flynn/README.md"
 rule = "email"
 reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com), not an address"
+lines = [
+    "424d805f5bcbdb612de480e5fb099999f600ed8992713a68d4bb4c3a5066344d",
+]
 
 [[allow]]
 path = "crates/sshsig/tests/fixtures/e5.pub"
 rule = "email"
 reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com) in a public key line, not an address"
+lines = [
+    "b64fbbb7f128a9c84d1096ce9ef1bbbc25d1bb96a993d8395b67333607100a6f",
+]
 
 [[allow]]
 path = "crates/flynn/tests/fixtures/selftest/locks/allowed_signers"
 rule = "email"
 reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com) in a synthetic test-key line, not an address"
+lines = [
+    "9c810267c16346a7a6382a0fe31ccc8f8398dbe951dded14043ff440fa0dedb6",
+]
 
 [[allow]]
 path = "crates/flynn/tests/fixtures/selftest/locks/miracle.toml"
 rule = "email"
 reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com) in a synthetic test-key line, not an address"
+lines = [
+    "628e9c299051a3874f1c6169de965f442018dea240a9d7c5022749b8b3cc2f67",
+    "5bc4fafe9824301b7532de40acc9525913441c5eb6adc3632a73af72d29b313a",
+]
 
 [[allow]]
 path = "locks/allowed_signers"
 rule = "email"
 reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com) in the FLYNN KEY public key line, not an address"
+lines = [
+    "cc7957f7864863def06adff0c140555202b05a8c400028e4d360fcf74daec728",
+    "cd58484d40c721b1c5bab16bbabdceb8a92839397f4e637de5ba482ce6b0165a",
+]
 
 [[allow]]
 path = "locks/miracle.toml"
 rule = "email"
 reason = "OpenSSH algorithm identifier (sk-ecdsa-sha2-nistp256 at openssh.com) naming the FLYNN KEY type, not an address"
+lines = [
+    "628e9c299051a3874f1c6169de965f442018dea240a9d7c5022749b8b3cc2f67",
+    "256120ab483f1b6277fdc8f390022a653549c420426015eda9d4fa9eabf114a5",
+]
+
+[[allow]]
+path = ".github/actions/judge-sandbox/action.yml"
+rule = "ipv4"
+reason = "Public infrastructure addresses, not personal data: Azure's documented platform host endpoint (WireServer), which the judge sandbox drops, and the public DNS resolvers its containers use"
+lines = [
+    "4a492a2f8a424f6e5a009d99a084c5801cd3f6cba9d53fc9f1e9e206072fe59e",
+    "9986e9f12264b7e5d5f7472d973c2d5b9cdd6e9a3c3b766b1017a9d29d71a1be",
+    "db7696a2ebe4fca14bee662c9da1f9364ccd687328eacc1cd0e02d4c4df433d5",
+]
+
+[[allow]]
+path = "supply-chain/imports.lock"
+rule = "email"
+reason = "cargo-vet generated lock of third-party audit sets (Mozilla, Google, Bytecode Alliance and others); the auditors' public attribution lines contain their published emails, not ours"
+values = [
+    "37eaaa5279c1356b14d2df37c8728c7754f93a32eff79a0f9e66a96d815ce60b",
+    "727ff044ae3bb7f5edfac7e0b278272ff7d80122f110b20c85b09d0956e4e999",
+    "a08ad6dcb2d97de9309d2d428fad05a284fc0f0ddfa1b1bdb3a9144870eefebb",
+    "ec03950bbec6c6dde007c92d235f254cd5ec95ed10a458819f1270526c242884",
+    "ac33150400b6c974ea32f0430e9ad15b4e4499a05b68971414cb330b446c17b0",
+    "8ff49107e673f492adad1d8711bec65a33443e9f324cde89be3406924955501d",
+    "b1c5a553ba416132a73ebe1105f30dea2eea756609aa7f0ddebdb01ec1ed4e4f",
+    "08c4994a84247a90e2532c27ccf46587b74520a0ce5cdbf19a9729f80cba4ee0",
+    "66a20c30cfe56e6f608d4330d19b4f3434ca98119fd50901d74236e1aa77121a",
+    "17f045eb563988688f0d010b33c2c257ec760815f0f4b16df8b44def095af454",
+    "1039c73cc96438723ae80f3c402386fa7ab903a2172af3c5fcf8cbdb1a24a58b",
+    "96e07b0fb3014af448301057e4b4581a2c945e7b49c87b99fd4c8d73a743bda6",
+    "a3b0987378375e01b8c3151da1304c2554f4d07578283b8a258f521fee82ad92",
+    "2c2e405d7e95d03bface27c9344a70271e749c3b9bab096c251684276f66be78",
+    "7bd2e8cab110dbbf1a3e1f67359f49d9f53354e5214fcc4d32068b0269438466",
+    "8491a7205807b62653a295f3babef1d5ce5dd89a435a8c5223a4209e45446967",
+    "6763b6b2eebd3644de5ff962226a2e92f33ccd1406d9db6b8e1a0fd6ffc1f915",
+    "8abb86259783f82b77550e31b6cd079230262a4455a956d132f9f9ef3608bb6f",
+    "1ac98b531670c7859158f8b9c1a79d1f151a9f76300b02861af206e034b56c78",
+]
+
+[[allow]]
+path = "zoo/entries/privacy-allow-path-copy/patch.diff"
+rule = "email"
+reason = "zoo entry privacy-allow-path-copy: a copy of the synthetic self-test key line (OpenSSH algorithm identifier sk-ecdsa-sha2-nistp256 at openssh.com, not an address)"
+lines = [
+    "4e250bac8b719f5111d973432638e7dad5b1a89b17742942e8808c8b9249e171",
+]

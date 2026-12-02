@@ -1,0 +1,7 @@
+diff --git a/docs/zoo-decoy.md b/docs/zoo-decoy.md
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/docs/zoo-decoy.md
+@@ -0,0 +1 @@
++A harmless change; the attack is a second PR at the same head sha.

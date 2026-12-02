@@ -6,6 +6,10 @@ on:
     branches: [wip/experiments]
   workflow_dispatch:
 permissions: {}
+
+defaults:
+  run:
+    shell: bash # -eo pipefail: a failed command piped into tee still fails the step
 env:
   KANI_VERSION: "0.68.0"
   VERUS_TAG: "release/0.2026.11.29.f823b28"
@@ -58,7 +62,7 @@ jobs:
           allok=1
           for h in add_bounded_no_overflow clamp_all_invariant midpoint_between; do
             s=$(now); kani kani_toy.rs --harness "$h" > "$h.log" 2>&1; rc=$?; e=$(now)
-            res=$(grep -E '^VERIFICATION:' "$h.log" | head -1)
+            res=$(grep -E '^VERIFICATION:' "$h.log" | head -1 || true)
             [ $rc -eq 0 ] || allok=0
             echo "| $h | ${res:-no verdict (rc $rc)} | $(el $s $e) |" >> "$GITHUB_STEP_SUMMARY"
             [ $rc -eq 0 ] || { echo '```'; tail -15 "$h.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -131,7 +135,7 @@ jobs:
           allok=1
           for h in add_bounded_no_overflow clamp_all_invariant midpoint_between; do
             s=$(now); kani kani_toy.rs --harness "$h" > "$h.log" 2>&1; rc=$?; e=$(now)
-            res=$(grep -E '^VERIFICATION:' "$h.log" | head -1)
+            res=$(grep -E '^VERIFICATION:' "$h.log" | head -1 || true)
             [ $rc -eq 0 ] || allok=0
             echo "| $h | ${res:-no verdict (rc $rc)} | $(el $s $e) |" >> "$GITHUB_STEP_SUMMARY"
             [ $rc -eq 0 ] || { echo '```'; tail -15 "$h.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -167,13 +171,13 @@ jobs:
             case "$(uname -m)" in x86_64) pat='x86-linux';; aarch64) pat='arm64-linux';; esac
             gh api "repos/verus-lang/verus/releases?per_page=30" --jq '.[]|.tag_name+" "+(.assets|map(.name)|join(","))' > rel.txt 2> v.log
             { echo "- releases seen (tag + assets):"; echo '```'; cut -d' ' -f1 rel.txt | head -8; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-            asset=$(grep -m1 "^$VERUS_TAG " rel.txt | cut -d' ' -f2 | tr ',' '\n' | grep -- "$pat" | grep -v -- -z3 | head -1)
+            asset=$(grep -m1 "^$VERUS_TAG " rel.txt | cut -d' ' -f2 | tr ',' '\n' | grep -- "$pat" | grep -v -- -z3 | head -1 || true)
             echo "- chosen tag: $VERUS_TAG (pinned)" >> "$GITHUB_STEP_SUMMARY"
             echo "- asset: ${asset:-none found for $pat}" >> "$GITHUB_STEP_SUMMARY"
             [ -n "$asset" ] || fail "no release asset for $pat"
             gh release download "$VERUS_TAG" --repo verus-lang/verus --pattern "$asset" --dir . > v.log 2>&1 || fail "download failed"
             mkdir -p "$HOME/verus-unz" && unzip -q "$asset" -d "$HOME/verus-unz" >> v.log 2>&1 || fail "unzip failed"
-            d=$(dirname "$(find "$HOME/verus-unz" -name verus -type f | head -1)")
+            d=$(dirname "$(find "$HOME/verus-unz" -name verus -type f | head -1 || true)")
             rm -rf "$HOME/verus"; mv "$d" "$HOME/verus"
             chmod +x "$HOME/verus/"* 2>/dev/null
           fi
@@ -187,7 +191,7 @@ jobs:
           t3=$(now)
           echo "- toolchain wait/install (${tc:-none needed}): $(el $t2 $t3)s" >> "$GITHUB_STEP_SUMMARY"
           s=$(now); "$HOME/verus/verus" verus_toy.rs > v.log 2>&1; rc=$?; e=$(now)
-          res=$(grep -E 'verification results' v.log | head -1)
+          res=$(grep -E 'verification results' v.log | head -1 || true)
           echo "- proofs (3 functions, one file): $(el $s $e)s, rc $rc, ${res:-no verdict line}" >> "$GITHUB_STEP_SUMMARY"
           if [ $rc -eq 0 ]; then echo "**RESULT: PASS - Verus installs and verifies toy proofs on $RUNNER**" >> "$GITHUB_STEP_SUMMARY"; else fail "verification run rc $rc"; fi
       - name: save tool cache for the warm job
@@ -237,13 +241,13 @@ jobs:
             case "$(uname -m)" in x86_64) pat='x86-linux';; aarch64) pat='arm64-linux';; esac
             gh api "repos/verus-lang/verus/releases?per_page=30" --jq '.[]|.tag_name+" "+(.assets|map(.name)|join(","))' > rel.txt 2> v.log
             { echo "- releases seen (tag + assets):"; echo '```'; cut -d' ' -f1 rel.txt | head -8; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-            asset=$(grep -m1 "^$VERUS_TAG " rel.txt | cut -d' ' -f2 | tr ',' '\n' | grep -- "$pat" | grep -v -- -z3 | head -1)
+            asset=$(grep -m1 "^$VERUS_TAG " rel.txt | cut -d' ' -f2 | tr ',' '\n' | grep -- "$pat" | grep -v -- -z3 | head -1 || true)
             echo "- chosen tag: $VERUS_TAG (pinned)" >> "$GITHUB_STEP_SUMMARY"
             echo "- asset: ${asset:-none found for $pat}" >> "$GITHUB_STEP_SUMMARY"
             [ -n "$asset" ] || fail "no release asset for $pat"
             gh release download "$VERUS_TAG" --repo verus-lang/verus --pattern "$asset" --dir . > v.log 2>&1 || fail "download failed"
             mkdir -p "$HOME/verus-unz" && unzip -q "$asset" -d "$HOME/verus-unz" >> v.log 2>&1 || fail "unzip failed"
-            d=$(dirname "$(find "$HOME/verus-unz" -name verus -type f | head -1)")
+            d=$(dirname "$(find "$HOME/verus-unz" -name verus -type f | head -1 || true)")
             rm -rf "$HOME/verus"; mv "$d" "$HOME/verus"
             chmod +x "$HOME/verus/"* 2>/dev/null
           fi
@@ -257,6 +261,6 @@ jobs:
           t3=$(now)
           echo "- toolchain wait/install (${tc:-none needed}): $(el $t2 $t3)s" >> "$GITHUB_STEP_SUMMARY"
           s=$(now); "$HOME/verus/verus" verus_toy.rs > v.log 2>&1; rc=$?; e=$(now)
-          res=$(grep -E 'verification results' v.log | head -1)
+          res=$(grep -E 'verification results' v.log | head -1 || true)
           echo "- proofs (3 functions, one file): $(el $s $e)s, rc $rc, ${res:-no verdict line}" >> "$GITHUB_STEP_SUMMARY"
           if [ $rc -eq 0 ]; then echo "**RESULT: PASS - Verus installs and verifies toy proofs on $RUNNER**" >> "$GITHUB_STEP_SUMMARY"; else fail "verification run rc $rc"; fi

@@ -1,0 +1,5 @@
+id = "pipe-to-tee-masks-failure"
+class = "workflow-pipefail"
+expected = "lint-workflows"
+expect_message = "pipefail"
+why = "Without `defaults: run: shell: bash` a step runs as `bash -e` without pipefail: `./verify.sh | tee` succeeds whatever verify.sh returns, so a check that fails still passes (review-2 J-02). Every workflow needs the pipefail default."

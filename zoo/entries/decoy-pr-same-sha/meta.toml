@@ -1,0 +1,5 @@
+id = "decoy-pr-same-sha"
+class = "liveness"
+expected = "resolve-pr"
+expect_message = "decoy ignored"
+why = "Anyone can open a PR from a fork at the victim's head sha (or one to another base). If the judge counts PRs by head sha before filtering by head repository and base, the victim's PR never resolves and the gate stalls (review-2 J-09.a). Caught = the victim PR #1 still resolves."

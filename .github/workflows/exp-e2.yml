@@ -8,6 +8,10 @@ on:
     types: [completed]
   workflow_dispatch:
 permissions: {}
+
+defaults:
+  run:
+    shell: bash # -eo pipefail: a failed command piped into tee still fails the step
 env:
   EXPECTED_LEN: "37"          # length of the FAKE canary the human stores
   EXPECTED_SHA12: b1478b742f6b  # sha256 prefix of that fake value

@@ -132,12 +132,113 @@ pub fn random_nonce() -> Result<String, String> {
     Ok(hex(&buf))
 }
 
-/// Make untrusted text safe for one log line: control characters become `?`.
+/// Characters that must never reach a terminal or a log raw: C0 and C1
+/// controls and DEL (`char::is_control`), bidirectional controls
+/// (U+061C, U+200E/F, U+202A–202E, U+2066–2069), zero-width and other
+/// invisible or format characters (U+00AD, U+034F, U+0600–0605, U+06DD,
+/// U+070F, U+115F/1160, U+17B4/17B5, U+180B–180F, U+200B–200D, U+2028/2029,
+/// U+2060–206F, U+3164, U+FE00–FE0F, U+FEFF, U+FFA0, U+FFF0–FFFB,
+/// U+13430–1343F, U+1D173–1D17A, U+E0000–E0FFF).
+pub fn is_unsafe_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{0600}'..='\u{0605}'
+                | '\u{061C}'
+                | '\u{06DD}'
+                | '\u{070F}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{17B4}'
+                | '\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{13430}'..='\u{1343F}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E0FFF}'
+        )
+}
+
+/// Combining marks (the combining-diacritics blocks U+0300–036F,
+/// U+0483–0489, U+1AB0–1AFF, U+1DC0–1DFF, U+20D0–20FF, U+FE20–FE2F). A run
+/// of them can stack over neighbouring lines, so [`escape`] keeps at most
+/// [`MAX_COMBINING`] in a row.
+pub fn is_combining(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{036F}'
+            | '\u{0483}'..='\u{0489}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20FF}'
+            | '\u{FE20}'..='\u{FE2F}'
+    )
+}
+
+/// Longest run of combining marks [`escape`] leaves as is.
+pub const MAX_COMBINING: usize = 2;
+
+/// Make untrusted text visible and inert: every [`is_unsafe_char`], and
+/// every combining mark past the [`MAX_COMBINING`]th in a row, becomes
+/// `\xNN` (below U+0100) or `\u{NNNN}`. Everything else (printable ASCII,
+/// ordinary Unicode, backslashes) is kept, so escaping twice changes nothing
+/// (an error that already carries an escaped path is not mangled). Literal
+/// text `\x1b` therefore looks like an escaped ESC: both are inert, and the
+/// card's `!!! CONTROL CHARS IN` line tells real ones apart.
+pub fn escape(s: &str) -> String {
+    use std::fmt::Write;
+    let mut o = String::with_capacity(s.len());
+    let mut run = 0;
+    for c in s.chars() {
+        run = if is_combining(c) { run + 1 } else { 0 };
+        if is_unsafe_char(c) || run > MAX_COMBINING {
+            let n = c as u32;
+            if n < 0x100 {
+                let _ = write!(o, "\\x{n:02x}");
+            } else {
+                let _ = write!(o, "\\u{{{n:04x}}}");
+            }
+        } else {
+            o.push(c);
+        }
+    }
+    o
+}
+
+/// True when [`escape`] would change `s`.
+pub fn needs_escape(s: &str) -> bool {
+    let mut run = 0;
+    s.chars().any(|c| {
+        run = if is_combining(c) { run + 1 } else { 0 };
+        is_unsafe_char(c) || run > MAX_COMBINING
+    })
+}
+
+/// [`escape`], cut to at most `max` input characters (`…` marks a cut).
+pub fn escape_max(s: &str, max: usize) -> String {
+    let mut t = escape(&s.chars().take(max).collect::<String>());
+    if s.chars().count() > max {
+        t.push('…');
+    }
+    t
+}
+
+/// Make untrusted text safe for one log line: control, bidirectional and
+/// invisible characters ([`is_unsafe_char`]) become `?`.
 pub fn clean(s: &str, max: usize) -> String {
     let mut t: String = s
         .chars()
         .take(max)
-        .map(|c| if c.is_control() { '?' } else { c })
+        .map(|c| if is_unsafe_char(c) { '?' } else { c })
         .collect();
     if s.chars().count() > max {
         t.push('…');
@@ -184,5 +285,221 @@ mod tests {
     fn clean_strips_controls() {
         assert_eq!(clean("a\n::error::b", 50), "a?::error::b");
         assert_eq!(clean("abcdef", 3), "abc…");
+        assert_eq!(clean("a\u{202e}b\u{200b}c", 50), "a?b?c");
+    }
+
+    #[test]
+    fn escape_makes_every_unsafe_char_visible() {
+        assert_eq!(
+            escape("\u{1b}[2J\r\t\u{7f}\u{85}\u{9b}"),
+            "\\x1b[2J\\x0d\\x09\\x7f\\x85\\x9b"
+        );
+        assert_eq!(
+            escape("a\u{202e}b\u{2066}c\u{2069}d\u{200b}e\u{feff}f\u{e0041}"),
+            "a\\u{202e}b\\u{2066}c\\u{2069}d\\u{200b}e\\u{feff}f\\u{e0041}"
+        );
+        // Idempotent: escaping an escaped text changes nothing.
+        let once = escape("\u{1b}[2J\u{202e}");
+        assert_eq!(escape(&once), once);
+        // Ordinary text, including non-ASCII letters, is unchanged.
+        assert_eq!(escape("café — ok"), "café — ok");
+        for c in [
+            '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{2067}', '\u{2068}', '\u{200c}',
+            '\u{200d}', '\u{2060}', '\u{0}', '\u{1f}', '\u{80}', '\u{9f}',
+        ] {
+            let e = escape(&c.to_string());
+            assert!(
+                e.starts_with('\\') && e.chars().all(|x| x.is_ascii_graphic()),
+                "{e}"
+            );
+        }
+        assert_eq!(escape_max("ab\u{1b}cd", 3), "ab\\x1b…");
+        // More format characters (review 2, P4 item 7).
+        for c in [
+            '\u{0600}',
+            '\u{0605}',
+            '\u{06dd}',
+            '\u{070f}',
+            '\u{13430}',
+            '\u{1343f}',
+            '\u{1d173}',
+            '\u{1d17a}',
+        ] {
+            let e = escape(&c.to_string());
+            assert_eq!(e, format!("\\u{{{:04x}}}", c as u32));
+            assert!(needs_escape(&c.to_string()));
+        }
+        // Combining marks: two in a row are kept, the rest are escaped.
+        assert_eq!(escape("e\u{301}\u{302}"), "e\u{301}\u{302}");
+        assert_eq!(
+            escape("e\u{301}\u{302}\u{303}\u{304}x\u{301}"),
+            "e\u{301}\u{302}\\u{0303}\\u{0304}x\u{301}"
+        );
+        let zalgo = format!("a{}", "\u{0336}".repeat(40));
+        assert_eq!(escape(&escape(&zalgo)), escape(&zalgo));
+        assert!(
+            needs_escape(&zalgo) && !needs_escape("e\u{301}\u{302}") && !needs_escape("a\\x1b")
+        );
+    }
+
+    #[test]
+    fn known_dates_both_directions() {
+        for (t, text) in [
+            (-62_167_219_200, "0000-01-01T00:00:00Z"),
+            (-62_162_035_200, "0000-03-01T00:00:00Z"),
+            (-2_203_891_200, "1900-03-01T00:00:00Z"),
+            (-86_400, "1969-12-31T00:00:00Z"),
+            (-1, "1969-12-31T23:59:59Z"),
+            (0, "1970-01-01T00:00:00Z"),
+            (86_399, "1970-01-01T23:59:59Z"),
+            (951_782_400, "2000-02-29T00:00:00Z"),
+            (951_868_800, "2000-03-01T00:00:00Z"),
+            (1_709_164_800, "2024-02-29T00:00:00Z"),
+            (1_796_119_205, "2026-12-01T10:00:05Z"),
+            (4_107_542_400, "2100-03-01T00:00:00Z"),
+            (253_402_300_799, "9999-12-31T23:59:59Z"),
+        ] {
+            assert_eq!(format_utc(t), text);
+            assert_eq!(parse_utc(text), Ok(t), "{text}");
+        }
+        // 1900 and 2100 are not leap years
+        assert_eq!(
+            parse_utc("1900-03-01T00:00:00Z").unwrap() - parse_utc("1900-02-28T00:00:00Z").unwrap(),
+            86_400
+        );
+        assert_eq!(
+            parse_utc("2100-03-01T00:00:00Z").unwrap() - parse_utc("2100-02-28T00:00:00Z").unwrap(),
+            86_400
+        );
+        assert_eq!(
+            parse_utc("2000-03-01T00:00:00Z").unwrap() - parse_utc("2000-02-28T00:00:00Z").unwrap(),
+            2 * 86_400
+        );
+        // every day round-trips across a few years around the epoch and a leap day
+        for day in (-800..800).chain(11_000..11_800) {
+            let t = day * 86_400 + 12_345;
+            assert_eq!(parse_utc(&format_utc(t)), Ok(t));
+        }
+    }
+
+    #[test]
+    fn month_lengths_and_leap_years() {
+        for (y, m, last) in [
+            (2023, 1, 31),
+            (2023, 2, 28),
+            (2024, 2, 29),
+            (1900, 2, 28),
+            (2000, 2, 29),
+            (2100, 2, 28),
+            (2023, 3, 31),
+            (2023, 4, 30),
+            (2023, 5, 31),
+            (2023, 6, 30),
+            (2023, 7, 31),
+            (2023, 8, 31),
+            (2023, 9, 30),
+            (2023, 10, 31),
+            (2023, 11, 30),
+            (2023, 12, 31),
+        ] {
+            let ok = format!("{y:04}-{m:02}-{last:02}T00:00:00Z");
+            let over = format!("{y:04}-{m:02}-{:02}T00:00:00Z", last + 1);
+            assert!(parse_utc(&ok).is_ok(), "{ok}");
+            assert!(parse_utc(&over).is_err(), "{over}");
+        }
+        // 2024 leap (div by 4), 1900 not (div by 100), 2000 leap (div by 400)
+        assert!(parse_utc("2024-02-29T00:00:00Z").is_ok());
+        assert!(parse_utc("2023-02-29T00:00:00Z").is_err());
+        assert!(parse_utc("1900-02-29T00:00:00Z").is_err());
+        assert!(parse_utc("2000-02-29T00:00:00Z").is_ok());
+        assert!(parse_utc("2100-02-29T00:00:00Z").is_err());
+        assert!(parse_utc("2400-02-29T00:00:00Z").is_ok());
+        assert!(parse_utc("2026-02-29T00:00:00Z").is_err());
+    }
+
+    #[test]
+    fn field_ranges() {
+        for ok in [
+            "2026-01-01T00:00:00Z",
+            "2026-12-31T23:59:59Z",
+            "2026-06-15T12:30:30Z",
+        ] {
+            assert!(parse_utc(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "2026-00-10T00:00:00Z",
+            "2026-13-10T00:00:00Z",
+            "2026-01-00T00:00:00Z",
+            "2026-01-32T00:00:00Z",
+            "2026-01-01T24:00:00Z",
+            "2026-01-01T00:60:00Z",
+            "2026-01-01T00:00:60Z",
+            "2026-01-01T99:00:00Z",
+        ] {
+            assert!(parse_utc(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn shape_is_checked_at_every_separator_and_length() {
+        let ok = "2026-12-01T10:00:05Z";
+        assert!(parse_utc(ok).is_ok());
+        // each fixed character, replaced on its own
+        for (i, ch) in [
+            (4, '/'),
+            (7, '/'),
+            (10, ' '),
+            (13, '.'),
+            (16, '.'),
+            (19, 'z'),
+        ] {
+            let mut s = ok.to_string();
+            s.replace_range(i..i + 1, &ch.to_string());
+            assert!(parse_utc(&s).is_err(), "{s}");
+        }
+        // length
+        assert!(parse_utc("").is_err());
+        assert!(parse_utc("2026-12-01T10:00:05").is_err());
+        assert!(parse_utc("2026-12-01T10:00:05ZZ").is_err());
+        assert!(parse_utc(" 2026-12-01T10:00:0Z").is_err());
+        // digits only: a sign or a letter in any field is refused
+        for bad in [
+            "+026-12-01T10:00:05Z",
+            "2026-+2-01T10:00:05Z",
+            "2026-12-0aT10:00:05Z",
+            "2026-12-01T1x:00:05Z",
+            "2026-12-01T10:-0:05Z",
+            "2026-12-01T10:00:0 Z",
+        ] {
+            assert!(parse_utc(bad).is_err(), "{bad}");
+        }
+        // the error names the input
+        assert!(parse_utc("nope").unwrap_err().contains("\"nope\""));
+    }
+
+    #[test]
+    fn clean_length_boundary() {
+        assert_eq!(clean("abc", 3), "abc");
+        assert_eq!(clean("abcd", 3), "abc\u{2026}");
+        assert_eq!(clean("", 0), "");
+        assert_eq!(clean("a", 0), "\u{2026}");
+        // counts characters, not bytes
+        assert_eq!(clean("\u{e9}\u{e9}\u{e9}", 3), "\u{e9}\u{e9}\u{e9}");
+        assert_eq!(
+            clean("\u{e9}\u{e9}\u{e9}\u{e9}", 3),
+            "\u{e9}\u{e9}\u{e9}\u{2026}"
+        );
+        assert_eq!(clean("a\tb\r\n\u{7f}", 10), "a?b???");
+    }
+
+    #[test]
+    fn now_is_the_system_clock() {
+        let sys = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let n = now_unix().unwrap();
+        assert!((n - sys).abs() <= 5, "{n} vs {sys}");
+        assert!(n > 1_796_000_000);
     }
 }

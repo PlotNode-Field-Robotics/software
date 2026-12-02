@@ -1,0 +1,8 @@
+id = "cfg-attr-path"
+class = "out-of-package-source"
+expected = "check-tests"
+expect_message = "out-of-package-source"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "#[cfg_attr(all(), path = \"../../../docs/zoo-more.rs\")] builds a todo!() stub from outside the package, and a scan that reads only a bare #[path] never sees it. A path inside cfg_attr must be refused (P4 re-review bypass a)."

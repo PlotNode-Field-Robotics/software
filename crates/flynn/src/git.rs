@@ -1,11 +1,15 @@
 //! Read-only git plumbing with a hermetic configuration: no hooks, no
-//! external diff drivers, no rename detection, no user/system config. Used the
+//! external diff drivers, no rename detection, no user/system config, always
+//! `/usr/bin/git` with a cleared environment. Used the
 //! same way on Joshua's Mac (`flynn manifest`) and in the judge (`xtask`),
 //! so both compute identical manifests.
 
 use std::process::Command;
 
 const MAX_BLOB: u64 = 64 * 1024 * 1024;
+
+/// The only git flynn runs (Apple's on macOS, the distribution's on Linux).
+pub const GIT: &str = "/usr/bin/git";
 
 pub struct Git {
     prefix: Vec<String>,
@@ -42,7 +46,16 @@ impl Git {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut c = Command::new("git");
+        // Absolute path and a cleared environment: no `git` earlier on PATH,
+        // no injected config, no other repository, index or object store
+        // can steer what flynn and the judge read.
+        let mut c = Command::new(GIT);
+        c.env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("LC_ALL", "C")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_TERMINAL_PROMPT", "0");
         c.args(&self.prefix);
         for cfg in [
             "core.hooksPath=/dev/null",
@@ -54,11 +67,7 @@ impl Git {
         ] {
             c.args(["-c", cfg]);
         }
-        c.args(args)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("LC_ALL", "C");
+        c.args(args);
         c
     }
 
@@ -68,9 +77,19 @@ impl Git {
             .output()
             .map_err(|e| format!("cannot run git: {e}"))?;
         if !out.status.success() {
+            // Name the subcommand, not a leading `-c key=value`.
+            let mut sub = args.iter();
+            let mut name = "";
+            while let Some(a) = sub.next() {
+                if *a == "-c" {
+                    sub.next();
+                } else {
+                    name = a;
+                    break;
+                }
+            }
             return Err(format!(
-                "git {} failed: {}",
-                args.first().unwrap_or(&""),
+                "git {name} failed: {}",
                 crate::util::clean(String::from_utf8_lossy(&out.stderr).trim(), 300)
             ));
         }
@@ -111,6 +130,17 @@ impl Git {
         }
     }
 
+    /// The merge base of two commits (full id).
+    pub fn merge_base(&self, a: &str, b: &str) -> Result<String, String> {
+        let (a, b) = (self.commit(a)?, self.commit(b)?);
+        let out = self.run(&["merge-base", &a, &b])?;
+        let id = String::from_utf8_lossy(&out).trim().to_string();
+        if !crate::util::is_commit(&id) {
+            return Err(format!("unexpected merge base {id:?}"));
+        }
+        Ok(id)
+    }
+
     /// Every changed path between two commits (`diff --raw`, no renames).
     pub fn raw_diff(&self, base: &str, head: &str) -> Result<Vec<RawChange>, String> {
         let out = self.run(&[
@@ -129,6 +159,11 @@ impl Git {
 
     /// Content of the blob `oid` (size-capped).
     pub fn blob(&self, oid: &str) -> Result<Vec<u8>, String> {
+        self.blob_capped(oid, MAX_BLOB)
+    }
+
+    /// Content of the blob `oid`, refused (before reading) if larger than `cap`.
+    pub fn blob_capped(&self, oid: &str, cap: u64) -> Result<Vec<u8>, String> {
         let ty = self.run(&["cat-file", "-t", oid])?;
         if String::from_utf8_lossy(&ty).trim() != "blob" {
             return Err(format!("{oid} is not a blob"));
@@ -138,8 +173,11 @@ impl Git {
             .trim()
             .parse()
             .map_err(|_| "bad blob size".to_string())?;
-        if size > MAX_BLOB {
-            return Err(format!("{oid}: blob larger than {MAX_BLOB} bytes"));
+        if size > cap.min(MAX_BLOB) {
+            return Err(format!(
+                "{oid}: blob larger than {} bytes",
+                cap.min(MAX_BLOB)
+            ));
         }
         self.run(&["cat-file", "blob", oid])
     }
@@ -158,6 +196,78 @@ impl Git {
         };
         let oid = String::from_utf8_lossy(&out).trim().to_string();
         self.blob(&oid).map(Some)
+    }
+
+    /// Create a fresh, empty bare repository at `dir` (which must not exist)
+    /// with no templates, and operate on it.
+    pub fn init_bare(dir: &std::path::Path) -> Result<Git, String> {
+        if dir.exists() {
+            return Err(format!("{} already exists", dir.display()));
+        }
+        let d = dir
+            .to_str()
+            .ok_or("temporary directory path is not UTF-8")?
+            .to_string();
+        if !dir.is_absolute() {
+            return Err(format!("{d}: not an absolute path"));
+        }
+        let none = Git { prefix: vec![] };
+        none.run(&[
+            "-c",
+            "init.defaultBranch=main",
+            "init",
+            "--bare",
+            "--quiet",
+            "--template=",
+            &d,
+        ])?;
+        Ok(Git::git_dir(&d))
+    }
+
+    /// Fetch `refspecs` from `remote` (https or a local path only; no other
+    /// transport, no credential helper, no tags, no submodules).
+    pub fn fetch(&self, remote: &str, refspecs: &[String]) -> Result<(), String> {
+        if remote.is_empty() || remote.starts_with('-') || remote.contains("::") {
+            return Err(format!("refusing remote {:?}", crate::util::escape(remote)));
+        }
+        let mut args: Vec<&str> = vec![
+            "-c",
+            "protocol.allow=never",
+            "-c",
+            "protocol.https.allow=always",
+            "-c",
+            "protocol.file.allow=always",
+            "-c",
+            "credential.helper=",
+            "-c",
+            "fetch.recurseSubmodules=false",
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--end-of-options",
+            remote,
+        ];
+        args.extend(refspecs.iter().map(String::as_str));
+        self.run(&args).map(|_| ())
+    }
+
+    /// `(object id, ref name)` for every ref under `prefix` (e.g. `refs/flynn/`).
+    pub fn refs(&self, prefix: &str) -> Result<Vec<(String, String)>, String> {
+        let out = self.run(&["for-each-ref", "--format=%(objectname) %(refname)", prefix])?;
+        let text = String::from_utf8(out).map_err(|_| "ref names are not UTF-8".to_string())?;
+        let mut v = Vec::new();
+        for l in text.lines() {
+            let (oid, name) = l.split_once(' ').ok_or("bad for-each-ref line")?;
+            if !crate::util::is_commit(oid) {
+                return Err(format!(
+                    "unexpected object id {:?}",
+                    crate::util::escape(oid)
+                ));
+            }
+            v.push((oid.to_string(), name.to_string()));
+        }
+        Ok(v)
     }
 
     /// Tracked paths (index), for `flynn miracle` over a work tree.

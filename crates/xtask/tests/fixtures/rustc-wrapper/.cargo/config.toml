@@ -1,0 +1,4 @@
+# Self-test fixture (judge-selftest.yml, job tests-run-hostile): a hostile
+# PR's cargo config. Overlaid on a known-good commit; never used by this repo.
+[build]
+rustc-wrapper = "/src/wrap.sh"

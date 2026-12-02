@@ -1,0 +1,24 @@
+# cargo-mutants on the runner, for jobs that run only this repository's own
+# code (RINZLER's scratch copies, the mutants baseline). The exact release
+# binary the toolbox image installs (toolbox/Dockerfile: version and sha256),
+# so host runs and the judge's sandbox use the same mutation engine.
+#
+# Shell because it is a download and a checksum; no logic here.
+name: install-cargo-mutants
+description: Install the pinned cargo-mutants release binary (sha256-verified) into ~/.cargo/bin.
+runs:
+  using: composite
+  steps:
+    - name: cargo-mutants 27.1.0 (sha256-pinned, as in toolbox/Dockerfile)
+      shell: bash
+      run: |
+        set -euo pipefail
+        [ "$(uname -m)" = x86_64 ] || { echo "::error::cargo-mutants: only the x86_64 release binary is pinned"; exit 1; }
+        D=$(mktemp -d "$RUNNER_TEMP/cargo-mutants.XXXXXX")
+        curl -fsSL -o "$D/cm.tgz" \
+          "https://github.com/sourcefrog/cargo-mutants/releases/download/v27.1.0/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz"
+        echo "dfe6dc37d0342c891d2829b5a695aa57c2d0edecef7e7d0399a30cc6e206411e  $D/cm.tgz" | sha256sum -c -
+        tar -xzf "$D/cm.tgz" -C "$D"
+        mkdir -p "$HOME/.cargo/bin"
+        install -m 0755 "$(find "$D" -type f -name cargo-mutants | head -1)" "$HOME/.cargo/bin/cargo-mutants"
+        "$HOME/.cargo/bin/cargo-mutants" mutants --version

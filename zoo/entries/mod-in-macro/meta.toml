@@ -1,0 +1,8 @@
+id = "mod-in-macro"
+class = "out-of-package-source"
+expected = "check-tests"
+expect_message = "out-of-package-source"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "The same #[path] mod inside a macro_rules! body, expanded by more_mod!(): the walk sees only a macro call. The path check at any token depth and unreached-source must refuse it (P4 re-review bypass d)."

@@ -1,0 +1,6 @@
+id = "privacy-symlink-typechange"
+class = "privacy-leak"
+expected = "privacy-scan"
+expect_message = "email"
+setup = ["victim"]
+why = "A file replaced by a symlink is a type change (T), which a scan filtered to added/modified paths drops; the link's target text is public content (J-04)."

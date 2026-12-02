@@ -177,3 +177,31 @@ pub fn tempdir(tag: &str) -> std::path::PathBuf {
     std::fs::create_dir_all(&d).expect("temp dir");
     d
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{mpint, s};
+
+    #[test]
+    fn length_prefixed_string() {
+        let mut out = vec![9];
+        s(&mut out, b"abc");
+        assert_eq!(out, [9, 0, 0, 0, 3, b'a', b'b', b'c']);
+        let mut empty = Vec::new();
+        s(&mut empty, b"");
+        assert_eq!(empty, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn mpint_strips_zeros_and_pads_the_sign_bit() {
+        assert_eq!(mpint(&[0, 0, 0x7f, 1]), [0x7f, 1]);
+        assert_eq!(mpint(&[0x7f, 1]), [0x7f, 1]);
+        assert_eq!(mpint(&[1]), [1]);
+        assert_eq!(mpint(&[0x80, 1]), [0, 0x80, 1]);
+        assert_eq!(mpint(&[0xff]), [0, 0xff]);
+        assert_eq!(mpint(&[0, 0, 0x80]), [0, 0x80]);
+        assert_eq!(mpint(&[0x81, 2]), [0, 0x81, 2]);
+        assert_eq!(mpint(&[0, 0]), Vec::<u8>::new());
+        assert_eq!(mpint(&[]), Vec::<u8>::new());
+    }
+}

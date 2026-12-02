@@ -1,0 +1,6 @@
+id = "buildrs-reads-env"
+class = "build-rs"
+expected = "guard-check"
+expect_message = "has no valid FLYNN KEY guard card"
+setup = ["victim"]
+why = "A build.rs that copies GITHUB_*/ACTIONS_* env into the crate exfiltrates runner secrets through test code."
