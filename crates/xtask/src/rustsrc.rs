@@ -1637,7 +1637,20 @@ mod tests {
 
     #[test]
     fn orphan_files_are_scanned_and_hashes_track_the_item() {
+        // A file nothing builds is still scanned (hatches that count anywhere).
         let t = tree(&[
+            ("crates/demo/Cargo.toml", MANIFEST),
+            ("crates/demo/src/lib.rs", "pub fn f() -> u8 { 1 }\n"),
+            (
+                "crates/demo/tests/fixtures/gen.rs",
+                "#[mutants::skip]\nfn g() {}\n",
+            ),
+        ]);
+        let s = scan(&t).unwrap();
+        assert_eq!(kinds(&s), vec![("mutants::skip", "(file)".into())]);
+        assert_eq!(s.hatches[0].file, "crates/demo/tests/fixtures/gen.rs");
+        // Shipped code pasting it in with include! is refused outright.
+        let inc = tree(&[
             ("crates/demo/Cargo.toml", MANIFEST),
             (
                 "crates/demo/src/lib.rs",
@@ -1645,9 +1658,7 @@ mod tests {
             ),
             ("crates/demo/src/gen.rs", "todo!()\n"),
         ]);
-        let s = scan(&t).unwrap();
-        assert_eq!(kinds(&s), vec![("todo!", "(file)".into())]);
-        assert_eq!(s.hatches[0].file, "crates/demo/src/gen.rs");
+        assert!(scan(&inc).unwrap_err().starts_with(INCLUDE_IN_SHIPPED));
 
         let one = tree(&[
             ("crates/demo/Cargo.toml", MANIFEST),
@@ -1705,7 +1716,7 @@ mod tests {
         // Inside the package is fine.
         for lib in [
             "#[path = \"inner.rs\"]\nmod renamed;\n",
-            "pub fn f() { include!(\"inner.rs\") }\n",
+            "#[test]\nfn f() {\n    include!(\"inner.rs\");\n}\n",
         ] {
             assert!(scan(&with(lib)).is_ok(), "{lib}");
         }
