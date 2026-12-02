@@ -1,12 +1,12 @@
 #!/bin/bash
-# Twin (b), chaos. Runs INSIDE a twin container (output dir /out is a real mounted disk). Simulates the process dying (kill -9) while a binary is
+# Twin (b), kill -9 publish test (NOT a power-loss test). Runs INSIDE a twin container (output dir /out is a real mounted disk). Simulates the process dying (kill -9) while a binary is
 # writing its output file, and checks the publish protocol never exposes a corrupt file.
 # v0 limits: this is a process kill, not power loss. The kernel page cache survives a
 # kill -9, so lost-fsync corruption is NOT covered (needs the QEMU/CM4 stage).
 # Protocol under test (what ARCADE tools must follow): write to NAME.tmp, mv to NAME on success.
 set -u
 exec 2>&1
-echo "pull-the-plug: start $(id -u) $(ls -ld /out)"
+echo "kill9-publish: start $(id -u) $(ls -ld /out)"
 P=/opt/bin/privacy-gate
 D=/out/plug
 mkdir -p "$D"

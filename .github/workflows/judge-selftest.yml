@@ -226,6 +226,8 @@ jobs:
           SOURCE: ${{ steps.tools.outputs.source }}
           J: ${{ steps.tools.outputs.dir }}
           REPO: ${{ github.repository }}
+          REPO_ID: ${{ github.repository_id }}
+          OWNER_ID: ${{ github.repository_owner_id }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail

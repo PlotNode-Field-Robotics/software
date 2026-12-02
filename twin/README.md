@@ -15,10 +15,10 @@ the runner's 16 GB. Each twin runs one job, so total wall-clock is the slowest t
 | Twin | Job (script) | Base | What it proves |
 |---|---|---|---|
 | a | `smoke.sh` | leg base | smoke cases per binary, RSS budget, exit codes, the cap-control (3 GB must be OOM-killed) |
-| b | `pull-the-plug.sh` | leg base | kill -9 chaos mid-write, 13 kills, published file never corrupt |
+| b | `kill9-publish.sh` | leg base | `kill -9` mid-write (13 kills): the tmp+rename publish protocol never exposes a corrupt file. A process kill, not power loss |
 | c | `pressure.sh` | leg base | an awk hog holds ~1.65 GB in the same container (about 300 MB free), then the smoke cases run beside it; none may be OOM-killed (`memory.events` oom_kill 0) and RSS stays in budget |
 | d | `smoke.sh` | bookworm (always) | same smoke on a different Debian digest |
-| e | `oldnew.sh` | leg base | old binaries (`origin/main`) and new binaries side by side: same exit codes and byte-identical stdout for the same inputs; seed of PORTAL's "old verifies new" update test |
+| e | `vs-main.sh` | leg base | binaries built from `origin/main` and from this commit side by side: same exit codes and byte-identical stdout for the same inputs. On `main` both are the same commit, so there it only checks determinism; seed of PORTAL's "old verifies new" update test |
 
 Job matrix (2 runners): `pack1-trixie` runs a, b, c, d, e on trixie; `pack2-bookworm` runs a, b,
 c, e on bookworm (d is already bookworm). Add legs (more cases, tighter caps, other digests) as
@@ -38,15 +38,17 @@ and the artifact `arcade-twin-results-<leg>` (3 days).
 | Exit codes | Smoke cases with expected exit codes (0 ok, 1 findings or check failed, 2 usage) | any other code, including signals |
 | Cap is real | Control case allocates ~3 GB and must be OOM-killed (rc 137) | the cap does not bite |
 | Pressure | twin c | OOM kill, hog dies, or budget exceeded under pressure |
-| Pull the plug | twin b | published file invalid, or no kill landed mid-write (vacuous) |
-| Old vs new | twin e | any exit code or stdout difference |
-| Pi emulation | `qemu-system-aarch64 -M virt -cpu cortex-a72 -m 2048 -smp 4` boots a Debian arm64 kernel to a shell and runs `sshsig verify` | no boot, hang (15 min timeout), or smoke marker missing |
+| Kill -9 publish | twin b | published file invalid, or no kill landed mid-write (vacuous). Not a power-loss test |
+| Main vs head | twin e | any exit code or stdout difference between main's and this commit's binaries |
+| QEMU boot smoke | `qemu-system-aarch64 -M virt -cpu cortex-a72 -m 2048 -smp 4` boots a Debian arm64 kernel to a shell and runs one check (`sshsig verify`). Boots and runs one binary; it is not a hardware, I/O or CM4 timing test | no boot, hang (15 min timeout), or smoke marker missing |
 
-Old vs new is trivial on main's nightly run; it's meaningful on branches and dispatch.
+Main vs head (twin e) compares main with itself on main's nightly run; it is meaningful on branches and dispatch.
+
+Pressure (twin c) also fails when `memory.events` cannot be read: an unreadable measurement is a failure, never a pass. The driver parses each `.res` as data (`parse-res.sh`: known keys, conservative values, no `eval`); a malformed one fails the leg.
 
 Everything uses synthetic inputs only. Each twin writes one `.res` and `.time` (full `time -v`) file per case.
 
-### Pull-the-plug protocol
+### Kill -9 publish protocol
 
 A tool must never write its output in place. It writes `NAME.tmp` and renames to `NAME` only
 after a normal exit. The test kills the tool the moment bytes appear in the tmp file, so the
@@ -69,7 +71,7 @@ straight to the final name does leave a truncated file, which is why the rule ex
   v0 covers its usage and error paths only. `sign` needs macOS Touch ID and is never run here.
 - cgroup v2 `memory.peak` includes page cache charged to the container; it is reported, not gated.
 
-## Nightly Pi emulation (QEMU)
+## Nightly QEMU boot smoke
 
 `qemu` job: Debian's arm64 kernel plus a busybox initramfs (built in the pinned container by
 `twin/qemu/make-initramfs.sh`), software emulation (TCG) because hosted arm runners do not expose
@@ -92,7 +94,7 @@ cases here, not a new harness:
    Debian base ARCADE ships), boot it with an NVMe-style block device, and let PORTAL's first-boot
    checks run as the guest's init, printing a marker the host greps for (as `ARCADE-QEMU-SMOKE-OK`).
 4. Power-loss variant: boot with a writable disk, hard-quit QEMU mid-install, reboot, and assert
-   PORTAL's door check refuses or recovers; this is the true pull-the-plug test.
+   PORTAL's door check refuses or recovers; this is the true power-loss test (RT-09); nothing here tests it yet.
 
 ## Files
 
@@ -100,5 +102,6 @@ cases here, not a new harness:
 - `build-in-bookworm.sh`: builds the release binaries inside the pinned bookworm container.
 - `run-twins.sh`: the parallel driver (starts twins, budget check, summary).
 - `case.sh`: runs one case inside a container and records RSS, time, rc, cgroup peak.
-- `smoke.sh`, `pressure.sh`, `oldnew.sh`, `pull-the-plug.sh`: the twin jobs.
+- `smoke.sh`, `pressure.sh`, `vs-main.sh`, `kill9-publish.sh`: the twin jobs.
+- `parse-res.sh`: parses a case `.res` as data (tested by `crates/xtask/tests/twin_res.rs`).
 - `qemu/make-initramfs.sh`: kernel and initramfs for the QEMU job.

@@ -46,6 +46,8 @@ runs:
         PACKAGES: ${{ inputs.packages }}
         TREE: ${{ inputs.tree }}
         REPO: ${{ github.repository }}
+        REPO_ID: ${{ github.repository_id }}
+        OWNER_ID: ${{ github.repository_owner_id }}
         GH_TOKEN: ${{ github.token }}
         ACTION_DIR: ${{ github.action_path }}
       run: |

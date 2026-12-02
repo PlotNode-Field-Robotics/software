@@ -1,7 +1,7 @@
 # SPACE PARANOIDS v0 (issue #62, D-022/D-023): free GitHub Actions twins of ARCADE, the future home
 # box (Raspberry Pi CM4, 2 GB RAM, aarch64 Debian). Several twin containers run IN PARALLEL on each
 # arm runner (each capped at 2 GB, CPUs split fairly), each with a different job; a matrix spreads
-# more scenarios over a second runner. Nightly QEMU boots a Debian arm64 kernel to a shell.
+# more scenarios over a second runner. Nightly QEMU boot smoke runs a Debian arm64 kernel to a shell.
 # YAML because GitHub Actions requires it; the logic is in twin/ (shell, because it only drives
 # docker/qemu). See twin/README.md.
 name: space paranoids
@@ -31,7 +31,7 @@ env:
 jobs:
   build:
     # Release binaries built INSIDE bookworm (glibc 2.36) so they run on bookworm and trixie twins.
-    # `new` = this commit, `old` = origin/main (the old-vs-new pair for twin e).
+    # `new` = this commit, `old` = origin/main (the main-vs-head pair for twin e).
     name: build ${{ matrix.which }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
@@ -91,7 +91,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Runner 1: all five twins on trixie (a smoke, b chaos, c pressure, d bookworm base, e old/new).
+          # Runner 1: all five twins on trixie (a smoke, b kill -9 publish, c pressure, d bookworm base, e main-vs-head).
           - leg: pack1-trixie
             twins: "a b c d e"
             base: trixie
@@ -161,8 +161,9 @@ jobs:
           if-no-files-found: warn
 
   qemu:
-    # Full Pi emulation: Debian arm64 kernel in QEMU `virt` (software emulation, no KVM on hosted
-    # arm runners), boots to a shell, runs one binary. Nightly, on dispatch, and on the dev branch.
+    name: qemu-boot-smoke
+    # Boot smoke only: Debian arm64 kernel in QEMU `virt` (software emulation, no KVM on hosted
+    # arm runners), boots to a shell, runs one binary. Not a hardware or I/O test. Nightly, on dispatch, and on the dev branch.
     needs: build
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
@@ -196,7 +197,7 @@ jobs:
           docker run --rm -v "$RUNNER_TEMP/bin:/bin-in:ro" -v "$FIXTURES:/fx-in:ro" \
             -v "$RUNNER_TEMP/vm:/out" -v "$PWD/twin/qemu:/q:ro" "$BASE_TRIXIE" /q/make-initramfs.sh /out
 
-      - name: Boot the Pi twin (cortex-a72, 2 GB, 4 cpus)
+      - name: Boot smoke (cortex-a72, 2 GB, 4 cpus)
         run: |
           start=$(date +%s)
           timeout 900 qemu-system-aarch64 -M virt -cpu cortex-a72 -accel tcg -m 2048 -smp 4 \
@@ -204,7 +205,7 @@ jobs:
             -append "console=ttyAMA0 panic=-1 rdinit=/init quiet" 2>&1 | tee "$RUNNER_TEMP/qemu.log" || true
           secs=$(( $(date +%s) - start ))
           {
-            echo "## ARCADE QEMU boot (${secs}s)"
+            echo "## ARCADE QEMU boot smoke (${secs}s)"
             echo '```'
             tail -n 25 "$RUNNER_TEMP/qemu.log" | tr -d '\r'
             echo '```'
