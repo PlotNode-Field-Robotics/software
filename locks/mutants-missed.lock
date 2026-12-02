@@ -700,9 +700,9 @@ crates/xtask/src/rustsrc.rs	Tree::from_git	replace > with >= in Tree::from_git	4
 crates/xtask/src/rustsrc.rs	Tree::from_git	replace > with >= in Tree::from_git	4ad3a1d0b64d477e
 crates/xtask/src/rustsrc.rs	Tree::from_git	replace || with && in Tree::from_git	4ad3a1d0b64d477e
 crates/xtask/src/rustsrc.rs	Tree::from_git	replace || with && in Tree::from_git	4ad3a1d0b64d477e
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_file	replace - with + in Walker<'_>::walk_file	40de7b72fac634af
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_file	replace > with == in Walker<'_>::walk_file	40de7b72fac634af
-crates/xtask/src/rustsrc.rs	Walker<'_>::walk_file	replace > with >= in Walker<'_>::walk_file	40de7b72fac634af
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_file	replace - with + in Walker<'_>::walk_file	3ef0d9bc188aade7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_file	replace > with == in Walker<'_>::walk_file	3ef0d9bc188aade7
+crates/xtask/src/rustsrc.rs	Walker<'_>::walk_file	replace > with >= in Walker<'_>::walk_file	3ef0d9bc188aade7
 crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete ! in Walker<'_>::walk_item	2f4ea6571ee96cd7
 crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Const(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
 crates/xtask/src/rustsrc.rs	Walker<'_>::walk_item	delete match arm Item::Const(i) in Walker<'_>::walk_item	2f4ea6571ee96cd7
@@ -770,9 +770,8 @@ crates/xtask/src/rustsrc.rs	resolve	replace -= with += in resolve	471e64783b0527
 crates/xtask/src/rustsrc.rs	resolve	replace -= with /= in resolve	471e64783b0527d2
 crates/xtask/src/rustsrc.rs	resolve	replace || with && in resolve	471e64783b0527d2
 crates/xtask/src/rustsrc.rs	resolve	replace || with && in resolve	471e64783b0527d2
-crates/xtask/src/rustsrc.rs	scan	delete ! in scan	6d091edfa6f2bb49
-crates/xtask/src/rustsrc.rs	scan	replace || with && in scan	6d091edfa6f2bb49
-crates/xtask/src/rustsrc.rs	scan	replace || with && in scan	6d091edfa6f2bb49
+crates/xtask/src/rustsrc.rs	scan	delete ! in scan	7f7c37eca5f1d4f6
+crates/xtask/src/rustsrc.rs	scan	replace || with && in scan	7f7c37eca5f1d4f6
 crates/xtask/src/rustsrc.rs	scan_tokens	replace + with * in scan_tokens	b47521c1b41cc24e
 crates/xtask/src/rustsrc.rs	scan_tokens	replace - with / in scan_tokens	b47521c1b41cc24e
 crates/xtask/src/rustsrc.rs	scan_tokens	replace match guard bang with true in scan_tokens	b47521c1b41cc24e
