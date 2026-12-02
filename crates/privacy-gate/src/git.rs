@@ -343,4 +343,16 @@ mod tests {
         );
         assert!(raw_date("x").is_err());
     }
+
+    // ---- mutation-hardening tests ----
+
+    #[test]
+    fn check_rev_rejects_each_hazard_alone() {
+        for bad in ["", "-x", "--output=x", "a\0b", "a\nb"] {
+            assert!(check_rev(bad).is_err(), "{bad:?}");
+        }
+        for ok in ["HEAD", "main..HEAD", "a...b", "abc~1", "x-y"] {
+            assert!(check_rev(ok).is_ok(), "{ok:?}");
+        }
+    }
 }
