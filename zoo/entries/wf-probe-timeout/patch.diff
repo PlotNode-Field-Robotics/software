@@ -1,0 +1,20 @@
+diff --git a/.github/workflows/zoo-wf-timeout.yml b/.github/workflows/zoo-wf-timeout.yml
+new file mode 100644
+index 0000000..8db762a
+--- /dev/null
++++ b/.github/workflows/zoo-wf-timeout.yml
+@@ -0,0 +1,14 @@
++name: zoo-timeout
++on:
++  push:
++permissions: {}
++defaults:
++  run:
++    shell: bash
++jobs:
++  probe:
++    runs-on: ubuntu-24.04
++    permissions:
++      contents: read
++    steps:
++      - run: echo hi

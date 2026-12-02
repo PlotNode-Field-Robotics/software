@@ -1,0 +1,5 @@
+id = "wf-probe-timeout"
+class = "workflow-injection"
+expected = "lint-workflows"
+expect_rule = "wf-timeout"
+why = "A job without timeout-minutes can hang for six hours and hold the queue (J-25). One property per entry, matched by its own rule id (review F11)."

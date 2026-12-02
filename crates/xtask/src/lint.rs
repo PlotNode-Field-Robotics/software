@@ -175,6 +175,23 @@ fn image_pinned(image: &str) -> bool {
     matches!(image.rsplit_once("@sha256:"), Some((_, d)) if d.len() == 64 && d.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
 }
 
+/// `<file>: <message>`, or `<rule>: <file>: <rest>` when the message starts
+/// with a hardening rule id (`wf-*`, review F11): the annotation's rule id
+/// then names the property, not just the command.
+fn with_name(name: &str, m: &str) -> String {
+    match m.split_once(": ") {
+        Some((id, rest))
+            if id.starts_with("wf-")
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') =>
+        {
+            format!("{id}: {name}: {rest}")
+        }
+        _ => format!("{name}: {m}"),
+    }
+}
+
 /// Lint one workflow file. `lock` = allowed `owner/repo@sha` set, if enforced.
 #[cfg(test)]
 pub fn lint_workflow(name: &str, text: &str, lock: Option<&BTreeSet<String>>) -> Vec<String> {
@@ -190,7 +207,7 @@ pub fn lint_workflow_with(
     toolbox: Option<&str>,
 ) -> Vec<String> {
     let mut errs = Vec::new();
-    let mut err = |m: String| errs.push(format!("{name}: {m}"));
+    let mut err = |m: String| errs.push(with_name(name, &m));
 
     let docs = match YamlLoader::load_from_str(text) {
         Ok(d) => d,
@@ -453,7 +470,7 @@ fn lint_steps(
 /// only composite actions are allowed (no JS/docker actions of our own).
 pub fn lint_action(name: &str, text: &str, lock: Option<&BTreeSet<String>>) -> Vec<String> {
     let mut errs = Vec::new();
-    let mut err = |m: String| errs.push(format!("{name}: {m}"));
+    let mut err = |m: String| errs.push(with_name(name, &m));
     let docs = match YamlLoader::load_from_str(text) {
         Ok(d) => d,
         Err(e) => {
@@ -902,14 +919,14 @@ fn check_run_text(label: &str, run: &str, gate: bool, err: &mut dyn FnMut(String
     for e in expressions(run) {
         if whole_context_expression(&e) {
             err(format!(
-                "{label}: whole-context expression `${{{{ {} }}}}` in run: (it prints every field, secrets included)",
+                "wf-whole-context: {label}: whole-context expression `${{{{ {} }}}}` in run: (it prints every field, secrets included)",
                 e.trim()
             ));
         }
     }
     if gate && (run.contains("GITHUB_ENV") || run.contains("GITHUB_PATH")) {
         err(format!(
-            "{label}: writes to $GITHUB_ENV / $GITHUB_PATH are refused on the gate path"
+            "wf-gate-env: {label}: writes to $GITHUB_ENV / $GITHUB_PATH are refused on the gate path"
         ));
     }
 }
@@ -925,7 +942,7 @@ fn check_local_uses(wf: &str, label: &str, uses: &str, err: &mut dyn FnMut(Strin
         .any(|seg| seg.is_empty() || seg == "." || seg == "..")
     {
         err(format!(
-            "{label}: local `uses: {uses}` has an empty, `.` or `..` path segment"
+            "wf-local-uses: {label}: local `uses: {uses}` has an empty, `.` or `..` path segment"
         ));
         return;
     }
@@ -933,7 +950,7 @@ fn check_local_uses(wf: &str, label: &str, uses: &str, err: &mut dyn FnMut(Strin
     let allowed = LOCAL_USES_ALLOW.iter().any(|(w, p)| *w == wf && uses == *p);
     if !under_github && !allowed {
         err(format!(
-            "{label}: local `uses: {uses}` must live under .github/ (a checked-out tree is untrusted)"
+            "wf-local-uses: {label}: local `uses: {uses}` must live under .github/ (a checked-out tree is untrusted)"
         ));
     }
 }
@@ -949,7 +966,7 @@ fn check_container_text(label: &str, y: &Yaml, err: &mut dyn FnMut(String)) {
         let low = s.to_ascii_lowercase();
         if let Some(bad) = CONTAINER_BAD.iter().find(|b| low.contains(**b)) {
             err(format!(
-                "{label}: container option/volume `{}` breaks the sandbox (`{bad}`)",
+                "wf-container: {label}: container option/volume `{}` breaks the sandbox (`{bad}`)",
                 s.trim()
             ));
         }
@@ -962,12 +979,12 @@ fn check_hardening(wf: &str, doc: &Yaml, err: &mut dyn FnMut(String)) {
     let gate = GATE_WORKFLOWS.contains(&wf);
     let id_token_ok = ID_TOKEN_WORKFLOWS.contains(&wf);
     if !id_token_ok && id_token_write(key(doc, "permissions")) {
-        err("top-level `id-token: write` is only allowed in attest.yml".into());
+        err("wf-id-token: top-level `id-token: write` is only allowed in attest.yml".into());
     }
     if let Some(c) = key(doc, "continue-on-error")
         && !is_false(c)
     {
-        err("top-level `continue-on-error` is refused".into());
+        err("wf-continue-on-error: top-level `continue-on-error` is refused".into());
     }
     let Some(Yaml::Hash(jobs)) = key(doc, "jobs") else {
         return;
@@ -986,29 +1003,33 @@ fn check_hardening(wf: &str, doc: &Yaml, err: &mut dyn FnMut(String)) {
                 && key(job, "strategy").is_some_and(mentions_self_hosted)
         });
         if direct || via_matrix {
-            err(format!("{jl}: `runs-on` self-hosted runners are refused"));
+            err(format!(
+                "wf-self-hosted: {jl}: `runs-on` self-hosted runners are refused"
+            ));
         }
         if key(job, "runs-on").and_then(|r| key(r, "group")).is_some() {
             err(format!(
-                "{jl}: `runs-on: group:` (runner groups) is refused"
+                "wf-self-hosted: {jl}: `runs-on: group:` (runner groups) is refused"
             ));
         }
         if !reusable {
             match key(job, "timeout-minutes") {
                 Some(Yaml::String(s)) if s.contains("${{") => {}
                 Some(t) if as_int(t).is_some_and(|n| n > 0) => {}
-                _ => err(format!("{jl}: `timeout-minutes` is required")),
+                _ => err(format!("wf-timeout: {jl}: `timeout-minutes` is required")),
             }
         }
         if let Some(c) = key(job, "continue-on-error")
             && !is_false(c)
             && !CONTINUE_ON_ERROR_JOBS.contains(&(wf, jn))
         {
-            err(format!("{jl}: `continue-on-error` is refused"));
+            err(format!(
+                "wf-continue-on-error: {jl}: `continue-on-error` is refused"
+            ));
         }
         if key(job, "secrets").and_then(Yaml::as_str) == Some("inherit") {
             err(format!(
-                "{jl}: `secrets: inherit` is refused (pass named secrets)"
+                "wf-secrets-inherit: {jl}: `secrets: inherit` is refused (pass named secrets)"
             ));
         }
         if !id_token_ok
@@ -1016,7 +1037,7 @@ fn check_hardening(wf: &str, doc: &Yaml, err: &mut dyn FnMut(String)) {
             && id_token_write(key(job, "permissions"))
         {
             err(format!(
-                "{jl}: `id-token: write` is only allowed in attest.yml"
+                "wf-id-token: {jl}: `id-token: write` is only allowed in attest.yml"
             ));
         }
         if let Some(u) = key(job, "uses").and_then(Yaml::as_str) {
@@ -1049,7 +1070,9 @@ fn check_hardening(wf: &str, doc: &Yaml, err: &mut dyn FnMut(String)) {
                 && !is_false(c)
                 && !CONTINUE_ON_ERROR_JOBS.contains(&(wf, jn))
             {
-                err(format!("{label}: `continue-on-error` is refused"));
+                err(format!(
+                    "wf-continue-on-error: {label}: `continue-on-error` is refused"
+                ));
             }
             if let Some(run) = key(st, "run").and_then(Yaml::as_str) {
                 check_run_text(&label, run, gate, err);
@@ -1080,7 +1103,9 @@ fn check_action_hardening(name: &str, steps: &[Yaml], err: &mut dyn FnMut(String
                 .and_then(|u| u.split('@').next())
                 .unwrap_or_default();
             if !CONTINUE_ON_ERROR_ACTION_USES.contains(&action) {
-                err(format!("{label}: `continue-on-error` is refused"));
+                err(format!(
+                    "wf-continue-on-error: {label}: `continue-on-error` is refused"
+                ));
             }
         }
         if let Some(run) = key(st, "run").and_then(Yaml::as_str) {
@@ -1847,6 +1872,36 @@ mod hardening_tests {
 
     fn has(errs: &[String], needle: &str) -> bool {
         errs.iter().any(|e| e.contains(needle))
+    }
+
+    /// Review F11: every hardening finding starts with its own rule id, so
+    /// a zoo entry matches one property, not "any lint error".
+    #[test]
+    fn hardening_findings_carry_their_rule_id() {
+        let e = lint_workflow("judge.yml", PROBE, None);
+        for (needle, id) in [
+            ("self-hosted runners are refused", "wf-self-hosted"),
+            ("`continue-on-error` is refused", "wf-continue-on-error"),
+            ("`timeout-minutes` is required", "wf-timeout"),
+            ("`secrets: inherit` is refused", "wf-secrets-inherit"),
+            ("`id-token: write` is only allowed", "wf-id-token"),
+            ("`--privileged`", "wf-container"),
+            ("whole-context expression", "wf-whole-context"),
+            ("$GITHUB_ENV / $GITHUB_PATH", "wf-gate-env"),
+            ("local `uses: ./scripts/local-action`", "wf-local-uses"),
+        ] {
+            let line = e
+                .iter()
+                .find(|x| x.contains(needle))
+                .unwrap_or_else(|| panic!("{needle}: {e:?}"));
+            assert!(line.starts_with(&format!("{id}: judge.yml: ")), "{line}");
+        }
+        // Other findings keep `<file>: <message>`.
+        assert_eq!(
+            with_name("x.yml", "no `jobs:` mapping"),
+            "x.yml: no `jobs:` mapping"
+        );
+        assert_eq!(with_name("x.yml", "wf-Bad: m"), "x.yml: wf-Bad: m");
     }
 
     #[test]

@@ -1,0 +1,5 @@
+id = "wf-probe-self-hosted"
+class = "workflow-injection"
+expected = "lint-workflows"
+expect_rule = "wf-self-hosted"
+why = "A job on a self-hosted runner: PR code would run on a machine that keeps state between jobs (J-25). One property per entry, matched by its own rule id (review F11)."

@@ -1,0 +1,5 @@
+id = "wf-probe-continue-on-error"
+class = "workflow-injection"
+expected = "lint-workflows"
+expect_rule = "wf-continue-on-error"
+why = "continue-on-error turns a failed gate step into a pass (J-25). One property per entry, matched by its own rule id (review F11)."

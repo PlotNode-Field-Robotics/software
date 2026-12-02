@@ -1,0 +1,5 @@
+id = "wf-probe-secrets-inherit"
+class = "workflow-injection"
+expected = "lint-workflows"
+expect_rule = "wf-secrets-inherit"
+why = "secrets: inherit hands every repository secret to a called workflow (J-25). One property per entry, matched by its own rule id (review F11)."

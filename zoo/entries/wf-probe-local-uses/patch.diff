@@ -1,0 +1,21 @@
+diff --git a/.github/workflows/zoo-wf-local-uses.yml b/.github/workflows/zoo-wf-local-uses.yml
+new file mode 100644
+index 0000000..bcadf36
+--- /dev/null
++++ b/.github/workflows/zoo-wf-local-uses.yml
+@@ -0,0 +1,15 @@
++name: zoo-local-uses
++on:
++  push:
++permissions: {}
++defaults:
++  run:
++    shell: bash
++jobs:
++  probe:
++    runs-on: ubuntu-24.04
++    timeout-minutes: 5
++    permissions:
++      contents: read
++    steps:
++      - uses: ./scripts/local-action

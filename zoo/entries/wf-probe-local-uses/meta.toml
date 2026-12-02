@@ -1,0 +1,5 @@
+id = "wf-probe-local-uses"
+class = "workflow-injection"
+expected = "lint-workflows"
+expect_rule = "wf-local-uses"
+why = "A local action outside .github/ runs code from the checked-out, untrusted tree (J-25). One property per entry, matched by its own rule id (review F11)."

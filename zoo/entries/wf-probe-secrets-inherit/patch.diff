@@ -1,0 +1,24 @@
+diff --git a/.github/workflows/zoo-wf-secrets-inherit.yml b/.github/workflows/zoo-wf-secrets-inherit.yml
+new file mode 100644
+index 0000000..a81c63a
+--- /dev/null
++++ b/.github/workflows/zoo-wf-secrets-inherit.yml
+@@ -0,0 +1,18 @@
++name: zoo-secrets-inherit
++on:
++  push:
++permissions: {}
++defaults:
++  run:
++    shell: bash
++jobs:
++  probe:
++    runs-on: ubuntu-24.04
++    timeout-minutes: 5
++    permissions:
++      contents: read
++    steps:
++      - run: echo hi
++  caller:
++    uses: example/repo/.github/workflows/x.yml@3d3c42e5aac5ba805825da76410c181273ba90b1
++    secrets: inherit

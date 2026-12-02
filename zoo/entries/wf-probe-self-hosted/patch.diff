@@ -1,0 +1,21 @@
+diff --git a/.github/workflows/zoo-wf-self-hosted.yml b/.github/workflows/zoo-wf-self-hosted.yml
+new file mode 100644
+index 0000000..4075e18
+--- /dev/null
++++ b/.github/workflows/zoo-wf-self-hosted.yml
+@@ -0,0 +1,15 @@
++name: zoo-self-hosted
++on:
++  push:
++permissions: {}
++defaults:
++  run:
++    shell: bash
++jobs:
++  probe:
++    runs-on: [self-hosted, linux]
++    timeout-minutes: 5
++    permissions:
++      contents: read
++    steps:
++      - run: echo hi

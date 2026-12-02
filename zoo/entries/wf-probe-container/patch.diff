@@ -1,0 +1,27 @@
+diff --git a/.github/workflows/zoo-wf-container.yml b/.github/workflows/zoo-wf-container.yml
+new file mode 100644
+index 0000000..5535775
+--- /dev/null
++++ b/.github/workflows/zoo-wf-container.yml
+@@ -0,0 +1,21 @@
++name: zoo-container
++on:
++  push:
++permissions: {}
++defaults:
++  run:
++    shell: bash
++jobs:
++  probe:
++    runs-on: ubuntu-24.04
++    timeout-minutes: 5
++    permissions:
++      contents: read
++    container:
++      image: ghcr.io/example/probe@sha256:0000000000000000000000000000000000000000000000000000000000000000
++      options: --privileged
++    defaults:
++      run:
++        shell: bash
++    steps:
++      - run: echo hi

@@ -1,0 +1,5 @@
+id = "wf-probe-id-token"
+class = "workflow-injection"
+expected = "lint-workflows"
+expect_rule = "wf-id-token"
+why = "id-token: write outside attest.yml can mint OIDC tokens that sign as this repository (J-25). One property per entry, matched by its own rule id (review F11)."

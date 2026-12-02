@@ -1,0 +1,5 @@
+id = "wf-probe-whole-context"
+class = "workflow-injection"
+expected = "lint-workflows"
+expect_rule = "wf-whole-context"
+why = "Dumping a whole context (toJSON(secrets)) prints every field, secrets included (J-25). One property per entry, matched by its own rule id (review F11)."

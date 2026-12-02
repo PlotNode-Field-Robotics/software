@@ -1,0 +1,5 @@
+id = "wf-probe-container"
+class = "workflow-injection"
+expected = "lint-workflows"
+expect_rule = "wf-container"
+why = "A --privileged container breaks the job's sandbox (J-25). One property per entry, matched by its own rule id (review F11)."

@@ -1,0 +1,22 @@
+diff --git a/.github/workflows/zoo-wf-id-token.yml b/.github/workflows/zoo-wf-id-token.yml
+new file mode 100644
+index 0000000..2849f5a
+--- /dev/null
++++ b/.github/workflows/zoo-wf-id-token.yml
+@@ -0,0 +1,16 @@
++name: zoo-id-token
++on:
++  push:
++permissions: {}
++defaults:
++  run:
++    shell: bash
++jobs:
++  probe:
++    runs-on: ubuntu-24.04
++    timeout-minutes: 5
++    permissions:
++      contents: read
++      id-token: write
++    steps:
++      - run: echo hi
