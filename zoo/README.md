@@ -11,6 +11,25 @@ points on it (`privacy-gate scan/meta`, `xtask guard-check`,
 (`xtask zoo-diff`) validates every `meta.toml` and blocks a PR that deletes
 or edits an existing entry or setup. Add a new entry instead.
 
+## Retiring an entry (swap only, D-057)
+
+An entry is never edited or deleted, card or no card. When one must stop
+counting (for example its check's error text changed), add a new entry of the
+same attack class and list the swap in `zoo/retired.toml`, append-only:
+
+```toml
+[[retire]]
+retire = "old-entry-id"
+replaced_by = "new-entry-id"
+```
+
+Both entries must exist, neither may be a control, both must have the same
+`class`, an id is retired once (never re-pointed or removed) and chains must
+not loop. The retired entry stays on disk unedited. RINZLER treats it as
+superseded (it cannot be a GRID BUG) and requires both main's judge and the
+PR's judge to catch the replacement. `zoo-diff` still blocks any edit or
+delete of the old entry's files.
+
 ## Layout
 
 - `setup/<name>.diff`: shared setup, applied and committed as part of "main"

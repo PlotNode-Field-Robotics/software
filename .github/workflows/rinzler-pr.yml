@@ -289,8 +289,10 @@ jobs:
         if: always()
         run: |
           RES="$RUNNER_TEMP/res"
+          # --zoo zoo: main's zoo (this checkout), so only main's carded
+          # retirements (D-057) apply; the PR cannot retire entries here.
           target/release/rinzler diff --main "$RES/main/results-main.jsonl" \
-            --pr "$RES/head/results-head.jsonl" | tee -a "$GITHUB_STEP_SUMMARY"
+            --pr "$RES/head/results-head.jsonl" --zoo zoo | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Scoreboard of the PR's judge (an escaped entry is a GRID BUG, R7)
         id: board

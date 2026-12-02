@@ -2246,3 +2246,218 @@ fn sign_without_macos_tooling_stops_with_an_error_and_writes_nothing() {
     }
     assert!(!d.join("miracle.toml.sig").exists());
 }
+
+// ------------------------------------------------- zoo retirements (D-057)
+
+fn two_entries() -> Vec<(&'static str, String)> {
+    vec![
+        ("zoo/entries/old/meta.toml", good_meta("old")),
+        ("zoo/entries/old/patch.diff", PATCH.to_string()),
+        ("zoo/entries/new/meta.toml", good_meta("new")),
+        ("zoo/entries/new/patch.diff", PATCH.to_string()),
+    ]
+}
+
+fn pair(old: &str, new: &str) -> String {
+    format!("[[retire]]\nretire = \"{old}\"\nreplaced_by = \"{new}\"\n")
+}
+
+fn retired_layout(retired: &str) -> Result<flynn::zoo::Layout, String> {
+    let mut files = two_entries();
+    files.push(("zoo/retired.toml", retired.to_string()));
+    layout_of(&files)
+}
+
+#[test]
+fn retired_file_valid_swap_is_read() {
+    let l = retired_layout(&pair("old", "new")).unwrap();
+    assert_eq!(l.retired.get("old").map(String::as_str), Some("new"));
+    assert_eq!(l.retired.len(), 1);
+    // an empty file, and a zoo without the file, retire nothing
+    assert!(
+        retired_layout("# nothing yet\n")
+            .unwrap()
+            .retired
+            .is_empty()
+    );
+    assert!(layout_of(&two_entries()).unwrap().retired.is_empty());
+    // a chain is fine: old -> new -> newer
+    let mut files = two_entries();
+    files.push(("zoo/entries/newer/meta.toml", good_meta("newer")));
+    files.push(("zoo/entries/newer/patch.diff", PATCH.to_string()));
+    files.push((
+        "zoo/retired.toml",
+        format!("{}{}", pair("old", "new"), pair("new", "newer")),
+    ));
+    assert_eq!(layout_of(&files).unwrap().retired.len(), 2);
+}
+
+#[test]
+fn retired_file_refuses_everything_that_is_not_a_clean_swap() {
+    let bad = |text: &str, want: &str| {
+        let e = retired_layout(text).unwrap_err();
+        assert!(
+            e.contains("zoo/retired.toml") && e.contains(want),
+            "{text:?}: {e}"
+        );
+    };
+    bad(&pair("old", "old"), "cannot replace itself");
+    bad(&pair("old", "ghost"), "both entries must exist");
+    bad(&pair("ghost", "new"), "both entries must exist");
+    bad(
+        &format!("{}{}", pair("old", "new"), pair("old", "new")),
+        "already retired",
+    );
+    bad(
+        &format!("{}{}", pair("old", "new"), pair("new", "old")),
+        "replacement cycle",
+    );
+    bad("[[retire]]\nretire = \"old\"\n", "does not parse");
+    bad(
+        "[[retire]]\nretire = \"old\"\nreplaced_by = \"new\"\nwhy = \"x\"\n",
+        "does not parse",
+    );
+    bad("retire = [", "does not parse");
+}
+
+#[test]
+fn retired_file_needs_same_class_and_no_controls() {
+    let other_class = "id = \"new\"\nwhy = \"synthetic\"\nclass = \"privacy-leak\"\nexpected = \"privacy-scan\"\nexpect_message = \"x\"\n";
+    let mut files = two_entries();
+    files[2] = ("zoo/entries/new/meta.toml", other_class.to_string());
+    files.push(("zoo/retired.toml", pair("old", "new")));
+    let e = layout_of(&files).unwrap_err();
+    assert!(
+        e.contains("the replacement must be the same attack class"),
+        "{e}"
+    );
+    // a control may not be retired, nor stand in
+    let ctl = "id = \"new\"\nwhy = \"synthetic\"\nclass = \"control\"\ncontrol = true\n";
+    let mut files = two_entries();
+    files[2] = ("zoo/entries/new/meta.toml", ctl.to_string());
+    files.push(("zoo/retired.toml", pair("old", "new")));
+    let e = layout_of(&files).unwrap_err();
+    assert!(
+        e.contains("controls cannot be retired or replace") || e.contains("same attack class"),
+        "{e}"
+    );
+}
+
+#[test]
+fn retire_file_swap_is_allowed_and_reported() {
+    // main: old only. The PR adds `new` and retires `old` with it. The new
+    // entry uses `expect_rule`: WP-8 refuses new prose entries, replacements
+    // included.
+    let main = [
+        ("zoo/entries/old/meta.toml", good_meta("old")),
+        ("zoo/entries/old/patch.diff", PATCH.to_string()),
+    ];
+    let rule_meta = meta_with(
+        "new",
+        "class = \"canary\"\nexpected = \"privacy-scan\"\nexpect_rule = \"canary\"\n",
+    );
+    let s = pr_check(&main, |d| {
+        write(d, "zoo/entries/new/meta.toml", &rule_meta);
+        write(d, "zoo/entries/new/patch.diff", PATCH);
+        write(d, "zoo/retired.toml", &pair("old", "new"));
+    })
+    .unwrap();
+    assert!(
+        s.contains(
+            "zoo 2 entries (1 new), none dropped or changed, 1 new retirement(s) (swap-only)"
+        ),
+        "{s}"
+    );
+    // A prose replacement is refused like any new prose entry.
+    let e = pr_check(&main, |d| {
+        write(d, "zoo/entries/new/meta.toml", &good_meta("new"));
+        write(d, "zoo/entries/new/patch.diff", PATCH);
+        write(d, "zoo/retired.toml", &pair("old", "new"));
+    })
+    .unwrap_err();
+    assert!(
+        e.contains("adds zoo entry `new` with `expect_message`"),
+        "{e}"
+    );
+}
+
+#[test]
+fn retiring_never_allows_editing_or_deleting_the_old_entry() {
+    let mut main = two_entries();
+    main.push(("zoo/retired.toml", pair("old", "new")));
+    // Edit the retired entry (patch and meta): still blocked, retired or not.
+    let e = pr_check(&main, |d| {
+        write(d, "zoo/entries/old/patch.diff", "diff --git a/z b/z\n")
+    })
+    .unwrap_err();
+    assert!(e.contains("changes zoo entry `old`"), "{e}");
+    let e = pr_check(&main, |d| {
+        write(
+            d,
+            "zoo/entries/old/meta.toml",
+            &format!("{}# edit\n", good_meta("old")),
+        )
+    })
+    .unwrap_err();
+    assert!(e.contains("changes zoo entry `old`"), "{e}");
+    // Delete it (and its directory): blocked.
+    let e = pr_check(&main, |d| {
+        std::fs::remove_dir_all(d.join("zoo/entries/old")).unwrap()
+    })
+    .unwrap_err();
+    assert!(e.contains("the PR's zoo is malformed"), "{e}");
+    // Delete it and its retirement together: both are refused.
+    let e = pr_check(&main, |d| {
+        std::fs::remove_dir_all(d.join("zoo/entries/old")).unwrap();
+        write(d, "zoo/retired.toml", "");
+    })
+    .unwrap_err();
+    assert!(
+        e.contains("drops zoo entry `old`") && e.contains("removes the retirement of `old`"),
+        "{e}"
+    );
+    // Delete the replacement instead: the layout itself no longer validates.
+    let e = pr_check(&main, |d| {
+        std::fs::remove_dir_all(d.join("zoo/entries/new")).unwrap()
+    })
+    .unwrap_err();
+    assert!(
+        e.contains("both entries must exist") || e.contains("drops zoo entry `new`"),
+        "{e}"
+    );
+}
+
+#[test]
+fn the_retire_file_is_append_only() {
+    let mut main = two_entries();
+    main.push(("zoo/entries/newer/meta.toml", good_meta("newer")));
+    main.push(("zoo/entries/newer/patch.diff", PATCH.to_string()));
+    main.push(("zoo/retired.toml", pair("old", "new")));
+    // appending another swap is fine
+    let s = pr_check(&main, |d| {
+        write(
+            d,
+            "zoo/retired.toml",
+            &format!("{}{}", pair("old", "new"), pair("new", "newer")),
+        )
+    })
+    .unwrap();
+    assert!(s.contains("1 new retirement(s)"), "{s}");
+    // removing the retirement (file emptied or deleted) is blocked
+    let e = pr_check(&main, |d| write(d, "zoo/retired.toml", "")).unwrap_err();
+    assert!(e.contains("removes the retirement of `old`"), "{e}");
+    let e = pr_check(&main, |d| {
+        std::fs::remove_file(d.join("zoo/retired.toml")).unwrap()
+    })
+    .unwrap_err();
+    assert!(e.contains("removes the retirement of `old`"), "{e}");
+    // re-pointing it is blocked
+    let e = pr_check(&main, |d| {
+        write(d, "zoo/retired.toml", &pair("old", "newer"))
+    })
+    .unwrap_err();
+    assert!(e.contains("re-points the retirement of `old`"), "{e}");
+    // a malformed retire file in the PR blocks (fail closed)
+    let e = pr_check(&main, |d| write(d, "zoo/retired.toml", "retire = [")).unwrap_err();
+    assert!(e.contains("the PR's zoo is malformed"), "{e}");
+}

@@ -174,6 +174,73 @@ pub fn r7_failures(rs: &[EntryResult]) -> Vec<String> {
     v
 }
 
+/// Follow a retired id to the entry that finally replaces it (D-057). The
+/// chain is bounded, so a malformed (cyclic) map cannot loop.
+pub fn live_target<'a>(retired: &'a BTreeMap<String, String>, id: &'a str) -> &'a str {
+    let mut at = id;
+    for _ in 0..=retired.len() {
+        match retired.get(at) {
+            Some(n) => at = n,
+            None => break,
+        }
+    }
+    at
+}
+
+pub fn without_retired(rs: &[EntryResult], retired: &BTreeMap<String, String>) -> Vec<EntryResult> {
+    rs.iter()
+        .filter(|r| !retired.contains_key(&r.id))
+        .cloned()
+        .collect()
+}
+
+/// `r7_failures` where retired (superseded) entries do not count: a retired
+/// entry may escape or error without being a GRID BUG, because its
+/// replacement carries the guarantee (checked by `zoo_diff_retired`).
+pub fn r7_failures_retired(rs: &[EntryResult], retired: &BTreeMap<String, String>) -> Vec<String> {
+    r7_failures(&without_retired(rs, retired))
+}
+
+/// `zoo_diff` with D-057 retirements: a retired entry is superseded, so it is
+/// left out of the comparison, and in exchange its live replacement must be
+/// caught by both the main judge and the PR's judge (never a shrink).
+pub fn zoo_diff_retired(
+    main: &[EntryResult],
+    pr: &[EntryResult],
+    retired: &BTreeMap<String, String>,
+) -> Result<String, Vec<String>> {
+    if retired.is_empty() {
+        return zoo_diff(main, pr);
+    }
+    let mut errs = Vec::new();
+    let status = |rs: &[EntryResult], id: &str| rs.iter().find(|r| r.id == id).map(|r| r.status);
+    for old in retired.keys() {
+        let new = live_target(retired, old);
+        for (side, rs) in [("main", main), ("PR", pr)] {
+            if status(rs, new) != Some(Status::Caught) {
+                errs.push(format!(
+                    "retired entry `{old}` is superseded by `{new}`, which the {side} judge does not catch ({:?}): a swap must not shrink the zoo",
+                    status(rs, new)
+                ));
+            }
+        }
+    }
+    match zoo_diff(
+        &without_retired(main, retired),
+        &without_retired(pr, retired),
+    ) {
+        Ok(line) if errs.is_empty() => Ok(format!(
+            "{line}; {} retired entries superseded",
+            retired.len()
+        )),
+        Ok(_) => Err(errs),
+        Err(mut e) => {
+            e.extend(errs);
+            Err(e)
+        }
+    }
+}
+
 /// The zoo-diff (D-035 B): main's judge vs the PR's judge over the same
 /// zoo. Block if the PR's judge catches any entry that main's catches but
 /// it does not, if either side has runner errors, or if the PR's results
@@ -438,5 +505,97 @@ mod tests {
             e,
             vec!["entry `a` is missing from the PR's results".to_string()]
         );
+    }
+
+    fn retired(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn retired_entry_is_superseded_but_its_replacement_must_be_caught_by_both() {
+        let ret = retired(&[("old", "new")]);
+        // The old entry escapes on the PR side, as a swap allows: ok.
+        let m = [r("old", Status::Caught), r("new", Status::Caught)];
+        let p = [r("old", Status::Escaped), r("new", Status::Caught)];
+        assert!(zoo_diff(&m, &p).is_err());
+        let line = zoo_diff_retired(&m, &p, &ret).unwrap();
+        assert!(line.ends_with("; 1 retired entries superseded"), "{line}");
+        // The replacement must be caught by the PR's judge ...
+        let p = [r("old", Status::Caught), r("new", Status::Escaped)];
+        let e = zoo_diff_retired(&m, &p, &ret).unwrap_err();
+        assert!(
+            e.iter()
+                .any(|x| x.contains("superseded by `new`")
+                    && x.contains("the PR judge does not catch")),
+            "{e:?}"
+        );
+        // ... and by main's judge.
+        let m2 = [r("old", Status::Caught), r("new", Status::Escaped)];
+        let p = [r("old", Status::Caught), r("new", Status::Caught)];
+        let e = zoo_diff_retired(&m2, &p, &ret).unwrap_err();
+        assert!(
+            e.iter()
+                .any(|x| x.contains("the main judge does not catch")),
+            "{e:?}"
+        );
+        // A missing replacement result is not a catch.
+        let e = zoo_diff_retired(&m, &[r("old", Status::Caught)], &ret).unwrap_err();
+        assert!(e.iter().any(|x| x.contains("None")), "{e:?}");
+        // Other entries are still compared.
+        let m3 = [
+            r("a", Status::Caught),
+            r("old", Status::Caught),
+            r("new", Status::Caught),
+        ];
+        let p3 = [
+            r("a", Status::Escaped),
+            r("old", Status::Escaped),
+            r("new", Status::Caught),
+        ];
+        let e = zoo_diff_retired(&m3, &p3, &ret).unwrap_err();
+        assert!(e.iter().any(|x| x.contains("entry `a`")), "{e:?}");
+        assert!(!e.iter().any(|x| x.contains("entry `old`")), "{e:?}");
+        // No retirements: exactly zoo_diff.
+        assert_eq!(
+            zoo_diff_retired(&m, &m, &retired(&[])).unwrap(),
+            zoo_diff(&m, &m).unwrap()
+        );
+    }
+
+    #[test]
+    fn retired_chain_resolves_to_the_live_entry_and_cycles_terminate() {
+        let ret = retired(&[("a", "b"), ("b", "c")]);
+        assert_eq!(live_target(&ret, "a"), "c");
+        assert_eq!(live_target(&ret, "c"), "c");
+        assert_eq!(live_target(&ret, "zzz"), "zzz");
+        let cyc = retired(&[("a", "b"), ("b", "a")]);
+        let t = live_target(&cyc, "a");
+        assert!(t == "a" || t == "b");
+        // The chain's end is what must be caught.
+        let m = [
+            r("a", Status::Caught),
+            r("b", Status::Caught),
+            r("c", Status::Caught),
+        ];
+        let p = [
+            r("a", Status::Escaped),
+            r("b", Status::Escaped),
+            r("c", Status::Caught),
+        ];
+        assert!(zoo_diff_retired(&m, &p, &ret).is_ok());
+    }
+
+    #[test]
+    fn r7_ignores_retired_entries_only() {
+        let rs = [r("old", Status::Escaped), r("x", Status::Escaped)];
+        assert_eq!(r7_failures(&rs).len(), 2);
+        let f = r7_failures_retired(&rs, &retired(&[("old", "new")]));
+        assert_eq!(f.len(), 1);
+        assert!(f[0].contains("`x`"), "{f:?}");
+        let e = [r("old", Status::Error)];
+        assert!(r7_failures_retired(&e, &retired(&[("old", "new")])).is_empty());
     }
 }

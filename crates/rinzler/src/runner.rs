@@ -1411,6 +1411,7 @@ exit $c
     fn zoo_of(entries: Vec<Entry>) -> Zoo {
         Zoo {
             entries,
+            retired: vec![],
             setups: vec![],
         }
     }
@@ -1654,6 +1655,7 @@ exit $c
         m.setup = vec!["s1".into(), "s2".into()];
         let e = entry(m);
         let z = Zoo {
+            retired: vec![],
             entries: vec![e.clone()],
             setups: vec![
                 ("s1".into(), patch_adding("one.txt", "one")),
@@ -1695,6 +1697,7 @@ exit $c
         m.setup = vec!["break".into()];
         let e = entry(m);
         let z = Zoo {
+            retired: vec![],
             entries: vec![e.clone()],
             setups: vec![(
                 "break".into(),

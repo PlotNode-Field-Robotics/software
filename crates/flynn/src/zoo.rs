@@ -16,6 +16,13 @@
 //!   expected check, `expect_message` or patch can weaken the zoo just as a
 //!   drop does, and RINZLER runs both judges over the PR's zoo, so it cannot
 //!   see that). New entries are allowed;
+//! - `zoo/retired.toml` (D-057) is the only way an entry stops counting, and it
+//!   is swap-only: `[[retire]] retire = "<id>", replaced_by = "<new id>"`, both
+//!   entries present, the same attack class, neither a control, no cycle. The
+//!   retired entry stays on disk unedited (editing or deleting it is still
+//!   blocked, card or no card); the file itself is append-only, so a pair
+//!   can be neither removed nor re-pointed. RINZLER treats a retired entry as
+//!   superseded and requires both judges to catch its replacement;
 //! - if the PR changes no gate-protected path outside `zoo/`, its judge is
 //!   main's judge: equal catches, B passes;
 //! - if it changes the judge, the guard job cannot run the PR's judge, so B
@@ -34,6 +41,8 @@ use std::collections::BTreeMap;
 
 pub const DIR: &str = "zoo/";
 pub const EMPTY: &str = "zoo empty: B not active";
+/// The swap-only retire file (D-057), `zoo/retired.toml`.
+pub const RETIRED: &str = "retired.toml";
 const PROTECTED: &str = "locks/protected-paths.txt";
 
 /// Size caps (bytes), checked before a blob is read.
@@ -81,13 +90,81 @@ struct Meta {
 /// Entry id -> (file name -> blob id).
 pub type Entries = BTreeMap<String, BTreeMap<String, String>>;
 
-/// A validated zoo: entries, and setups (name -> blob id).
+/// A validated zoo: entries, setups (name -> blob id) and retirements
+/// (retired id -> replaced_by id, from `zoo/retired.toml`).
 #[derive(Debug, Default)]
 pub struct Layout {
     pub entries: Entries,
     pub setups: BTreeMap<String, String>,
     /// Entries matched by `expect_message` (prose) rather than `expect_rule`.
     pub prose: std::collections::BTreeSet<String>,
+    pub retired: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetiredFile {
+    #[serde(default)]
+    retire: Vec<RetiredPair>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetiredPair {
+    retire: String,
+    replaced_by: String,
+}
+
+/// Parse and validate `zoo/retired.toml` against the entries' classes
+/// (id -> (class, control)). Any surprise is an error.
+fn parse_retired(
+    raw: &str,
+    classes: &BTreeMap<String, (String, bool)>,
+) -> Result<BTreeMap<String, String>, String> {
+    let w = |s: String| format!("zoo/{RETIRED}: {s}");
+    let f: RetiredFile = toml::from_str(raw)
+        .map_err(|e| w(format!("does not parse ({})", clean(&e.to_string(), 200))))?;
+    let mut out = BTreeMap::new();
+    for RetiredPair {
+        retire,
+        replaced_by,
+    } in f.retire
+    {
+        let pair = format!("`{}` -> `{}`", clean(&retire, 80), clean(&replaced_by, 80));
+        if retire == replaced_by {
+            return Err(w(format!("{pair}: an entry cannot replace itself")));
+        }
+        let (Some(old), Some(new)) = (classes.get(&retire), classes.get(&replaced_by)) else {
+            return Err(w(format!("{pair}: both entries must exist in the zoo")));
+        };
+        if old.1 || new.1 {
+            return Err(w(format!("{pair}: controls cannot be retired or replace")));
+        }
+        if old.0 != new.0 {
+            return Err(w(format!(
+                "{pair}: the replacement must be the same attack class"
+            )));
+        }
+        if out.insert(retire, replaced_by).is_some() {
+            return Err(w(format!("{pair}: already retired (never re-pointed)")));
+        }
+    }
+    for start in out.keys() {
+        let mut at = start;
+        for _ in 0..=out.len() {
+            match out.get(at) {
+                Some(n) => at = n,
+                None => break,
+            }
+            if at == start {
+                return Err(w(format!(
+                    "`{}` is part of a replacement cycle",
+                    clean(start, 80)
+                )));
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn valid_name(s: &str) -> bool {
@@ -105,13 +182,13 @@ fn text(git: &Git, oid: &str, cap: u64, what: &str) -> Result<String, String> {
     String::from_utf8(b).map_err(|_| format!("{what}: not UTF-8"))
 }
 
-/// Validate one entry; Ok(true) if it matches by `expect_message` (prose).
+/// Validate one entry: Ok((class, control, matches by `expect_message` (prose))).
 fn validate_entry(
     git: &Git,
     id: &str,
     files: &BTreeMap<String, String>,
     setups: &BTreeMap<String, String>,
-) -> Result<bool, String> {
+) -> Result<(String, bool, bool), String> {
     let w = |s: String| format!("zoo/entries/{id}/meta.toml: {s}");
     let raw = text(git, &files["meta.toml"], MAX_META, &w("cannot read".into()))?;
     let m: Meta = toml::from_str(&raw)
@@ -169,12 +246,13 @@ fn validate_entry(
             text(git, b, MAX_FILE, &format!("zoo/entries/{id}/{name}"))?;
         }
     }
-    Ok(set(&m.expect_message))
+    Ok((m.class, m.control, set(&m.expect_message)))
 }
 
 /// The zoo at `rev`, fully validated. Any surprise is an error.
 pub fn layout(git: &Git, rev: &str) -> Result<Layout, String> {
     let mut l = Layout::default();
+    let mut retired_oid: Option<String> = None;
     for e in git.tree_entries(rev)? {
         let Some(rel) = e.path.strip_prefix(DIR) else {
             continue;
@@ -185,6 +263,7 @@ pub fn layout(git: &Git, rev: &str) -> Result<Layout, String> {
         let parts: Vec<&str> = rel.split('/').collect();
         match parts.as_slice() {
             ["README.md"] => {}
+            [RETIRED] => retired_oid = Some(e.oid.clone()),
             ["setup", f] => {
                 let name = f
                     .strip_suffix(".diff")
@@ -211,13 +290,20 @@ pub fn layout(git: &Git, rev: &str) -> Result<Layout, String> {
             _ => return Err(format!("zoo/{rel}: not part of the zoo layout")),
         }
     }
+    let mut classes = BTreeMap::new();
     for (id, files) in &l.entries {
         if !files.contains_key("meta.toml") || !files.contains_key("patch.diff") {
             return Err(format!("zoo/entries/{id}: needs meta.toml and patch.diff"));
         }
-        if validate_entry(git, id, files, &l.setups)? {
+        let (class, control, prose) = validate_entry(git, id, files, &l.setups)?;
+        if prose {
             l.prose.insert(id.clone());
         }
+        classes.insert(id.clone(), (class, control));
+    }
+    if let Some(oid) = retired_oid {
+        let raw = text(git, &oid, MAX_META, &format!("zoo/{RETIRED}"))?;
+        l.retired = parse_retired(&raw, &classes)?;
     }
     Ok(l)
 }
@@ -330,6 +416,13 @@ fn check_counted(git: &Git, main: &str, pr: Option<&str>) -> Result<(String, usi
             ));
         }
     }
+    for (old, new) in &base.retired {
+        match head.retired.get(old) {
+            None => errs.push(format!("removes the retirement of `{old}`")),
+            Some(n) if n != new => errs.push(format!("re-points the retirement of `{old}`")),
+            _ => {}
+        }
+    }
     if !errs.is_empty() {
         return Err(format!(
             "B: the PR {}: the zoo is append-only (a dropped or edited entry can make the judge catch fewer, and RINZLER runs both judges over the PR's zoo, so it cannot see this); add a new entry instead; blocked",
@@ -350,13 +443,19 @@ fn check_counted(git: &Git, main: &str, pr: Option<&str>) -> Result<(String, usi
         .count();
     let n = head.entries.len();
     let added = n.saturating_sub(base.entries.len());
+    let swaps = head.retired.len().saturating_sub(base.retired.len());
+    let swapped = if swaps == 0 {
+        String::new()
+    } else {
+        format!(", {swaps} new retirement(s) (swap-only)")
+    };
     let summary = if judge_paths == 0 {
         format!(
-            "zoo {n} entries ({added} new), none dropped or changed; the PR changes no gate path outside zoo/, so its judge is main's judge: equal catches"
+            "zoo {n} entries ({added} new), none dropped or changed{swapped}; the PR changes no gate path outside zoo/, so its judge is main's judge: equal catches"
         )
     } else {
         format!(
-            "zoo {n} entries ({added} new), none dropped or changed; the PR changes {judge_paths} gate path(s): behavioural zoo-diff NOT RUN here (it would run PR code; the judge needs RINZLER's marker for this head)"
+            "zoo {n} entries ({added} new), none dropped or changed{swapped}; the PR changes {judge_paths} gate path(s): behavioural zoo-diff NOT RUN here (it would run PR code; the judge needs RINZLER's marker for this head)"
         )
     };
     Ok((summary, judge_paths))

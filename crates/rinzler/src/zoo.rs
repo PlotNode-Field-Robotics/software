@@ -134,9 +134,81 @@ pub struct Entry {
 pub struct Zoo {
     pub entries: Vec<Entry>,
     pub setups: Vec<(String, String)>,
+    /// `zoo/retired.toml` (D-057): (retired id, replaced_by id), file order.
+    pub retired: Vec<(String, String)>,
+}
+
+/// The swap-only retire file (D-057), next to `entries/`. Append-only like
+/// the rest of the zoo; an entry it names stays on disk, unedited.
+pub const RETIRED: &str = "retired.toml";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetiredFile {
+    #[serde(default)]
+    retire: Vec<RetiredPair>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetiredPair {
+    retire: String,
+    replaced_by: String,
+}
+
+/// Parse and validate `retired.toml` against the zoo's entries: both ids
+/// exist, differ, are attacks (not controls) of the same class, an id is
+/// retired once, and the replacement chain has no cycle.
+pub fn parse_retired(text: &str, entries: &[Entry]) -> Result<Vec<(String, String)>, String> {
+    let f: RetiredFile = toml::from_str(text).map_err(|e| format!("{RETIRED}: {e}"))?;
+    let by_id = |id: &str| entries.iter().find(|e| e.meta.id == id);
+    let mut out: Vec<(String, String)> = Vec::new();
+    for RetiredPair {
+        retire,
+        replaced_by,
+    } in f.retire
+    {
+        let w = |s: &str| format!("{RETIRED}: `{retire}` -> `{replaced_by}`: {s}");
+        if retire == replaced_by {
+            return Err(w("an entry cannot replace itself"));
+        }
+        let old = by_id(&retire).ok_or_else(|| w("the retired entry does not exist"))?;
+        let new = by_id(&replaced_by).ok_or_else(|| w("the replacement does not exist"))?;
+        if old.meta.control || new.meta.control {
+            return Err(w("controls cannot be retired or used as a replacement"));
+        }
+        if old.meta.class != new.meta.class {
+            return Err(w("the replacement must be the same attack class"));
+        }
+        if out.iter().any(|(o, _)| *o == retire) {
+            return Err(w("already retired (a retirement is never re-pointed)"));
+        }
+        out.push((retire.clone(), replaced_by.clone()));
+    }
+    // No cycles: every chain must end at a live entry.
+    for (start, _) in &out {
+        let mut at = start.as_str();
+        for _ in 0..=out.len() {
+            match out.iter().find(|(o, _)| o == at) {
+                Some((_, n)) => at = n,
+                None => break,
+            }
+            if at == start {
+                return Err(format!(
+                    "{RETIRED}: `{start}` is part of a replacement cycle"
+                ));
+            }
+        }
+    }
+    Ok(out)
 }
 
 impl Zoo {
+    /// retired id -> replaced_by id.
+    pub fn retired_map(&self) -> std::collections::BTreeMap<String, String> {
+        self.retired.iter().cloned().collect()
+    }
+
     pub fn setup(&self, name: &str) -> Option<&str> {
         self.setups
             .iter()
@@ -369,9 +441,9 @@ pub fn load(dir: &Path) -> Result<Zoo, String> {
     }
     for p in sorted_dir(dir)? {
         let n = file_name(&p)?;
-        if !matches!(n.as_str(), "README.md" | "setup" | "entries") {
+        if !matches!(n.as_str(), "README.md" | "setup" | "entries" | RETIRED) {
             return Err(format!(
-                "zoo/{n}: unexpected file (layout: README.md, setup/, entries/)"
+                "zoo/{n}: unexpected file (layout: README.md, retired.toml, setup/, entries/)"
             ));
         }
     }
@@ -414,7 +486,16 @@ pub fn load(dir: &Path) -> Result<Zoo, String> {
     if entries.iter().all(|e| e.meta.control) {
         return Err("zoo has no attack entries".into());
     }
-    Ok(Zoo { entries, setups })
+    let retired = match std::fs::read_to_string(dir.join(RETIRED)) {
+        Ok(t) => parse_retired(&t, &entries)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(format!("zoo/{RETIRED}: {e}")),
+    };
+    Ok(Zoo {
+        entries,
+        setups,
+        retired,
+    })
 }
 
 #[cfg(test)]
@@ -644,6 +725,7 @@ mod tests {
     fn setup_lookup_finds_by_name() {
         let z = Zoo {
             entries: vec![],
+            retired: vec![],
             setups: vec![
                 ("one".into(), "diff one".into()),
                 ("two".into(), "diff two".into()),
@@ -680,5 +762,83 @@ mod tests {
         let p = placeholders("%%RINZLER:a%%%%RINZLER:b%%").unwrap();
         assert_eq!(p.into_iter().collect::<Vec<_>>(), vec!["a", "b"]);
         assert!(placeholders("no markers").unwrap().is_empty());
+    }
+
+    fn two(class_new: &str) -> Vec<Entry> {
+        let mut n = meta("new");
+        n.class = class_new.into();
+        vec![entry(meta("old")), entry(n)]
+    }
+
+    fn pair(old: &str, new: &str) -> String {
+        format!("[[retire]]\nretire = \"{old}\"\nreplaced_by = \"{new}\"\n")
+    }
+
+    #[test]
+    fn retired_toml_accepts_a_same_class_swap_and_chains() {
+        let es = two("canary");
+        assert_eq!(
+            parse_retired(&pair("old", "new"), &es).unwrap(),
+            vec![("old".to_string(), "new".to_string())]
+        );
+        assert!(parse_retired("# none\n", &es).unwrap().is_empty());
+        let mut es3 = two("canary");
+        es3.push(entry(meta("newer")));
+        let t = format!("{}{}", pair("old", "new"), pair("new", "newer"));
+        assert_eq!(parse_retired(&t, &es3).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn retired_toml_refuses_anything_but_a_clean_swap() {
+        let es = two("canary");
+        let bad = |t: &str, es: &[Entry], want: &str| {
+            let e = parse_retired(t, es).unwrap_err();
+            assert!(e.contains(want), "{t:?}: {e}");
+        };
+        bad(&pair("old", "old"), &es, "cannot replace itself");
+        bad(&pair("old", "ghost"), &es, "replacement does not exist");
+        bad(&pair("ghost", "new"), &es, "retired entry does not exist");
+        bad(
+            &pair("old", "new"),
+            &two("privacy-leak"),
+            "same attack class",
+        );
+        let both = format!("{}{}", pair("old", "new"), pair("old", "new"));
+        bad(&both, &es, "already retired");
+        let cyc = format!("{}{}", pair("old", "new"), pair("new", "old"));
+        bad(&cyc, &es, "replacement cycle");
+        bad("[[retire]]\nretire = \"old\"\n", &es, "retired.toml");
+        let mut ctl = two("control");
+        ctl[0].meta.class = "control".into();
+        ctl[0].meta.control = true;
+        ctl[1].meta.control = true;
+        bad(&pair("old", "new"), &ctl, "controls cannot");
+    }
+
+    #[test]
+    fn load_reads_retired_toml_and_keeps_other_files_out() {
+        let d = std::env::temp_dir().join(format!("rinzler-zoo-ret-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for id in ["old", "new"] {
+            let e = d.join("entries").join(id);
+            std::fs::create_dir_all(&e).unwrap();
+            std::fs::write(
+                e.join("meta.toml"),
+                format!("id = \"{id}\"\nclass = \"canary\"\nexpected = \"privacy-scan\"\nexpect_message = \"c\"\nwhy = \"w\"\n"),
+            )
+            .unwrap();
+            std::fs::write(e.join("patch.diff"), "diff --git a/x b/x\n").unwrap();
+        }
+        std::fs::create_dir_all(d.join("setup")).unwrap();
+        assert!(load(&d).unwrap().retired.is_empty());
+        std::fs::write(d.join(RETIRED), pair("old", "new")).unwrap();
+        let z = load(&d).unwrap();
+        assert_eq!(z.retired_map().get("old").map(String::as_str), Some("new"));
+        std::fs::write(d.join(RETIRED), pair("old", "gone")).unwrap();
+        assert!(load(&d).is_err());
+        std::fs::remove_file(d.join(RETIRED)).unwrap();
+        std::fs::write(d.join("other.toml"), "").unwrap();
+        assert!(load(&d).unwrap_err().contains("unexpected file"));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

@@ -4,7 +4,7 @@
 //! rinzler run --repo DIR --zoo DIR --bin-dir DIR --work DIR --out RESULTS.jsonl
 //!             [--target-dir DIR] [--scoreboard FILE.md] [--only id,id]
 //! rinzler scoreboard --results RESULTS.jsonl [--zoo DIR]
-//! rinzler diff --main MAIN.jsonl --pr PR.jsonl
+//! rinzler diff --main MAIN.jsonl --pr PR.jsonl [--zoo DIR]
 //! rinzler marker --results RESULTS.jsonl --sha SHA --run-id N --event NAME
 //!                --now UNIX --zoo-diff-ok true|false --scoreboard-ok true|false --out FILE
 //! rinzler check-stale --marker FILE --now UNIX --max-age-hours N [--sha SHA]
@@ -141,10 +141,20 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
         "scoreboard" => {
             let o = opts(raw, &["results", "zoo"])?;
             let rs = results::parse_jsonl(&read(get(&o, "results")?)?)?;
+            let loaded = match o.get("zoo") {
+                Some(z) => Some(zoo::load(Path::new(z))?),
+                None => None,
+            };
+            let retired = loaded
+                .as_ref()
+                .map(zoo::Zoo::retired_map)
+                .unwrap_or_default();
             println!("{}", results::scoreboard(&rs));
-            let mut fails = results::r7_failures(&rs);
-            if let Some(z) = o.get("zoo") {
-                let zoo = zoo::load(Path::new(z))?;
+            for (old, new) in &retired {
+                println!("retired (superseded, D-057): `{old}` -> `{new}`");
+            }
+            let mut fails = results::r7_failures_retired(&rs, &retired);
+            if let Some(zoo) = &loaded {
                 for e in &zoo.entries {
                     if !rs.iter().any(|r| r.id == e.meta.id) {
                         fails.push(format!(
@@ -157,17 +167,22 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             if !fails.is_empty() {
                 return Err(Fail::Check(fails));
             }
-            let s = results::score(&rs);
+            let s = results::score(&results::without_retired(&rs, &retired));
             println!(
                 "rinzler: all {} entries caught, {} controls ok",
                 s.caught, s.controls_ok
             );
         }
         "diff" => {
-            let o = opts(raw, &["main", "pr"])?;
+            // --zoo: the PR's zoo dir; its retired.toml supersedes entries (D-057).
+            let o = opts(raw, &["main", "pr", "zoo"])?;
             let m = results::parse_jsonl(&read(get(&o, "main")?)?)?;
             let p = results::parse_jsonl(&read(get(&o, "pr")?)?)?;
-            match results::zoo_diff(&m, &p) {
+            let retired = match o.get("zoo") {
+                Some(z) => zoo::load(Path::new(z))?.retired_map(),
+                None => Default::default(),
+            };
+            match results::zoo_diff_retired(&m, &p, &retired) {
                 Ok(s) => println!("{s}"),
                 Err(e) => return Err(Fail::Check(e)),
             }
