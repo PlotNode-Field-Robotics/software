@@ -197,6 +197,7 @@ xtask::bin/xtask guard::tests::only_the_pinned_key_counts
 xtask::bin/xtask guard::tests::owner_card_accepted_other_users_not
 xtask::bin/xtask guard::tests::policy_must_match_main
 xtask::bin/xtask guard::tests::rejects_bad_cards
+xtask::bin/xtask guard::tests::symlinks_gitlinks_and_gitmodules_are_refused_anywhere
 xtask::bin/xtask guard::tests::valid_bot_card_lifts_the_block
 xtask::bin/xtask guard::tests::weakening_is_information_only
 xtask::bin/xtask inventory::tests::a_carded_lock_change_is_authoritative
