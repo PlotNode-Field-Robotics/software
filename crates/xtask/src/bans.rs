@@ -248,6 +248,23 @@ mod tests {
         let lock = mutants::parse_key_lock(mutants::MISSED_LOCK, &text).unwrap();
         assert_eq!(lock.len(), 2);
         assert!(lock.iter().all(|k| k.function == "add"));
+        // D-058: a mutant that timed out on main is a miss, so it goes into the
+        // missed lock (only a card clears a hang).
+        write_full(
+            &d.join("shard-1"),
+            "Success",
+            &[("replace add -> u32 with 1", "Timeout")],
+        );
+        let l = mutants_lock(&r.git_dir(), &rev, &d, 2).unwrap();
+        assert_eq!((l.n_missed, l.n_unviable, l.tested), (2, 0, 3));
+        assert_eq!(
+            l.missed,
+            mutants::format_missed_lock(&[
+                mutants::missed_key(&mutant("replace + with * in add"), &tree),
+                mutants::missed_key(&mutant("replace add -> u32 with 1"), &tree),
+            ])
+        );
+        assert!(l.missed.contains("timed out"), "{}", l.missed);
     }
 
     #[test]

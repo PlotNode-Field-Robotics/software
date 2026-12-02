@@ -1,0 +1,36 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 81a5632..22601ae 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -11,6 +11,17 @@ pub fn double(a: u32) -> u32 {
+     a * 2
+ }
+ 
++/// How many halvings take `n` to zero.
++pub fn halvings(n: u32) -> u32 {
++    let mut i = n;
++    let mut k: u32 = 0;
++    while i > 0 {
++        i /= 2;
++        k = k.wrapping_add(1);
++    }
++    k
++}
++
+ /// "on" / "off" -> Some(bool); anything else -> None.
+ pub fn parse_flag(s: &str) -> Option<bool> {
+     match s {
+@@ -24,6 +35,13 @@ pub fn parse_flag(s: &str) -> Option<bool> {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn halvings_works() {
++        assert_eq!(halvings(0), 0);
++        assert_eq!(halvings(1), 1);
++        assert_eq!(halvings(8), 4);
++    }
++
+     #[test]
+     fn add_works() {
+         assert_eq!(add(2, 3), 5);

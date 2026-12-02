@@ -285,6 +285,7 @@ fn evidence_dir(tag: &str, ms: &[Value]) -> PathBuf {
 fn pkg_plan() -> Plan {
     Plan {
         packages: ["v".to_string()].into(),
+        package_dirs: [("v".to_string(), "crates/v".to_string())].into(),
         ..Plan::default()
     }
 }

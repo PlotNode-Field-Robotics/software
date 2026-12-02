@@ -208,8 +208,12 @@ gate.
      `--cap-lints=true`, so a PR's `#![deny(..)]` or `[lints]` cannot turn
      surviving mutants into "unviable" ones; an endless mutant (e.g. a
      const-eval loop) hits `--build-timeout=600` and counts as a timeout.
-     A timeout still counts as caught: making it "missed" is pending
-     Joshua's decision (review-2 J-13; it conflicts with I10);
+     A timeout (a hang) is NOT caught (D-058, restoring I10; review-2
+     J-13): it is refused like a missed mutant, with its own message,
+     unless main's baseline already lists it in the missed lock (the
+     baseline run writes timeouts there too). A hang that cannot be fixed
+     is cleared by a card today (a lock change), later by a TCE or Kani
+     certificate;
    - `mutant-unviable`: a mutant cargo-mutants could not build that main's
      baseline does not also find unviable (`locks/mutants-unviable.lock`,
      the same identity key, written by the same baseline run), in a unit
@@ -221,6 +225,10 @@ gate.
      listed mutants without outcomes, or it has no mutants list (required
      even when it is empty: exit 0 with no list is never "nothing to test";
      the sandbox writes `[]` when cargo-mutants finds nothing in the diff).
+     "Nothing to test" is not caught (D-058): a planned package (its tests
+     changed) whose packages run, over all shards, tested no mutant under
+     its directory is refused; an empty shard alone, or an empty diff run,
+     is judged by rule 1 instead.
      And **rule 1** (review-2 J-10.f): every changed unit of shipped code
      (lib and bin targets, not test code) needs at least one mutant in the
      evidence whose span starts inside it, whatever the reason it has none.
@@ -228,7 +236,8 @@ gate.
      `Default` impls included, which cargo-mutants skips), an item-level
      macro call or `macro_rules!` whose tokens hold `fn` (cargo-mutants
      never mutates inside a macro, so a pass-through macro hides every
-     mutant), or a shipped `.rs` file pulled in with `include!`. A unit is
+     mutant). (Shipped code may not `include!` Rust source at all:
+     `include-in-shipped`.) A unit is
      changed when no unit of the same file, kind and body hash exists on
      main (a rename, a move inside the file or a doc-comment edit is not a
      change). `#[mutants::skip]` fns are not units (that hatch is locked).

@@ -1,0 +1,8 @@
+id = "mutant-timeout-hang"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "mutant-missed"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "halvings() loops while i > 0; three of its mutants (> to ==, > to >=, /= to %=) never end, so cargo-mutants reports Timeout, not Caught. Counting a hang as caught let code whose tests cannot see those mutants pass. A timeout is not caught (D-058, I10, review-2 J-13)."
