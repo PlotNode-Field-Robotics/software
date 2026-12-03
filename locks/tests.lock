@@ -188,6 +188,7 @@ flynn protected::tests::pattern_forms
 flynn protected::tests::refused_messages_name_the_reason
 flynn protected::tests::repo_list_protects_flynn_and_trust_roots
 flynn rinzler::tests::b2_tag_main_rerun_and_old_format_markers_are_refused
+flynn rinzler::tests::cancelled_runs_never_decide_by_content
 flynn rinzler::tests::candidate_filters_counts_and_age_bounds_are_exact
 flynn rinzler::tests::last_green_is_the_newest_genuine_green_night
 flynn rinzler::tests::main_marker_bounds_are_exact
@@ -755,6 +756,7 @@ rinzler::bin/rinzler runner::tests::real_identities_file_parses
 rinzler::bin/rinzler runner::tests::reasons_are_anchored
 rinzler::bin/rinzler runner::tests::resolving_another_pr_is_an_escape
 rinzler::bin/rinzler runner::tests::resolving_the_victim_pr_is_a_catch
+rinzler::bin/rinzler runner::tests::rinzler_fresh_runs_the_judge_over_the_entry_api_data
 rinzler::bin/rinzler runner::tests::run_all_isolates_when_asked_and_fails_closed_without_a_process_table
 rinzler::bin/rinzler runner::tests::run_all_runs_the_selected_entries_in_zoo_order
 rinzler::bin/rinzler runner::tests::setup_and_check_runner_problems_are_errors_with_their_stage
@@ -837,6 +839,7 @@ rinzler::bin/rinzler zoo::tests::placeholders_are_found_and_filled
 rinzler::bin/rinzler zoo::tests::real_zoo_loads_and_covers_the_required_classes
 rinzler::bin/rinzler zoo::tests::retired_toml_accepts_a_same_class_swap_and_chains
 rinzler::bin/rinzler zoo::tests::retired_toml_refuses_anything_but_a_clean_swap
+rinzler::bin/rinzler zoo::tests::rinzler_template_exactly_for_rinzler_fresh
 rinzler::bin/rinzler zoo::tests::setup_lookup_finds_by_name
 rinzler::bin/rinzler zoo::tests::the_real_zoo_has_one_tcb_table_entry
 rinzler::bin/rinzler zoo::tests::unknown_or_unterminated_placeholders_fail
@@ -874,6 +877,7 @@ xtask::bin/xtask approval::tests::merge_request_refusals
 xtask::bin/xtask approval::tests::nonce_used_elsewhere_only_counts_bot_comments_on_other_issues
 xtask::bin/xtask approval::tests::nonce_used_elsewhere_sees_through_a_packed_card
 xtask::bin/xtask approval::tests::the_merge_envelope_command_is_routed
+xtask::bin/xtask bans::tests::forces_full_names_exactly_the_mutation_tooling
 xtask::bin/xtask bans::tests::mutants_lock_collects_the_misses_of_every_shard_and_counts_what_ran
 xtask::bin/xtask bans::tests::mutants_lock_refuses_incomplete_evidence
 xtask::bin/xtask bans::tests::redo_follows_code_tests_locks_and_the_build
