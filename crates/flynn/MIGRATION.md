@@ -1,8 +1,9 @@
 # Migrating approvals to `grid-approval/1` (D-067)
 
 One envelope for every approval: guard cards, the MIRACLE, merge requests and
-key rotation. Code: `crates/flynn/src/approval/` (envelope, the one verifier,
-code phrase, enrolment), `crates/xtask/src/approval.rs` (merge requests).
+rotations of the FLYNN KEY. The code lives in `crates/flynn/src/approval/`
+(envelope, the one verifier, code phrase, enrolment) and in
+`crates/xtask/src/approval.rs` (merge requests).
 Word list: `locks/approval-words.txt` (BIP-39 English, MIT, byte-exact).
 
 ## Step 1: this change (bootstrap card, old format)
@@ -49,9 +50,21 @@ It changes:
    - Swap the in-lock re-check for the same command.
    - The author comes from the head commit's authorship trailer (D-048),
      as the builder key's fingerprint.
+   - **Advisory until SAILER verifies signatures (review-final F10).** The
+     trailer is commit-message text the PR author writes, so "author is
+     not the signer" (D-048) can be met with any other fingerprint. It
+     stays advisory until SAILER takes `--author` from the **verified**
+     signature on the head commit (`git verify-commit` against the builder
+     keys), never from trailer text. Until then a merge request is only as
+     strong as the reviewer's own check of who built the change.
 4. `flynn approve`: default `--format` becomes `grid-approval/1`.
 5. Docs: `tools/flynn/README.md` (FLYNN KEY rules, namespaces) and
    `docs/gate.md`.
+
+**The D-045 code phrase is 33 bits.** It is for checking by eye that the
+approval on the phone is the one on the card. It is not a defence against
+someone who chooses the envelope bytes: finding a second envelope with the
+same phrase takes about 2^33 tries, which is cheap.
 
 ## Step 3: MIRACLE as `kind miracle` (later)
 

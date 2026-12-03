@@ -1,0 +1,8 @@
+# gitleaks findings that are not secrets, each by its exact fingerprint
+# (commit:file:rule:line). Protected (locks/protected-paths.txt): an entry
+# needs a FLYNN card.
+#
+# 8eeda33, crates/flynn/MIGRATION.md line 4: generic-api-key read a source
+# path that followed the word rotation as a key value. The line is reworded;
+# history keeps it (merges are merge commits).
+8eeda337ba33396b4e7e610b245c3e490f627c24:crates/flynn/MIGRATION.md:generic-api-key:4

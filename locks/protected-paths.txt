@@ -31,6 +31,8 @@ clippy.toml
 .clippy.toml
 .gitattributes
 */.gitattributes
+.gitleaksignore
+.gitleaks.toml
 */.cargo/*
 build.rs
 */build.rs
