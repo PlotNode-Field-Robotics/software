@@ -99,8 +99,13 @@ every command fails.
   a PR) and it is committed as `locks/overrides/<name>.card` (comment format)
   through a carded PR. The walk then accepts the commits in that range.
   The card is read with the same parser as PR comments, so a packed card
-  (D-113) works too; the walk checks its signature (signers and FLYNN KEY
-  pin at the tip) and that it matches `base..head` exactly, not its expiry.
+  (D-113) would parse too, but override cards are committed **plain**: a
+  file has no 65,536-character limit, and the privacy gate refuses gzip
+  inside base64 in the tree (`binary-not-allowed`). The walk checks the
+  signature against the signers and the FLYNN KEY pin **at the tip** and
+  that the card matches `base..head` exactly; it does not check expiry. So
+  a FLYNN KEY rotation (D-044) stops old override cards from counting until
+  they are re-signed or their commits are allowlisted.
   The first one is `locks/overrides/pr6-a769a07.card` (D-112): PR #6's
   signed card for `68fa22f..a769a07`, the range main was fast-forwarded by,
   byte for byte as signed.
