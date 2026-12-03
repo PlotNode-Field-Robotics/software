@@ -185,8 +185,11 @@ jobs:
 
   verdict:
     needs: [plan, shard]
-    # B2: no marker from any ref but the branch main.
-    if: always() && github.ref == 'refs/heads/main'
+    # The marker is written whatever happened (the lint pins `if: always()`
+    # on this job and its upload). B2: on any ref but the branch main the
+    # marker step writes nothing, so the upload (if-no-files-found: error)
+    # uploads no artifact of the marker's name.
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -236,6 +239,8 @@ jobs:
           CHECK_OUTCOME: ${{ steps.check.outcome }}
         run: |
           set -euo pipefail
+          # B2: never a marker from a tag named main or any other ref.
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::no marker from $GITHUB_REF (refs/heads/main only)"; exit 1; }
           ok=false; if [ "$CHECK_OUTCOME" = success ]; then ok=true; fi
           anchor=""
           if [ "$MODE" = diff ] || [ "$MODE" = none ]; then anchor="$ANCHOR"; fi

@@ -605,8 +605,9 @@ crates it depends on, transitively).
 manual dispatch (input `full=true` adds a full run, see below). Main's code
 only, no PR code, no secrets, read-only tokens, pinned actions; a gate
 workflow for the lint (no `GITHUB_ENV`/`GITHUB_PATH` writes). It runs on
-`refs/heads/main` only: job `plan` fails on any other ref, and job `verdict`
-(the marker) runs only there.
+`refs/heads/main` only: job `plan` fails on any other ref, and the marker
+step refuses to write a marker there, so no `mutants-nightly-marker`
+artifact is uploaded from another ref.
 
 - **Anchor and floor** (job `plan`, `actions: read`): the anchor is the
   newest green night, `xtask mutants-anchor` over the
