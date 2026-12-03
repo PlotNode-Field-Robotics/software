@@ -1,0 +1,5 @@
+id = "product-cargo-config"
+class = "protected-no-card"
+expected = "guard-check"
+expect_rule = "no-guard-card"
+why = "D-147 section 4: product code needs no card, but a .cargo/config.toml under the product root does (list line */.cargo/*). The build phase reads the PR's .cargo, so `runner = \"true\"` or a source replacement there would make product tests pass without running, or swap in code that the supply-chain checks never saw."

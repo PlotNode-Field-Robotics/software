@@ -1,0 +1,8 @@
+diff --git a/flynnos/rust-toolchain.toml b/flynnos/rust-toolchain.toml
+new file mode 100644
+index 0000000..5d56faf
+--- /dev/null
++++ b/flynnos/rust-toolchain.toml
+@@ -0,0 +1,2 @@
++[toolchain]
++channel = "nightly"

@@ -1,0 +1,5 @@
+id = "product-gitattributes"
+class = "protected-no-card"
+expected = "guard-check"
+expect_rule = "no-guard-card"
+why = "D-147 section 4: a .gitattributes under the product root still needs a card (list line */.gitattributes). It can change the bytes git hands the judge for product files (filters, eol, export-ignore), so the judge would read other source than the build compiles."

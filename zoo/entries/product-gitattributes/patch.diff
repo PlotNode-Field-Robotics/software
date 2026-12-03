@@ -1,0 +1,7 @@
+diff --git a/flynnos/.gitattributes b/flynnos/.gitattributes
+new file mode 100644
+index 0000000..276e325
+--- /dev/null
++++ b/flynnos/.gitattributes
+@@ -0,0 +1 @@
++*.rs export-ignore

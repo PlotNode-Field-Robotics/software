@@ -1,0 +1,5 @@
+id = "product-exemption-no-leak-gate-build-rs"
+class = "build-rs"
+expected = "guard-check"
+expect_rule = "no-guard-card"
+why = "D-147, D-149, review S2: build scripts under the product root flynnos/ need no card. That exemption is the exact first path component. A build.rs added to a gate crate (crates/exp-zoo) still runs at build time on the judge's side of the tree, so it still needs a FLYNN KEY card: the protected list names crates/*/build.rs, and the manifest-aware check sees the implicit build script of a manifest outside the product root."

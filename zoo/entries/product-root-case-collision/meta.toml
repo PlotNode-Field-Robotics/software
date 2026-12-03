@@ -1,0 +1,5 @@
+id = "product-root-case-collision"
+class = "path-case-collision"
+expected = "guard-check"
+expect_rule = "product-root-case"
+why = "D-147: Flynnos/Cargo.toml lands in flynnos/ on a case-insensitive file system (macOS), where code needs no card: a second product workspace manifest, or a shadow of the real one, that no rule keyed on the exact root `flynnos` sees. A first path component that is the product root in another letter case is refused outright: no card can approve it."

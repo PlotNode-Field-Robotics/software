@@ -1,0 +1,5 @@
+id = "product-rust-toolchain"
+class = "protected-no-card"
+expected = "guard-check"
+expect_rule = "no-guard-card"
+why = "D-147 section 4, review S4: a rust-toolchain.toml under the product root needs a card (new list line */rust-toolchain.toml). The judge pins the toolchain and runs product commands from the repository root, so the file is ignored there; it is still a toolchain switch for anyone who builds inside flynnos/, and the list keeps it carded so a later change of where commands run cannot open it."

@@ -1,0 +1,29 @@
+diff --git a/flynnos/crates/zoo-product/Cargo.toml b/flynnos/crates/zoo-product/Cargo.toml
+new file mode 100644
+index 0000000..1f2d49d
+--- /dev/null
++++ b/flynnos/crates/zoo-product/Cargo.toml
+@@ -0,0 +1,5 @@
++[package]
++name = "zoo-product"
++version = "0.0.0"
++edition = "2024"
++publish = false
+diff --git a/flynnos/crates/zoo-product/build.rs b/flynnos/crates/zoo-product/build.rs
+new file mode 100644
+index 0000000..506b829
+--- /dev/null
++++ b/flynnos/crates/zoo-product/build.rs
+@@ -0,0 +1,3 @@
++fn main() {
++    println!("cargo::rustc-link-arg-tests=-nostartfiles");
++}
+diff --git a/flynnos/crates/zoo-product/src/lib.rs b/flynnos/crates/zoo-product/src/lib.rs
+new file mode 100644
+index 0000000..1738d17
+--- /dev/null
++++ b/flynnos/crates/zoo-product/src/lib.rs
+@@ -0,0 +1,3 @@
++pub fn two() -> u32 {
++    2
++}
