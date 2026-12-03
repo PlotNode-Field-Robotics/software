@@ -626,6 +626,164 @@ pub fn check_selftest_parity(judge: &str, selftest: &str) -> Vec<String> {
     errs
 }
 
+/// D-115: the judge's two shapes, beyond the jobs' step parity. In both,
+/// judge.yml's `ci-ok` must need `CI_OK_NEEDS` and each file's `tests-check`
+/// must need `tests-run` (judge.yml's also `verify`). With job `mutants-run`,
+/// both `tests-check` jobs must also need it, and the shared
+/// judge-tests-check action must take `mutants-shards` and pass
+/// `--mutants-shards`. Without it, that action must take no `mutants-shards`
+/// and call `check-tests --no-mutants`, and `mutants-nightly.yml` must be
+/// the nightly whose marker the guard reads: on schedule and
+/// workflow_dispatch only, with an `if: always()` job whose `if: always()`
+/// upload-artifact step is named `mutants-nightly-marker`.
+pub const NIGHTLY_WORKFLOW: &str = "mutants-nightly.yml";
+pub const NIGHTLY_MARKER: &str = "mutants-nightly-marker";
+pub const TESTS_CHECK_ACTION_FILE: &str = "actions/judge-tests-check/action.yml";
+const CI_OK_NEEDS: [&str; 5] = ["verify", "guard", "tests-check", "canaries", "rectifier"];
+
+fn needs_of(doc: &Yaml, job: &str) -> Vec<String> {
+    match key(doc, "jobs")
+        .and_then(|x| key(x, job))
+        .and_then(|j| key(j, "needs"))
+    {
+        Some(Yaml::String(s)) => vec![s.clone()],
+        Some(Yaml::Array(a)) => a
+            .iter()
+            .filter_map(Yaml::as_str)
+            .map(str::to_string)
+            .collect(),
+        _ => vec![],
+    }
+}
+
+fn require_needs(file: &str, doc: &Yaml, job: &str, want: &[&str], errs: &mut Vec<String>) {
+    let have = needs_of(doc, job);
+    let missing: Vec<&str> = want
+        .iter()
+        .copied()
+        .filter(|w| !have.iter().any(|h| h == w))
+        .collect();
+    if !missing.is_empty() {
+        errs.push(format!(
+            "{file}: job {job} must need {}",
+            missing.join(", ")
+        ));
+    }
+}
+
+fn first_doc(text: &str) -> Yaml {
+    YamlLoader::load_from_str(text)
+        .ok()
+        .and_then(|d| d.into_iter().next())
+        .unwrap_or(Yaml::Null)
+}
+
+fn is_always(y: &Yaml) -> bool {
+    key(y, "if").and_then(Yaml::as_str).map(str::trim) == Some("always()")
+}
+
+fn has_marker_upload(job: &Yaml) -> bool {
+    let Some(Yaml::Array(steps)) = key(job, "steps") else {
+        return false;
+    };
+    is_always(job)
+        && steps.iter().any(|st| {
+            is_always(st)
+                && key(st, "uses")
+                    .and_then(Yaml::as_str)
+                    .is_some_and(|u| u.starts_with("actions/upload-artifact@"))
+                && key(st, "with")
+                    .and_then(|w| key(w, "name"))
+                    .and_then(Yaml::as_str)
+                    == Some(NIGHTLY_MARKER)
+        })
+}
+
+pub fn check_mutants_shape(
+    judge: &str,
+    selftest: &str,
+    nightly: Option<&str>,
+    tests_check_action: Option<&str>,
+) -> Vec<String> {
+    let mut errs = Vec::new();
+    // A YAML error in either file is check_selftest_parity's finding.
+    let (Ok(j), Ok(s)) = (
+        YamlLoader::load_from_str(judge),
+        YamlLoader::load_from_str(selftest),
+    ) else {
+        return errs;
+    };
+    let (Some(j), Some(s)) = (j.first(), s.first()) else {
+        return errs;
+    };
+    let mutants = has_job(j, MUTANTS_RUN_JOB);
+    let run: &[&str] = if mutants {
+        &["tests-run", MUTANTS_RUN_JOB]
+    } else {
+        &["tests-run"]
+    };
+    let mut judge_run = vec!["verify"];
+    judge_run.extend_from_slice(run);
+    require_needs("judge.yml", j, "tests-check", &judge_run, &mut errs);
+    require_needs("judge-selftest.yml", s, "tests-check", run, &mut errs);
+    require_needs("judge.yml", j, "ci-ok", &CI_OK_NEEDS, &mut errs);
+
+    let a = tests_check_action.map(first_doc).unwrap_or(Yaml::Null);
+    let takes_shards = key(&a, "inputs")
+        .and_then(|i| key(i, "mutants-shards"))
+        .is_some();
+    let script: String = match key(&a, "runs").and_then(|r| key(r, "steps")) {
+        Some(Yaml::Array(steps)) => steps
+            .iter()
+            .filter_map(|st| key(st, "run").and_then(Yaml::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    };
+    let passes_shards = script.contains("--mutants-shards");
+    let no_mutants = script.contains("--no-mutants");
+    if tests_check_action.is_none() {
+        errs.push(format!(
+            "{TESTS_CHECK_ACTION_FILE}: missing (judge.yml's tests-check uses it)"
+        ));
+    } else if mutants && !(takes_shards && passes_shards && !no_mutants) {
+        errs.push(format!(
+            "{TESTS_CHECK_ACTION_FILE}: with job {MUTANTS_RUN_JOB} it must take input mutants-shards and pass --mutants-shards (not --no-mutants) to check-tests"
+        ));
+    } else if !mutants && (takes_shards || passes_shards || !no_mutants) {
+        errs.push(format!(
+            "{TESTS_CHECK_ACTION_FILE}: without job {MUTANTS_RUN_JOB} it must take no input mutants-shards and call check-tests --no-mutants"
+        ));
+    }
+    if mutants {
+        return errs;
+    }
+    let Some(nightly) = nightly else {
+        errs.push(format!(
+            "{NIGHTLY_WORKFLOW}: missing (without job {MUTANTS_RUN_JOB} the guard reads its {NIGHTLY_MARKER})"
+        ));
+        return errs;
+    };
+    let n = first_doc(nightly);
+    let mut on = triggers(&n);
+    on.sort();
+    if on != ["schedule", "workflow_dispatch"] {
+        errs.push(format!(
+            "{NIGHTLY_WORKFLOW}: must run on schedule and workflow_dispatch only"
+        ));
+    }
+    let marker = match key(&n, "jobs") {
+        Some(Yaml::Hash(jobs)) => jobs.values().any(has_marker_upload),
+        _ => false,
+    };
+    if !marker {
+        errs.push(format!(
+            "{NIGHTLY_WORKFLOW}: needs an `if: always()` job with an `if: always()` actions/upload-artifact step named {NIGHTLY_MARKER}"
+        ));
+    }
+    errs
+}
+
 /// The shared guard and RECTIFIER actions have a self-test mode
 /// (`selftest-fixture`: trust inputs read from a checked-in fixture instead of
 /// main and the API). Only `judge-selftest.yml` may turn it on; every other
@@ -835,13 +993,15 @@ pub fn check_guard_fixture(name: &str, text: &str) -> Vec<String> {
 /// Gate-path workflows: they may not write `$GITHUB_ENV` / `$GITHUB_PATH`
 /// (an earlier step could steer every later step, including the key-holding one).
 /// The composite actions under `.github/actions/` run on the gate path too.
-pub const GATE_WORKFLOWS: [&str; 6] = [
+pub const GATE_WORKFLOWS: [&str; 7] = [
     "judge.yml",
     "judge-selftest.yml",
     "merge.yml",
     "evidence.yml",
     "attest.yml",
     "derezz.yml",
+    // D-115: its marker unblocks every PR (none on main yet).
+    NIGHTLY_WORKFLOW,
 ];
 
 /// Workflows allowed to hold `id-token: write`. `attest.yml` is the only
@@ -1871,6 +2031,241 @@ mod tests {
         );
     }
 
+    /// The half state: job mutants-run in both files, env MUTANTS_SHARDS
+    /// gone from both. Parity holds (the env is absent alike), so the shard
+    /// rule refuses it, once per job that reads the env.
+    #[test]
+    fn mutants_run_without_the_shards_env_is_refused() {
+        let mrun = parity_job("mutants-run", &format!("          shard: {SHARD_EXPR}\n"))
+            .replace("./.github/actions/judge-mutants-run", TESTS_RUN_ACTION)
+            .replace(
+                "  mutants-run:\n",
+                "  mutants-run:\n    strategy:\n      matrix:\n        k: [0, 1, 2]\n",
+            );
+        let check = parity_job(
+            "tests-check",
+            &format!("          mutants-shards: {SHARDS_EXPR}\n"),
+        );
+        let file = |env: &str| {
+            format!(
+                "permissions: {{}}\n{env}jobs:\n{}{mrun}{check}{}{}{}",
+                parity_job("tests-run", ""),
+                parity_job("guard", ""),
+                parity_job("canaries", ""),
+                parity_job("rectifier", "")
+            )
+        };
+        let with_env = file("env:\n  MUTANTS_SHARDS: \"3\"\n");
+        assert_eq!(
+            check_selftest_parity(&with_env, &with_env),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            check_mutants_shards("judge.yml", &with_env),
+            Vec::<String>::new()
+        );
+        let half = file("");
+        assert_eq!(check_selftest_parity(&half, &half), Vec::<String>::new());
+        assert_eq!(
+            check_mutants_shards("judge.yml", &half),
+            vec![
+                "judge.yml: job mutants-run: mutants shards need top-level env MUTANTS_SHARDS (a number 1..256)".to_string(),
+                "judge.yml: job tests-check: mutants shards need top-level env MUTANTS_SHARDS (a number 1..256)".to_string(),
+            ]
+        );
+    }
+
+    const SHAPE_ACTION_MUTANTS: &str = "inputs:\n  mutants-shards:\n    required: true\nruns:\n  using: composite\n  steps:\n    - uses: actions/download-artifact@x\n    - run: xtask check-tests --mutants \"$M\" --mutants-shards \"$S\"\n      shell: bash\n";
+    const SHAPE_ACTION_NONE: &str = "inputs:\n  base-sha:\n    required: true\nruns:\n  using: composite\n  steps:\n    - run: echo first\n      shell: bash\n    - run: xtask check-tests --no-mutants\n      shell: bash\n";
+    const SHAPE_NIGHTLY: &str = "on:\n  schedule:\n    - cron: \"17 4 * * *\"\n  workflow_dispatch:\njobs:\n  plan:\n    steps:\n      - run: echo plan\n  verdict:\n    if: always()\n    steps:\n      - run: echo verdict\n      - uses: actions/upload-artifact@x\n        if: always()\n        with:\n          name: mutants-nightly-marker\n";
+
+    /// judge.yml and judge-selftest.yml in one shape: mutants-run and its
+    /// needs (the selftest's needs a string when only tests-run).
+    fn shape_files(mutants: bool) -> (String, String) {
+        let ci_ok = "  ci-ok:\n    needs: [verify, guard, tests-check, canaries, rectifier]\n";
+        if mutants {
+            (
+                format!(
+                    "jobs:\n  mutants-run: {{}}\n  tests-check:\n    needs: [verify, tests-run, mutants-run]\n{ci_ok}"
+                ),
+                "jobs:\n  mutants-run: {}\n  tests-check:\n    needs: [tests-run, mutants-run]\n"
+                    .to_string(),
+            )
+        } else {
+            (
+                format!("jobs:\n  tests-check:\n    needs: [verify, tests-run]\n{ci_ok}"),
+                "jobs:\n  tests-check:\n    needs: tests-run\n".to_string(),
+            )
+        }
+    }
+
+    /// D-115: both shapes pass with their own action (and, without
+    /// mutants-run, the nightly); each `needs` the shape relies on is required.
+    #[test]
+    fn mutants_shape_pins_the_needs() {
+        let none = Vec::<String>::new();
+        let (jm, sm) = shape_files(true);
+        let (jn, sn) = shape_files(false);
+        let a = Some(SHAPE_ACTION_MUTANTS);
+        let an = Some(SHAPE_ACTION_NONE);
+        let n = Some(SHAPE_NIGHTLY);
+        // Both shapes; the mutants shape needs no nightly.
+        assert_eq!(check_mutants_shape(&jm, &sm, None, a), none);
+        assert_eq!(check_mutants_shape(&jm, &sm, n, a), none);
+        assert_eq!(check_mutants_shape(&jn, &sn, n, an), none);
+        // Extra needs are fine.
+        let extra = jm.replace("mutants-run]\n", "mutants-run, other]\n");
+        assert_eq!(check_mutants_shape(&extra, &sm, None, a), none);
+        // tests-check without mutants-run, in either file.
+        let j_drop = jm.replace("[verify, tests-run, mutants-run]", "[verify, tests-run]");
+        assert_eq!(
+            check_mutants_shape(&j_drop, &sm, None, a),
+            vec!["judge.yml: job tests-check must need mutants-run".to_string()]
+        );
+        let s_drop = sm.replace("[tests-run, mutants-run]", "[tests-run]");
+        assert_eq!(
+            check_mutants_shape(&jm, &s_drop, None, a),
+            vec!["judge-selftest.yml: job tests-check must need mutants-run".to_string()]
+        );
+        // Without mutants-run: verify and tests-run are still required.
+        let j_bare = jn.replace("[verify, tests-run]", "[other]");
+        assert_eq!(
+            check_mutants_shape(&j_bare, &sn, n, an),
+            vec!["judge.yml: job tests-check must need verify, tests-run".to_string()]
+        );
+        let s_bare = sn.replace("needs: tests-run", "needs: verify");
+        assert_eq!(
+            check_mutants_shape(&jn, &s_bare, n, an),
+            vec!["judge-selftest.yml: job tests-check must need tests-run".to_string()]
+        );
+        // ci-ok must need every required check, in both shapes.
+        for (j, s, nightly, action) in [(&jm, &sm, None, a), (&jn, &sn, n, an)] {
+            let no_tests = j.replace("guard, tests-check, canaries", "guard, canaries");
+            assert_eq!(
+                check_mutants_shape(&no_tests, s, nightly, action),
+                vec!["judge.yml: job ci-ok must need tests-check".to_string()]
+            );
+            let gone = j.replace(
+                "  ci-ok:\n    needs: [verify, guard, tests-check, canaries, rectifier]\n",
+                "  ci-ok: {}\n",
+            );
+            assert_eq!(
+                check_mutants_shape(&gone, s, nightly, action),
+                vec!["judge.yml: job ci-ok must need verify, guard, tests-check, canaries, rectifier".to_string()]
+            );
+        }
+        // A YAML error is check_selftest_parity's finding, not this one's.
+        assert_eq!(check_mutants_shape("a: [", &sm, None, a), none);
+        assert_eq!(check_mutants_shape(&jm, "a: [", None, a), none);
+        assert_eq!(check_mutants_shape("", &sm, None, a), none);
+    }
+
+    /// D-115: the judge-tests-check action in the same tree matches the shape.
+    #[test]
+    fn mutants_shape_couples_the_tests_check_action() {
+        let (jm, sm) = shape_files(true);
+        let (jn, sn) = shape_files(false);
+        let n = Some(SHAPE_NIGHTLY);
+        let with_mutants = vec![
+            "actions/judge-tests-check/action.yml: with job mutants-run it must take input mutants-shards and pass --mutants-shards (not --no-mutants) to check-tests".to_string(),
+        ];
+        let without = vec![
+            "actions/judge-tests-check/action.yml: without job mutants-run it must take no input mutants-shards and call check-tests --no-mutants".to_string(),
+        ];
+        let missing = vec![
+            "actions/judge-tests-check/action.yml: missing (judge.yml's tests-check uses it)"
+                .to_string(),
+        ];
+        assert_eq!(check_mutants_shape(&jm, &sm, n, None), missing);
+        assert_eq!(check_mutants_shape(&jn, &sn, n, None), missing);
+        // Each action in the other shape.
+        assert_eq!(
+            check_mutants_shape(&jm, &sm, n, Some(SHAPE_ACTION_NONE)),
+            with_mutants
+        );
+        assert_eq!(
+            check_mutants_shape(&jn, &sn, n, Some(SHAPE_ACTION_MUTANTS)),
+            without
+        );
+        // Mutants shape: no input, no flag, or --no-mutants as well.
+        let no_input =
+            SHAPE_ACTION_MUTANTS.replace("mutants-shards:\n    required", "other:\n    required");
+        let no_flag = SHAPE_ACTION_MUTANTS.replace(" --mutants-shards \"$S\"", "");
+        let both = SHAPE_ACTION_MUTANTS.replace("check-tests", "check-tests --no-mutants");
+        for bad in [&no_input, &no_flag, &both, &"a: [".to_string()] {
+            assert_eq!(
+                check_mutants_shape(&jm, &sm, n, Some(bad)),
+                with_mutants,
+                "{bad}"
+            );
+        }
+        // No-mutants shape: the input, the flag, or no --no-mutants.
+        let input = SHAPE_ACTION_NONE.replace("base-sha:", "mutants-shards:");
+        let flag = SHAPE_ACTION_NONE.replace("--no-mutants", "--no-mutants --mutants-shards 3");
+        let plain = SHAPE_ACTION_NONE.replace(" --no-mutants", "");
+        let steps_gone = "inputs: {}\nruns:\n  using: composite\n".to_string();
+        for bad in [&input, &flag, &plain, &steps_gone] {
+            assert_eq!(
+                check_mutants_shape(&jn, &sn, n, Some(bad)),
+                without,
+                "{bad}"
+            );
+        }
+    }
+
+    /// D-115: without mutants-run, mutants-nightly.yml must be the nightly
+    /// whose marker the guard reads.
+    #[test]
+    fn mutants_shape_pins_the_nightly_without_mutants_run() {
+        let (jn, sn) = shape_files(false);
+        let an = Some(SHAPE_ACTION_NONE);
+        let check = |nightly: &str| check_mutants_shape(&jn, &sn, Some(nightly), an);
+        assert_eq!(
+            check_mutants_shape(&jn, &sn, None, an),
+            vec!["mutants-nightly.yml: missing (without job mutants-run the guard reads its mutants-nightly-marker)".to_string()]
+        );
+        let triggers = vec![
+            "mutants-nightly.yml: must run on schedule and workflow_dispatch only".to_string(),
+        ];
+        let marker = vec![
+            "mutants-nightly.yml: needs an `if: always()` job with an `if: always()` actions/upload-artifact step named mutants-nightly-marker".to_string(),
+        ];
+        // Triggers: one more, one fewer, PR events; the list form is fine.
+        let push =
+            SHAPE_NIGHTLY.replace("  workflow_dispatch:\n", "  workflow_dispatch:\n  push:\n");
+        let no_dispatch = SHAPE_NIGHTLY.replace("  workflow_dispatch:\n", "");
+        let pr = SHAPE_NIGHTLY.replace(
+            "  schedule:\n    - cron: \"17 4 * * *\"\n",
+            "  pull_request:\n",
+        );
+        for bad in [&push, &no_dispatch, &pr] {
+            assert_eq!(check(bad), triggers, "{bad}");
+        }
+        let list = SHAPE_NIGHTLY.replace(
+            "on:\n  schedule:\n    - cron: \"17 4 * * *\"\n  workflow_dispatch:\n",
+            "on: [workflow_dispatch, schedule]\n",
+        );
+        assert_eq!(check(&list), Vec::<String>::new());
+        // The marker upload: each property broken alone.
+        let job_if = SHAPE_NIGHTLY.replace(
+            "    if: always()\n    steps:\n      - run: echo verdict",
+            "    steps:\n      - run: echo verdict",
+        );
+        let step_if = SHAPE_NIGHTLY.replace("        if: always()\n", "        if: success()\n");
+        let name = SHAPE_NIGHTLY.replace("name: mutants-nightly-marker", "name: other-marker");
+        let uses = SHAPE_NIGHTLY.replace("actions/upload-artifact@x", "actions/cache@x");
+        for bad in [&job_if, &step_if, &name, &uses] {
+            assert_eq!(check(bad), marker, "{bad}");
+        }
+        // An empty or unrelated file fails both.
+        for bad in ["", "a: [", "on: schedule\njobs: []\n"] {
+            let mut want = triggers.clone();
+            want.extend(marker.clone());
+            assert_eq!(check(bad), want, "{bad}");
+        }
+        assert!(GATE_WORKFLOWS.contains(&NIGHTLY_WORKFLOW));
+    }
+
     #[test]
     fn selftest_parity_catches_drift() {
         let a = parity_file("");
@@ -2261,6 +2656,10 @@ mod hardening_tests {
     fn github_env_only_refused_on_gate_path() {
         let t = job("").replace("echo hi", "echo A=1 >> \\\"$GITHUB_ENV\\\"");
         assert!(has(&lint_workflow("merge.yml", &t, None), "GITHUB_ENV"));
+        assert!(has(
+            &lint_workflow(NIGHTLY_WORKFLOW, &t, None),
+            "GITHUB_ENV"
+        ));
         assert!(!has(&lint_workflow("exp-e3.yml", &t, None), "GITHUB_ENV"));
         let t = job("").replace("echo hi", "echo /x >> \\\"$GITHUB_PATH\\\"");
         assert!(has(&lint_workflow("derezz.yml", &t, None), "GITHUB_PATH"));

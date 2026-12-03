@@ -315,9 +315,23 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                             .into(),
                     );
                 } else {
-                    errs.extend(lint::check_selftest_parity(
-                        &read(&judge.to_string_lossy())?,
-                        &read(&selftest.to_string_lossy())?,
+                    let (jt, st) = (
+                        read(&judge.to_string_lossy())?,
+                        read(&selftest.to_string_lossy())?,
+                    );
+                    errs.extend(lint::check_selftest_parity(&jt, &st));
+                    // D-115: needs, the tests-check action and the nightly fit the shape.
+                    let opt = |p: std::path::PathBuf| std::fs::read_to_string(p).ok();
+                    let action = Path::new(dir)
+                        .parent()
+                        .map(|p| p.join(lint::TESTS_CHECK_ACTION_FILE))
+                        .and_then(opt);
+                    let nightly = opt(Path::new(dir).join(lint::NIGHTLY_WORKFLOW));
+                    errs.extend(lint::check_mutants_shape(
+                        &jt,
+                        &st,
+                        nightly.as_deref(),
+                        action.as_deref(),
                     ));
                 }
             }

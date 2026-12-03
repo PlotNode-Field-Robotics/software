@@ -166,6 +166,45 @@ fn lint_workflows_requires_a_selftest_next_to_judge_yml() {
     );
 }
 
+/// D-115: the judge's shape rule reads the tests-check action and the
+/// nightly from the tree being linted.
+#[test]
+fn lint_workflows_reads_the_tests_check_action_and_the_nightly() {
+    let root = temp("lint-shape");
+    put(&root, ".github/workflows/judge.yml", GOOD_WF);
+    put(&root, ".github/workflows/judge-selftest.yml", GOOD_WF);
+    let wf = p(&root, ".github/workflows");
+    let o = xtask(&["lint-workflows", "--dir", &wf]);
+    assert_error(
+        &o,
+        "lint-workflows",
+        "actions/judge-tests-check/action.yml: missing (judge.yml's tests-check uses it)",
+    );
+    assert_error(
+        &o,
+        "lint-workflows",
+        "mutants-nightly.yml: missing (without job mutants-run the guard reads its mutants-nightly-marker)",
+    );
+    put(
+        &root,
+        ".github/actions/judge-tests-check/action.yml",
+        GOOD_ACTION,
+    );
+    put(&root, ".github/workflows/mutants-nightly.yml", GOOD_WF);
+    let o = xtask(&["lint-workflows", "--dir", &wf]);
+    assert_error(
+        &o,
+        "lint-workflows",
+        "actions/judge-tests-check/action.yml: without job mutants-run it must take no input mutants-shards and call check-tests --no-mutants",
+    );
+    assert_error(
+        &o,
+        "lint-workflows",
+        "mutants-nightly.yml: must run on schedule and workflow_dispatch only",
+    );
+    assert!(!o.stdout.contains(": missing ("), "{}", o.stdout);
+}
+
 #[test]
 fn lint_workflows_checks_the_locks_it_is_given() {
     let root = temp("lint-locks");
