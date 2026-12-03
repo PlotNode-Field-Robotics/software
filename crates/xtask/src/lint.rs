@@ -916,6 +916,15 @@ fn mentions_self_hosted(y: &Yaml) -> bool {
         .any(|s| s.to_ascii_lowercase().contains("self-hosted"))
 }
 
+/// A floating GitHub-hosted runner label such as `ubuntu-latest`,
+/// `macos-latest` or `windows-latest`. Everything is pinned, runners included.
+fn floating_runner_label(s: &str) -> bool {
+    let l = s.trim().to_ascii_lowercase();
+    ["ubuntu", "macos", "windows"]
+        .iter()
+        .any(|os| l.strip_prefix(os).is_some_and(|r| r == "-latest"))
+}
+
 fn id_token_write(perms: Option<&Yaml>) -> bool {
     perms
         .and_then(|p| key(p, "id-token"))
@@ -1013,6 +1022,21 @@ fn check_hardening(wf: &str, doc: &Yaml, err: &mut dyn FnMut(String)) {
         if direct || via_matrix {
             err(format!(
                 "wf-self-hosted: {jl}: `runs-on` self-hosted runners are refused"
+            ));
+        }
+        // `${{ matrix.os }}`: the matrix values count too.
+        let mut labels = Vec::new();
+        if let Some(r) = runs_on {
+            strings_in(r, &mut labels);
+            if labels.iter().any(|s| s.contains("matrix."))
+                && let Some(st) = key(job, "strategy")
+            {
+                strings_in(st, &mut labels);
+            }
+        }
+        if labels.iter().any(|s| floating_runner_label(s)) {
+            err(format!(
+                "wf-runner-pinned: {jl}: floating runner label (`*-latest`); pin it (ubuntu-24.04, macos-15)"
             ));
         }
         if key(job, "runs-on").and_then(|r| key(r, "group")).is_some() {
@@ -2015,6 +2039,39 @@ mod hardening_tests {
             "name: t\non:\n  push:\npermissions: {{}}\njobs:\n  a:\n    uses: o/r/.github/workflows/w.yml@{SHA}\n"
         );
         assert!(!has(&lint_workflow("x.yml", &t, None), "timeout-minutes"));
+    }
+
+    #[test]
+    fn floating_runner_labels_refused_and_pinned_ones_pass() {
+        assert!(floating_runner_label("ubuntu-latest"));
+        assert!(floating_runner_label(" macos-latest "));
+        assert!(floating_runner_label("Windows-Latest"));
+        assert!(!floating_runner_label("ubuntu-24.04"));
+        assert!(!floating_runner_label("macos-15"));
+        assert!(!floating_runner_label("latest"));
+        assert!(!floating_runner_label("ubuntu-latest-x"));
+        assert!(!floating_runner_label("my-latest"));
+        // direct label
+        let t = job("").replace("runs-on: ubuntu-24.04", "runs-on: ubuntu-latest");
+        assert!(has(&lint_workflow("x.yml", &t, None), "wf-runner-pinned"));
+        let t = job("");
+        assert!(!has(&lint_workflow("x.yml", &t, None), "wf-runner-pinned"));
+        // list form
+        let t = job("").replace("runs-on: ubuntu-24.04", "runs-on: [macos-latest]");
+        assert!(has(&lint_workflow("x.yml", &t, None), "wf-runner-pinned"));
+        // through the matrix
+        let m = "    strategy:\n      matrix:\n        os: [ubuntu-latest, macos-15]\n";
+        let t = job(m).replace("runs-on: ubuntu-24.04", "runs-on: ${{ matrix.os }}");
+        assert!(has(&lint_workflow("x.yml", &t, None), "wf-runner-pinned"));
+        let m = "    strategy:\n      matrix:\n        os: [ubuntu-24.04, macos-15]\n";
+        let t = job(m).replace("runs-on: ubuntu-24.04", "runs-on: ${{ matrix.os }}");
+        assert!(!has(&lint_workflow("x.yml", &t, None), "wf-runner-pinned"));
+        // a matrix the runner does not read is not a runner label
+        let m = "    strategy:\n      matrix:\n        os: [ubuntu-latest]\n";
+        assert!(!has(
+            &lint_workflow("x.yml", &job(m), None),
+            "wf-runner-pinned"
+        ));
     }
 
     #[test]
