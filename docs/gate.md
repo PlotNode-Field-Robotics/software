@@ -121,7 +121,18 @@ real gate.
    paths and non-ASCII paths. The changed-path list uses
    `--ignore-submodules=none`, so `.gitmodules ignore = all` cannot hide a
    gitlink. `.gitmodules`, `deny.toml` and `supply-chain/` are protected. It
-   also runs `xtask verify-miracle` on main's `locks/`.
+   also runs `xtask verify-miracle` on main's `locks/`, and checks two
+   nightly markers with the same provenance code (`crates/flynn/src/rinzler.rs`;
+   the shell only downloads API data, `.github/actions/judge-guard/fetch-markers.sh`):
+   RINZLER's (`xtask rinzler-fresh`, rule `rinzler-stale`) and the nightly
+   mutants run's (`xtask mutants-fresh`, rule `mutants-stale`, D-115). The
+   newest completed run of the right workflow on main (schedule or
+   dispatch, this repository, a commit on main) must have succeeded, hold
+   exactly one marker artifact whose run id and event are its own, and be
+   at most 36 h old and green. A red or stale night blocks every PR; a
+   valid FLYNN card for exactly the PR head lets it pass with a warning
+   (D-087; D-115 applies the same rule to the mutants night). The same
+   action runs in SAILER's merge, so a red night blocks merges too.
 
    Every trusted cargo build (`.github/actions/judge-tools`, which serves the
    judge's and SAILER's jobs, plus `attest.yml` and `derezz.yml`) goes through
@@ -177,18 +188,12 @@ real gate.
    Self-test `tests-run-forged` and zoo entries `forged-report-file` and
    `forged-libtest-json` prove a forging test is not believed.
 
-   Mutation testing (P3, weakened assertions), job `mutants-run`. `verify`
-   plans it with main's xtask (`xtask mutants-plan`, main and the PR read as
-   git data): a `diff` run (`cargo mutants --in-diff` over the PR's changed
-   `.rs` files under `crates/`) and a `packages` run (`--package` for every
-   package whose tests the PR added or changed: the stage-1 stand-in for
-   "the code those tests cover"). With an empty plan the job is skipped.
-   Otherwise a matrix of N runners each runs one `--shard k/N` of both, in
-   the same sandbox as `test` (same action, `shard: k/N`; the fetch phase is
-   unchanged, then a `mutants` container: the PR's tree read-only,
-   `--network none`, the same limits, 40 min) with `--no-config`. Each
-   shard's exit codes, `mutants.json` and `outcomes.json` are uploaded as
-   `judge-mutants-<k>`.
+   Mutation testing (P3, weakened assertions): **not run for PRs**
+   (D-115). The judge makes no mutation plan, runs no `mutants-run` job and
+   demands no mutants evidence; `tests-check` calls `check-tests
+   --no-mutants`. The same mutants rules run every night on main
+   (`.github/workflows/mutants-nightly.yml`, see "Nightly mutation testing"
+   below), and job `guard` blocks every PR while that night is red or stale.
 
    **Sandbox network** (`.github/actions/judge-sandbox`, shared with
    RECTIFIER): a docker bridge network without inter-container traffic.
@@ -237,6 +242,11 @@ real gate.
      early-exit function or assembly macro renamed (`exit as quit`) or an
      early-exit function taken as a value (`let f = process::exit;`).
      Same-name imports and re-exports are fine: every call still names it;
+   D-115: the mutants rules below (`mutant-missed`, `mutant-unviable`,
+   `mutants-missing`, rule 1 and `static-logic`) are no longer applied to a
+   PR (`check-tests --no-mutants`). The code is unchanged: the nightly
+   (`xtask mutants-nightly`) applies them to main, and `check-tests
+   --mutants DIR` still applies them for RINZLER's zoo and the canaries.
    - `mutant-missed`: a cargo-mutants shard reports a mutant no test catches
      ("assertion weakened or code untested") that is not listed in
      `locks/mutants-missed.lock`, or the tests fail in the unmutated tree.
@@ -365,7 +375,8 @@ real gate.
    directory changes that no target reaches as Rust source (fixtures and
    data read by tests, the manifest, unreached `.rs` files).
 
-   The mutants run is sealed (D-053, `docs/sealed-test-room.md`, "The
+   The mutants run (now the nightly's, and RINZLER's zoo when it has the
+   room image) is sealed (D-053, `docs/sealed-test-room.md`, "The
    mutants path"): main's cargo-mutants runs on the host (`xtask
    mutants-run`) and writes the evidence into `/out`, a host tmpfs capped at
    64 MiB that no container mounts; every cargo call it makes is a fresh
@@ -380,9 +391,9 @@ real gate.
    the nightly RINZLER run.
 
    The inventories are active once main has the lock files; `xtask
-   inventory` writes both locks for a commit. The mutation results come from
-   a run of PR code, so like the test results they are "as reported by a
-   PR-influenced run". The job also runs R7 (`check-ignored`) on the PR tree,
+   inventory` writes both locks for a commit. The test results come from a
+   run of PR code, so they are "as reported by a PR-influenced run"; the
+   mutation results (nightly, D-115) come from main's code only. The job also runs R7 (`check-ignored`) on the PR tree,
    which is checked out as files only.
 
    Job `canaries` (main's code only, no PR data) is the gate's self-check
@@ -401,7 +412,9 @@ real gate.
    - a skipped test in a nextest list (`check-tests`);
    - a deleted test (`test-removed`), an unlisted `unimplemented!()`
      (`escape-hatch`) and a weakened assertion with synthetic cargo-mutants
-     evidence of a missed mutant (`mutant-missed`), all `check-tests`.
+     evidence of a missed mutant (`mutant-missed`), all `check-tests`
+     (the mutants canaries call `check-tests --mutants`, the rules the
+     nightly applies, D-115).
 
    A canary counts as caught only with exit 1 *and* the expected rule (and
    channel); exit 2 (usage or config error) is blind. Clean controls (a
@@ -581,6 +594,57 @@ at compile time, wherever it is: any new or changed build script or manifest
 `build` key (D-061), and any new or changed proc-macro crate (D-101), each with
 everything it reaches (its package, files its source names, and the in-repo
 crates it depends on, transitively).
+
+## Nightly mutation testing (D-115)
+
+`.github/workflows/mutants-nightly.yml`, on a schedule (04:17 UTC) and by
+manual dispatch (input `full=true` forces a full run). Main's code only, no
+PR code, no secrets, read-only tokens, pinned actions; a gate workflow for
+the lint (no `GITHUB_ENV`/`GITHUB_PATH` writes).
+
+- **Anchor** (job `plan`, `actions: read`): the newest green night,
+  `xtask mutants-anchor` over the `mutants-nightly-marker` artifacts
+  (downloaded as data by `fetch-markers.sh`), verified by exactly the
+  provenance and marker checks the judge uses (`flynn::rinzler::last_green`):
+  a red, failed, forged, foreign or off-main run is passed over, and the
+  anchor must be an ancestor of the commit under test. Artifacts live 3
+  days and the anchor at most 7, so after a long red streak the night runs
+  in full.
+  - `mode=diff`: the judge's plan since the anchor (`xtask mutants-plan
+    --base <anchor>`: the changed `.rs` files with `--in-diff`, and the
+    packages whose tests changed with `cover.diff`, D-104);
+  - `mode=full`: no green night (or `full=true`): `mutants-run --full`, the
+    whole workspace;
+  - `mode=none`: the anchor is main's head, or the plan is empty: no
+    shards, a green marker.
+- **Shards** (job `shard`): 24 runners, one `--shard k/24` each, through
+  the sealed mutants path (`xtask mutants-run`, the pinned toolbox image),
+  as `mutants-baseline.yml` does. Jobs have 120 minutes, cargo-mutants 110.
+  Sizing: the baseline's full run took about 30 minutes per shard on 24
+  shards; a diff night whose packages run mutates whole crates is at most
+  about twice that. Each shard uploads `mutants-shard-<k>` with a `shard`
+  file naming `k/24`.
+- **Verdict** (job `verdict`, always runs): a shard artifact that is not a
+  plain directory naming its own shard fails closed; `xtask
+  mutants-nightly` then applies the judge's mutants rules (above, unchanged)
+  to main's commit: any missed mutant or timeout (D-058) not in
+  `locks/mutants-missed.lock`, any unviable mutant not in
+  `locks/mutants-unviable.lock` whose unit has no caught mutant, any missing
+  or unfinished evidence, and (diff mode) rule 1 and `static-logic` for code
+  changed since the anchor, make the run red. A full run judges no unit as
+  changed (rule 1 needs an anchor).
+- **Marker**: `mutants-nightly-marker` (`last-run.json`, format
+  `mutants-nightly/1`: sha, run id, event, finished_at, anchor, shards,
+  tested, caught, errors, ok), written whatever happened (green only with a
+  successful verdict whose stats show 0 errors), kept 3 days.
+
+The judge's guard blocks every PR while the newest completed nightly run is
+red or older than 36 h (see job `guard`). A red night is cleared by a fix
+that lands (a carded PR: tests, or a lock line for an accepted miss) or by
+Joshua's card on the PR (D-115). Bootstrap: after this lands, dispatch
+`mutants-nightly.yml` on main once; until its first green marker exists,
+every unsigned PR is blocked. Accepted trade-off (D-115): a weak test can
+sit on main for up to a day.
 
 ## FLYNN KEY guard cards
 
