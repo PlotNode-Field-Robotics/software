@@ -893,6 +893,7 @@ xtask::bin/xtask inventory::tests::unlocked_tests_are_noted_with_their_count_and
 xtask::bin/xtask lint::hardening_tests::a_self_hosted_matrix_counts_only_when_runs_on_reads_the_matrix
 xtask::bin/xtask lint::hardening_tests::composite_actions_hardened
 xtask::bin/xtask lint::hardening_tests::continue_on_error_false_is_allowed_at_the_top
+xtask::bin/xtask lint::hardening_tests::continue_on_error_for_the_flynn_lives_watch_job_only
 xtask::bin/xtask lint::hardening_tests::continue_on_error_only_for_allow_listed_job
 xtask::bin/xtask lint::hardening_tests::github_env_only_refused_on_gate_path
 xtask::bin/xtask lint::hardening_tests::hardening_findings_carry_their_rule_id
