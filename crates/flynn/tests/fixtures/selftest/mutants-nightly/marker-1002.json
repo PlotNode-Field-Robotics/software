@@ -1,0 +1,13 @@
+{
+ "format": "mutants-nightly/1",
+ "sha": "37a99a29003091d88ae2fb48f6e2257d38265a8b",
+ "run_id": 2002,
+ "event": "schedule",
+ "finished_at": 1796155200,
+ "anchor": "80f1b9ae64d82be016bff95f0e36f5753b9dad61",
+ "shards": 24,
+ "tested": 120,
+ "caught": 120,
+ "errors": 0,
+ "ok": true
+}
