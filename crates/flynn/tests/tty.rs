@@ -108,7 +108,8 @@ fn confirmation_comes_only_from_the_terminal() {
                 }
             }
         }
-        std::process::exit(0);
+        // The child runs only this test (`--exact`): returning ends it.
+        return;
     }
     let lines = |answer: &str| -> Vec<String> {
         run_child(answer)
