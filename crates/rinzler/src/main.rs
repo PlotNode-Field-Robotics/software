@@ -116,14 +116,14 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     "isolation",
                 ],
             )?;
+            let zoo = zoo::load(Path::new(get(&o, "zoo")?))?;
+            let work = abs(get(&o, "work")?)?;
             let out = abs(get(&o, "out")?)?;
             // Where the results go: nothing may change there during the run.
             let mut watch: Vec<PathBuf> = out.parent().map(Path::to_path_buf).into_iter().collect();
             if let Some(f) = o.get("scoreboard") {
                 watch.extend(abs(f)?.parent().map(Path::to_path_buf));
             }
-            let zoo = zoo::load(Path::new(get(&o, "zoo")?))?;
-            let work = abs(get(&o, "work")?)?;
             let cfg = runner::Config {
                 repo: abs(get(&o, "repo")?)?,
                 bin_dir: abs(get(&o, "bin-dir")?)?,
@@ -671,6 +671,8 @@ mod tests {
                 &s(&d.join("out.jsonl")),
                 "--only",
                 only,
+                "--isolation",
+                "sweep",
             ])
         };
         let e = usage_error(run("run", &args("none")));
@@ -682,6 +684,32 @@ mod tests {
         // Both present: the run goes on and selects nothing.
         let e = usage_error(run("run", &args("none")));
         assert_eq!(e, "no zoo entries selected");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn run_command_needs_an_isolation_mode() {
+        let d = scratch("run-iso");
+        let zoo = d.join("zoo");
+        tiny_zoo(&zoo, &["a"]);
+        let base = v(&[
+            "--repo",
+            &s(&d),
+            "--zoo",
+            &s(&zoo),
+            "--bin-dir",
+            &s(&d),
+            "--work",
+            &s(&d.join("work")),
+            "--out",
+            &s(&d.join("out.jsonl")),
+        ]);
+        let e = usage_error(run("run", &base));
+        assert_eq!(e, "missing --isolation");
+        let mut bad = base.clone();
+        bad.extend(v(&["--isolation", "uid"]));
+        let e = usage_error(run("run", &bad));
+        assert_eq!(e, "--isolation: want sweep or cgroup:/DIR, got \"uid\"");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

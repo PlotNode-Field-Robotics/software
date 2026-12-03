@@ -1912,6 +1912,14 @@ fn run_all_in(
     only: Option<&[String]>,
     proc: &Path,
 ) -> Result<Vec<EntryResult>, String> {
+    let selected: Vec<&Entry> = zoo
+        .entries
+        .iter()
+        .filter(|e| only.is_none_or(|o| o.contains(&e.meta.id)))
+        .collect();
+    if selected.is_empty() {
+        return Ok(vec![]);
+    }
     let guard = match &cfg.isolation {
         None => None,
         Some(mode) => Some(
@@ -1920,11 +1928,7 @@ fn run_all_in(
         ),
     };
     let mut rs = vec![];
-    let selected = zoo
-        .entries
-        .iter()
-        .filter(|e| only.is_none_or(|o| o.contains(&e.meta.id)));
-    for (n, e) in selected.enumerate() {
+    for (n, e) in selected.into_iter().enumerate() {
         let r = match &guard {
             Some(g) => isolated(cfg, zoo, e, g, n),
             None => run_entry(cfg, zoo, e),
@@ -5493,7 +5497,7 @@ exit $c
         let err = run_all_in(&h.cfg, &zoo_of(vec![control("three")]), None, &procs).unwrap_err();
         assert!(
             err.starts_with(&format!(
-                "isolation, after the last entry: changed since the run began: {}, ",
+                "isolation, after the last entry: changed since the run began: {}/",
                 h.rec().display()
             )),
             "{err}"
