@@ -111,7 +111,6 @@ pub fn valid_image(s: &str) -> bool {
 /// splits on `,` and `=`; cargo splits a runner string on whitespace).
 pub fn valid_host_path(s: &str) -> bool {
     s.starts_with('/')
-        && s.len() > 1
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
         && normal_abs(s)
@@ -698,6 +697,8 @@ use std::process::{Command, Stdio};
 
 /// What `xtask sealed-run` needs.
 pub struct RunOpts {
+    /// The docker client (`docker` on PATH; a stand-in in tests).
+    pub docker: PathBuf,
     /// Main's pinned nextest binary (host side).
     pub nextest: PathBuf,
     /// This xtask binary (nextest calls it back as the target runner).
@@ -748,12 +749,12 @@ pub fn stop_token() -> Result<String, String> {
 }
 
 /// Removes the room however `sealed_run` ends.
-struct Room<'a>(&'a str);
+struct Room<'a>(&'a Path, &'a str);
 
 impl Drop for Room<'_> {
     fn drop(&mut self) {
-        let _ = Command::new("docker")
-            .args(["rm", "--force", self.0])
+        let _ = Command::new(self.0)
+            .args(["rm", "--force", self.1])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
@@ -802,7 +803,7 @@ pub fn sealed_run(o: &RunOpts) -> Result<Vec<String>, Vec<String>> {
     std::fs::write(&config, reader_config(s(&store).map_err(one)?))
         .map_err(|e| one(format!("{RULE}: {}: {e}", config.display())))?;
 
-    let _ = Command::new("docker")
+    let _ = Command::new(&o.docker)
         .args(["rm", "--force", &o.room])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -817,8 +818,8 @@ pub fn sealed_run(o: &RunOpts) -> Result<Vec<String>, Vec<String>> {
         cpus,
     })
     .map_err(one)?;
-    let _room = Room(&o.room);
-    let st = Command::new("docker")
+    let _room = Room(&o.docker, &o.room);
+    let st = Command::new(&o.docker)
         .args(&argv)
         .stdout(Stdio::null())
         .status()
@@ -891,43 +892,407 @@ pub fn sealed_run(o: &RunOpts) -> Result<Vec<String>, Vec<String>> {
 }
 
 /// `xtask room-exec ROOM PROGRAM [ARGS...]`: nextest's target runner. Runs
-/// one test process in the room with `docker exec` and becomes that docker
-/// client, so nextest gets the test's exit status. Returns only on error.
-pub fn room_exec(raw: &[String]) -> String {
-    let Some((room, prog)) = raw.split_first() else {
-        return format!("{RULE}: usage: room-exec ROOM PROGRAM [ARGS...]");
-    };
-    let cwd = match std::env::current_dir() {
-        Ok(d) => d,
-        Err(e) => return format!("{RULE}: working directory: {e}"),
-    };
-    let Some(cwd) = cwd.to_str() else {
-        return format!("{RULE}: non-UTF-8 working directory");
-    };
+/// one test process in the room with `docker exec` and waits for it, so
+/// nextest gets the test's exit status as this process's (a signal as
+/// 128 + its number). It does not `exec` docker (judge round 1: main's
+/// judge cannot read an early-exit hatch); nextest signals the whole process
+/// group on a timeout, the docker client included.
+pub fn room_exec(raw: &[String]) -> Result<i32, String> {
+    let cwd = std::env::current_dir().map_err(|e| format!("{RULE}: working directory: {e}"))?;
+    let cwd = cwd
+        .to_str()
+        .ok_or(format!("{RULE}: non-UTF-8 working directory"))?
+        .to_string();
     let env: Vec<(String, String)> = std::env::vars_os()
         .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
         .collect();
+    room_exec_with(Path::new("docker"), raw, &cwd, &env)
+}
+
+/// [`room_exec`] with its inputs given: the docker client, the arguments,
+/// the working directory and the environment.
+pub fn room_exec_with(
+    docker: &Path,
+    raw: &[String],
+    cwd: &str,
+    env: &[(String, String)],
+) -> Result<i32, String> {
+    let (room, prog) = raw
+        .split_first()
+        .ok_or(format!("{RULE}: usage: room-exec ROOM PROGRAM [ARGS...]"))?;
     // Review-final F4: the tripwire (see the module docs).
-    let Some(target) = env.iter().find(|(k, _)| k == TARGET_ENV).map(|(_, v)| v) else {
-        return format!("{RULE}: room-exec runs only under sealed-run ({TARGET_ENV} unset)");
-    };
-    if let Err(e) = check_runner_env(&env, target) {
-        return e;
-    }
-    match exec_argv(room, cwd, &env, prog) {
-        Ok(argv) => {
-            use std::os::unix::process::CommandExt;
-            let e = Command::new("docker").args(argv).exec();
-            format!("{RULE}: cannot exec docker: {e}")
-        }
-        Err(e) => e,
-    }
+    let target = env
+        .iter()
+        .find(|(k, _)| k == TARGET_ENV)
+        .map(|(_, v)| v)
+        .ok_or(format!(
+            "{RULE}: room-exec runs only under sealed-run ({TARGET_ENV} unset)"
+        ))?;
+    check_runner_env(env, target)?;
+    let argv = exec_argv(room, cwd, env, prog)?;
+    let st = Command::new(docker)
+        .args(argv)
+        .status()
+        .map_err(|e| format!("{RULE}: cannot run docker: {e}"))?;
+    use std::os::unix::process::ExitStatusExt;
+    Ok(st.code().unwrap_or_else(|| 128 + st.signal().unwrap_or(0)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A scratch directory under Cargo's target dir (stand-in programs run
+    /// from it; /tmp may be noexec), per test and process.
+    fn exec_dir(name: &str) -> PathBuf {
+        let exe = std::env::current_exe().unwrap();
+        let profile = exe.parent().and_then(Path::parent).unwrap();
+        let d = profile
+            .join("test-tmp")
+            .join(format!("sealed-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A stand-in program: records its arguments (one per line, then `--`)
+    /// in `<name>.calls`, prints `<name>.<first arg>.out`, exits with
+    /// `<name>.<first arg>.code`, and runs `<name>.<first arg>.sh` if present.
+    fn stand_in(dir: &Path, name: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let f = dir.join(name);
+        std::fs::write(
+            &f,
+            "#!/bin/sh\nD=$(dirname \"$0\"); N=$(basename \"$0\"); S=$1\n\
+             { printf '%s\\n' \"$@\"; echo --; } >> \"$D/$N.calls\"\n\
+             env > \"$D/$N.$S.env\"\n\
+             [ -f \"$D/$N.$S.sh\" ] && . \"$D/$N.$S.sh\"\n\
+             [ -f \"$D/$N.$S.out\" ] && cat \"$D/$N.$S.out\"\n\
+             c=0; [ -f \"$D/$N.$S.code\" ] && c=$(cat \"$D/$N.$S.code\")\nexit $c\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        f
+    }
+
+    /// A sealed-run setup in `d`: source, target, metadata, stand-in docker
+    /// and nextest (nextest's `run` writes junit.xml into its store).
+    fn sealed_setup(d: &Path) -> RunOpts {
+        let p = |x: &str| d.join(x).to_str().unwrap().to_string();
+        for x in ["src/crates/v", "target/debug/deps", "meta", "bin"] {
+            std::fs::create_dir_all(d.join(x)).unwrap();
+        }
+        let (src, target) = (p("src"), p("target"));
+        let bins = json!({
+            "rust-build-meta": {
+                "target-directory": target,
+                "base-output-directories": ["debug"],
+                "platforms": {
+                    "host": {"platform": {"triple": native_triple().unwrap(), "target-features": "unknown"}},
+                    "targets": []
+                },
+                "target-platforms": [{"triple": native_triple().unwrap(), "target-features": "unknown"}],
+                "target-platform": null
+            },
+            "rust-binaries": {
+                "v": {"binary-id": "v", "binary-path": format!("{target}/debug/deps/v-1"), "build-platform": "target"},
+                "w": {"binary-id": "w", "binary-path": format!("{target}/debug/deps/w-1"), "build-platform": "target"}
+            }
+        });
+        std::fs::write(d.join("meta/binaries.json"), bins.to_string()).unwrap();
+        let cm = json!({"workspace_root": src, "packages": [{"manifest_path": format!("{src}/crates/v/Cargo.toml")}]});
+        std::fs::write(d.join("meta/cargo-metadata.json"), cm.to_string()).unwrap();
+        let bin = d.join("bin");
+        std::fs::write(bin.join("nextest.nextest.out"), "{\"rust-suites\":{}}\n").unwrap();
+        // `run` (the second argument is list/run): junit into the store.
+        std::fs::write(
+            bin.join("nextest.nextest.sh"),
+            "if [ \"$2\" = run ]; then mkdir -p \"$HOME/../store/gate\" && echo '<testsuites/>' > \"$HOME/../store/gate/junit.xml\"; fi\n",
+        )
+        .unwrap();
+        RunOpts {
+            docker: stand_in(&bin, "docker"),
+            nextest: stand_in(&bin, "nextest"),
+            xtask: p("bin/xtask"),
+            image: format!("ghcr.io/o/t@sha256:{}", "0".repeat(64)),
+            room: "room-1".into(),
+            src,
+            target: target.clone(),
+            target_src: target,
+            meta: d.join("meta"),
+            work: d.join("work"),
+            out: d.join("out"),
+            pass_env: vec![("GRID_TEST_SEED".into(), "ab".into())],
+        }
+    }
+
+    fn calls(d: &Path, name: &str) -> Vec<Vec<String>> {
+        std::fs::read_to_string(d.join("bin").join(format!("{name}.calls")))
+            .unwrap_or_default()
+            .split("--\n")
+            .filter(|c| !c.is_empty())
+            .map(|c| c.lines().map(str::to_string).collect())
+            .collect()
+    }
+
+    /// Judge round 1 (mutants): the reader end to end, with stand-ins for
+    /// docker and nextest.
+    #[test]
+    fn sealed_run_end_to_end_with_stand_ins() {
+        let d = exec_dir("run");
+        let o = sealed_setup(&d);
+        let notes = sealed_run(&o).unwrap();
+        assert_eq!(
+            notes,
+            [
+                "sealed-run: 2 test binaries, 1 packages; reader on the host, tests in room room-1",
+                "sealed-run: nextest run exit Some(0)"
+            ]
+        );
+        assert_eq!(
+            std::fs::read_to_string(o.out.join("list.json")).unwrap(),
+            "{\"rust-suites\":{}}\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(o.out.join("junit.xml")).unwrap(),
+            "<testsuites/>\n"
+        );
+        // docker: clear the room, start it, remove it at the end.
+        let dc = calls(&d, "docker");
+        assert_eq!(dc.len(), 3, "{dc:?}");
+        assert_eq!(dc[0], ["rm", "--force", "room-1"]);
+        assert_eq!(dc[1][..4], ["run", "--detach", "--name", "room-1"]);
+        assert_eq!(dc[2], ["rm", "--force", "room-1"]);
+        // nextest: list then run, on the rebuilt metadata, with the runner,
+        // the target and the passed seed in a cleared environment.
+        let nc = calls(&d, "nextest");
+        assert_eq!((nc[0][1].as_str(), nc[1][1].as_str()), ("list", "run"));
+        let meta_arg = |c: &[String]| {
+            c[c.iter().position(|x| x == "--binaries-metadata").unwrap() + 1].clone()
+        };
+        assert_eq!(
+            meta_arg(&nc[0]),
+            o.work.join("binaries.json").to_str().unwrap()
+        );
+        let env = std::fs::read_to_string(d.join("bin/nextest.nextest.env")).unwrap();
+        assert!(
+            env.contains(&format!(
+                "{}={} room-exec room-1",
+                runner_var(native_triple().unwrap()),
+                o.xtask
+            )),
+            "{env}"
+        );
+        assert!(env.contains(&format!("{TARGET_ENV}={}", o.target)), "{env}");
+        assert!(env.contains("GRID_TEST_SEED=ab"), "{env}");
+        assert!(
+            env.contains(&format!("HOME={}", o.work.join("home").display())),
+            "{env}"
+        );
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        assert!(!env.contains("CARGO_MANIFEST_DIR="), "cleared: {env}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Judge round 1 (mutants): each failure of the reader is an error.
+    #[test]
+    fn sealed_run_fails_closed_at_every_step() {
+        let err = |name: &str, f: &dyn Fn(&Path, &mut RunOpts)| -> String {
+            let d = exec_dir(name);
+            let mut o = sealed_setup(&d);
+            f(&d, &mut o);
+            let e = sealed_run(&o).unwrap_err().join("\n");
+            let _ = std::fs::remove_dir_all(&d);
+            e
+        };
+        assert!(err("path", &|_, o| o.src = "rel".into()).contains("bad path"));
+        assert!(err("room", &|_, o| o.room = "Room 1".into()).contains("bad room name"));
+        assert!(
+            err("meta", &|d, _| std::fs::remove_file(
+                d.join("meta/binaries.json")
+            )
+            .unwrap())
+            .contains("binaries.json")
+        );
+        assert!(
+            err("meta-link", &|d, _| {
+                let m = d.join("meta/cargo-metadata.json");
+                std::fs::rename(&m, d.join("meta/real.json")).unwrap();
+                std::os::unix::fs::symlink(d.join("meta/real.json"), &m).unwrap();
+            })
+            .contains("not a regular file")
+        );
+        assert!(
+            err("start", &|d, _| std::fs::write(
+                d.join("bin/docker.run.code"),
+                "1"
+            )
+            .unwrap())
+            .contains("the room did not start")
+        );
+        assert!(
+            err("list", &|d, _| std::fs::write(
+                d.join("bin/nextest.nextest.code"),
+                "2"
+            )
+            .unwrap())
+            .contains("nextest list failed")
+        );
+        assert!(
+            err("nojunit", &|d, _| std::fs::remove_file(
+                d.join("bin/nextest.nextest.sh")
+            )
+            .unwrap())
+            .contains("wrote no junit.xml")
+        );
+        assert!(
+            err("junit-link", &|d, _| std::fs::write(
+                d.join("bin/nextest.nextest.sh"),
+                "if [ \"$2\" = run ]; then mkdir -p \"$HOME/../store/gate\" && ln -s /etc/hostname \"$HOME/../store/gate/junit.xml\"; fi\n"
+            )
+            .unwrap())
+            .contains("wrote no junit.xml")
+        );
+    }
+
+    /// Judge round 1 (mutants): read_meta's size bound is exact.
+    #[test]
+    fn read_meta_bounds() {
+        let d = exec_dir("read-meta");
+        let f = d.join("m.json");
+        std::fs::write(&f, "{}").unwrap();
+        assert_eq!(read_meta(&f), Ok("{}".to_string()));
+        let big = std::fs::File::create(&f).unwrap();
+        big.set_len(MAX_META_BYTES as u64).unwrap();
+        assert_eq!(read_meta(&f).map(|t| t.len()), Ok(MAX_META_BYTES));
+        big.set_len(MAX_META_BYTES as u64 + 1).unwrap();
+        assert!(
+            read_meta(&f)
+                .unwrap_err()
+                .contains("not a regular file under")
+        );
+        assert!(read_meta(&d).is_err());
+        assert_eq!(MAX_META_BYTES, 32 << 20);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Judge round 1 (mutants): room-exec runs docker and returns the
+    /// test's status; it refuses before running anything otherwise.
+    #[test]
+    fn room_exec_waits_for_docker_and_returns_its_status() {
+        let d = exec_dir("room-exec");
+        let docker = stand_in(&d, "docker");
+        let env = |extra: &[(&str, &str)]| -> Vec<(String, String)> {
+            let mut v = vec![(TARGET_ENV.to_string(), "/w/target".to_string())];
+            v.extend(extra.iter().map(|(k, x)| (k.to_string(), x.to_string())));
+            v
+        };
+        let args: Vec<String> = ["room-1", "/w/target/debug/deps/v-1", "--exact", "t"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(
+            room_exec_with(&docker, &args, "/w/src/crates/v", &env(&[("A", "1")])),
+            Ok(0)
+        );
+        let rec = std::fs::read_to_string(d.join("docker.calls")).unwrap();
+        assert!(
+            rec.starts_with("exec\n--user\n10001:10001\n--workdir\n/w/src/crates/v\n"),
+            "{rec}"
+        );
+        assert!(
+            rec.contains("-e\nA=1\n") && !rec.contains(TARGET_ENV),
+            "{rec}"
+        );
+        std::fs::write(d.join("docker.exec.code"), "3").unwrap();
+        assert_eq!(room_exec_with(&docker, &args, "/w", &env(&[])), Ok(3));
+        std::fs::write(d.join("docker.exec.sh"), "kill -9 $$\n").unwrap();
+        assert_eq!(room_exec_with(&docker, &args, "/w", &env(&[])), Ok(128 + 9));
+        // Refused before docker runs.
+        std::fs::remove_file(d.join("docker.calls")).unwrap();
+        assert!(
+            room_exec_with(&docker, &args, "/w", &[])
+                .unwrap_err()
+                .contains("unset")
+        );
+        assert!(room_exec_with(&docker, &args, "/w", &env(&[("LD_PRELOAD", "x")])).is_err());
+        assert!(room_exec_with(&docker, &args[..1], "/w", &env(&[])).is_err());
+        assert!(
+            room_exec_with(&docker, &[], "/w", &env(&[]))
+                .unwrap_err()
+                .contains("usage")
+        );
+        assert!(!d.join("docker.calls").exists());
+        assert!(
+            room_exec_with(&d.join("none"), &args, "/w", &env(&[]))
+                .unwrap_err()
+                .contains("cannot run docker")
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Judge round 1 (mutants): small helpers and bounds.
+    #[test]
+    fn sealed_helpers_and_bounds() {
+        assert!(matches!(
+            native_triple(),
+            Ok("x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-gnu")
+        ));
+        let t = stop_token().unwrap();
+        assert!(
+            t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{t}"
+        );
+        assert_ne!(t, stop_token().unwrap());
+        assert_eq!(super::s(Path::new("/a/b")), Ok("/a/b"));
+        let d = exec_dir("mkdir");
+        assert_eq!(mkdir(&d.join("x/y")), Ok(()));
+        assert!(d.join("x/y").is_dir());
+        std::fs::write(d.join("f"), "").unwrap();
+        assert!(mkdir(&d.join("f/g")).is_err());
+        // A file on the way is an error, not "absent".
+        assert!(check_lib_dirs(&d, &["f/x".to_string()]).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(!valid_host_path("/"));
+        assert!(valid_host_path("/a"));
+        // parse's size bound is exact.
+        let at = " ".repeat(MAX_META_BYTES);
+        assert!(parse(&at, "m").unwrap_err().contains("not JSON"));
+        assert!(
+            parse(&format!("{at} "), "m")
+                .unwrap_err()
+                .contains("too large")
+        );
+        // Plain base output names may hold `-` and `_`.
+        let mut v = binaries();
+        v["rust-build-meta"]["base-output-directories"] = json!(["my-profile", "x_y"]);
+        assert_eq!(chk(&v), Ok(2));
+        // A loader variable inside an array of build-script info.
+        let mut v = binaries();
+        v["rust-build-meta"]["build-script-info"] = json!([{"envs": {"LD_PRELOAD": "x"}}]);
+        assert!(chk(&v).unwrap_err().contains("loader variable"));
+        // Only a target runner variable is host-only, not every CARGO_TARGET_*.
+        let argv = exec_argv(
+            "room-1",
+            "/w",
+            &[
+                ("CARGO_TARGET_DIR".to_string(), "/w/t".to_string()),
+                ("X_RUNNER".to_string(), "y".to_string()),
+                ("CARGO_TARGET_X_RUNNER".to_string(), "z".to_string()),
+            ],
+            &["p".to_string()],
+        )
+        .unwrap();
+        assert!(
+            argv.contains(&"CARGO_TARGET_DIR=/w/t".to_string()),
+            "{argv:?}"
+        );
+        assert!(argv.contains(&"X_RUNNER=y".to_string()), "{argv:?}");
+        assert!(
+            !argv.iter().any(|a| a.starts_with("CARGO_TARGET_X_RUNNER")),
+            "{argv:?}"
+        );
+    }
 
     const T: &str = "x86_64-unknown-linux-gnu";
     const TGT: &str = "/w/target";

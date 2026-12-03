@@ -1071,6 +1071,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 .map_err(|e| format!("{}: current_exe: {e}", sealed::RULE))?;
             let target = a.get("target")?.to_string();
             let o = sealed::RunOpts {
+                docker: "docker".into(),
                 nextest: a.get("nextest")?.into(),
                 xtask: xtask.to_str().unwrap_or_default().to_string(),
                 image: a.get("image")?.to_string(),
@@ -1197,8 +1198,13 @@ fn main() -> ExitCode {
     }
     if cmd == "room-exec" {
         // nextest appends the test binary and its own flags: no option parsing.
-        eprintln!("xtask room-exec: {}", sealed::room_exec(rest));
-        return ExitCode::from(125);
+        return match sealed::room_exec(rest) {
+            Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+            Err(e) => {
+                eprintln!("xtask room-exec: {e}");
+                ExitCode::from(125)
+            }
+        };
     }
     match run(cmd, rest) {
         Ok(()) => ExitCode::SUCCESS,
