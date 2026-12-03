@@ -746,6 +746,17 @@ xtask::bin/xtask mut_tests::mutants::plan_diffs_only_changed_rust_files_under_cr
 xtask::bin/xtask mut_tests::mutants::plan_emptiness_needs_both_lists_empty
 xtask::bin/xtask mut_tests::mutants::unknown_scenarios_are_not_mistaken_for_baseline_or_mutant
 xtask::bin/xtask mut_tests::mutants::write_plan_writes_both_files
+xtask::bin/xtask mut_tests::mutcover::a_changed_fixture_gets_the_whole_package
+xtask::bin/xtask mut_tests::mutcover::a_changed_helper_file_in_tests_dir_leads_through_an_unchanged_helper
+xtask::bin/xtask mut_tests::mutcover::a_deleted_test_still_covers_what_it_protected
+xtask::bin/xtask mut_tests::mutcover::a_mixed_pr_mutates_only_what_the_changed_tests_reach
+xtask::bin/xtask mut_tests::mutcover::a_test_only_pr_mutates_the_whole_package
+xtask::bin/xtask mut_tests::mutcover::a_test_that_reaches_nothing_mutable_gets_the_whole_package
+xtask::bin/xtask mut_tests::mutcover::a_test_that_spawns_a_process_gets_the_whole_package
+xtask::bin/xtask mut_tests::mutcover::reaching_code_through_helpers_aliases_and_trait_impls_still_covers_it
+xtask::bin/xtask mut_tests::mutcover::the_cover_diff_is_head_text_with_matching_hunks
+xtask::bin/xtask mut_tests::mutcover::the_plan_is_made_against_the_merge_base_not_main_s_tip
+xtask::bin/xtask mut_tests::mutcover::whitespace_and_rename_only_edits_are_still_diffed
 xtask::bin/xtask mut_tests::util::century_and_quad_century_leap_years
 xtask::bin/xtask mut_tests::util::dates_before_the_epoch_and_year_zero
 xtask::bin/xtask mut_tests::util::every_field_bound_is_enforced_on_its_own
