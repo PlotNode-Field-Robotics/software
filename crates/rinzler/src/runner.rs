@@ -3582,6 +3582,7 @@ exit $c
         assert_eq!(r.expected.as_deref(), Some("check-tests"));
         // An old prose entry with the missed-mutant text, too.
         let mut prose = m.clone();
+        prose.id = "mp".into();
         (prose.expect_rule, prose.expect_message) = (None, Some("assertion weakened".into()));
         let pe = entry(prose);
         let r = run_entry(&h.cfg, &zoo_of(vec![pe.clone()]), &pe);
@@ -3590,6 +3591,13 @@ exit $c
         // The nightly passes it: escaped, named by the nightly check.
         h.set("xtask.mutants-nightly.code", "0");
         h.set("xtask.mutants-nightly.out", "mutants-nightly: ok\n");
+        // (A fresh id per run: each run_entry makes its own scratch dir.)
+        let fresh = |id: &str| {
+            let mut x = m.clone();
+            x.id = id.into();
+            entry(x)
+        };
+        let e = fresh("mm2");
         let r = run_entry(&h.cfg, &zoo_of(vec![e.clone()]), &e);
         assert_eq!(r.status, Status::Escaped, "{}", r.detail);
         assert!(
@@ -3599,6 +3607,7 @@ exit $c
         );
         // Another check-tests entry (test-not-run) is still check-tests's.
         let mut other = m.clone();
+        other.id = "mo".into();
         other.expect_rule = Some("test-not-run".into());
         let oe = entry(other);
         h.set("xtask.check-tests.code", "1");
@@ -3615,6 +3624,7 @@ exit $c
             "xtask.check-tests.out",
             "::error title=xtask check-tests::mutant-missed: assertion weakened\n",
         );
+        let e = fresh("mm3");
         let r = run_entry(&h.cfg, &zoo_of(vec![e.clone()]), &e);
         assert_eq!(r.status, Status::Caught, "{}", r.detail);
         assert!(!r.checks.contains_key("mutants-nightly"));
