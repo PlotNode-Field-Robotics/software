@@ -1,0 +1,97 @@
+# The nightly mutation run's verdict (D-115), shared by
+# .github/workflows/mutants-nightly.yml and judge-selftest.yml's mutation
+# self-test (part-C review S2): each shard artifact must name its own shard
+# (a swapped one fails closed), then `xtask mutants-nightly` applies the
+# judge's mutants rules (a missed mutant or a timeout (D-058) not in
+# locks/mutants-missed.lock, an unviable one not in
+# locks/mutants-unviable.lock whose unit has no caught mutant, missing or
+# unfinished evidence, rule 1) over the code changed since the anchor, or the
+# full run with rule 1 since the floor (B1). A missing shard artifact is
+# judged by xtask (mutants-missing), not here. The step fails on any error;
+# its output also goes to `out`.
+#
+# Shell: glue around xtask; the logic is crates/xtask (bans::nightly).
+name: mutants-verdict
+description: Check the shard artifacts and judge them with xtask mutants-nightly.
+inputs:
+  xtask:
+    description: Path to the xtask binary of the workflow's own commit.
+    required: true
+  git-dir:
+    description: The git dir holding rev and the anchor or floor.
+    required: true
+  rev:
+    description: The full commit sha that was mutated.
+    required: true
+  mode:
+    description: full, diff or none (the plan job's mode).
+    required: true
+  anchor:
+    description: mode=diff or none - the last green night's commit.
+    required: true
+  floor:
+    description: mode=full - the floor (locks/mutants-floor.lock) rule 1 is judged from.
+    required: true
+  downloads:
+    description: Directory the shard artifacts were downloaded into (one sub-directory per artifact).
+    required: true
+  artifact-prefix:
+    description: Shard k's artifact is <prefix><k>.
+    required: true
+  shards:
+    description: The number of shards.
+    required: true
+  stats-out:
+    description: Where xtask writes the verdict's counts (tested, caught, errors).
+    required: true
+  out:
+    description: A file the verdict's output is copied to.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Compare with the locks (any new miss, timeout or unviable mutant is red)
+      shell: bash
+      env:
+        XT: ${{ inputs.xtask }}
+        GD: ${{ inputs.git-dir }}
+        REV: ${{ inputs.rev }}
+        MODE: ${{ inputs.mode }}
+        ANCHOR: ${{ inputs.anchor }}
+        FLOOR: ${{ inputs.floor }}
+        DL: ${{ inputs.downloads }}
+        PREFIX: ${{ inputs.artifact-prefix }}
+        SHARDS: ${{ inputs.shards }}
+        STATS: ${{ inputs.stats-out }}
+        OUT: ${{ inputs.out }}
+      run: |
+        set -euo pipefail
+        M="$RUNNER_TEMP/mutants-verdict"; mkdir -p "$M"
+        [[ "$SHARDS" =~ ^[1-9][0-9]*$ ]] || { echo "::error::bad SHARDS"; exit 1; }
+        [[ "$PREFIX" =~ ^[a-z0-9-]+$ ]] || { echo "::error::bad artifact prefix"; exit 1; }
+        [[ "$REV" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad rev"; exit 1; }
+        # Each shard's artifact must say it is shard k/N (a swapped one fails closed).
+        for ((k = 0; k < SHARDS; k++)); do
+          d="$DL/$PREFIX$k"
+          [ -e "$d" ] || continue
+          { [ -d "$d" ] && [ ! -L "$d" ] && [ -f "$d/shard" ] && [ ! -L "$d/shard" ]; } \
+            || { echo "::error::mutants-missing: artifact $PREFIX$k is not a plain directory with a shard file" | tee -a "$OUT"; exit 1; }
+          [ "$(head -c 32 "$d/shard")" = "$k/$SHARDS" ] \
+            || { echo "::error::mutants-missing: artifact $PREFIX$k is not shard $k/$SHARDS" | tee -a "$OUT"; exit 1; }
+          mv -- "$d" "$M/shard-$k"
+        done
+        case "$MODE" in
+          full)
+            # B1: rule 1 and D-058 for every change since the floor.
+            [[ "$FLOOR" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad floor"; exit 1; }
+            from=(--full --floor "$FLOOR")
+            ;;
+          diff|none)
+            [[ "$ANCHOR" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad anchor"; exit 1; }
+            from=(--anchor "$ANCHOR")
+            ;;
+          *) echo "::error::the plan job gave no mode; failing closed"; exit 1 ;;
+        esac
+        "$XT" mutants-nightly --git-dir "$GD" --rev "$REV" "${from[@]}" \
+          --mutants "$M" --shards "$SHARDS" --stats-out "$STATS" \
+          | tee -a "$OUT" "$GITHUB_STEP_SUMMARY"

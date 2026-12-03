@@ -1,0 +1,145 @@
+# One shard of the nightly mutation run (D-115), shared by
+# .github/workflows/mutants-nightly.yml (main's own commit) and
+# judge-selftest.yml's mutation self-test (a fixed weakened-test commit
+# pair from main's history), so the self-test runs the nightly's real steps
+# (part-C review S2).
+#
+# The plan: mode=diff is the judge's plan from the anchor (`xtask
+# mutants-plan`: the code changed since it and the code the changed tests
+# reach, D-104), sharded k/N; mode=full is the whole workspace (`mutants-run
+# --full k/N`). The test seed (D-056) is derived by `xtask derive-seed
+# --judge` from seed-base and rev, as the judge's tests-run does, and passed
+# into every test process. cargo-mutants runs through the sealed mutants
+# path (`xtask mutants-run`, D-053): the pinned toolbox image of the
+# workflow's own checkout (locks/toolbox.lock, rust-toolchain.toml), every
+# cargo call in a fresh capped container. Evidence goes to `out`
+# (`out/shard` names k/N). Only this repository's commits are mutated here.
+#
+# Shell: glue around docker and xtask; the logic is crates/xtask.
+name: mutants-shard
+description: One shard of the nightly mutation run (plan, seed, sealed cargo-mutants).
+inputs:
+  xtask:
+    description: Path to the xtask binary of the workflow's own commit.
+    required: true
+  src:
+    description: Absolute path of the checkout to mutate (with its full history in src/.git).
+    required: true
+  rev:
+    description: The full commit sha checked out in src.
+    required: true
+  mode:
+    description: full or diff.
+    required: true
+  anchor:
+    description: mode=diff - the last green night's commit (an ancestor of rev).
+    required: true
+  seed-base:
+    description: The base the test seed is derived from (the anchor, or the floor for a full night).
+    required: true
+  k:
+    description: This shard's index (0-based).
+    required: true
+  shards:
+    description: The number of shards.
+    required: true
+  name:
+    description: A short name for this shard's containers and work dirs ([a-z0-9-]).
+    required: true
+  out:
+    description: Absolute path of the evidence directory to write.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: This shard's plan and test seed
+      shell: bash
+      env:
+        XT: ${{ inputs.xtask }}
+        SRC: ${{ inputs.src }}
+        REV: ${{ inputs.rev }}
+        MODE: ${{ inputs.mode }}
+        ANCHOR: ${{ inputs.anchor }}
+        SEED_BASE: ${{ inputs.seed-base }}
+        K: ${{ inputs.k }}
+        SHARDS: ${{ inputs.shards }}
+        NAME: ${{ inputs.name }}
+      run: |
+        set -euo pipefail
+        [[ "$K" =~ ^[0-9]+$ && "$SHARDS" =~ ^[1-9][0-9]*$ ]] && [ "$K" -lt "$SHARDS" ] \
+          || { echo "::error::bad shard $K/$SHARDS"; exit 1; }
+        [[ "$NAME" =~ ^[a-z0-9-]+$ ]] || { echo "::error::bad name"; exit 1; }
+        [[ "$REV" =~ ^[0-9a-f]{40}$ && "$SEED_BASE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad rev or seed base"; exit 1; }
+        [ "$(git -C "$SRC" rev-parse HEAD)" = "$REV" ] || { echo "::error::$SRC is not at $REV"; exit 1; }
+        T="$RUNNER_TEMP/mutants-shard-$NAME"; P="$T/plan"; mkdir -p "$P"
+        case "$MODE" in
+          full) printf '%s\n' --full "$K/$SHARDS" > "$T/run" ;;
+          diff)
+            [[ "$ANCHOR" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad anchor"; exit 1; }
+            "$XT" mutants-plan --git-dir "$SRC/.git" --base "$ANCHOR" --head "$REV" --out-dir "$P"
+            [ "$(tr -d '\n' < "$P/merge-base.txt")" = "$ANCHOR" ] \
+              || { echo "::error::the anchor is not an ancestor of $REV"; exit 1; }
+            if [ -s "$P/diff-files.txt" ]; then
+              mapfile -t files < "$P/diff-files.txt"
+              git -C "$SRC" -c core.hooksPath=/dev/null -c core.quotePath=false -c diff.external= diff --text \
+                --no-ext-diff --no-textconv --no-renames --src-prefix=a/ --dst-prefix=b/ \
+                "$ANCHOR" "$REV" -- "${files[@]}" > "$P/in.diff"
+            fi
+            echo "$K/$SHARDS" > "$P/shard"
+            printf '%s\n' --plan "$P" > "$T/run"
+            ;;
+          *) echo "::error::bad mode"; exit 1 ;;
+        esac
+        # D-056: the test seed, as the judge derives it (never injected).
+        "$XT" derive-seed --judge --git-dir "$SRC/.git" --base "$SEED_BASE" --head "$REV" --out "$T/seed.txt"
+        seed=$(sed -n 's/^seed=//p' "$T/seed.txt")
+        [[ "$seed" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::cannot derive the test seed"; exit 1; }
+        echo "$seed" > "$T/seed"
+        echo "test seed (D-056): $seed"
+
+    - name: cargo mutants --shard k/N (sealed, toolbox containers)
+      shell: bash
+      env:
+        XT: ${{ inputs.xtask }}
+        SRC: ${{ inputs.src }}
+        MODE: ${{ inputs.mode }}
+        K: ${{ inputs.k }}
+        SHARDS: ${{ inputs.shards }}
+        NAME: ${{ inputs.name }}
+        E: ${{ inputs.out }}
+      run: |
+        set -uo pipefail
+        set +e # cargo-mutants exits 2 when it finds missed mutants: record, do not stop
+        T="$RUNNER_TEMP/mutants-shard-$NAME"; W="$T/mut"
+        mkdir -p "$E" "$W/registry" "$W/git" "$W/bin"
+        echo "$K/$SHARDS" > "$E/shard"
+        mapfile -t run < "$T/run"
+        [ "${#run[@]}" -eq 2 ] || { echo "::error::no plan"; exit 1; }
+        image=$(grep -vE '^[[:space:]]*(#|$)' "$GITHUB_WORKSPACE/locks/toolbox.lock")
+        [[ "$image" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad locks/toolbox.lock"; exit 1; }
+        toolchain=$(sed -n 's/^channel *= *"\([0-9A-Za-z.-]*\)".*/\1/p' "$GITHUB_WORKSPACE/rust-toolchain.toml" | head -1)
+        GRID_TEST_SEED=$(cat "$T/seed"); export GRID_TEST_SEED
+        [[ "$GRID_TEST_SEED" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::bad test seed"; exit 1; }
+        docker pull -q "$image" > /dev/null
+        cid=$(docker create "$image") && docker cp "$cid:/usr/local/bin/cargo-mutants" "$W/bin/cargo-mutants"
+        docker rm "$cid" > /dev/null
+        sudo chown -R 10001:10001 "$W/registry" "$W/git"
+        docker run --rm --init --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges \
+          --memory 4g --pids-limit 1024 \
+          --mount "type=bind,src=$SRC,dst=$SRC,readonly" \
+          --mount "type=bind,src=$W/registry,dst=/home/toolbox/.cargo/registry" \
+          --mount "type=bind,src=$W/git,dst=/home/toolbox/.cargo/git" \
+          --workdir "$SRC" -e "RUSTUP_TOOLCHAIN=$toolchain" \
+          --entrypoint cargo "$image" fetch --locked
+        echo "cargo fetch exit: $?"
+        t0=$(date +%s)
+        timeout --signal TERM --kill-after 20s 110m \
+          "$XT" mutants-run --cargo-mutants "$W/bin/cargo-mutants" --image "$image" \
+          --src "$SRC" --scratch "$W/tmp" --state "$W/state" --registry "$W/registry" \
+          --git "$W/git" --name "$NAME" --toolchain "$toolchain" --work "$W/work" --out "$E" \
+          --pass-env GRID_TEST_SEED "${run[@]}"
+        echo "mutants-run exit: $?"
+        ids=$(docker ps --all --quiet --filter "label=grid.mutants=$NAME")
+        [ -z "$ids" ] || docker rm --force $ids > /dev/null 2>&1 || true
+        echo "shard $K/$SHARDS ($MODE): $(( $(date +%s) - t0 ))s" | tee -a "$GITHUB_STEP_SUMMARY"
+        exit 0
