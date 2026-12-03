@@ -144,8 +144,44 @@ pub fn rinzler_fresh_or_carded(
     guard: Option<&Value>,
     head: &str,
 ) -> Result<String, String> {
+    fresh_or_carded(&RINZLER_NIGHT, fresh, guard, head)
+}
+
+/// A nightly run on main whose red or stale marker blocks every PR unless
+/// a valid FLYNN card covers exactly the PR head.
+pub struct Night {
+    /// The xtask command (the warning's title and the line's prefix).
+    pub check: &'static str,
+    /// What is red or stale, as the warning names it.
+    pub what: &'static str,
+    /// The decisions that allow a card to pass it.
+    pub decision: &'static str,
+}
+
+pub const RINZLER_NIGHT: Night = Night {
+    check: "rinzler-fresh",
+    what: "the nightly RINZLER run",
+    decision: "D-087",
+};
+
+/// D-115: the nightly mutants run blocks like RINZLER's (D-087 pattern).
+pub const MUTANTS_NIGHT: Night = Night {
+    check: "mutants-fresh",
+    what: "the nightly mutants run",
+    decision: "D-115, D-087",
+};
+
+/// The D-087 rule for any [`Night`]: `fresh` is the nightly check's own
+/// verdict; a red or stale one passes only with a valid FLYNN card for
+/// exactly `head` (guard-check's `--out` JSON, same job), with a warning.
+pub fn fresh_or_carded(
+    night: &Night,
+    fresh: Result<String, String>,
+    guard: Option<&Value>,
+    head: &str,
+) -> Result<String, String> {
     let e = match fresh {
-        Ok(ok) => return Ok(format!("rinzler-fresh: {ok}")),
+        Ok(ok) => return Ok(format!("{}: {ok}", night.check)),
         Err(e) => e,
     };
     let carded = guard.is_some_and(|g| {
@@ -164,8 +200,13 @@ pub fn rinzler_fresh_or_carded(
         .and_then(Value::as_u64)
         .unwrap_or(0);
     Ok(format!(
-        "::warning title=xtask rinzler-fresh::D-087: the nightly RINZLER run is red or stale ({}); passed only because this PR carries a valid FLYNN KEY card (comment {id}) for head {head}\nrinzler-fresh: allowed by the FLYNN card (D-087), not fresh",
-        truncate(&e, 300)
+        "::warning title=xtask {}::{}: {} is red or stale ({}); passed only because this PR carries a valid FLYNN KEY card (comment {id}) for head {head}\n{}: allowed by the FLYNN card ({}), not fresh",
+        night.check,
+        night.decision,
+        night.what,
+        truncate(&e, 300),
+        night.check,
+        night.decision
     ))
 }
 
@@ -810,6 +851,48 @@ mod tests {
             rinzler_fresh_or_carded(Ok("green".into()), None, &head).unwrap(),
             "rinzler-fresh: green"
         );
+    }
+
+    /// R7 (D-115, D-087 pattern): a red or stale nightly mutants run is
+    /// overridden only by a valid card for this exact head, with a warning
+    /// that names the mutants night; everything else stays blocked.
+    #[test]
+    fn d115_a_card_for_this_head_passes_a_red_mutants_night() {
+        let head = "c".repeat(40);
+        let red: Result<String, String> =
+            Err("mutants-stale: last nightly mutants run did not pass (2 error(s))".into());
+        let carded = serde_json::json!({"guarded": true, "comment_id": 9, "head": head});
+        let ok = fresh_or_carded(&MUTANTS_NIGHT, red.clone(), Some(&carded), &head).unwrap();
+        assert_eq!(
+            ok,
+            format!(
+                "::warning title=xtask mutants-fresh::D-115, D-087: the nightly mutants run is red or stale (mutants-stale: last nightly mutants run did not pass (2 error(s))); passed only because this PR carries a valid FLYNN KEY card (comment 9) for head {head}\nmutants-fresh: allowed by the FLYNN card (D-115, D-087), not fresh"
+            )
+        );
+        let unguarded = serde_json::json!({"guarded": false, "comment_id": 9, "head": head});
+        assert_eq!(
+            fresh_or_carded(&MUTANTS_NIGHT, red.clone(), Some(&unguarded), &head).unwrap_err(),
+            "mutants-stale: last nightly mutants run did not pass (2 error(s))"
+        );
+        let other = serde_json::json!({"guarded": true, "comment_id": 9, "head": "d".repeat(40)});
+        assert!(fresh_or_carded(&MUTANTS_NIGHT, red.clone(), Some(&other), &head).is_err());
+        assert!(fresh_or_carded(&MUTANTS_NIGHT, red, None, &head).is_err());
+        assert_eq!(
+            fresh_or_carded(&MUTANTS_NIGHT, Ok("green".into()), None, &head).unwrap(),
+            "mutants-fresh: green"
+        );
+        // RINZLER's wording is unchanged by the generalisation.
+        let ok = rinzler_fresh_or_carded(
+            Err("x".into()),
+            Some(&serde_json::json!({"guarded": true, "comment_id": 1, "head": head})),
+            &head,
+        )
+        .unwrap();
+        assert!(
+            ok.starts_with("::warning title=xtask rinzler-fresh::D-087: the nightly RINZLER run is red or stale (x)"),
+            "{ok}"
+        );
+        assert!(ok.ends_with("rinzler-fresh: allowed by the FLYNN card (D-087), not fresh"));
     }
 
     /// D-061: a build script the protected list does not name still needs a
