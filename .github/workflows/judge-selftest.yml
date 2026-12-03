@@ -257,6 +257,26 @@ jobs:
           grep -qF -- 'product-vet-shape: top-level key "imports" is not allowed' "$W/product-store.log" \
             || { echo "::error::product-imports: the refusal is not the expected one (product-store.log lacks the reason)"; exit 1; }
           echo "product-imports: refused as required (store-refused)" | tee -a "$GITHUB_STEP_SUMMARY"
+      # D-147, review N2: the product's supply-chain/ may hold only the
+      # exemptions list; an audits.toml beside a valid list is refused.
+      - id: product-extra
+        continue-on-error: true
+        uses: ./.github/actions/judge-rectifier
+        with:
+          fetch-ref: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          expected-sha: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          selftest-fixture: crates/xtask/tests/fixtures/rectifier-product/extra-file
+      - name: "product: a second file beside the exemptions list is refused by rule"
+        env:
+          OUTCOME: ${{ steps.product-extra.outcome }}
+        run: |
+          W="$RUNNER_TEMP/rectifier"
+          [ "$OUTCOME" = "failure" ] || { echo "::error::product-extra: RECTIFIER passed (outcome $OUTCOME)"; exit 1; }
+          status=$(cat "$W/product-status" 2> /dev/null || echo none)
+          [ "$status" = "store-refused" ] || { echo "::error::product-extra: failed at $status, expected store-refused"; exit 1; }
+          grep -qF -- 'product-vet-shape: the product'"'"'s supply-chain may hold only exemptions.toml, not "audits.toml"' "$W/product-store.log" \
+            || { echo "::error::product-extra: the refusal is not the expected one (product-store.log lacks the reason)"; exit 1; }
+          echo "product-extra: refused as required (store-refused)" | tee -a "$GITHUB_STEP_SUMMARY"
       # D-147, the product pass: a product workspace without a lockfile cannot be checked.
       - id: product-nolock
         continue-on-error: true
@@ -357,7 +377,7 @@ jobs:
 
   rectifier-product:
     # D-147: the product pass of the same action. A fixture tree with a product
-    # workspace (one crate, one crates.io dependency, six exemptions listed by
+    # workspace (one crate, four crates.io packages, five exemptions listed by
     # the "PR") is laid over the commit the rectifier job judges, with the
     # fixture's copy of main's product policy. Both passes must succeed: the
     # gate pass on the root manifest, then the product pass with the store
@@ -384,19 +404,36 @@ jobs:
           [ "$(cat "$W/product-status")" = passed ] || fail "product pass status is $(cat "$W/product-status")"
           grep -qF 'Vetting Succeeded (' "$W/gate.log" || fail "the gate pass did not run cargo vet"
           grep -qxF 'advisories ok, bans ok, licenses ok, sources ok' "$W/product.log" || fail "cargo deny did not pass on the product manifest"
-          # One real dependency, covered by the PR's exemption and nothing else.
-          grep -qxF 'Vetting Succeeded (1 exempted)' "$W/product.log" || fail "cargo vet did not pass on the product manifest by one exemption"
+          # Four crates.io packages, each covered by an exemption of the PR and nothing else.
+          grep -qxF 'Vetting Succeeded (4 exempted)' "$W/product.log" || fail "cargo vet did not pass on the product manifest by its four exemptions"
           S="$W/product-exemptions.md"
-          grep -qxF '### RECTIFIER: product dependencies exempt from review: 6' "$S" || fail "the summary has no count"
+          grep -qxF '### RECTIFIER: product dependencies exempt from review: 5' "$S" || fail "the summary has no count"
           [ "$(grep -c '^```' "$S")" = 2 ] || fail "the summary's code fence was closed by a note"
-          [ "$(sed -n '/^```text$/,/^```$/p' "$S" | wc -l)" = 8 ] || fail "not every exemption is inside the fence"
-          grep -qxF 'syn 1.0.109 (safe-to-deploy): ::add-mask::RECTIFIER' "$S" || fail "an exemption is missing from the summary"
+          [ "$(sed -n '/^```text$/,/^```$/p' "$S" | wc -l)" = 7 ] || fail "not every exemption is inside the fence"
+          grep -qxF 'cfg-if 0.1.10 (safe-to-deploy): ::add-mask::RECTIFIER' "$S" || fail "an exemption is missing from the summary"
           if grep -q '[<>]' "$S"; then fail "raw markup reached the summary"; fi
           # In the log the same text sits between stop-commands markers with one token.
           tok=$(sed -n '1s/^::stop-commands:://p' "$W/product-store.log")
           [[ "$tok" =~ ^[0-9a-f]{64}$ ]] || fail "the log of exemptions does not start with a stop-commands marker"
           [ "$(tail -n 1 "$W/product-store.log")" = "::$tok::" ] || fail "the log of exemptions does not end with its marker"
-          echo "rectifier-product: gate pass and product pass succeeded; 6 exemptions listed" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "rectifier-product: gate pass and product pass succeeded; 5 exemptions listed" | tee -a "$GITHUB_STEP_SUMMARY"
+      # Review N2: a change under locks/product/ alone starts the product pass
+      # (with main's policy, never the PR's copy). This target has no product
+      # workspace, so the pass ends as "skipped"; without the trigger there
+      # would be no status at all.
+      - uses: ./.github/actions/judge-rectifier
+        with:
+          fetch-ref: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          expected-sha: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          selftest-fixture: crates/xtask/tests/fixtures/rectifier-product/policy-only
+      - name: A product policy change alone starts the product pass
+        run: |
+          W="$RUNNER_TEMP/rectifier"
+          grep -qxF 'locks/product/deny.toml' "$W/product-files.txt" \
+            || { echo "::error::rectifier-product: a locks/product/ change did not trigger the product pass"; exit 1; }
+          [ "$(cat "$W/product-status" 2> /dev/null)" = skipped ] \
+            || { echo "::error::rectifier-product: the product pass was not started by the policy change"; exit 1; }
+          echo "rectifier-product: a change under locks/product/ starts the product pass" | tee -a "$GITHUB_STEP_SUMMARY"
 
   attested-tools:
     # The faster-loop path on main's current commit: download PERMANENCE
