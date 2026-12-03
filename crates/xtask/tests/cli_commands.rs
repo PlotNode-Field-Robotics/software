@@ -620,6 +620,82 @@ fn zoo_diff_and_verify_miracle_report_check_failures_not_usage_errors() {
     assert_error(&o, "verify-miracle", "");
 }
 
+#[test]
+fn zoo_diff_hands_the_rinzler_api_dir_and_now_to_the_behavioural_check() {
+    // A zoo with one setup (so it is not "empty"), and a PR that changes a
+    // protected path: the behavioural check must run, through the API dir.
+    let d = temp("zoo-api");
+    let repo = d.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    put(&repo, "locks/protected-paths.txt", "gate/\n");
+    put(&repo, "zoo/setup/s.diff", "diff --git a/x b/x\n");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "main"]);
+    let main = git(&repo, &["rev-parse", "HEAD"]);
+    put(&repo, "gate/w", "x\n");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "pr"]);
+    let pr = git(&repo, &["rev-parse", "HEAD"]);
+    let gd = p(&repo, ".git");
+    let api = d.join("api");
+    std::fs::create_dir_all(&api).unwrap();
+    let base = [
+        "zoo-diff",
+        "--git-dir",
+        &gd,
+        "--rev",
+        &main,
+        "--pr-rev",
+        &pr,
+    ];
+    // With the API dir and the clock: its verdict (this dir has no artifacts).
+    let o = xtask(&[&base[..], &["--rinzler-api", &p(&d, "api"), "--now", "1"]].concat());
+    assert_error(&o, "zoo-diff", "no artifact list");
+    assert!(
+        !o.stdout.contains("no RINZLER API data given"),
+        "{}",
+        o.stdout
+    );
+    // Without them: the check refuses for want of data.
+    let o = xtask(&base);
+    assert_error(&o, "zoo-diff", "no RINZLER API data given");
+}
+
+/// `room-exec` runs `docker` from PATH and exits with the child's status
+/// (a signal as 128 + its number; no docker is 125). A fake docker stands in
+/// (under the target tmp dir: /tmp may be noexec).
+#[test]
+fn room_exec_exits_with_the_status_of_docker() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("room-exec-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let run = |path: &Path| -> Option<i32> {
+        Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .args(["room-exec", "room-1", "/w/target/debug/deps/t-1"])
+            .env_clear()
+            .env("PATH", path)
+            .env("GRID_ROOM_TARGET", "/w/target")
+            .status()
+            .unwrap()
+            .code()
+    };
+    let fake = |body: &str| {
+        let f = d.join("docker");
+        std::fs::write(&f, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    fake("exit 7");
+    assert_eq!(run(&d), Some(7));
+    fake("kill -9 $$");
+    assert_eq!(run(&d), Some(128 + 9));
+    std::fs::remove_file(d.join("docker")).unwrap();
+    assert_eq!(run(&d), Some(125));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 // ---- the repo-reading commands ----------------------------------------------
 
 #[test]
