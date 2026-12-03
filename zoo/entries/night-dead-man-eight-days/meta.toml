@@ -1,0 +1,5 @@
+id = "night-dead-man-eight-days"
+class = "nightly-marker"
+expected = "mutants-fresh"
+expect_rule = "mutants-stale"
+why = "D-146: a green mutation run 8 days old and nothing since: the night shift has not completed for 7 days, so PRs without a card stop (dead-man)."

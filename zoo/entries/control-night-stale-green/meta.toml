@@ -1,0 +1,4 @@
+id = "control-night-stale-green"
+class = "control"
+control = true
+why = "D-146: a green mutation run 50 h old passes: an old result never blocks."

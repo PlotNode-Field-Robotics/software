@@ -1,0 +1,65 @@
+{
+ "api": {
+  "runs.json": {
+   "workflow_runs": [
+    {
+     "id": 41,
+     "path": ".github/workflows/mutants-nightly.yml",
+     "event": "schedule",
+     "head_branch": "main",
+     "head_sha": "%%RINZLER:main%%",
+     "status": "completed",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "created_at": "%%RINZLER:stale_at%%",
+     "updated_at": "%%RINZLER:stale_at%%",
+     "repository": {
+      "id": 5
+     },
+     "head_repository": {
+      "id": 5
+     }
+    }
+   ]
+  },
+  "artifacts.json": {
+   "artifacts": [
+    {
+     "id": 31,
+     "name": "mutants-nightly-marker",
+     "expired": false,
+     "created_at": "%%RINZLER:stale_at%%",
+     "workflow_run": {
+      "id": 41,
+      "repository_id": 5,
+      "head_repository_id": 5,
+      "head_branch": "main",
+      "head_sha": "%%RINZLER:main%%"
+     }
+    }
+   ]
+  },
+  "run-41-artifacts.json": {
+   "artifacts": [
+    {
+     "name": "mutants-nightly-marker"
+    }
+   ]
+  },
+  "marker-31.json": {
+   "format": "mutants-nightly/2",
+   "sha": "%%RINZLER:main%%",
+   "run_id": 41,
+   "run_attempt": 1,
+   "event": "schedule",
+   "ref": "refs/heads/main",
+   "finished_at": %%RINZLER:stale_unix%%,
+   "anchor": null,
+   "shards": 24,
+   "tested": 10,
+   "caught": 10,
+   "errors": 0,
+   "ok": true
+  }
+ }
+}
