@@ -24,16 +24,23 @@
 #             main's zoo are read-only mounts. No token and no cache ever
 #             reach PR code; the host only fetches, starts containers and
 #             copies out two regular files.
-#   verdict   (trusted) main's rinzler: zoo-diff (main's judge vs the PR's
-#             results, read as data), then the marker for pr_sha. A red diff
-#             fails the run, and the judge accepts only a successful run. The
-#             PR judge's scoreboard is printed as information: zoo-diff
-#             already blocks every entry main's judge catches and the PR's
-#             does not, and fails closed on runner errors and missing entries
-#             on either side. An entry that escapes BOTH judges is a hole in
-#             main's judge; main's own run (rinzler.yml, rinzler-fresh)
-#             reports it and blocks unsigned PRs. Counting it here blocked
-#             the PR that fixes the hole (D-117).
+#   verdict   (trusted) main's rinzler (built in this job from the commit this
+#             run executes, the same commit as the rinzler of the other two
+#             jobs): zoo-diff (main's judge vs the PR's results, read as
+#             data, against main's zoo), then the marker for pr_sha. A red
+#             diff fails the run, and the judge accepts only a successful run.
+#             zoo-diff fails closed when either side's results lack ANY entry
+#             of main's zoo (controls included; a carded retirement may be
+#             absent, its replacement may not), hold an entry the zoo does not
+#             have, hold a duplicate, are unreadable or empty, or record a
+#             runner error (a blocked control is one); it blocks every entry
+#             main's judge catches and the PR's does not. The marker is that
+#             verdict alone (no --scoreboard-ok: absent means the scoreboard is
+#             not part of it); the results must also be readable. The PR
+#             judge's scoreboard is printed as information: an entry that
+#             escapes BOTH judges is a hole in main's judge; main's own run
+#             (rinzler.yml, rinzler-fresh) reports it and blocks unsigned PRs.
+#             Counting it here blocked the PR that fixes the hole (D-117).
 #
 # Known residual: the PR-side results are written by PR code inside the
 # sandbox, so a hostile judge change can still claim catches it would not
@@ -332,12 +339,12 @@ jobs:
           [[ "$PR_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad pr_sha"; exit 1; }
           d=false; if [ "$DIFF_OUTCOME" = success ]; then d=true; fi
           RES="$RUNNER_TEMP/res"; mkdir -p "$RUNNER_TEMP/marker"
-          # --scoreboard-ok true: the PR marker is zoo-diff's verdict alone
-          # (the scoreboard is information here; main's is rinzler.yml's).
-          # The marker is still red when the results are missing or unreadable.
+          # No --scoreboard-ok: the PR marker is zoo-diff's verdict alone (the
+          # scoreboard is information here; main's is rinzler.yml's). The
+          # marker is still red when the results are missing or unreadable.
           target/release/rinzler marker --results "$RES/head/results-head.jsonl" \
             --sha "$PR_SHA" --run-id "$GITHUB_RUN_ID" --event "$GITHUB_EVENT_NAME" \
-            --now "$(date -u +%s)" --zoo-diff-ok "$d" --scoreboard-ok true \
+            --now "$(date -u +%s)" --zoo-diff-ok "$d" \
             --out "$RUNNER_TEMP/marker/last-run.json"
           cat "$RUNNER_TEMP/marker/last-run.json"
 

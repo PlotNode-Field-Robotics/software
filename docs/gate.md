@@ -763,12 +763,22 @@ escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge'
   no-new-privileges, `--network none`, dependencies fetched first by the
   sandboxed fetch phase, `permissions: {}`, no caches), with main's rinzler
   and main's zoo mounted read-only; a trusted job then runs main's
-  zoo-diff over that output as data and writes the marker. The PR judge's
-  scoreboard is printed there as information only: zoo-diff already blocks
-  every entry main's judge catches and the PR's does not, and fails closed
-  on runner errors and missing entries on either side, so an entry that
-  escapes both judges is a hole in main, reported and blocked on by main's
-  own run (`rinzler-fresh`), never by the PR that fixes it (D-117).
+  zoo-diff over that output as data and writes the marker. The zoo-diff
+  (`rinzler diff --zoo`) fails closed unless both sides' results hold exactly
+  the entries of main's zoo: any zoo entry missing from either side (controls
+  included), an entry the zoo does not have, a duplicate, unreadable or
+  empty results, or a runner error on either side fails it. (A retired entry,
+  D-057, may be absent; its replacement must be caught by both judges.) A
+  control that a judge blocks is a runner error, so it fails the diff on that
+  side. Over complete results it blocks every entry main's judge catches and
+  the PR's does not. The marker is that verdict alone (the per-PR scoreboard
+  and the controls count are recorded for information; `rinzler marker`
+  without `--scoreboard-ok` leaves the scoreboard out). The PR judge's
+  scoreboard is printed as information only: an entry that escapes both
+  judges is a hole in main, reported and blocked on by main's own run
+  (`rinzler-fresh`), never by the PR that fixes it (D-117). The nightly
+  `rinzler.yml` runs the same diff and also feeds its scoreboard (which fails
+  on a missing or foreign entry) into its marker.
   No PR code ever runs where a token, a cache or another artifact is
   reachable. No workflow restores or saves a cache (toolbox.yml and
   attest.yml dropped theirs: E3, any job on a ref can write that ref's
