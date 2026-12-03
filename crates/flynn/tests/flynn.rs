@@ -739,7 +739,7 @@ fn tcb_repo(lock: Option<&str>) -> (PathBuf, String) {
     write(
         &d,
         "locks/protected-paths.txt",
-        ".github/\nlocks/\ntools/\n*/build.rs\ncrates/\n.cargo/\n.config/\nCargo.toml\n",
+        ".github/\nlocks/\ntools/\n*/build.rs\ncrates/\n.cargo/\n.config/\nCargo.toml\nsupply-chain/\ndeny.toml\n.gitattributes\n*/.gitattributes\n.gitmodules\n",
     );
     write(&d, "crates/judge/src/lib.rs", "pub fn f() {}\n");
     write(&d, "crates/judge/tests/t.rs", "// t\n");
@@ -963,6 +963,141 @@ fn zoo_trigger_falls_back_to_every_protected_path() {
 }
 
 #[test]
+fn zoo_trigger_reads_main_tips_lock_too() {
+    // main gains a lock entry after the PR branched; the PR edits that file.
+    // It is in neither the merge base's lock nor the PR head's.
+    let (d, base) = tcb_repo(Some(TCB_TEXT));
+    git(&d, &["checkout", "-q", "--detach", &base]);
+    write(&d, "crates/judge/tests/t.rs", "// pr edit\n");
+    let pr = commit(&d, "pr edits the test");
+    git(&d, &["checkout", "-q", "--detach", &base]);
+    let newer = "# TCB lock\ncrates/judge/src/lib.rs\ncrates/judge/tests/t.rs\ntools/judge.sh\n";
+    write(&d, "locks/tcb.lock", newer);
+    let main = commit(&d, "main lists the test");
+    let s = flynn::zoo::check(&g(&d), &main, Some(&pr)).unwrap();
+    assert!(
+        s.contains("the PR changes 1 judge path(s): behavioural zoo-diff NOT RUN"),
+        "{s}"
+    );
+    assert!(
+        s.contains("trigger: trusted base (1 of 1 changed protected path(s)"),
+        "{s}"
+    );
+    let ran = |_: &str| -> Result<String, String> { Err("no marker".into()) };
+    let e = flynn::zoo::check_with_behaviour(&g(&d), &main, Some(&pr), &ran).unwrap_err();
+    assert!(e.starts_with("zoo-diff-not-run"), "{e}");
+    // The same PR against a main whose lock does not list the file: free.
+    let s = flynn::zoo::check(&g(&d), &base, Some(&pr)).unwrap();
+    assert!(s.contains("the PR changes no judge path"), "{s}");
+    // The changed list is the PR's own change (merge base .. head): a file
+    // only main changed after the branch point is not the PR's.
+    git(&d, &["checkout", "-q", "--detach", &main]);
+    write(&d, "tools/judge.sh", "echo main moved\n");
+    let main2 = commit(&d, "main edits a listed file");
+    let s = flynn::zoo::check(&g(&d), &main2, Some(&pr)).unwrap();
+    assert!(s.contains("(1 of 1 changed protected path(s)"), "{s}");
+}
+
+#[test]
+fn zoo_trigger_unreadable_lock_at_main_tip_fails_closed() {
+    let bad_locks: [Option<&[u8]>; 6] = [
+        None,
+        Some(b"# nothing\n"),
+        Some(b"crates/judge/src/lib.rs\n../x\n"),
+        Some(b"tools/judge.sh\ncrates/judge/src/lib.rs\n"),
+        Some(b"tools/judge.sh\ntools/judge.sh\n"),
+        Some(&[0xff, 0xfe, b'\n']),
+    ];
+    for bad in bad_locks {
+        let (d, base) = tcb_repo(Some(TCB_TEXT));
+        git(&d, &["checkout", "-q", "--detach", &base]);
+        write(&d, "crates/judge/tests/t.rs", "// pr edit\n");
+        let pr = commit(&d, "pr edits an unlisted test");
+        git(&d, &["checkout", "-q", "--detach", &base]);
+        match bad {
+            Some(b) => std::fs::write(d.join("locks/tcb.lock"), b).unwrap(),
+            None => std::fs::remove_file(d.join("locks/tcb.lock")).unwrap(),
+        }
+        let main = commit(&d, "main's lock goes bad");
+        let s = flynn::zoo::check(&g(&d), &main, Some(&pr)).unwrap();
+        assert!(
+            s.contains("the PR changes 1 judge path(s): behavioural zoo-diff NOT RUN"),
+            "{bad:?}: {s}"
+        );
+        assert!(
+            s.contains("trigger: every protected path outside zoo/ (locks/tcb.lock is missing, unreadable, empty, unsorted, duplicated or malformed at the merge base, the PR head or main's tip; failing closed)"),
+            "{bad:?}: {s}"
+        );
+        let ran = |_: &str| -> Result<String, String> { Err("no marker".into()) };
+        let e = flynn::zoo::check_with_behaviour(&g(&d), &main, Some(&pr), &ran).unwrap_err();
+        assert!(e.starts_with("zoo-diff-not-run"), "{e}");
+    }
+}
+
+#[test]
+fn zoo_trigger_judge_inputs_trigger_even_when_not_listed() {
+    let (d, main) = tcb_repo(Some(TCB_TEXT));
+    for p in [
+        "supply-chain/audits.toml",
+        "supply-chain/imports.lock",
+        "supply-chain/config.toml",
+        "supply-chain/sub/x.toml",
+        "deny.toml",
+        ".gitattributes",
+        "crates/judge/.gitattributes",
+        ".gitmodules",
+        ".github/workflows/new.yml",
+        ".github/actions/new/action.yml",
+    ] {
+        let (n, s) = judge_paths(&d, &main, &[(p, Some("x\n"))]);
+        assert_eq!(n, 1, "{p}: {s}");
+        // And the marker is demanded for each of them.
+        git(&d, &["checkout", "-q", "--detach", &main]);
+        write(&d, p, "y\n");
+        let pr = commit(&d, "pr");
+        let ran = |_: &str| -> Result<String, String> { Err("no marker".into()) };
+        let e = flynn::zoo::check_with_behaviour(&g(&d), &main, Some(&pr), &ran).unwrap_err();
+        assert!(e.starts_with("zoo-diff-not-run"), "{p}: {e}");
+    }
+    // Build steering and lock edits also demand the marker.
+    for p in ["Cargo.toml", "locks/tcb.roots", "crates/judge/src/lib.rs"] {
+        git(&d, &["checkout", "-q", "--detach", &main]);
+        write(&d, p, "z\n");
+        let pr = commit(&d, "pr");
+        let ran = |_: &str| -> Result<String, String> { Err("no marker".into()) };
+        let e = flynn::zoo::check_with_behaviour(&g(&d), &main, Some(&pr), &ran).unwrap_err();
+        assert!(e.starts_with("zoo-diff-not-run"), "{p}: {e}");
+    }
+    for yes in [
+        ".github/workflows/a.yml",
+        ".github/actions/x/y.sh",
+        "supply-chain/a",
+        "deny.toml",
+        ".gitattributes",
+        "a/b/.gitattributes",
+        ".gitmodules",
+        "a/.gitmodules",
+    ] {
+        assert!(flynn::zoo::reads_judge_input(yes), "{yes}");
+    }
+    for no in [
+        ".github/CODEOWNERS",
+        ".github/workflows",
+        ".github/actionsx/a",
+        "supply-chainx/a",
+        "supply-chain",
+        "a/deny.toml",
+        "deny.toml.bak",
+        ".gitattributes.bak",
+        "a/x.gitattributes",
+        ".gitmodulesx",
+        "crates/judge/tests/t.rs",
+    ] {
+        assert!(!flynn::zoo::reads_judge_input(no), "{no}");
+    }
+}
+
+#[test]
 fn zoo_trigger_zoo_only_change_does_not_trigger_with_a_lock() {
     let (d, main) = tcb_repo(Some(TCB_TEXT));
     let meta = zoo_meta("e3", "canary").replace("expect_message", "expect_rule");
@@ -986,9 +1121,14 @@ fn tcb_lock_parser_mirrors_the_real_lock() {
         set.into_iter().collect::<Vec<_>>(),
         ["crates/judge/src/lib.rs", "tools/judge.sh"]
     );
-    // Padding is trimmed, duplicates collapse, `#` lines and blanks skip.
-    let set = flynn::zoo::parse_tcb_lock("  a/b.rs  \n\n#c\n\ta/b.rs\n").unwrap();
-    assert_eq!(set.into_iter().collect::<Vec<_>>(), ["a/b.rs"]);
+    // Padding is trimmed, `#` lines and blanks skip.
+    let set = flynn::zoo::parse_tcb_lock("  a/b.rs  \n\n#c\n\ta/c.rs\n").unwrap();
+    assert_eq!(set.into_iter().collect::<Vec<_>>(), ["a/b.rs", "a/c.rs"]);
+    // As xtask's `parse_lock`: unsorted or duplicated is malformed.
+    for bad in ["b\na\n", "a\na\n", "a\nb\na\n", "a/b\n  a/b  \n"] {
+        assert!(flynn::zoo::parse_tcb_lock(bad).is_none(), "{bad:?}");
+    }
+    assert!(flynn::zoo::parse_tcb_lock("a\n# c\n\nb\n").is_some());
     for bad in [
         "",
         "# only\n\n",
