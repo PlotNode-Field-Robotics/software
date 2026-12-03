@@ -486,14 +486,19 @@ pub fn builds_judge(path: &str) -> bool {
 /// without naming it would be missed), everything under `supply-chain/` and
 /// `deny.toml` (the rectifier copies main's whole `supply-chain/` as the
 /// cargo-vet store), a `.gitattributes` at any depth (it can change the bytes
-/// git hands the judge) and a `.gitmodules` at any depth.
+/// git hands the judge) and the root `.gitmodules` (git reads only that one;
+/// a nested one is refused by the guard). The bare directory names (a file or
+/// symlink standing where a directory is) count too.
 pub fn reads_judge_input(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     path.starts_with(".github/workflows/")
         || path.starts_with(".github/actions/")
         || path.starts_with("supply-chain/")
-        || path == "deny.toml"
-        || matches!(name, ".gitattributes" | ".gitmodules")
+        || matches!(
+            path,
+            ".github/workflows" | ".github/actions" | "supply-chain" | "deny.toml" | ".gitmodules"
+        )
+        || name == ".gitattributes"
 }
 
 /// Can this changed, protected path outside `zoo/` change a verdict?

@@ -771,7 +771,9 @@ escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge'
     new one that does not name it would be missed), anything under
     `supply-chain/` and `deny.toml` (the rectifier copies main's whole
     `supply-chain/` as the cargo-vet store), a `.gitattributes` at any depth (it
-    can change the bytes git hands the judge) and `.gitmodules`.
+    can change the bytes git hands the judge) and the root `.gitmodules` (git
+    reads only that one). A file or symlink standing at a bare directory name
+    (`.github/workflows`, `.github/actions`, `supply-chain`) counts too.
 
   A protected file outside that set, such as a gate crate's `tests/`, needs no
   run: main's judge judges those tests. If `locks/tcb.lock` cannot be read at

@@ -827,16 +827,22 @@ fn zoo_trigger_trusted_base_file_triggers_and_untrusted_protected_file_does_not(
 fn zoo_trigger_counts_the_union_of_both_locks() {
     let (d, main) = tcb_repo(Some(TCB_TEXT));
     // A file the PR adds to the trusted base counts, and so does the lock.
-    let added = format!("{TCB_TEXT}crates/judge/tests/t.rs\n");
+    // The lock stays sorted, else it is malformed and the fallback applies.
+    let added = "# TCB lock\ncrates/judge/src/lib.rs\ncrates/judge/tests/t.rs\ntools/judge.sh\n";
     let (n, s) = judge_paths(
         &d,
         &main,
         &[
-            ("locks/tcb.lock", Some(&added)),
+            ("locks/tcb.lock", Some(added)),
             ("crates/judge/tests/t.rs", Some("// t2\n")),
         ],
     );
     assert_eq!(n, 2, "{s}");
+    assert!(
+        s.contains("trigger: trusted base (2 of 2 changed protected path(s)"),
+        "{s}"
+    );
+    assert!(!s.contains("every protected path"), "{s}");
     // The new file alone, with a lock that does not list it: not trusted.
     let (n, _) = judge_paths(&d, &main, &[("crates/judge/tests/t.rs", Some("// t3\n"))]);
     assert_eq!(n, 0);
@@ -852,9 +858,41 @@ fn zoo_trigger_counts_the_union_of_both_locks() {
         ],
     );
     assert_eq!(n, 2, "{s}");
+    assert!(
+        s.contains("trigger: trusted base (2 of 2 changed protected path(s)"),
+        "{s}"
+    );
     // Deleting a listed file counts too.
-    let (n, _) = judge_paths(&d, &main, &[("tools/judge.sh", None)]);
+    let (n, s) = judge_paths(&d, &main, &[("tools/judge.sh", None)]);
     assert_eq!(n, 1);
+    assert!(
+        s.contains("trigger: trusted base (1 of 1 changed protected path(s)"),
+        "{s}"
+    );
+}
+
+#[test]
+fn zoo_trigger_merge_base_lock_alone_counts() {
+    // Both the PR head's lock and main's tip's lock have dropped
+    // tools/judge.sh; only the merge base's lists it.
+    let (d, base) = tcb_repo(Some(TCB_TEXT));
+    let dropped = "# TCB lock\ncrates/judge/src/lib.rs\n";
+    git(&d, &["checkout", "-q", "--detach", &base]);
+    write(&d, "locks/tcb.lock", dropped);
+    write(&d, "tools/judge.sh", "echo pr\n");
+    let pr = commit(&d, "pr drops and edits");
+    git(&d, &["checkout", "-q", "--detach", &base]);
+    write(&d, "locks/tcb.lock", dropped);
+    let main = commit(&d, "main drops it too");
+    let s = flynn::zoo::check(&g(&d), &main, Some(&pr)).unwrap();
+    assert!(
+        s.contains("the PR changes 2 judge path(s): behavioural zoo-diff NOT RUN"),
+        "{s}"
+    );
+    assert!(
+        s.contains("trigger: trusted base (2 of 2 changed protected path(s)"),
+        "{s}"
+    );
 }
 
 #[test]
@@ -1076,16 +1114,18 @@ fn zoo_trigger_judge_inputs_trigger_even_when_not_listed() {
         ".gitattributes",
         "a/b/.gitattributes",
         ".gitmodules",
-        "a/.gitmodules",
+        ".github/workflows",
+        ".github/actions",
+        "supply-chain",
     ] {
         assert!(flynn::zoo::reads_judge_input(yes), "{yes}");
     }
     for no in [
         ".github/CODEOWNERS",
-        ".github/workflows",
         ".github/actionsx/a",
         "supply-chainx/a",
-        "supply-chain",
+        "a/.gitmodules",
+        ".github/workflowsx",
         "a/deny.toml",
         "deny.toml.bak",
         ".gitattributes.bak",
