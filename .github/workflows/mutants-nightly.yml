@@ -144,9 +144,11 @@ jobs:
     if: needs.plan.outputs.mode == 'full' || needs.plan.outputs.mode == 'diff'
     strategy:
       fail-fast: false
-      # At most 12 shards at once: the org has 20 concurrent jobs in all, so
-      # 12 leave 8 for PR checks (2 waves of 12; 24 at once would starve them).
-      max-parallel: 12
+      # At most 12 shards at once for the 08:00 run and 6 for a dispatch (a
+      # dispatch may run beside the night run: per-event concurrency), so at
+      # worst 18 of the org's 20 concurrent jobs; alone, the night run leaves
+      # 8 for PR checks.
+      max-parallel: ${{ github.event_name == 'schedule' && 12 || 6 }}
       matrix:
         k: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
     runs-on: ubuntu-24.04
@@ -253,7 +255,9 @@ jobs:
           if [ "$MODE" = diff ] || [ "$MODE" = none ]; then anchor="$ANCHOR"; fi
           [[ -z "$anchor" || "$anchor" =~ ^[0-9a-f]{40}$ ]] || anchor=""
           mkdir -p "$RUNNER_TEMP/marker"
-          target/release/xtask mutants-marker --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
+          # D-146 review N3: the marker says what the run was.
+          mode="$MODE"; [[ "$mode" =~ ^(full|diff|none)$ ]] || mode=plan-failed
+          target/release/xtask mutants-marker --mode "$mode" --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
             --run-attempt "$GITHUB_RUN_ATTEMPT" --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --now "$(date -u +%s)" --anchor "$anchor" --shards "$SHARDS" \
             --ok "$ok" --stats "$RUNNER_TEMP/stats.json" --out "$RUNNER_TEMP/marker/last-run.json"
           cat "$RUNNER_TEMP/marker/last-run.json"

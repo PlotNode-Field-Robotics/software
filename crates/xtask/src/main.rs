@@ -833,9 +833,20 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     "ok",
                     "stats",
                     "out",
+                    "mode",
                 ],
                 0,
             ))?;
+            // D-146 review N3: what the run was, said explicitly.
+            let mode = match a.opts.get("mode").map(String::as_str) {
+                None => None,
+                Some(m @ ("full" | "diff" | "none" | "plan-failed")) => Some(m.to_string()),
+                Some(_) => {
+                    return Err(Fail::Usage(
+                        "--mode must be full, diff, none or plan-failed".into(),
+                    ));
+                }
+            };
             let anchor = match a.get("anchor")? {
                 "" => None,
                 _ => Some(a.sha("anchor")?.to_string()),
@@ -863,6 +874,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 git_ref: a.get("ref")?.to_string(),
                 finished_at: a.num("now")?,
                 anchor,
+                mode,
                 shards: a.num("shards")?,
                 tested: num("tested").unwrap_or(0),
                 caught: num("caught").unwrap_or(0),

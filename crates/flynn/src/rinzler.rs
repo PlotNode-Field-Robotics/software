@@ -167,6 +167,10 @@ pub struct MutantsMarker {
     /// The last green night's commit the run mutated from (the code changed
     /// since it); None: a full run over the whole workspace.
     pub anchor: Option<String>,
+    /// D-146 review N3: what the run was: `full`, `diff`, `none` or
+    /// `plan-failed` (absent in markers written before it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
     pub shards: u32,
     /// Mutants with an outcome other than unviable, and how many were caught.
     pub tested: u64,
@@ -245,6 +249,11 @@ pub trait RunMarker: serde::de::DeserializeOwned {
     fn full_run(&self) -> bool {
         true
     }
+    /// D-146 review N3: what the run was, as its marker says (mutation:
+    /// full, diff, none or plan-failed); None for other markers.
+    fn mode(&self) -> Option<&str> {
+        None
+    }
 }
 
 impl RunMarker for Marker {
@@ -288,7 +297,13 @@ impl RunMarker for MutantsMarker {
         check_mutants(self, now, max_age_secs, want_sha)
     }
     fn full_run(&self) -> bool {
-        self.anchor.is_none()
+        match self.mode.as_deref() {
+            Some(m) => m == "full",
+            None => self.anchor.is_none(),
+        }
+    }
+    fn mode(&self) -> Option<&str> {
+        self.mode.as_deref()
     }
 }
 
@@ -416,6 +431,17 @@ fn genuine_run(
     events: &[&str],
     on_main: &dyn Fn(&str) -> Result<bool, String>,
 ) -> Result<bool, String> {
+    Ok(s(run, &["status"]) == Some("completed") && genuine_any(run, workflow, events, on_main)?)
+}
+
+/// [`genuine_run`] in any status (D-146: the night shift also reads queued
+/// and running runs, to see a re-run in progress).
+fn genuine_any(
+    run: &Value,
+    workflow: &str,
+    events: &[&str],
+    on_main: &dyn Fn(&str) -> Result<bool, String>,
+) -> Result<bool, String> {
     let head = s(run, &["head_sha"]).unwrap_or("");
     Ok(s(run, &["path"]) == Some(workflow)
         && events.contains(&s(run, &["event"]).unwrap_or(""))
@@ -423,7 +449,6 @@ fn genuine_run(
         && is_commit(head)
         && n(run, &["repository", "id"]).is_some()
         && n(run, &["repository", "id"]) == n(run, &["head_repository", "id"])
-        && s(run, &["status"]) == Some("completed")
         && on_main(head)?)
 }
 
@@ -496,45 +521,48 @@ pub const RED_NIGHTS: usize = 3;
 /// the run was created. Unknown still needs the API's success (D-146 review).
 pub const UNKNOWN_SLACK_SECS: i64 = 6 * 3600;
 
-/// One completed genuine run's verdict, for [`verify_night`].
+/// One genuine run's class for the night shift (D-146). [`classify`] is
+/// exhaustive and red by default: only the states listed there are green,
+/// unknown, skipped or pending.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Night {
-    /// Its marker verifies and says ok (the marker's own summary).
+    /// Completed, success, attempt 1, its marker valid and ok (summary).
     Green(String),
-    /// It succeeded, and its marker is gone because it expired.
+    /// Completed, success, attempt 1, no live marker, older than the
+    /// marker's retention minus [`UNKNOWN_SLACK_SECS`].
     Unknown,
-    /// Anything else (why).
+    /// Not counted at all (why): cancelled at attempt 1 before any job
+    /// began, or a mutation dispatch not shown to be a full run.
+    Skip(&'static str),
+    /// Queued, running or waiting at attempt 1: ignored.
+    Pending,
+    /// Everything else (why).
     Red(String),
 }
 
-/// The verdict of the completed genuine run `run` (from `runs.json`): the
-/// same artifact, marker and provenance checks as [`scan`], without an age
-/// limit. A run that succeeded and has no marker is [`Night::Unknown`] once
-/// it is older than the markers are kept, [`Night::Red`] before (it left
-/// none, or someone deleted it).
-fn night_of<M: RunMarker>(
+/// A run's marker, as far as its provenance goes.
+#[derive(Debug, Clone)]
+enum MarkerState<M> {
+    /// Exactly one live artifact whose marker names this run and event, from
+    /// refs/heads/main, attempt 1.
+    Valid(M),
+    /// A marker artifact that fails a check (why).
+    Invalid(String),
+    /// No live marker artifact.
+    Missing,
+}
+
+/// The marker of run `run`: the same artifact, marker and provenance checks
+/// as [`scan`], without an age limit.
+fn marker_state<M: RunMarker>(
     dir: &Path,
     run: &Value,
     name: &str,
     artifacts: &[Value],
-    now: i64,
-) -> Result<Night, String> {
+) -> Result<MarkerState<M>, String> {
     let rid = n(run, &["id"]).unwrap_or(0);
     let head = s(run, &["head_sha"]).unwrap_or("");
     let event = s(run, &["event"]).unwrap_or("");
-    let api_attempt = n(run, &["run_attempt"]);
-    if api_attempt != Some(1) {
-        return Ok(Night::Red(format!(
-            "a re-run (attempt {}): only attempt 1 counts",
-            api_attempt.map_or("none".to_string(), |a| a.to_string())
-        )));
-    }
-    if s(run, &["conclusion"]) != Some("success") {
-        return Ok(Night::Red(format!(
-            "concluded {:?}, not success",
-            clean(s(run, &["conclusion"]).unwrap_or("none"), 40)
-        )));
-    }
     let mine: Vec<&Value> = artifacts
         .iter()
         .filter(|a| {
@@ -548,26 +576,22 @@ fn night_of<M: RunMarker>(
                     == n(a, &["workflow_run", "head_repository_id"])
         })
         .collect();
-    // The run's creation (attempt 1 here: a re-run is red above), never
-    // `updated_at`, which a re-run moves (D-146 review B2).
-    let made = s(run, &["created_at"]).map(parse_utc);
-    let [a] = mine.as_slice() else {
-        if !mine.is_empty() {
-            return Ok(Night::Red(format!("{} {name} artifacts", mine.len())));
+    let a = match mine.as_slice() {
+        [] => return Ok(MarkerState::Missing),
+        [a] => a,
+        _ => {
+            return Ok(MarkerState::Invalid(format!(
+                "{} {name} artifacts",
+                mine.len()
+            )));
         }
-        return Ok(match made {
-            Some(Ok(t)) if now - t > MARKER_RETENTION_DAYS * 86_400 - UNKNOWN_SLACK_SECS => {
-                Night::Unknown
-            }
-            _ => Night::Red(format!("left no {name} marker")),
-        });
     };
     let same_name = read_capped(&dir.join(format!("run-{rid}-artifacts.json")), 1 << 20)?
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .and_then(|v| v.get("artifacts").and_then(Value::as_array).cloned())
         .map(|v| v.iter().filter(|x| s(x, &["name"]) == Some(name)).count());
     if same_name != Some(1) {
-        return Ok(Night::Red(format!(
+        return Ok(MarkerState::Invalid(format!(
             "the run must hold exactly one {name} artifact (found {same_name:?})"
         )));
     }
@@ -575,28 +599,98 @@ fn night_of<M: RunMarker>(
     let marker: Option<M> = read_capped(&dir.join(format!("marker-{aid}.json")), MAX_MARKER)?
         .and_then(|t| serde_json::from_str(&t).ok());
     let Some(m) = marker else {
-        return Ok(Night::Red("no readable marker".into()));
+        return Ok(MarkerState::Invalid("no readable marker".into()));
     };
     if m.run_id() != rid || m.event() != event {
-        return Ok(Night::Red(format!(
+        return Ok(MarkerState::Invalid(format!(
             "marker names run {} ({}), not this run ({event})",
             m.run_id(),
             clean(m.event(), 40)
         )));
     }
     if let Some(why) = provenance(&m, run) {
-        return Ok(Night::Red(why));
+        return Ok(MarkerState::Invalid(why));
     }
-    if !m.full_run() {
-        return Ok(Night::Red(
-            "a scheduled mutation run that was not a full run".into(),
+    Ok(MarkerState::Valid(m))
+}
+
+/// The class of one genuine run (D-146), exhaustive and red by default:
+/// - attempt other than 1, in ANY status (a re-run, even queued or
+///   cancelled while queued): red;
+/// - no status: red; any status other than completed: pending;
+/// - a mutation dispatch (`mutation`, event not schedule): skipped unless
+///   it completed with a valid marker that says it was a full run; then as
+///   below;
+/// - completed, success: green if the marker is valid, full (mutation) and
+///   ok; unknown if there is no marker and the run is older than the
+///   retention minus the slack; red otherwise;
+/// - completed, cancelled: skipped if the job data shows that no job
+///   began (`jobs` Some(false)); red if one began or there is no job data
+///   (fail closed);
+/// - any other conclusion, or none: red.
+fn classify<M: RunMarker>(
+    run: &Value,
+    mutation: bool,
+    jobs: Option<bool>,
+    marker: &MarkerState<M>,
+    now: i64,
+) -> Night {
+    let attempt = n(run, &["run_attempt"]);
+    if attempt != Some(1) {
+        return Night::Red(format!(
+            "a re-run (attempt {}): only attempt 1 counts",
+            attempt.map_or("none".to_string(), |a| a.to_string())
         ));
     }
-    // However old: R3 (the marker exists, so it is at most 3 days old).
-    Ok(match m.check(now, i64::MAX / 4, Some(head)) {
-        Ok(ok) => Night::Green(ok),
-        Err(e) => Night::Red(e),
-    })
+    match s(run, &["status"]) {
+        None => return Night::Red("the run has no status".into()),
+        Some("completed") => {}
+        Some(_) => return Night::Pending,
+    }
+    let conclusion = s(run, &["conclusion"]);
+    if mutation && s(run, &["event"]) != Some("schedule") {
+        let full = matches!(marker, MarkerState::Valid(m) if m.mode() == Some("full"));
+        if !full {
+            return Night::Skip("a mutation dispatch that is not shown to be a full run");
+        }
+    }
+    match conclusion {
+        Some("success") => match marker {
+            MarkerState::Valid(m) if mutation && !m.full_run() => {
+                Night::Red("a scheduled mutation run that was not a full run".into())
+            }
+            MarkerState::Valid(m) => {
+                let head = s(run, &["head_sha"]).unwrap_or("");
+                // However old: R3 (the marker exists, so it is young).
+                match m.check(now, i64::MAX / 4, Some(head)) {
+                    Ok(ok) => Night::Green(ok),
+                    Err(e) => Night::Red(e),
+                }
+            }
+            MarkerState::Invalid(why) => Night::Red(why.clone()),
+            MarkerState::Missing => {
+                // Creation (attempt 1), never `updated_at` (a re-run moves it).
+                match s(run, &["created_at"]).map(parse_utc) {
+                    Some(Ok(t))
+                        if now - t > MARKER_RETENTION_DAYS * 86_400 - UNKNOWN_SLACK_SECS =>
+                    {
+                        Night::Unknown
+                    }
+                    Some(Ok(_)) => Night::Red("left no marker".into()),
+                    _ => Night::Red("no creation time".into()),
+                }
+            }
+        },
+        Some("cancelled") => match jobs {
+            Some(false) => Night::Skip("cancelled before any job began"),
+            Some(true) => Night::Red("cancelled after a job had started".into()),
+            None => Night::Red("cancelled, and its jobs were not fetched; failing closed".into()),
+        },
+        other => Night::Red(format!(
+            "concluded {:?}, not success",
+            clean(other.unwrap_or("none"), 40)
+        )),
+    }
 }
 
 /// Whether any job of the cancelled run `rid` began executing (a runner
@@ -620,34 +714,6 @@ fn jobs_started(dir: &Path, rid: u64) -> Result<Option<bool>, String> {
                 .and_then(Value::as_array)
                 .is_some_and(|s| !s.is_empty())
     })))
-}
-
-/// B1: whether a mutation dispatch was a full run: its one live marker
-/// parses and has no anchor. No readable marker: not shown full.
-fn full_by_marker<M: RunMarker>(
-    dir: &Path,
-    run: &Value,
-    name: &str,
-    artifacts: &[Value],
-) -> Result<bool, String> {
-    let rid = n(run, &["id"]).unwrap_or(0);
-    let mine: Vec<u64> = artifacts
-        .iter()
-        .filter(|a| {
-            s(a, &["name"]) == Some(name)
-                && a.get("expired") == Some(&Value::Bool(false))
-                && n(a, &["workflow_run", "id"]) == Some(rid)
-        })
-        .filter_map(|a| n(a, &["id"]))
-        .collect();
-    let [aid] = mine.as_slice() else {
-        return Ok(false);
-    };
-    Ok(
-        read_capped(&dir.join(format!("marker-{aid}.json")), MAX_MARKER)?
-            .and_then(|t| serde_json::from_str::<M>(&t).ok())
-            .is_some_and(|m| m.full_run()),
-    )
 }
 
 /// The UTC date of a run (when it was triggered), `YYYY-MM-DD`; "?" if the
@@ -716,57 +782,41 @@ fn night<M: RunMarker>(
         .and_then(Value::as_array)
         .ok_or(format!("{what}: bad run list"))?
     {
-        if n(r, &["id"]).is_some() && genuine_run(r, workflow, events, on_main)? {
+        if n(r, &["id"]).is_some() && genuine_any(r, workflow, events, on_main)? {
             all.push(r);
         }
     }
-    all.sort_by_key(|r| std::cmp::Reverse(n(r, &["id"])));
+    // Newest first; of two copies of one run (fetched in two states), the
+    // later attempt (a missing attempt counts as the latest: red).
+    all.sort_by_key(|r| {
+        std::cmp::Reverse((n(r, &["id"]), n(r, &["run_attempt"]).unwrap_or(u64::MAX)))
+    });
     all.dedup_by_key(|r| n(r, &["id"]));
-    let newest_done = all
-        .iter()
-        .filter(|r| !cancelled(r))
-        .filter_map(|r| n(r, &["id"]))
-        .max();
-    // The runs that count, newest first, each with a forced red (why) for a
-    // cancelled run that had started (D-146 review S1).
-    let mut runs: Vec<(&Value, Option<String>)> = vec![];
+    let mutation = want == Want::Mutants;
+    // The counted runs, newest first, with their class (D-146).
+    let mut runs: Vec<(&Value, Night)> = vec![];
     for r in all {
         let rid = n(r, &["id"]).unwrap_or(0);
-        let event = s(r, &["event"]).unwrap_or("");
-        if cancelled(r) {
-            // A cancelled mutation dispatch cannot be shown to be full: it
-            // neither decides nor counts (B1).
-            if want == Want::Mutants && event != "schedule" {
-                continue;
-            }
-            match jobs_started(dir, rid)? {
-                Some(true) => runs.push((r, Some("cancelled after a job had started".into()))),
-                None if newest_done.is_none_or(|d| rid > d) => runs.push((
-                    r,
-                    Some("cancelled, and its jobs were not fetched; failing closed".into()),
-                )),
-                // Replaced while pending (no job ever began), or older than
-                // the newest non-cancelled run with no job data: skipped.
-                Some(false) | None => {}
-            }
-            continue;
+        let jobs = if cancelled(r) {
+            jobs_started(dir, rid)?
+        } else {
+            None
+        };
+        let marker = marker_state::<M>(dir, r, name, &artifacts)?;
+        match classify(r, mutation, jobs, &marker, now) {
+            Night::Skip(_) | Night::Pending => {}
+            c => runs.push((r, c)),
         }
-        // B1: a mutation dispatch counts only as a full run (its marker has
-        // no anchor); diff and none runs neither decide nor end a streak.
-        if want == Want::Mutants
-            && event != "schedule"
-            && !full_by_marker::<M>(dir, r, name, &artifacts)?
-        {
-            continue;
-        }
-        runs.push((r, None));
     }
-    // R7: the dead-man switch, on the newest attempt-1 creation time of a
-    // completed, not cancelled run that counts (never `updated_at`, which a
-    // re-run moves; D-146 review B2).
+    // R7: the dead-man switch, on the newest creation time of a counted run
+    // that completed (not cancelled) at attempt 1 (never `updated_at`).
     let last = runs
         .iter()
-        .filter(|(r, forced)| forced.is_none() && n(r, &["run_attempt"]) == Some(1))
+        .filter(|(r, _)| {
+            n(r, &["run_attempt"]) == Some(1)
+                && s(r, &["status"]) == Some("completed")
+                && !cancelled(r)
+        })
         .filter_map(|(r, _)| s(r, &["created_at"]).and_then(|t| parse_utc(t).ok()))
         .filter(|t| *t <= now + 300)
         .max();
@@ -782,18 +832,12 @@ fn night<M: RunMarker>(
             }
         ));
     }
-    let verdict = |r: &Value, forced: &Option<String>| -> Result<Night, String> {
-        match forced {
-            Some(why) => Ok(Night::Red(why.clone())),
-            None => night_of::<M>(dir, r, name, &artifacts, now),
-        }
-    };
-    let (newest, forced) = (runs[0].0, &runs[0].1);
+    let (newest, class) = (runs[0].0, &runs[0].1);
     let rid = n(newest, &["id"]).unwrap_or(0);
     let date = run_date(newest);
     let head = clean(s(newest, &["head_sha"]).unwrap_or(""), 40);
     let at = format!("{what}: run {rid} at {head} ({date}) decides");
-    match verdict(newest, forced)? {
+    match class {
         Night::Green(ok) => Ok(format!("{at}: green ({ok})")),
         Night::Unknown => Ok(format!(
             "{at}: unknown (it succeeded; its marker has expired), passes\n::notice title=xtask {check}::{at}: its marker has expired; passing on its success"
@@ -804,12 +848,12 @@ fn night<M: RunMarker>(
         Night::Red(why) => {
             // R4: the reds since the last green (or unknown), by UTC date.
             let mut dates = std::collections::BTreeSet::new();
-            for (r, f) in &runs {
-                match verdict(r, f)? {
+            for (r, c) in &runs {
+                match c {
                     Night::Red(_) => {
                         dates.insert(run_date(r));
                     }
-                    Night::Green(_) | Night::Unknown => break,
+                    _ => break,
                 }
             }
             let k = dates.len();
@@ -824,6 +868,7 @@ fn night<M: RunMarker>(
                 ))
             }
         }
+        Night::Skip(_) | Night::Pending => Err(format!("{at}: not counted; failing closed")),
     }
 }
 
@@ -1035,6 +1080,7 @@ mod tests {
             git_ref: MAIN_REF.into(),
             finished_at: at,
             anchor: Some(PR.into()),
+            mode: None,
             shards: 24,
             tested: 40,
             caught: 38,
@@ -2283,7 +2329,7 @@ mod tests {
         let e = night_check(&api, Want::Nightly).unwrap_err();
         assert!(
             e.ends_with(
-                "decides: red (left no rinzler-last-run marker); a red RINZLER run on main blocks PRs without a card at once (R5); failing closed"
+                "decides: red (left no marker); a red RINZLER run on main blocks PRs without a card at once (R5); failing closed"
             ),
             "{e}"
         );
@@ -2465,6 +2511,9 @@ mod tests {
             "cancelled",
             None,
         );
+        // Replaced while pending: their job data shows no job began.
+        api.write("run-1002-jobs.json", &json!({"jobs": []}));
+        api.write("run-1003-jobs.json", &json!({"jobs": []}));
         red(&mut api, 4, NOW - H);
         assert!(
             night_check(&api, Want::Mutants)
@@ -2620,7 +2669,9 @@ mod tests {
                 m.run_id = id + 1000;
                 m.event = "workflow_dispatch".into();
                 if f {
-                    m.anchor = None;
+                    (m.anchor, m.mode) = (None, Some("full".into()));
+                } else {
+                    m.mode = Some("diff".into());
                 }
                 api.write(
                     &format!("marker-{id}.json"),
@@ -2914,6 +2965,347 @@ mod tests {
         ] {
             api.write("run-5-jobs.json", &jobs);
             assert_eq!(jobs_started(&api.dir, 5), Ok(Some(started)), "{jobs}");
+        }
+    }
+
+    // ---- D-146 second review: one exhaustive, default-red classification ----
+
+    /// The class of a run as a kind, for the table.
+    fn kind(c: &Night) -> &'static str {
+        match c {
+            Night::Green(_) => "green",
+            Night::Unknown => "unknown",
+            Night::Skip(_) => "skip",
+            Night::Pending => "pending",
+            Night::Red(_) => "red",
+        }
+    }
+
+    /// Every cell of status x conclusion x attempt x jobs x marker, for a
+    /// RINZLER run and a scheduled mutation run: only the listed states are
+    /// not red, and nothing is left unclassified.
+    #[test]
+    fn classify_table_is_exhaustive_and_red_by_default() {
+        let statuses = [
+            Some("completed"),
+            Some("queued"),
+            Some("in_progress"),
+            Some("waiting"),
+            Some("requested"),
+            Some("pending"),
+            None,
+        ];
+        let conclusions = [
+            Some("success"),
+            Some("failure"),
+            Some("cancelled"),
+            Some("timed_out"),
+            Some("startup_failure"),
+            Some("action_required"),
+            Some("neutral"),
+            Some("skipped"),
+            Some("stale"),
+            Some("never-heard-of"),
+            None,
+        ];
+        let attempts = [Some(1), Some(2), None];
+        let jobs = [Some(false), Some(true), None];
+        let markers = ["ok", "not ok", "missing young", "missing old"];
+        let mut cells = 0;
+        for mutation in [false, true] {
+            for st in statuses {
+                for co in conclusions {
+                    for at in attempts {
+                        for jb in jobs {
+                            for mk in markers {
+                                let created = if mk == "missing old" {
+                                    NOW - 3 * DAY
+                                } else {
+                                    NOW - H
+                                };
+                                let mut run = json!({"id": 1001, "event": "schedule", "head_sha": MAIN,
+                                    "created_at": crate::util::format_utc(created)});
+                                if let Some(s) = st {
+                                    run["status"] = json!(s);
+                                }
+                                if let Some(c) = co {
+                                    run["conclusion"] = json!(c);
+                                }
+                                if let Some(a) = at {
+                                    run["run_attempt"] = json!(a);
+                                }
+                                let c = if mutation {
+                                    let mut m = mutants_marker(MAIN, NOW - H, mk == "ok");
+                                    (m.anchor, m.mode) = (None, Some("full".into()));
+                                    let state = if mk.starts_with("missing") {
+                                        MarkerState::Missing
+                                    } else {
+                                        MarkerState::Valid(m)
+                                    };
+                                    classify(&run, true, jb, &state, NOW)
+                                } else {
+                                    let m = marker(MAIN, NOW - H, mk == "ok");
+                                    let state = if mk.starts_with("missing") {
+                                        MarkerState::Missing
+                                    } else {
+                                        MarkerState::Valid(m)
+                                    };
+                                    classify(&run, false, jb, &state, NOW)
+                                };
+                                // The oracle, written from the rule alone.
+                                let want = if at != Some(1) || st.is_none() {
+                                    "red"
+                                } else if st != Some("completed") {
+                                    "pending"
+                                } else if co == Some("success") {
+                                    match mk {
+                                        "ok" => "green",
+                                        "missing old" => "unknown",
+                                        _ => "red",
+                                    }
+                                } else if co == Some("cancelled") {
+                                    if jb == Some(false) { "skip" } else { "red" }
+                                } else {
+                                    "red"
+                                };
+                                assert_eq!(
+                                    kind(&c),
+                                    want,
+                                    "mutation {mutation} {st:?} {co:?} attempt {at:?} jobs {jb:?} marker {mk}: {c:?}"
+                                );
+                                cells += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(cells, 2 * 7 * 11 * 3 * 3 * 4);
+        // An invalid marker on a success is red; a success without a
+        // creation time and no marker is red.
+        let run = json!({"id": 1, "status": "completed", "conclusion": "success", "run_attempt": 1, "event": "schedule"});
+        assert_eq!(
+            classify::<Marker>(&run, false, None, &MarkerState::Invalid("x".into()), NOW),
+            Night::Red("x".into())
+        );
+        assert_eq!(
+            classify::<Marker>(&run, false, None, &MarkerState::Missing, NOW),
+            Night::Red("no creation time".into())
+        );
+    }
+
+    /// Mutation dispatches: counted only with a valid marker that says
+    /// `mode: full`; a plan-failed, diff or none dispatch, one with no or
+    /// an invalid marker, or one cancelled, is skipped; a re-run of one is
+    /// red (attempt 2, any status).
+    #[test]
+    fn classify_mutation_dispatches_by_their_mode() {
+        let run = |concl: &str, attempt: u64, status: &str| {
+            json!({"id": 1, "status": status, "conclusion": concl, "run_attempt": attempt,
+                "event": "workflow_dispatch", "head_sha": MAIN,
+                "created_at": crate::util::format_utc(NOW - H)})
+        };
+        let with = |mode: Option<&str>, anchor: Option<&str>, ok: bool| {
+            let mut m = mutants_marker(MAIN, NOW - H, ok);
+            m.anchor = anchor.map(String::from);
+            m.mode = mode.map(String::from);
+            MarkerState::Valid(m)
+        };
+        let k = |r: &Value, m: &MarkerState<MutantsMarker>| {
+            kind(&classify(r, true, Some(true), m, NOW))
+        };
+        assert_eq!(
+            k(
+                &run("success", 1, "completed"),
+                &with(Some("full"), None, true)
+            ),
+            "green"
+        );
+        assert_eq!(
+            k(
+                &run("failure", 1, "completed"),
+                &with(Some("full"), None, false)
+            ),
+            "red"
+        );
+        for mode in [Some("diff"), Some("none"), Some("plan-failed"), None] {
+            assert_eq!(
+                k(&run("success", 1, "completed"), &with(mode, None, true)),
+                "skip",
+                "{mode:?}"
+            );
+            assert_eq!(
+                k(&run("failure", 1, "completed"), &with(mode, None, false)),
+                "skip",
+                "{mode:?}"
+            );
+        }
+        assert_eq!(
+            k(&run("success", 1, "completed"), &MarkerState::Missing),
+            "skip"
+        );
+        assert_eq!(
+            k(
+                &run("success", 1, "completed"),
+                &MarkerState::Invalid("x".into())
+            ),
+            "skip"
+        );
+        assert_eq!(
+            k(
+                &run("cancelled", 1, "completed"),
+                &with(Some("full"), None, false)
+            ),
+            "red"
+        );
+        assert_eq!(
+            k(&run("cancelled", 1, "completed"), &MarkerState::Missing),
+            "skip"
+        );
+        assert_eq!(
+            k(&run("success", 1, "in_progress"), &MarkerState::Missing),
+            "pending"
+        );
+        for status in ["completed", "queued", "in_progress"] {
+            assert_eq!(
+                k(&run("cancelled", 2, status), &MarkerState::Missing),
+                "red",
+                "{status}"
+            );
+        }
+        // A scheduled run: an old marker without a mode counts by its
+        // anchor; a mode other than full is red; plan-failed with failure is red.
+        let sched = |concl: &str| {
+            json!({"id": 1, "status": "completed", "conclusion": concl, "run_attempt": 1,
+                "event": "schedule", "head_sha": MAIN, "created_at": crate::util::format_utc(NOW - H)})
+        };
+        let ks = |r: &Value, m: &MarkerState<MutantsMarker>| kind(&classify(r, true, None, m, NOW));
+        assert_eq!(ks(&sched("success"), &with(None, None, true)), "green");
+        assert_eq!(ks(&sched("success"), &with(None, Some(PR), true)), "red");
+        assert_eq!(
+            ks(&sched("success"), &with(Some("diff"), None, true)),
+            "red"
+        );
+        assert_eq!(
+            ks(&sched("failure"), &with(Some("plan-failed"), None, false)),
+            "red"
+        );
+    }
+
+    /// The second review's reproduction: a red run re-run ("Re-run all
+    /// jobs") and the re-run cancelled while queued shows conclusion
+    /// cancelled, attempt 2, and attempt-2 jobs that never began: red.
+    #[test]
+    fn rerun_cancelled_while_queued_stays_red() {
+        let mut api = Api::new("ns-rerun-cancel");
+        nrun(
+            &mut api,
+            NIGHTLY_ARTIFACT,
+            1,
+            NOW - 30 * H,
+            "success",
+            Some(true),
+        );
+        nrun(
+            &mut api,
+            NIGHTLY_ARTIFACT,
+            2,
+            NOW - 2 * H,
+            "cancelled",
+            None,
+        );
+        api.runs[1]["run_attempt"] = json!(2);
+        api.write("runs.json", &json!({"workflow_runs": api.runs}));
+        api.write(
+            "run-1002-jobs.json",
+            &json!({"jobs": [{"id": 5, "runner_id": null, "steps": []}]}),
+        );
+        assert_eq!(
+            night_check(&api, Want::Nightly).unwrap_err(),
+            format!(
+                "the RINZLER night shift on main: run 1002 at {MAIN} ({TODAY}) decides: red (a re-run (attempt 2): only attempt 1 counts); a red RINZLER run on main blocks PRs without a card at once (R5); failing closed"
+            )
+        );
+        // Mutation: it stays a red date (here the third).
+        let mut api = Api::new("ns-rerun-cancel-m");
+        nrun(
+            &mut api,
+            MUTANTS_ARTIFACT,
+            1,
+            NOW - 80 * H,
+            "success",
+            Some(true),
+        );
+        nrun(&mut api, MUTANTS_ARTIFACT, 2, NOW - 35 * H, "failure", None);
+        nrun(&mut api, MUTANTS_ARTIFACT, 3, NOW - 11 * H, "failure", None);
+        nrun(
+            &mut api,
+            MUTANTS_ARTIFACT,
+            4,
+            NOW - 2 * H,
+            "cancelled",
+            None,
+        );
+        api.runs[3]["run_attempt"] = json!(2);
+        api.write("runs.json", &json!({"workflow_runs": api.runs}));
+        api.write("run-1004-jobs.json", &json!({"jobs": []}));
+        assert!(
+            night_check(&api, Want::Mutants)
+                .unwrap_err()
+                .contains("red on 3 nights since the last green")
+        );
+    }
+
+    /// S2: a re-run of the newest red run that is queued or in progress is
+    /// red (attempt 2), not hidden; an attempt-1 run queued or running is
+    /// ignored. When a run appears twice (two fetches), the later attempt
+    /// wins.
+    #[test]
+    fn rerun_in_progress_is_red_and_attempt_one_pending_is_ignored() {
+        for status in ["queued", "in_progress"] {
+            let mut api = Api::new("ns-s2");
+            nrun(
+                &mut api,
+                NIGHTLY_ARTIFACT,
+                1,
+                NOW - 30 * H,
+                "success",
+                Some(true),
+            );
+            nrun(&mut api, NIGHTLY_ARTIFACT, 2, NOW - 2 * H, "failure", None);
+            api.runs[1]["status"] = json!(status);
+            api.runs[1]["conclusion"] = Value::Null;
+            api.runs[1]["run_attempt"] = json!(2);
+            api.write("runs.json", &json!({"workflow_runs": api.runs}));
+            assert!(
+                night_check(&api, Want::Nightly)
+                    .unwrap_err()
+                    .contains("run 1002 at"),
+                "{status}"
+            );
+            api.runs[1]["run_attempt"] = json!(1);
+            api.write("runs.json", &json!({"workflow_runs": api.runs}));
+            assert!(
+                night_check(&api, Want::Nightly)
+                    .unwrap()
+                    .contains("run 1001 at"),
+                "{status}"
+            );
+            // Two copies of run 1002: completed attempt 1 and queued attempt 2.
+            let mut old = api.runs[1].clone();
+            old["status"] = json!("completed");
+            old["conclusion"] = json!("success");
+            let mut rerun = api.runs[1].clone();
+            rerun["run_attempt"] = json!(2);
+            api.runs[1] = old;
+            api.runs.push(rerun);
+            api.write("runs.json", &json!({"workflow_runs": api.runs}));
+            assert!(
+                night_check(&api, Want::Nightly)
+                    .unwrap_err()
+                    .contains("decides: red (a re-run (attempt 2)"),
+                "{status}"
+            );
         }
     }
 }

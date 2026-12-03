@@ -1,0 +1,5 @@
+id = "night-rerun-cancelled-while-queued-is-red"
+class = "nightly-marker"
+expected = "mutants-fresh"
+expect_rule = "mutants-stale"
+why = "D-146 second review: red full nights on 2 dates, then the third red night re-run and the re-run cancelled while queued (attempt 2, cancelled, no job began): a re-run is red in any state, so it stays the third red date and PRs without a card stop."

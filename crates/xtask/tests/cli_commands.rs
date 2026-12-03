@@ -2401,3 +2401,65 @@ fn check_tests_no_mutants_leaves_mutation_to_the_nightly() {
         o.stderr
     );
 }
+
+/// D-146 review N3: `mutants-marker --mode` records what the run was; any
+/// other value is a usage error; without it the marker has no mode.
+#[test]
+fn mutants_marker_records_the_run_mode() {
+    let d = temp("marker-mode");
+    let stats = put(
+        &d,
+        "stats.json",
+        r#"{"tested": 1, "caught": 1, "errors": 0}"#,
+    );
+    let out = p(&d, "last-run.json");
+    let run = |mode: Option<&str>| {
+        let mut a = vec![
+            "mutants-marker",
+            "--sha",
+            SHA,
+            "--run-id",
+            "41",
+            "--run-attempt",
+            "1",
+            "--event",
+            "schedule",
+            "--ref",
+            "refs/heads/main",
+            "--now",
+            "1796112000",
+            "--anchor",
+            "",
+            "--shards",
+            "24",
+            "--ok",
+            "true",
+            "--stats",
+            &stats,
+            "--out",
+            &out,
+        ];
+        if let Some(m) = mode {
+            a.extend(["--mode", m]);
+        }
+        xtask(&a)
+    };
+    for m in ["full", "diff", "none", "plan-failed"] {
+        let o = run(Some(m));
+        assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        assert_eq!(v["mode"], m);
+    }
+    let o = run(Some("partial"));
+    assert_eq!(o.code, Some(2), "{}{}", o.stdout, o.stderr);
+    assert!(
+        format!("{}{}", o.stdout, o.stderr)
+            .contains("--mode must be full, diff, none or plan-failed")
+    );
+    let o = run(None);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert!(v.get("mode").is_none(), "{v}");
+}

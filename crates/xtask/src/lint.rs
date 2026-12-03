@@ -2295,19 +2295,28 @@ mod tests {
         assert!(nightly.contains(
             "if [ \"$FULL\" = true ] || [ \"$GITHUB_EVENT_NAME\" = schedule ]; then flag=(--full); fi"
         ));
-        for f in ["mutants-nightly.yml", "mutants-baseline.yml"] {
+        for (f, want) in [
+            (
+                "mutants-nightly.yml",
+                "max-parallel: ${{ github.event_name == 'schedule' && 12 || 6 }}",
+            ),
+            ("mutants-baseline.yml", "max-parallel: 12"),
+        ] {
             let text = read(f);
             let lines: Vec<&str> = text
                 .lines()
                 .filter(|l| l.trim_start().starts_with("max-parallel:"))
                 .collect();
             assert_eq!(lines.len(), 1, "{f}");
-            assert!(
-                lines[0].trim().starts_with("max-parallel: 12"),
-                "{f}: {}",
-                lines[0]
-            );
+            assert!(lines[0].trim().starts_with(want), "{f}: {}", lines[0]);
         }
+        // The marker says what the run was (D-146 review N3).
+        assert!(
+            nightly.contains(
+                "mode=\"$MODE\"; [[ \"$mode\" =~ ^(full|diff|none)$ ]] || mode=plan-failed"
+            )
+        );
+        assert!(nightly.contains("xtask mutants-marker --mode \"$mode\" "));
         let r = first_doc(&read("rinzler.yml"));
         let on = on_of(&r);
         let mut t = triggers(&r);
