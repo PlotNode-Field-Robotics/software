@@ -1922,13 +1922,15 @@ fn mutants_api(
             "head_repository_id": 5, "head_branch": "main", "head_sha": head}}]})
         .to_string(),
     );
+    let run = serde_json::json!({"id": 41, "path": ".github/workflows/mutants-nightly.yml",
+        "event": event, "head_branch": "main", "head_sha": head, "status": "completed",
+        "conclusion": conclusion, "run_attempt": 1, "repository": {"id": 5}, "head_repository": {"id": 5}});
+    put(&a, "run-41.json", &run.to_string());
+    // S1: the workflow's completed runs on main.
     put(
         &a,
-        "run-41.json",
-        &serde_json::json!({"id": 41, "path": ".github/workflows/mutants-nightly.yml",
-            "event": event, "head_branch": "main", "head_sha": head, "status": "completed",
-            "conclusion": conclusion, "run_attempt": 1, "repository": {"id": 5}, "head_repository": {"id": 5}})
-        .to_string(),
+        "runs.json",
+        &serde_json::json!({"workflow_runs": [run]}).to_string(),
     );
     put(
         &a,
