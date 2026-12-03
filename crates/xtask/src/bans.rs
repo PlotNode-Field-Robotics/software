@@ -206,7 +206,7 @@ pub fn nightly(
     let changed = mutants::plan(&base.tree, &head.tree, &base.scan, &head.scan);
     let plan = match since {
         Since::Anchor(_) => changed,
-        Since::Floor(_) => mutants::Plan::full_since(changed, &head.scan),
+        Since::Floor(_) => mutants::Plan::full_since(changed, &head.scan.gate()),
     };
     let (errors, counts) = mutants::judge_counted(&plan, Some(dir), shards, &head.tree)?;
     let mut notes = vec![match since {
