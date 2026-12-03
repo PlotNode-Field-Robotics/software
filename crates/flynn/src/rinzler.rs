@@ -726,7 +726,7 @@ mod tests {
         assert!(
             check_mutants(&other, NOW, max, None)
                 .unwrap_err()
-                .starts_with("marker format \"rinzler-last-run/1\"")
+                .starts_with(&format!("marker format \"{MARKER_FORMAT}\""))
         );
         // A RINZLER marker does not even parse as a mutants marker.
         let r = serde_json::to_string(&marker(MAIN, NOW, true)).unwrap();
