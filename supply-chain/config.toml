@@ -22,6 +22,11 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 [imports.zcash]
 url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
 
+[[exemptions.adler2]]
+version = "2.0.1"
+criteria = "safe-to-deploy"
+notes = "Reviewable debt: no imported audit is in imports.lock for this exact version; pure-Rust inflate/deflate (miniz_oxide and its adler2 dependency), the most widely used DEFLATE crate (flate2's default backend). Added for packed FLYNN card comments (D-113). Replace by an audit or an imported audit when available."
+
 [[exemptions.aho-corasick]]
 version = "1.1.5"
 criteria = "safe-to-deploy"
@@ -126,6 +131,11 @@ notes = "Reviewable debt: no imported audit covers this exact version; widely us
 version = "2.8.3"
 criteria = "safe-to-deploy"
 notes = "Reviewable debt: no imported audit covers this exact version; widely used crates.io dependency (stage 1). Replace by an audit or an imported audit when available."
+
+[[exemptions.miniz_oxide]]
+version = "0.8.9"
+criteria = "safe-to-deploy"
+notes = "Reviewable debt: no imported audit is in imports.lock for this exact version; pure-Rust inflate/deflate (miniz_oxide and its adler2 dependency), the most widely used DEFLATE crate (flate2's default backend). Added for packed FLYNN card comments (D-113). Replace by an audit or an imported audit when available."
 
 [[exemptions.p256]]
 version = "0.13.2"

@@ -23,7 +23,7 @@ const USAGE: &str = "usage: flynn <command>
   sign MIRACLE --key KEY.pub        Touch ID signature of locks/miracle.toml -> .sig (macOS);
                                     guard cards are signed only by `approve`
   verify --allowed-signers FILE MANIFEST SIG
-  comment MANIFEST SIG              the PR comment body (manifest or envelope + signature)
+  comment MANIFEST SIG              the PR comment body (manifest or envelope + signature; packed if long)
   phrase FILE                       the D-045 code phrase of a manifest or envelope
   recovery-enrolment [--pub KEY.pub]
                                     D-043: the second Mac's enrolment steps; with --pub,
@@ -199,12 +199,17 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             let a = args(raw, &[], 2)?;
             let text = read(&a.pos[0])?;
             let sig = read(&a.pos[1])?;
-            if Envelope::parse(&text).is_ok() {
-                print!("{}", approval::card::render_comment(&text, &sig));
+            // Packed when the plain body would not fit a GitHub comment (D-113).
+            let fences = if Envelope::parse(&text).is_ok() {
+                (approval::card::ENVELOPE_FENCE, approval::card::SIG_FENCE)
             } else {
                 Manifest::parse(&text)?;
-                print!("{}", comment::render(&text, &sig));
-            }
+                (comment::MANIFEST_FENCE, comment::SIG_FENCE)
+            };
+            print!(
+                "{}",
+                comment::render_fit_with(fences.0, fences.1, &text, &sig)?
+            );
         }
         "phrase" => {
             let a = args(raw, &[], 1)?;

@@ -248,7 +248,7 @@ pub fn check(i: &Input) -> Result<Outcome, Vec<String>> {
         i.repo_comments.iter().any(|rc| {
             trusted_author(rc, i.bot_id)
                 && !s(rc, &["issue_url"]).is_some_and(|url| url.ends_with(&pr_suffix))
-                && s(rc, &["body"]).is_some_and(|b| b.contains(nonce))
+                && s(rc, &["body"]).is_some_and(|b| comment::mentions(b, nonce))
         })
     };
     for c in i.comments {
@@ -981,6 +981,40 @@ mod tests {
             T0 + 1,
         );
         assert!(e.contains("lists no keys"), "{e}");
+    }
+
+    #[test]
+    fn packed_card_passes_and_a_packed_copy_elsewhere_is_a_reused_nonce() {
+        let r = repo(false);
+        let k = TestKey::sk(3);
+        let a = signers(&k);
+        let (m, sig) = comment::parse(&card(&r, &k, 0x21, T0, N1)).unwrap();
+        let packed =
+            comment::render_packed_with(comment::MANIFEST_FENCE, comment::SIG_FENCE, &m, &sig);
+        assert!(!packed.contains(N1));
+        let o = run(&r, &[cm(1, BOT, "NONE", &packed, T0, 7)], &[], &a, T0 + 1).unwrap();
+        assert!(o.guarded && o.comment_id == 1, "{o:?}");
+        // The same card packed on another PR: its nonce is seen through the packing.
+        let e = run(
+            &r,
+            &[cm(1, BOT, "NONE", &packed, T0, 7)],
+            &[cm(2, BOT, "NONE", &packed, T0, 8)],
+            &a,
+            T0 + 1,
+        )
+        .unwrap_err()
+        .join("\n");
+        assert!(e.contains("nonce already used"), "{e}");
+        // A broken packed card is reported, not skipped.
+        let broken = packed.replacen(
+            "```flynn-manifest-packed\n",
+            "```flynn-manifest-packed\nAAAA\n",
+            1,
+        );
+        let e = run(&r, &[cm(1, BOT, "NONE", &broken, T0, 7)], &[], &a, T0 + 1)
+            .unwrap_err()
+            .join("\n");
+        assert!(e.contains("comment 1: packed block"), "{e}");
     }
 
     #[test]

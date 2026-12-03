@@ -28,9 +28,10 @@ pub fn render_comment(envelope: &str, sig: &str) -> String {
 
 /// Does this body look like an envelope card (worth reporting why it failed)?
 pub fn looks_like_card(body: &str) -> bool {
+    let packed = crate::comment::packed_fence(ENVELOPE_FENCE);
     body.replace("\r\n", "\n")
         .lines()
-        .any(|l| l.trim_end() == ENVELOPE_FENCE)
+        .any(|l| l.trim_end() == ENVELOPE_FENCE || l.trim_end() == packed)
 }
 
 /// Split an envelope card comment into (envelope text, armored signature).

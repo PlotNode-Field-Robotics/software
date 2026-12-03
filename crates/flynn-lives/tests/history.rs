@@ -416,6 +416,86 @@ fn a_signed_override_card_covers_the_commits_it_names() {
 }
 
 #[test]
+fn a_packed_override_card_covers_the_same_commits() {
+    let fx = fx();
+    write(&fx.dir, "locks/new.lock", "x\n");
+    let d = commit(&fx.dir, "break-glass push");
+    let Payload::Card {
+        manifest,
+        signature,
+        ..
+    } = fx.card(&fx.root, &d, 3600)
+    else {
+        unreachable!()
+    };
+    use flynn::comment::{MANIFEST_FENCE, SIG_FENCE, render_packed_with};
+    let body = render_packed_with(MANIFEST_FENCE, SIG_FENCE, &manifest, &signature);
+    assert!(body.starts_with("```flynn-manifest-packed\n"));
+    write(&fx.dir, "locks/overrides/one.card", &body);
+    let o = commit(&fx.dir, "record the packed override card");
+    let metas = [
+        api_commit(&d, "break-glass push", "dev", "dev", false, T_MERGE),
+        api_commit(
+            &o,
+            "record the packed override card",
+            "dev",
+            "dev",
+            false,
+            T_MERGE,
+        ),
+    ];
+    let overrides = history::load_overrides(&Repo::open(fx.dir.to_str().unwrap()), &o).unwrap();
+    let r = run(&fx, &metas, &[], &[&o], &overrides);
+    assert!(r.findings.is_empty(), "{:?}", r.findings);
+    assert_eq!(r.overridden, vec![d.clone()]);
+    // A packed card seals the same manifest bytes as the plain one.
+    let line = std::fs::read_to_string(fx.dir.join("locks/allowed_signers")).unwrap();
+    let allowed = flynn::signers::AllowedSigners::parse(&line).unwrap();
+    let v = seal::cards(5, &[json!({ "id": 77, "body": body })], &allowed, &fx.pin);
+    assert!(matches!(&v[..], [Payload::Card { manifest: m, .. }] if *m == manifest));
+}
+
+/// D-112: the break-glass card for PR #6, committed as an override card.
+/// Signed by the FLYNN KEY that the trust root pins, for exactly main's
+/// range 68fa22f..a769a07; packing it changes nothing.
+#[test]
+fn the_pr6_override_card_is_signed_by_the_pinned_flynn_key() {
+    let card = include_str!("../../../locks/overrides/pr6-a769a07.card");
+    let allowed =
+        flynn::signers::AllowedSigners::parse(include_str!("../../../locks/allowed_signers"))
+            .unwrap();
+    let pin =
+        flynn_lives::trust::fp_from_miracle(include_str!("../../../locks/miracle.toml")).unwrap();
+    let (text, sig) = flynn::comment::parse(card).unwrap();
+    let (m, fp) = seal::verify_card(&text, &sig, &allowed, &pin).unwrap();
+    assert_eq!(fp, pin);
+    assert_eq!(m.base, "68fa22f66915fa65cd44eb63cba2f50af7ed06ff");
+    assert_eq!(m.head, "a769a0738e520e89fe9885daeafcb3889b3c154f");
+    let packed = flynn::comment::render_fit_with(
+        flynn::comment::MANIFEST_FENCE,
+        flynn::comment::SIG_FENCE,
+        &text,
+        &sig,
+    )
+    .unwrap();
+    assert!(packed.len() < card.len() / 2, "{}", packed.len());
+    assert_eq!(
+        flynn::comment::parse(&packed).unwrap(),
+        (text.clone(), sig.clone())
+    );
+    // One byte of the signed text changed (still a valid manifest): refused.
+    let flipped = format!(
+        "{}{}",
+        if m.nonce.starts_with('0') { 1 } else { 0 },
+        &m.nonce[1..]
+    );
+    let t2 = text.replacen(&m.nonce, &flipped, 1);
+    assert_ne!(t2, text);
+    flynn::manifest::Manifest::parse(&t2).unwrap();
+    assert!(seal::verify_card(&t2, &sig, &allowed, &pin).is_err());
+}
+
+#[test]
 fn protected_changes_need_a_valid_sealed_card() {
     let fx = fx();
     let h = fx.pr_head(".github/workflows/x.yml", "name: x\non: push\njobs: {}\n");

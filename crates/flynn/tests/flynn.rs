@@ -1477,3 +1477,23 @@ fn card_summary_repeats_the_decision_and_long_lines_count_as_not_shown() {
     }
     assert!(out.contains("!!! 1 file(s) NOT SHOWN above"));
 }
+
+/// D-113: `flynn comment` packs a card too big for a GitHub comment (PR #6's
+/// real card, 137,654 characters plain) and the packed body parses back to
+/// the signed bytes.
+#[test]
+fn comment_packs_a_card_too_big_for_a_github_comment() {
+    let card = include_str!("../../../locks/overrides/pr6-a769a07.card");
+    let (m, s) = comment::parse(card).unwrap();
+    let d = tempdir("packed");
+    std::fs::write(d.join("m.json"), &m).unwrap();
+    std::fs::write(d.join("m.json.sig"), &s).unwrap();
+    let (ok, out, err) = bin(&["comment", "m.json", "m.json.sig"], &d);
+    assert!(ok, "{err}");
+    assert_eq!(
+        out,
+        comment::render_packed_with(comment::MANIFEST_FENCE, comment::SIG_FENCE, &m, &s)
+    );
+    assert!(comment::fits(&out) && !comment::fits(card));
+    assert_eq!(comment::parse(&out).unwrap(), (m, s));
+}

@@ -641,7 +641,16 @@ The parts, for inspection and the MIRACLE:
 4. `flynn comment flynn-pr-<n>.json flynn-pr-<n>.json.sig` prints the PR
    comment body:
    exactly a ```` ```flynn-manifest ```` block and a ```` ```flynn-signature ````
-   block, nothing else. The MCP bot (or Joshua) posts it on the PR, then
+   block, nothing else. **Packed form (D-113):** a GitHub comment holds at
+   most 65,536 characters, so when the plain body would be longer than
+   60,000, the first block is ```` ```flynn-manifest-packed ```` instead: the
+   exact signed manifest bytes, gzip-compressed (one member with the fixed
+   header `1f8b 0800 0000 0000 00ff`, CRC-32 and length checked) and in
+   standard padded base64 at 76 characters a line. The signature block is
+   the same; it signs the manifest bytes, never the packing, so nothing is
+   re-signed. Still over 60,000 packed: `flynn comment` refuses. (PR #6's
+   137,654-character card packs to about 41,700.) Envelope cards pack the
+   same way (```` ```grid-approval-packed ````). The MCP bot (or Joshua) posts it on the PR, then
    re-runs the PR's DUMONT run (`gh run rerun <id> --failed`), because the
    judge only runs when GAMES completes.
 5. When SAILER reaches the PR, GitHub asks for the `guard-approve`
@@ -652,7 +661,13 @@ The parts, for inspection and the MIRACLE:
 and `crates/flynn`), a protected change passes only with a card comment that:
 - was posted by the MCP bot (numeric `vars.MCP_BOT_ID`, type `User`) or by the
   repository owner (`author_association` `OWNER`), and was never edited;
-- is exactly the two fenced blocks;
+- is exactly the two fenced blocks, the first plain or packed (one manifest
+  block only; `flynn::comment::parse` returns the same bytes for both). A
+  packed block fails closed on more than 65,536 characters of base64, more
+  than 1 MiB once inflated (decompression bombs), base64 that is not exactly
+  the packer's (alphabet, padding, spare bits, 76-character lines), any other
+  gzip header, bad deflate data, a wrong CRC or length, bytes after the gzip
+  member, or text that is not UTF-8 with `\n` line ends;
 - verifies against `locks/allowed_signers` **as on main** (namespace
   `grid-guard`; UP required; UV not required, because the Secure Enclave
   provider signs with flags 0x21, see E5);
@@ -666,7 +681,8 @@ and `crates/flynn`), a protected change passes only with a card comment that:
   per-file mode and sha256 equal what `flynn::manifest::compute` derives from
   git. Main's `locks/protected-paths.txt` must be that policy version;
 - is not expired and not created in the future (5 min skew);
-- has a nonce that no trusted comment on any other issue or PR contains.
+- has a nonce that no trusted comment on any other issue or PR contains
+  (as text or inside a packed block: `flynn::comment::mentions`).
   Stage-0 replay check: the action lists the repository's comments of the
   last 8 days (a card lives at most 7), so every earlier use is in view.
   No used-nonce ledger is written to main.

@@ -104,7 +104,7 @@ pub fn used_elsewhere(repo_comments: &[Value], bot: &Bot, pr: u64, nonce: &str) 
     repo_comments.iter().any(|rc| {
         is_bot_comment(rc, bot)
             && !s(rc, "issue_url").is_some_and(|u| u.ends_with(&suffix))
-            && s(rc, "body").is_some_and(|b| b.contains(nonce))
+            && s(rc, "body").is_some_and(|b| flynn::comment::mentions(b, nonce))
     })
 }
 
@@ -322,6 +322,22 @@ mod tests {
         ));
         // PR 1 is not a suffix match for PR 19's comments.
         assert!(used_elsewhere(&[there], &bot(), 1, N1));
+    }
+
+    #[test]
+    fn nonce_used_elsewhere_sees_through_a_packed_card() {
+        let text = format!("{{\"nonce\": \"{N1}\"}}\n");
+        let packed = flynn::comment::render_packed_with(
+            flynn::approval::card::ENVELOPE_FENCE,
+            flynn::approval::card::SIG_FENCE,
+            &text,
+            "SIG\n",
+        );
+        assert!(!packed.contains(N1));
+        let mut there = cm(1, BOT_ID, "mcp-bot", &packed, T0, T0);
+        there["issue_url"] = json!("https://api.github.com/repos/o/r/issues/19");
+        assert!(used_elsewhere(std::slice::from_ref(&there), &bot(), 9, N1));
+        assert!(!used_elsewhere(&[there], &bot(), 19, N1));
     }
 
     // ---- guard-check with an envelope card (both formats until migration)
