@@ -62,6 +62,7 @@ pub fn want_for_guard(c: &Computed) -> Want {
             flag: c.weakening,
             reasons: c.weakening_reasons.clone(),
         }),
+        first_seen: None,
     }
 }
 

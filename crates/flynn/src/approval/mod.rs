@@ -36,8 +36,14 @@ use std::collections::BTreeMap;
 pub const FORMAT: &str = "grid-approval/1";
 /// The single SSHSIG namespace of every envelope.
 pub const NAMESPACE: &str = "grid-approval";
-/// D-044: a `rotate` envelope is usable no earlier than this after `created`.
+/// D-044: a `rotate` envelope is usable no earlier than this after
+/// `created`, and (review-final F5) no earlier than this after it was first
+/// seen by the verifier's caller: `created` is the signer's word.
 pub const ROTATE_HOLD: i64 = 24 * 3600;
+/// Review-final F5: a `rotate` envelope's `created` must be at most this
+/// many seconds before the time its verifier's caller first recorded it
+/// (a backdated envelope is refused, not held for less).
+pub const FIRST_SEEN_SKEW: i64 = 600;
 /// The repository guard cards and merge requests are made for.
 pub const SOFTWARE_SCOPE: &str = "PlotNode-Field-Robotics/software";
 /// Rule-set names `policy` may carry (I10: anything else is refused).

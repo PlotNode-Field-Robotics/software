@@ -35,6 +35,7 @@ pub fn merge_want(repo: &str, pr: u64, head: &str, author: &str, protected_text:
         )]),
         what: What::merge_request(repo, pr, head, author),
         weakening: None,
+        first_seen: None,
     }
 }
 

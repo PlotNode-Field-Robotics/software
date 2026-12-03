@@ -66,6 +66,16 @@ verifier checks `now` at the time of use, and an envelope lives at most
   - `what` = the fingerprint it replaces, plus the new key line.
   - `not_before` must be at least 24 h after `created`, and before `expires`.
   - The verifier refuses it until `not_before`.
+  - `created` is the signer's word, so the hold does not rest on it alone
+    (review-final F5). The caller passes `Want::first_seen`: the time its
+    own judge or ledger first recorded the envelope, from its own clock,
+    appended to its log when the envelope is posted. The verifier refuses
+    a `rotate` without one (`first-seen-missing`), one whose `created` is
+    more than 10 minutes before it or 5 minutes after it
+    (`created-not-when-seen`: a backdated envelope is refused, not held
+    for less), and one checked less than 24 h after it (`not-yet-valid`).
+    The caller that applies rotations (PORTAL/ALAN, not built yet) must
+    keep that first-seen log.
 - `approval::enrol::rotate_notice` writes the phone notice that goes through
   ntfy when the envelope is made.
 - Applying a rotation (new `allowed_signers` line, new `FLYNN_KEY_FP`) is

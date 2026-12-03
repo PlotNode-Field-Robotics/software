@@ -13,8 +13,8 @@ use flynn::approval::enrol::{RECOVERY_LABEL, enrolment_steps, recovery_line, rot
 use flynn::approval::phrase::{self, WORD_COUNT, WORDS, WORDS_SHA256, code_phrase, indexes, word};
 use flynn::approval::verify::{PinnedKey, PinnedKeys, Refusal, Want, check_time, verify};
 use flynn::approval::{
-    Door, Draft, Envelope, FORMAT, Kind, NAMESPACE, POLICY_NAMES, ROTATE_HOLD, Role,
-    SOFTWARE_SCOPE, TEXT_MAX, Weakening, What, Who, is_printable, is_repo, validate_files,
+    Door, Draft, Envelope, FIRST_SEEN_SKEW, FORMAT, Kind, NAMESPACE, POLICY_NAMES, ROTATE_HOLD,
+    Role, SOFTWARE_SCOPE, TEXT_MAX, Weakening, What, Who, is_printable, is_repo, validate_files,
 };
 use flynn::manifest::{Approval, Computed, FileEntry, MAX_TTL, Manifest};
 use flynn::signers::AllowedSigners;
@@ -147,6 +147,8 @@ fn want_of(e: &Envelope) -> Want {
         policy: e.policy.clone(),
         what: e.what.clone(),
         weakening: Some(e.weakening.clone()),
+        // A rotate is posted (and first recorded) when it is made.
+        first_seen: (e.kind == Kind::Rotate).then(|| e.created_unix()),
     }
 }
 
@@ -1168,6 +1170,74 @@ fn rotate_needs_the_24h_hold() {
     );
 }
 
+/// R7 (review-final F5): the D-044 hold does not trust `created`. A stolen
+/// recovery key signs a rotate backdated by a day; it is first seen now.
+#[test]
+fn a_backdated_rotate_does_not_skip_the_hold() {
+    let now = T0 + 10 * 86_400;
+    let created = now - ROTATE_HOLD - 60;
+    let e = Envelope::new(
+        rotate_draft(Role::Recovery, &recovery()),
+        created,
+        7 * 86_400,
+        N1.into(),
+    )
+    .unwrap();
+    assert_eq!(e.not_before_unix(), now - 60, "the review's PoC envelope");
+    let t = e.to_canonical();
+    let s = sig(&recovery(), &t);
+    let mut w = want_of(&e);
+    // Before: valid at once (created was the only clock).
+    w.first_seen = Some(now);
+    assert_eq!(
+        run(&t, &s, &w, now).unwrap_err(),
+        Refusal::NotCreatedWhenSeen
+    );
+    assert_eq!(
+        run(&t, &s, &w, now + ROTATE_HOLD).unwrap_err(),
+        Refusal::NotCreatedWhenSeen
+    );
+    w.first_seen = None;
+    assert_eq!(run(&t, &s, &w, now).unwrap_err(), Refusal::FirstSeenMissing);
+    // An honest rotate posted a few minutes after it was made: held for
+    // 24 h from when it was first seen, not from `created`.
+    let seen = T0 + FIRST_SEEN_SKEW - 1;
+    let e = Envelope::new(
+        rotate_draft(Role::Recovery, &recovery()),
+        T0,
+        2 * 86_400,
+        N2.into(),
+    )
+    .unwrap();
+    let t = e.to_canonical();
+    let s = sig(&recovery(), &t);
+    let mut w = want_of(&e);
+    w.first_seen = Some(seen);
+    assert_eq!(
+        run(&t, &s, &w, T0 + ROTATE_HOLD).unwrap_err(),
+        Refusal::NotYetValid
+    );
+    assert_eq!(
+        run(&t, &s, &w, seen + ROTATE_HOLD - 1).unwrap_err(),
+        Refusal::NotYetValid
+    );
+    assert!(run(&t, &s, &w, seen + ROTATE_HOLD).is_ok());
+    // Other kinds do not need a first-seen time.
+    let e = Envelope::new(merge_draft(&fp(&builder())), T0, 3600, N1.into()).unwrap();
+    let t = e.to_canonical();
+    let mut w = want_of(&e);
+    w.first_seen = None;
+    assert!(
+        run(
+            &t,
+            &reviewer().sign(t.as_bytes(), NAMESPACE, 0, 1),
+            &w,
+            T0 + 1
+        )
+        .is_ok()
+    );
+}
+
 #[test]
 fn refusal_ids_are_distinct_and_messages_say_why() {
     let all = [
@@ -1221,6 +1291,8 @@ fn refusal_ids_are_distinct_and_messages_say_why() {
         (Refusal::Expired, "expired"),
         (Refusal::NotYetValid, "not valid yet (not_before, D-044)"),
         (Refusal::NonceReused, "nonce already used"),
+        (Refusal::FirstSeenMissing, "first seen"),
+        (Refusal::NotCreatedWhenSeen, "backdated rotate"),
     ];
     let ids: std::collections::BTreeSet<&str> = all.iter().map(|(r, _)| r.id()).collect();
     assert_eq!(ids.len(), all.len());
@@ -1248,6 +1320,8 @@ fn refusal_ids_are_distinct_and_messages_say_why() {
         "expired",
         "not-yet-valid",
         "nonce-reused",
+        "first-seen-missing",
+        "created-not-when-seen",
     ];
     let got: Vec<&str> = all.iter().map(|(r, _)| r.id()).collect();
     assert_eq!(got, want_ids);
@@ -1679,16 +1753,38 @@ fn prop_time_boundaries() {
         ];
         nows.push(c - MAX_SKEW + r.below((x - c + 2 * MAX_SKEW) as u64) as i64);
         for now in nows {
+            // First seen when made (the honest flow).
             let want = if c > now + MAX_SKEW {
                 Err(Refusal::Future)
             } else if now >= x {
                 Err(Refusal::Expired)
-            } else if e.kind == Kind::Rotate && now < nb {
+            } else if e.kind == Kind::Rotate && (now < nb || now < c + ROTATE_HOLD) {
                 Err(Refusal::NotYetValid)
             } else {
                 Ok(())
             };
-            assert_eq!(check_time(&e, now), want, "{} now={now}", e.kind.as_str());
+            assert_eq!(
+                check_time(&e, now, Some(c)),
+                want,
+                "{} now={now}",
+                e.kind.as_str()
+            );
+            // Review-final F5: a rotate is held from the first-seen time,
+            // whatever `created` says, and needs one.
+            if e.kind == Kind::Rotate && want.is_ok() {
+                assert_eq!(check_time(&e, now, None), Err(Refusal::FirstSeenMissing));
+                let late = c + FIRST_SEEN_SKEW;
+                let w = if now < late + ROTATE_HOLD {
+                    Err(Refusal::NotYetValid)
+                } else {
+                    Ok(())
+                };
+                assert_eq!(check_time(&e, now, Some(late)), w, "now={now}");
+                assert_eq!(
+                    check_time(&e, now, Some(late + 1)),
+                    Err(Refusal::NotCreatedWhenSeen)
+                );
+            }
         }
     }
 }

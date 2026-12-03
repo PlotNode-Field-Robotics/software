@@ -16,7 +16,11 @@
 //!    the caller computed itself; weakening too, when the caller gives it;
 //!    a merge request signed by its own author is refused (D-048);
 //! 6. time: not created in the future (beyond [`crate::MAX_SKEW`]), not
-//!    expired, and for `rotate` not before `not_before` (D-044, 24 h);
+//!    expired, and for `rotate` (D-044, 24 h) not before `not_before` and
+//!    not before 24 h after the caller first recorded it (`Want::first_seen`,
+//!    review-final F5: `created` is the signer's word, so a backdated
+//!    envelope would skip the hold). A `rotate` without a first-seen time,
+//!    or created more than [`super::FIRST_SEEN_SKEW`] before it, is refused;
 //! 7. the nonce was never seen before (the caller's record of used nonces).
 
 use super::{Envelope, Kind, NAMESPACE, Role, Weakening, What};
@@ -143,6 +147,11 @@ pub struct Want {
     /// For guard kinds: the weakening the caller computed (information
     /// only, but the card must show what git says). `None`: not compared.
     pub weakening: Option<Weakening>,
+    /// Review-final F5: when the caller first recorded this envelope (Unix
+    /// seconds; the judge's or ledger's own clock, appended to its log when
+    /// the envelope is posted), never a time the envelope states. Required
+    /// for `rotate`: the D-044 hold runs from here.
+    pub first_seen: Option<i64>,
 }
 
 /// Why an envelope was refused. [`Refusal::id`] is stable.
@@ -153,12 +162,24 @@ pub enum Refusal {
     Signature(String),
     Namespace(String),
     UnknownKey(String),
-    SignerMismatch { envelope: String, key: String },
-    RoleMismatch { envelope: Role, pinned: Role },
-    RoleLimit { role: Role, kind: Kind },
+    SignerMismatch {
+        envelope: String,
+        key: String,
+    },
+    RoleMismatch {
+        envelope: Role,
+        pinned: Role,
+    },
+    RoleLimit {
+        role: Role,
+        kind: Kind,
+    },
     BadSignature(String),
     UpRequired,
-    KindMismatch { envelope: Kind, want: Kind },
+    KindMismatch {
+        envelope: Kind,
+        want: Kind,
+    },
     ScopeMismatch,
     PolicyMismatch,
     WhatMismatch,
@@ -168,6 +189,10 @@ pub enum Refusal {
     Expired,
     NotYetValid,
     NonceReused,
+    /// Review-final F5: a `rotate` checked without a first-seen time.
+    FirstSeenMissing,
+    /// Review-final F5: `created` lies outside the first-seen window.
+    NotCreatedWhenSeen,
 }
 
 impl Refusal {
@@ -193,6 +218,8 @@ impl Refusal {
             Refusal::Expired => "expired",
             Refusal::NotYetValid => "not-yet-valid",
             Refusal::NonceReused => "nonce-reused",
+            Refusal::FirstSeenMissing => "first-seen-missing",
+            Refusal::NotCreatedWhenSeen => "created-not-when-seen",
         }
     }
 }
@@ -244,6 +271,14 @@ impl fmt::Display for Refusal {
             Refusal::Expired => write!(f, "expired"),
             Refusal::NotYetValid => write!(f, "not valid yet (not_before, D-044)"),
             Refusal::NonceReused => write!(f, "nonce already used"),
+            Refusal::FirstSeenMissing => write!(
+                f,
+                "a rotate envelope needs the time it was first seen (D-044 hold)"
+            ),
+            Refusal::NotCreatedWhenSeen => write!(
+                f,
+                "created is not within the first-seen window (a backdated rotate, D-044)"
+            ),
         }
     }
 }
@@ -324,7 +359,7 @@ pub fn verify(
     if env.what.author.as_deref() == Some(fp.as_str()) {
         return Err(Refusal::AuthorIsSigner);
     }
-    check_time(&env, now)?;
+    check_time(&env, now, want.first_seen)?;
     if seen(&env.nonce) {
         return Err(Refusal::NonceReused);
     }
@@ -339,12 +374,24 @@ pub fn verify(
 }
 
 /// The time checks of step 6 (exposed for the property tests).
-pub fn check_time(env: &Envelope, now: i64) -> Result<(), Refusal> {
+/// `first_seen`: [`Want::first_seen`].
+pub fn check_time(env: &Envelope, now: i64, first_seen: Option<i64>) -> Result<(), Refusal> {
     if env.created_unix() > now.saturating_add(MAX_SKEW) {
         return Err(Refusal::Future);
     }
     if now >= env.expires_unix() {
         return Err(Refusal::Expired);
+    }
+    if env.kind == Kind::Rotate {
+        // Review-final F5: the hold runs from the caller's own record.
+        let fs = first_seen.ok_or(Refusal::FirstSeenMissing)?;
+        let c = env.created_unix();
+        if c < fs.saturating_sub(super::FIRST_SEEN_SKEW) || c > fs.saturating_add(MAX_SKEW) {
+            return Err(Refusal::NotCreatedWhenSeen);
+        }
+        if now < fs.saturating_add(super::ROTATE_HOLD) {
+            return Err(Refusal::NotYetValid);
+        }
     }
     if now < env.not_before_unix() && env.not_before.is_some() {
         return Err(Refusal::NotYetValid);
