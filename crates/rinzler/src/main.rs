@@ -4,11 +4,15 @@
 //! rinzler run --repo DIR --zoo DIR --bin-dir DIR --work DIR --out RESULTS.jsonl
 //!             [--target-dir DIR] [--scoreboard FILE.md] [--only id,id]
 //! rinzler scoreboard --results RESULTS.jsonl [--zoo DIR]
-//! rinzler diff --main MAIN.jsonl --pr PR.jsonl [--zoo DIR]
+//! rinzler diff --main MAIN.jsonl --pr PR.jsonl --zoo DIR
 //! rinzler marker --results RESULTS.jsonl --sha SHA --run-id N --event NAME
-//!                --now UNIX --zoo-diff-ok true|false --scoreboard-ok true|false --out FILE
+//!                --now UNIX --zoo-diff-ok true|false [--scoreboard-ok true|false] --out FILE
 //! rinzler check-stale --marker FILE --now UNIX --max-age-hours N [--sha SHA]
 //! ```
+//!
+//! `diff` needs the zoo: both result files must hold exactly the zoo's entries.
+//! `marker --scoreboard-ok` is optional: absent, the scoreboard is not part of
+//! that marker (the per-PR marker is zoo-diff's verdict alone).
 //!
 //! Exit codes: 0 ok; 1 a GRID BUG, a runner error or a zoo-diff block
 //! (fail closed); 2 usage or I/O error.
@@ -68,6 +72,10 @@ fn flag(o: &BTreeMap<String, String>, k: &str) -> Result<bool, String> {
         "false" => Ok(false),
         v => Err(format!("--{k}: want true or false, got {v:?}")),
     }
+}
+
+fn zoo_ids(z: &zoo::Zoo) -> std::collections::BTreeSet<String> {
+    z.entries.iter().map(|e| e.meta.id.clone()).collect()
 }
 
 fn read(p: &str) -> Result<String, String> {
@@ -163,6 +171,11 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                         ));
                     }
                 }
+                for id in results::unknown_ids(&rs, &zoo_ids(zoo)) {
+                    fails.push(format!(
+                        "R7 RUNNER ERROR: results hold entry `{id}`, which the zoo does not have; failing closed"
+                    ));
+                }
             }
             if !fails.is_empty() {
                 return Err(Fail::Check(fails));
@@ -174,15 +187,13 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             );
         }
         "diff" => {
-            // --zoo: the PR's zoo dir; its retired.toml supersedes entries (D-057).
+            // --zoo: the zoo both sides ran. Both results must cover exactly
+            // its entries; its retired.toml supersedes entries (D-057).
             let o = opts(raw, &["main", "pr", "zoo"])?;
             let m = results::parse_jsonl(&read(get(&o, "main")?)?)?;
             let p = results::parse_jsonl(&read(get(&o, "pr")?)?)?;
-            let retired = match o.get("zoo") {
-                Some(z) => zoo::load(Path::new(z))?.retired_map(),
-                None => Default::default(),
-            };
-            match results::zoo_diff_retired(&m, &p, &retired) {
+            let zoo = zoo::load(Path::new(get(&o, "zoo")?))?;
+            match results::zoo_diff_complete(&m, &p, &zoo_ids(&zoo), &zoo.retired_map()) {
                 Ok(s) => println!("{s}"),
                 Err(e) => return Err(Fail::Check(e)),
             }
@@ -210,7 +221,11 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 .and_then(|t| results::parse_jsonl(&t))
                 .map(|rs| results::score(&rs));
             let zoo_diff_ok = flag(&o, "zoo-diff-ok")?;
-            let board_ok = flag(&o, "scoreboard-ok")?;
+            // Absent: the scoreboard is not part of this marker.
+            let board_ok = match o.get("scoreboard-ok") {
+                Some(_) => flag(&o, "scoreboard-ok")?,
+                None => true,
+            };
             let m = results::Marker {
                 format: results::MARKER_FORMAT.into(),
                 sha: sha.into(),
@@ -518,16 +533,93 @@ mod tests {
     #[test]
     fn diff_command_passes_equal_and_blocks_a_weaker_pr() {
         let d = scratch("diff");
+        let zoo = d.join("zoo");
+        tiny_zoo(&zoo, &["a"]);
         let main = d.join("main.jsonl");
         let ok = d.join("ok.jsonl");
         let weak = d.join("weak.jsonl");
         std::fs::write(&main, result_line("a", "caught")).unwrap();
         std::fs::write(&ok, result_line("a", "caught")).unwrap();
         std::fs::write(&weak, result_line("a", "escaped")).unwrap();
-        let args = |pr: &Path| v(&["--main", &s(&main), "--pr", &s(pr)]);
+        let args = |pr: &Path| v(&["--main", &s(&main), "--pr", &s(pr), "--zoo", &s(&zoo)]);
         assert!(run("diff", &args(&ok)).is_ok());
         let e = check_errors(run("diff", &args(&weak)));
         assert!(e[0].contains("the PR weakens the gate"), "{e:?}");
+        // The zoo is required.
+        let e = usage_error(run("diff", &v(&["--main", &s(&main), "--pr", &s(&ok)])));
+        assert_eq!(e, "missing --zoo");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn diff_command_fails_closed_on_partial_or_foreign_results() {
+        let d = scratch("diff-complete");
+        let zoo = d.join("zoo");
+        tiny_zoo(&zoo, &["a", "b"]);
+        let both = d.join("both.jsonl");
+        let short = d.join("short.jsonl");
+        let extra = d.join("extra.jsonl");
+        let dup = d.join("dup.jsonl");
+        let a = result_line("a", "caught");
+        let b = result_line("b", "caught");
+        std::fs::write(&both, a.clone() + &b).unwrap();
+        std::fs::write(&short, a.clone()).unwrap();
+        std::fs::write(&extra, a.clone() + &b + &result_line("z", "caught")).unwrap();
+        std::fs::write(&dup, a.clone() + &a).unwrap();
+        let run_diff = |m: &Path, p: &Path| {
+            run(
+                "diff",
+                &v(&["--main", &s(m), "--pr", &s(p), "--zoo", &s(&zoo)]),
+            )
+        };
+        ok(run_diff(&both, &both));
+        // A short main side must not read as "none lost".
+        let e = check_errors(run_diff(&short, &both));
+        assert_eq!(
+            e,
+            vec![
+                "main judge: the results have no entry `b` of the zoo; zoo-diff fails closed"
+                    .to_string()
+            ]
+        );
+        let e = check_errors(run_diff(&both, &short));
+        assert_eq!(
+            e,
+            vec![
+                "PR judge: the results have no entry `b` of the zoo; zoo-diff fails closed"
+                    .to_string()
+            ]
+        );
+        let e = check_errors(run_diff(&both, &extra));
+        assert_eq!(
+            e,
+            vec!["PR judge: the results hold entry `z`, which the zoo does not have; zoo-diff fails closed".to_string()]
+        );
+        // Duplicates are refused when the results are read.
+        let e = usage_error(run_diff(&dup, &both));
+        assert_eq!(e, "results: duplicate entry a");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn scoreboard_with_a_zoo_refuses_an_entry_the_zoo_lacks() {
+        let d = scratch("sb-foreign");
+        let zoo = d.join("zoo");
+        tiny_zoo(&zoo, &["a"]);
+        let res = d.join("r.jsonl");
+        std::fs::write(
+            &res,
+            result_line("a", "caught") + &result_line("z", "caught"),
+        )
+        .unwrap();
+        let e = check_errors(run(
+            "scoreboard",
+            &v(&["--results", &s(&res), "--zoo", &s(&zoo)]),
+        ));
+        assert_eq!(
+            e,
+            vec!["R7 RUNNER ERROR: results hold entry `z`, which the zoo does not have; failing closed".to_string()]
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -620,6 +712,34 @@ mod tests {
         ok(mk("true", "false", &sha));
         let m: results::Marker = serde_json::from_str(&read(&s(&out)).unwrap()).unwrap();
         assert!(!m.ok && m.zoo_diff_ok);
+        // Without --scoreboard-ok the scoreboard is not part of the marker.
+        let mut a = v(&[
+            "--results",
+            &s(&res),
+            "--sha",
+            &sha,
+            "--run-id",
+            "7",
+            "--event",
+            "push",
+            "--now",
+            "1000",
+            "--zoo-diff-ok",
+            "true",
+            "--out",
+            &s(&out),
+        ]);
+        ok(run("marker", &a));
+        let m: results::Marker = serde_json::from_str(&read(&s(&out)).unwrap()).unwrap();
+        assert!(m.ok && m.zoo_diff_ok);
+        a[11] = "false".into();
+        ok(run("marker", &a));
+        let m: results::Marker = serde_json::from_str(&read(&s(&out)).unwrap()).unwrap();
+        assert!(!m.ok);
+        // A malformed value is still refused.
+        a.extend(v(&["--scoreboard-ok", "maybe"]));
+        let e = usage_error(run("marker", &a));
+        assert_eq!(e, "--scoreboard-ok: want true or false, got \"maybe\"");
         // A short sha is a usage error and writes nothing new.
         let e = usage_error(mk("true", "true", "abc"));
         assert_eq!(e, "--sha: want a full commit id");
