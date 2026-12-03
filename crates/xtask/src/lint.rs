@@ -519,6 +519,22 @@ pub const PARITY_JOBS: [&str; 6] = [
     "rectifier",
 ];
 
+/// D-115: the judge may run no mutation testing per PR (it runs nightly on
+/// main). Then job `mutants-run` and top-level `env: MUTANTS_SHARDS` are gone
+/// from both files. Gone from one file only, or the job gone while the env
+/// stays, is refused.
+pub const MUTANTS_RUN_JOB: &str = "mutants-run";
+
+fn has_job(doc: &Yaml, name: &str) -> bool {
+    key(doc, "jobs").and_then(|x| key(x, name)).is_some()
+}
+
+fn has_shards_env(doc: &Yaml) -> bool {
+    key(doc, "env")
+        .and_then(|e| key(e, MUTANTS_SHARDS_ENV))
+        .is_some()
+}
+
 pub fn check_selftest_parity(judge: &str, selftest: &str) -> Vec<String> {
     let mut errs = Vec::new();
     let (Ok(j), Ok(s)) = (
@@ -536,6 +552,14 @@ pub fn check_selftest_parity(judge: &str, selftest: &str) -> Vec<String> {
         ));
     }
     for name in PARITY_JOBS {
+        if name == MUTANTS_RUN_JOB && !has_job(j, name) && !has_job(s, name) {
+            if has_shards_env(j) || has_shards_env(s) {
+                errs.push(format!(
+                    "judge parity: top-level env {MUTANTS_SHARDS_ENV} without job {name}"
+                ));
+            }
+            continue;
+        }
         let jj = key(j, "jobs").and_then(|x| key(x, name));
         let sj = key(s, "jobs").and_then(|x| key(x, name));
         let (Some(jj), Some(sj)) = (jj, sj) else {
@@ -633,7 +657,9 @@ fn norm_uses(u: &str) -> String {
 /// `shard` must pass exactly `${{ matrix.k }}/${{ env.MUTANTS_SHARDS }}`
 /// from a job whose `strategy.matrix.k` is 0..MUTANTS_SHARDS-1 (matrices
 /// cannot read env), and every judge-tests-check step must pass
-/// `mutants-shards: ${{ env.MUTANTS_SHARDS }}`.
+/// `mutants-shards: ${{ env.MUTANTS_SHARDS }}`. D-115: a workflow without
+/// that env key whose judge-tests-check steps pass no `mutants-shards` runs
+/// no mutation testing, and needs neither.
 pub const MUTANTS_SHARDS_ENV: &str = "MUTANTS_SHARDS";
 const SHARD_EXPR: &str = "${{ matrix.k }}/${{ env.MUTANTS_SHARDS }}";
 const SHARDS_EXPR: &str = "${{ env.MUTANTS_SHARDS }}";
@@ -673,7 +699,11 @@ pub fn check_mutants_shards(name: &str, text: &str) -> Vec<String> {
             };
             let sharded =
                 uses == norm_uses(TESTS_RUN_ACTION) && with("shard").is_some_and(|v| !v.is_empty());
-            let checks = uses == norm_uses(TESTS_CHECK_ACTION);
+            let checks = uses == norm_uses(TESTS_CHECK_ACTION)
+                && (has_shards_env(doc)
+                    || key(st, "with")
+                        .and_then(|w| key(w, "mutants-shards"))
+                        .is_some());
             if !sharded && !checks {
                 continue;
             }
@@ -1735,6 +1765,110 @@ mod tests {
         // The tests (shard "") need no matrix.
         let tests = "jobs:\n  t:\n    steps:\n      - uses: ./.github/actions/judge-tests-run\n        with:\n          shard: \"\"\n";
         assert!(check_mutants_shards("w.yml", tests).is_empty());
+    }
+
+    /// D-115: both files with job mutants-run, or both without it (and
+    /// without top-level env MUTANTS_SHARDS); never a half state.
+    #[test]
+    fn selftest_parity_accepts_both_mutants_shapes_and_refuses_half_states() {
+        let jobs = |names: &[&str]| -> String {
+            names.iter().map(|n| parity_job(n, "")).collect::<String>()
+        };
+        let all = jobs(&PARITY_JOBS);
+        let none = jobs(&["tests-run", "tests-check", "guard", "canaries", "rectifier"]);
+        let env = "env:\n  MUTANTS_SHARDS: \"3\"\n";
+        let file = |env: &str, jobs: &str| format!("permissions: {{}}\n{env}jobs:\n{jobs}");
+        let half = vec![
+            "judge parity: job mutants-run must exist in judge.yml and judge-selftest.yml"
+                .to_string(),
+        ];
+        let env_only =
+            "judge parity: top-level env MUTANTS_SHARDS without job mutants-run".to_string();
+        let differs = "judge parity: top-level env MUTANTS_SHARDS differs between judge.yml and judge-selftest.yml".to_string();
+        // Today's shape, with and without the env, and the D-115 shape.
+        for (a, b) in [
+            (file("", &all), file("", &all)),
+            (file(env, &all), file(env, &all)),
+            (file("", &none), file("", &none)),
+        ] {
+            assert_eq!(check_selftest_parity(&a, &b), Vec::<String>::new());
+        }
+        // The job in one file only, either way round.
+        assert_eq!(
+            check_selftest_parity(&file("", &none), &file("", &all)),
+            half
+        );
+        assert_eq!(
+            check_selftest_parity(&file("", &all), &file("", &none)),
+            half
+        );
+        // The job gone from both, the env left in one or both (any value).
+        assert_eq!(
+            check_selftest_parity(&file(env, &none), &file("", &none)),
+            vec![differs.clone(), env_only.clone()]
+        );
+        assert_eq!(
+            check_selftest_parity(&file("", &none), &file(env, &none)),
+            vec![differs, env_only.clone()]
+        );
+        assert_eq!(
+            check_selftest_parity(&file(env, &none), &file(env, &none)),
+            vec![env_only.clone()]
+        );
+        let bad = "env:\n  MUTANTS_SHARDS: x\n";
+        assert_eq!(
+            check_selftest_parity(&file(bad, &none), &file(bad, &none)),
+            vec![env_only]
+        );
+        // Only mutants-run may be gone: any other parity job gone from both is refused.
+        let no_check = jobs(&["tests-run", "mutants-run", "guard", "canaries", "rectifier"]);
+        assert_eq!(
+            check_selftest_parity(&file("", &no_check), &file("", &no_check)),
+            vec![
+                "judge parity: job tests-check must exist in judge.yml and judge-selftest.yml"
+                    .to_string()
+            ]
+        );
+    }
+
+    /// D-115: a judge-tests-check step needs `mutants-shards` and the env
+    /// only while the workflow has either; with neither it needs nothing.
+    #[test]
+    fn tests_check_needs_mutants_shards_only_with_mutants() {
+        let wf = |env: &str, with: &str| {
+            format!(
+                "{env}jobs:\n  c:\n    steps:\n      - uses: ./.github/actions/judge-tests-check\n        with:\n          base-sha: x\n{with}"
+            )
+        };
+        let env = "env:\n  MUTANTS_SHARDS: \"3\"\n";
+        let need_env = vec![
+            "w.yml: job c: mutants shards need top-level env MUTANTS_SHARDS (a number 1..256)"
+                .to_string(),
+        ];
+        let need_input =
+            vec!["w.yml: job c: mutants-shards must be ${{ env.MUTANTS_SHARDS }}".to_string()];
+        let shards = format!("          mutants-shards: {SHARDS_EXPR}\n");
+        // Both shapes pass.
+        assert_eq!(
+            check_mutants_shards("w.yml", &wf("", "")),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            check_mutants_shards("w.yml", &wf(env, &shards)),
+            Vec::<String>::new()
+        );
+        // The input without the env (a string or a number) is refused.
+        assert_eq!(check_mutants_shards("w.yml", &wf("", &shards)), need_env);
+        assert_eq!(
+            check_mutants_shards("w.yml", &wf("", "          mutants-shards: 3\n")),
+            need_env
+        );
+        // The env without the input is refused; a bad env value too.
+        assert_eq!(check_mutants_shards("w.yml", &wf(env, "")), need_input);
+        assert_eq!(
+            check_mutants_shards("w.yml", &wf("env:\n  MUTANTS_SHARDS: \"0\"\n", "")),
+            need_env
+        );
     }
 
     #[test]
