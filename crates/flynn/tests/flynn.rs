@@ -904,6 +904,19 @@ fn selftest_fixture_is_consistent() {
     )
     .unwrap();
     assert!(ok.contains("run 2001"), "{ok}");
+    // D-115: so does the nightly mutants run's.
+    let ok = flynn::rinzler::verify_api_dir(
+        &fx.join("mutants-nightly"),
+        flynn::rinzler::Want::Mutants,
+        &|sha| Ok(sha == target),
+        &|_| Ok(true),
+        now,
+    )
+    .unwrap();
+    assert!(
+        ok.contains("run 2002") && ok.contains("code changed since"),
+        "{ok}"
+    );
     let a = AllowedSigners::parse(&rd("locks/allowed_signers")).unwrap();
     assert_eq!(
         a.verify(text.as_bytes(), &sig, NAMESPACE).unwrap().flags,

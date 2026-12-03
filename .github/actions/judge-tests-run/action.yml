@@ -31,35 +31,19 @@
 # source, starts the containers, runs the reader (main's code only), copies
 # out two regular files and uploads them. tests-check judges them.
 #
-# Mutation testing (P3, weakened assertions; crates/xtask/src/mutants.rs):
-# with `shard: k/N` this action runs one shard of the mutation plan instead
-# of the tests (judge job `mutants-run`, a matrix of N runners). Before any
-# PR data is on disk the host gets main's xtask, which plans from git data
-# only (`xtask mutants-plan`, base-sha..expected-sha): the changed .rs files
-# (`cargo mutants --in-diff`, diffed against the merge base) and the packages
-# whose tests changed (`cargo mutants --package` plus `--in-diff cover.diff`:
-# D-104, only the code those tests reach; the full-crate run is
-# mutants-baseline's). After the same `fetch` phase, the mutants
-# path is sealed too (D-053, docs/sealed-test-room.md "The mutants path"):
-# main's cargo-mutants runs `--shard k/N` of each ON THE HOST (`xtask
-# mutants-run`), and every cargo call it makes runs in a fresh container
-# (`xtask mutants-cargo`: no network, the PR's tree and the scratch copy
-# read-only, only the build phase writes the copy's target; the test phase
-# gets fresh lock files and a fresh tmpfs). Each run's exit code,
-# mutants.json and outcomes.json are written by the host into /out (a host
-# tmpfs capped at 64 MiB that no container mounts), as data for
-# tests-check.
+# Mutation testing: none here (D-115). It runs nightly on main, main's code
+# only (.github/workflows/mutants-nightly.yml), and the judge's guard job
+# blocks every PR while that night is red or stale.
 #
 # Seed (D-056): main's xtask derives GRID_TEST_SEED from the merge base of
-# base-sha and the target, and the target's tree, on both paths, before any
-# PR data runs; the sealed room's tests (`sealed-run --pass-env`) and the
-# mutants container get it. The fetch and build phases do not (no tests run
-# there).
+# base-sha and the target, and the target's tree, before any PR data runs;
+# the sealed room's tests (`sealed-run --pass-env`) get it. The fetch and
+# build phases do not (no tests run there).
 #
 # Needs: the repo's main checkout in the workspace (for locks/ and this
 # action), a job with `contents: read`.
 name: judge-tests-run
-description: Run a commit's tests (and the planned cargo-mutants runs) in the toolbox container and upload the results.
+description: Run a commit's tests in the toolbox container and upload the results.
 inputs:
   fetch-ref:
     description: What to fetch from this repo, e.g. refs/pull/<n>/head or a full commit sha.
@@ -74,17 +58,13 @@ inputs:
     description: Empty in production. judge-selftest.yml only - a directory copied over the fetched source (hostile overlay).
     required: true
   base-sha:
-    description: The commit the target is judged against (main's head in the judge), for the mutation plan.
-    required: true
-  shard:
-    description: Empty = run the tests. "k/N" = run cargo-mutants shard k (0-based) of N of the mutation plan instead.
+    description: The commit the target is judged against (main's head in the judge), for the test seed.
     required: true
 runs:
   using: composite
   steps:
     # Main's xtask (attested build, or built here) before any PR data is on
-    # disk: the mutation plan, the test seed on both paths (D-056), and the
-    # sealed room's reader and runner.
+    # disk: the test seed (D-056), and the sealed room's reader and runner.
     - id: tools
       uses: ./.github/actions/judge-tools
       with:
@@ -97,7 +77,6 @@ runs:
         EXPECTED_SHA: ${{ inputs.expected-sha }}
         FIXTURE: ${{ inputs.selftest-fixture }}
         BASE_SHA: ${{ inputs.base-sha }}
-        SHARD: ${{ inputs.shard }}
         J: ${{ steps.tools.outputs.dir }}
         DIGESTS: ${{ steps.tools.outputs.digests }}
         REPO: ${{ github.repository }}
@@ -106,7 +85,7 @@ runs:
         [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad expected sha"; exit 1; }
         [[ "$FETCH_REF" =~ ^(refs/pull/[0-9]+/head|[0-9a-f]{40})$ ]] || { echo "::error::bad fetch ref"; exit 1; }
         W="$RUNNER_TEMP/judge-tests"; rm -rf "$W"
-        mkdir -p "$W/src" "$W/fetch-src" "$W/out" "$W/result" "$W/registry" "$W/git" \
+        mkdir -p "$W/src" "$W/fetch-src" "$W/result" "$W/registry" "$W/git" \
           "$W/build" "$W/meta" "$W/target" "$W/reader" "$W/sealed-out"
         export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
         git -C "$W/src" init -q
@@ -116,13 +95,12 @@ runs:
         [ "$got" = "$EXPECTED_SHA" ] || { echo "::error::fetched $got, expected $EXPECTED_SHA"; exit 1; }
         git -C "$W/src" -c core.hooksPath=/dev/null checkout -q --force --detach "$EXPECTED_SHA"
         bash "$GITHUB_ACTION_PATH/../judge-tools/fixture-gate.sh" "$GITHUB_WORKFLOW_REF" "$FIXTURE" "$GITHUB_REPOSITORY"
-        mkdir -p "$W/plan"
-        # Main's xtask and the base commit on both paths (git data only, before any overlay).
+        # Main's xtask and the base commit (git data only, before any overlay).
         [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad base sha"; exit 1; }
         (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) || { echo "::error::xtask changed since build"; exit 1; }
         git -C "$W/src" cat-file -e "$BASE_SHA^{commit}" 2>/dev/null \
           || git -C "$W/src" -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" "$BASE_SHA"
-        # D-056: the seed the PR's tests and mutants get, derived by main's xtask from
+        # D-056: the seed the PR's tests get, derived by main's xtask from
         # the merge base and the target's tree (--judge: no injected value accepted).
         "$J/xtask" derive-seed --judge --git-dir "$W/src/.git" --base "$BASE_SHA" --head "$EXPECTED_SHA" \
           --out "$W/seed.txt"
@@ -130,23 +108,6 @@ runs:
         [[ "$seed" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::cannot derive the test seed"; exit 1; }
         echo "$seed" > "$W/seed"
         echo "test seed (D-056): $seed"
-        if [ -n "$SHARD" ]; then
-          # Mutation plan: main's xtask over git data only (base..target), before any overlay.
-          [[ "$SHARD" =~ ^[0-9]+/[1-9][0-9]*$ ]] || { echo "::error::bad shard"; exit 1; }
-          "$J/xtask" mutants-plan --git-dir "$W/src/.git" --base "$BASE_SHA" --head "$EXPECTED_SHA" --out-dir "$W/plan"
-          # D-104: the diff is against the merge base (main's xtask wrote it), so
-          # tests changed in one commit and code in another are one diff, and
-          # main's later changes are not the PR's. cover.diff (the code the
-          # changed tests reach) was written by the same xtask run.
-          mb=$(tr -d '\n' < "$W/plan/merge-base.txt")
-          [[ "$mb" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad merge base"; exit 1; }
-          if [ -s "$W/plan/diff-files.txt" ]; then
-            mapfile -t files < "$W/plan/diff-files.txt"
-            git -C "$W/src" -c core.hooksPath=/dev/null -c core.quotePath=false -c diff.external= diff --text --no-ext-diff --no-textconv \
-              --no-renames --src-prefix=a/ --dst-prefix=b/ "$mb" "$EXPECTED_SHA" -- "${files[@]}" > "$W/plan/in.diff"
-          fi
-          echo "$SHARD" > "$W/plan/shard"
-        fi
         if [ -n "$FIXTURE" ]; then
           # Self-test only (lint- and runtime-enforced): overlay hostile files on the target.
           [[ "$FIXTURE" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ && "$FIXTURE" != *..* ]] || { echo "::error::bad fixture path"; exit 1; }
@@ -161,11 +122,10 @@ runs:
         echo "$toolchain" > "$W/toolchain"
         # Hand the source to the container user (uid 10001) so git inside the
         # container does not reject it as "dubious ownership"; it is still
-        # mounted read-only. The container user writes only to out/ and the
-        # cargo download caches (registry/, git/), which nothing trusted reads.
+        # mounted read-only. The container user writes only to the build
+        # output (build/, meta/) and the cargo download caches (registry/,
+        # git/), which nothing trusted runs.
         sudo chown -R 10001:10001 "$W/src" "$W/fetch-src" "$W/registry" "$W/git" "$W/build" "$W/meta"
-        # out/ (mutants only) is a size-capped tmpfs on the host; only the host writes it.
-        sudo mount -t tmpfs -o size=64m,mode=0777,nosuid,nodev,noexec judge-out "$W/out"
 
     - id: sandbox
       uses: ./.github/actions/judge-sandbox
@@ -220,78 +180,48 @@ runs:
           [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] || echo "::warning::$p phase hit its $limit limit; container killed"
           echo "$p container exit: $rc"
         }
-        if [ -s "$W/plan/shard" ] && [ ! -s "$W/plan/packages.txt" ] && [ ! -s "$W/plan/in.diff" ]; then
-          echo "mutation plan is empty: nothing to run in this shard"
-          exit 0
-        fi
         # fetch: sanitized copy, main's toolchain, no rustc wrapper of any kind.
         phase fetch 10m "$NETWORK" "${dns[@]}" \
           --mount "type=bind,src=$W/fetch-src,dst=/src,readonly" \
           -e "RUSTUP_TOOLCHAIN=$toolchain" -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= \
           -e CARGO_BUILD_RUSTC_WRAPPER= -e CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER= \
           -e CARGO_BUILD_RUSTC=rustc
-        if [ ! -s "$W/plan/shard" ]; then
-          # build: the PR's own tree (its build scripts and proc macros run
-          # here), no network at all. Host paths inside, so compile-time paths
-          # (CARGO_MANIFEST_DIR, CARGO_BIN_EXE_*) are the same in the room.
-          phase build 35m none --mount "type=bind,src=$W/src,dst=$W/src,readonly" \
-            --mount "type=bind,src=$W/build,dst=$W/target" \
-            --mount "type=bind,src=$W/meta,dst=$W/meta" \
-            -e "SEALED_SRC=$W/src" -e "SEALED_TARGET=$W/target" -e "SEALED_META=$W/meta"
-          # The sealed room (D-053). Every build process is gone (the build
-          # container was removed). The host sees the build output read-only
-          # and noexec: the reader itself can never start a test binary, only
-          # `room-exec` can, inside the room.
-          sudo mount --bind "$W/build" "$W/target"
-          sudo mount -o remount,bind,ro,noexec,nosuid,nodev "$W/target"
-          # Review-final F4: the PR tree is noexec on the host too (each
-          # test's working directory is in it; a library there cannot be
-          # mapped into the host-side runner).
-          sudo mount --bind "$W/src" "$W/src"
-          sudo mount -o remount,bind,ro,noexec,nosuid,nodev "$W/src"
-          (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) || { echo "::error::xtask changed since build"; exit 1; }
-          # Main's nextest, from the pinned image (never started), for the host-side reader.
-          mkdir -p "$W/reader-bin"
-          cid=$(docker create "$IMAGE") && docker cp "$cid:/usr/local/bin/cargo-nextest" "$W/reader-bin/cargo-nextest"
-          docker rm "$cid" > /dev/null
-          pass=()
-          if [ -s "$W/seed" ]; then
-            # D-056: the derived test seed reaches every test process in the room.
-            GRID_TEST_SEED=$(cat "$W/seed"); export GRID_TEST_SEED
-            [[ "$GRID_TEST_SEED" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::bad test seed"; exit 1; }
-            pass=(--pass-env GRID_TEST_SEED)
-          fi
-          timeout --signal TERM --kill-after 20s 35m \
-            "$J/xtask" sealed-run --nextest "$W/reader-bin/cargo-nextest" --image "$IMAGE" \
-            --room "$name-room" --src "$W/src" --target "$W/target" --target-src "$W/build" \
-            --meta "$W/meta" --work "$W/reader" --out "$W/sealed-out" "${pass[@]}"
-          echo "sealed-run exit: $?"
-          docker rm -f "$name-room" > /dev/null 2>&1 || true
-        else
-          # mutants, sealed (D-053): main's cargo-mutants (from the pinned
-          # image, never started there) runs ON THE HOST from main's xtask;
-          # every cargo call it makes is a fresh `docker run --rm` of the
-          # image (xtask mutants-cargo): no network, source, scratch copy and
-          # caches read-only, only the build phase writes the copy's target.
-          # outcomes.json is written by the host into $W/out, which no
-          # container mounts; timeouts are the host's clock.
-          (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) || { echo "::error::xtask changed since build"; exit 1; }
-          mkdir -p "$W/mut-bin"
-          cid=$(docker create "$IMAGE") && docker cp "$cid:/usr/local/bin/cargo-mutants" "$W/mut-bin/cargo-mutants"
-          docker rm "$cid" > /dev/null
-          # The host reads the tree as the runner user.
-          sudo chmod -R a+rX "$W/src"
-          GRID_TEST_SEED=$seed; export GRID_TEST_SEED
-          timeout --signal TERM --kill-after 20s 40m \
-            "$J/xtask" mutants-run --cargo-mutants "$W/mut-bin/cargo-mutants" --image "$IMAGE" \
-            --src "$W/src" --scratch "$W/mut-tmp" --state "$W/mut-state" --registry "$W/registry" \
-            --git "$W/git" --name "$name-mut" --toolchain "$toolchain" --work "$W/mut-work" \
-            --out "$W/out" --plan "$W/plan" --pass-env GRID_TEST_SEED
-          echo "mutants-run exit: $?"
-          # Hard kill: whatever a killed run left behind.
-          ids=$(docker ps --all --quiet --filter "label=grid.mutants=$name-mut")
-          [ -z "$ids" ] || docker rm --force $ids > /dev/null 2>&1 || true
+        # build: the PR's own tree (its build scripts and proc macros run
+        # here), no network at all. Host paths inside, so compile-time paths
+        # (CARGO_MANIFEST_DIR, CARGO_BIN_EXE_*) are the same in the room.
+        phase build 35m none --mount "type=bind,src=$W/src,dst=$W/src,readonly" \
+          --mount "type=bind,src=$W/build,dst=$W/target" \
+          --mount "type=bind,src=$W/meta,dst=$W/meta" \
+          -e "SEALED_SRC=$W/src" -e "SEALED_TARGET=$W/target" -e "SEALED_META=$W/meta"
+        # The sealed room (D-053). Every build process is gone (the build
+        # container was removed). The host sees the build output read-only
+        # and noexec: the reader itself can never start a test binary, only
+        # `room-exec` can, inside the room.
+        sudo mount --bind "$W/build" "$W/target"
+        sudo mount -o remount,bind,ro,noexec,nosuid,nodev "$W/target"
+        # Review-final F4: the PR tree is noexec on the host too (each
+        # test's working directory is in it; a library there cannot be
+        # mapped into the host-side runner).
+        sudo mount --bind "$W/src" "$W/src"
+        sudo mount -o remount,bind,ro,noexec,nosuid,nodev "$W/src"
+        (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) || { echo "::error::xtask changed since build"; exit 1; }
+        # Main's nextest, from the pinned image (never started), for the host-side reader.
+        mkdir -p "$W/reader-bin"
+        cid=$(docker create "$IMAGE") && docker cp "$cid:/usr/local/bin/cargo-nextest" "$W/reader-bin/cargo-nextest"
+        docker rm "$cid" > /dev/null
+        pass=()
+        if [ -s "$W/seed" ]; then
+          # D-056: the derived test seed reaches every test process in the room.
+          GRID_TEST_SEED=$(cat "$W/seed"); export GRID_TEST_SEED
+          [[ "$GRID_TEST_SEED" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::bad test seed"; exit 1; }
+          pass=(--pass-env GRID_TEST_SEED)
         fi
+        timeout --signal TERM --kill-after 20s 35m \
+          "$J/xtask" sealed-run --nextest "$W/reader-bin/cargo-nextest" --image "$IMAGE" \
+          --room "$name-room" --src "$W/src" --target "$W/target" --target-src "$W/build" \
+          --meta "$W/meta" --work "$W/reader" --out "$W/sealed-out" "${pass[@]}"
+        echo "sealed-run exit: $?"
+        docker rm -f "$name-room" > /dev/null 2>&1 || true
         exit 0
 
     - name: Copy out regular files only
@@ -299,18 +229,9 @@ runs:
       run: |
         set -euo pipefail
         W="$RUNNER_TEMP/judge-tests"
-        if [ -s "$W/plan/shard" ]; then
-          files=(mutants-{diff,packages}{.exit,-list.json,.json})
-          cp -- "$W/plan/shard" "$W/result/shard"
-          from="$W/out"
-        else
-          # Written by the host-side reader (sealed-run), never by a container.
-          files=(list.json junit.xml)
-          from="$W/sealed-out"
-        fi
-        for f in "${files[@]}"; do
-          p="$from/$f"
-          case "$f" in mutants-*) [ -e "$p" ] || continue ;; esac
+        # Written by the host-side reader (sealed-run), never by a container.
+        for f in list.json junit.xml; do
+          p="$W/sealed-out/$f"
           # No symlinks or special files: the container could point them at host files.
           if [ -f "$p" ] && [ ! -L "$p" ] && [ "$(stat -c %s "$p")" -le 67108864 ]; then
             cp --no-dereference -- "$p" "$W/result/$f"

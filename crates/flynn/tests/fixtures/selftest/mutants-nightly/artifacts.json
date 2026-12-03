@@ -1,0 +1,18 @@
+{
+ "total_count": 1,
+ "artifacts": [
+  {
+   "id": 1002,
+   "name": "mutants-nightly-marker",
+   "expired": false,
+   "created_at": "2026-12-01T20:00:00Z",
+   "workflow_run": {
+    "id": 2002,
+    "repository_id": 5,
+    "head_repository_id": 5,
+    "head_branch": "main",
+    "head_sha": "37a99a29003091d88ae2fb48f6e2257d38265a8b"
+   }
+  }
+ ]
+}
