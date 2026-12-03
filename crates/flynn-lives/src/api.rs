@@ -30,12 +30,15 @@ pub trait Api {
 
 /// GET every page of a list endpoint. `items_key` is the array's key in an
 /// object response (`check_runs`), or empty when the response is the array.
-/// Fails closed on any non-200 page.
+/// Fails closed on any non-200 page, and when a page says the list has more
+/// items (`total_count`) than the pages gave: GitHub's filtered workflow-run
+/// lists stop at 1,000 results and then answer with a short page.
 pub fn get_all(api: &dyn Api, path: &str, items_key: &str) -> Result<Vec<Value>, String> {
     const PER_PAGE: usize = 100;
     const MAX_PAGES: usize = 200;
     let sep = if path.contains('?') { '&' } else { '?' };
     let mut out = Vec::new();
+    let mut total: u64 = 0;
     for page in 1..=MAX_PAGES {
         let r = api.get(&format!("{path}{sep}per_page={PER_PAGE}&page={page}"))?;
         if !r.ok() {
@@ -48,7 +51,14 @@ pub fn get_all(api: &dyn Api, path: &str, items_key: &str) -> Result<Vec<Value>,
         }
         .ok_or_else(|| format!("GET {path}: expected a list"))?;
         out.extend(items.iter().cloned());
+        total = total.max(r.body["total_count"].as_u64().unwrap_or(0));
         if items.len() < PER_PAGE {
+            if total > out.len() as u64 {
+                return Err(format!(
+                    "GET {path}: GitHub reports {total} results but its pages gave {} (a capped or cut-off list)",
+                    out.len()
+                ));
+            }
             return Ok(out);
         }
     }
@@ -330,5 +340,58 @@ mod tests {
                 .contains("expected a list")
         );
         assert!(get_all(&api, "missing", "").is_err());
+    }
+
+    /// `n` full pages of 100 runs and then `last` runs, each page saying
+    /// `total` (GitHub's `total_count`).
+    fn runs_pages(n: usize, last: usize, total: u64) -> Recorded {
+        let page = |k: usize, len: usize| {
+            let runs: Vec<Value> = (0..len).map(|i| json!({ "id": k * 100 + i })).collect();
+            json!({ "total_count": total, "workflow_runs": runs })
+        };
+        let mut api = Recorded::default();
+        for k in 0..n {
+            api = api.with(&format!("r?per_page=100&page={}", k + 1), 200, page(k, 100));
+        }
+        api.with(
+            &format!("r?per_page=100&page={}", n + 1),
+            200,
+            page(n, last),
+        )
+    }
+
+    #[test]
+    fn a_capped_or_cut_off_list_fails_closed() {
+        // Exactly at GitHub's 1,000-result cap: everything was read.
+        let got = get_all(&runs_pages(10, 0, 1000), "r", "workflow_runs").unwrap();
+        assert_eq!(got.len(), 1000);
+        assert_eq!(got[999], json!({ "id": 999 }));
+        // Over the cap: GitHub stops at 1,000 with a short (empty) page.
+        assert_eq!(
+            get_all(&runs_pages(10, 0, 1001), "r", "workflow_runs").unwrap_err(),
+            "GET r: GitHub reports 1001 results but its pages gave 1000 (a capped or cut-off list)"
+        );
+        // A short page in the middle of a longer list.
+        assert_eq!(
+            get_all(&runs_pages(1, 50, 250), "r", "workflow_runs").unwrap_err(),
+            "GET r: GitHub reports 250 results but its pages gave 150 (a capped or cut-off list)"
+        );
+        // The count went down while paging (a run was deleted): fine.
+        assert_eq!(
+            get_all(&runs_pages(1, 50, 149), "r", "workflow_runs")
+                .unwrap()
+                .len(),
+            150
+        );
+        assert_eq!(
+            get_all(&runs_pages(1, 50, 150), "r", "workflow_runs")
+                .unwrap()
+                .len(),
+            150
+        );
+        // The highest count any page reported decides, not the last one.
+        let mut api = runs_pages(1, 50, 150);
+        api.map.get_mut("r?per_page=100&page=1").unwrap().body["total_count"] = json!(400);
+        assert!(get_all(&api, "r", "workflow_runs").is_err());
     }
 }
