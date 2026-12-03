@@ -15,7 +15,12 @@
 //! first 16 hex digits as a big-endian u64 for generators that take one).
 //! For local runs any seed may be injected (`--inject` / the env var itself).
 //! The judge passes `--judge`: it derives the seed itself, refuses an
-//! injected value, and records the seed in the evidence it verifies.
+//! injected value, and checks the seed recorded with the evidence it
+//! verifies. The evidence run records it in its own file
+//! (`make-evidence --seed-out`, artifact `test-seed.txt`), not in the
+//! bundle: main's verifier refuses unknown bundle fields, so a new field
+//! could never pass main's judge (bootstrap). A later card can move it into
+//! the bundle schema.
 
 use flynn::git::Git;
 
@@ -95,6 +100,43 @@ pub fn resolve(derived: &str, injected: Option<&str>, judge: bool) -> Result<Str
 
 /// Rule id of a bundle whose seed is missing or not the judge's (D-056).
 pub const TEST_SEED_RULE: &str = "test-seed";
+
+/// Longest seed file read (64 hex, a newline, some slack).
+const MAX_SEED_FILE: u64 = 256;
+
+/// The evidence's seed file (untrusted artifact): a regular file, no link,
+/// small, exactly one 64-hex line. A missing file is no record (`None`
+/// is not returned: the caller only passes a file it expects).
+pub fn read_seed_file(p: &std::path::Path) -> Result<String, String> {
+    let bad = |why: &str| format!("{TEST_SEED_RULE}: seed file {}: {why}", p.display());
+    let m = std::fs::symlink_metadata(p).map_err(|e| bad(&e.to_string()))?;
+    if !m.file_type().is_file() || m.len() > MAX_SEED_FILE {
+        return Err(bad("not a small regular file"));
+    }
+    let t = std::fs::read_to_string(p).map_err(|e| bad(&e.to_string()))?;
+    let s = t.strip_suffix('\n').unwrap_or(&t);
+    if !valid_seed(s) {
+        return Err(bad("not one line of 64 lowercase hex digits"));
+    }
+    Ok(s.to_string())
+}
+
+/// The judge's check of every recorded seed: the seed file and the bundle
+/// field, each when present, must be the derived seed; at least one must be
+/// present.
+pub fn check_recorded_all(
+    file: Option<&str>,
+    bundle: Option<&str>,
+    expected: &str,
+) -> Result<(), String> {
+    if file.is_none() && bundle.is_none() {
+        return check_recorded(None, expected);
+    }
+    for r in [file, bundle].into_iter().flatten() {
+        check_recorded(Some(r), expected)?;
+    }
+    Ok(())
+}
 
 /// The judge's check of an evidence bundle's recorded seed.
 pub fn check_recorded(recorded: Option<&str>, expected: &str) -> Result<(), String> {

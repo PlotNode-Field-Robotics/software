@@ -1236,12 +1236,35 @@ fn derive_seed_is_tied_to_history_and_recorded_in_evidence() {
     };
     let with = p(&r, "with.json");
     let without = p(&r, "without.json");
-    assert_eq!(make(&with, &["--seed", &seed1]).code, Some(0));
+    let seed_file = p(&r, "test-seed.txt");
+    assert_eq!(
+        make(&with, &["--seed", &seed1, "--seed-out", &seed_file]).code,
+        Some(0)
+    );
+    // The bundle keeps schema v1 (main's verifier refuses unknown fields);
+    // the seed is in its own file.
+    assert!(
+        !std::fs::read_to_string(&with)
+            .unwrap()
+            .contains("test_seed")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&seed_file).unwrap(),
+        format!("{seed1}\n")
+    );
     assert_eq!(make(&without, &[]).code, Some(0));
     assert_error(
-        &make(&p(&r, "bad.json"), &["--seed", "xyz"]),
+        &make(
+            &p(&r, "bad.json"),
+            &["--seed", "xyz", "--seed-out", &p(&r, "s2")],
+        ),
         "make-evidence",
         "--seed",
+    );
+    assert_error(
+        &make(&p(&r, "bad.json"), &["--seed", &seed1]),
+        "make-evidence",
+        "--seed-out",
     );
     let verify = |bundle: &str, seed: &[&str]| {
         let mut a = vec![
@@ -1261,19 +1284,19 @@ fn derive_seed_is_tied_to_history_and_recorded_in_evidence() {
         a.extend_from_slice(seed);
         xtask(&a)
     };
-    let o = verify(&with, &["--seed", &seed1]);
+    let o = verify(&with, &["--seed", &seed1, "--seed-file", &seed_file]);
     assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
     assert_eq!(
         o.stdout.trim(),
         format!("verify-evidence: ok (2 tests passed, test seed {seed1})")
     );
-    // No seed on the judge side: schema-v1 behaviour, bundle seed or not.
+    // No seed on the judge side: schema-v1 behaviour.
     assert_eq!(verify(&without, &[]).code, Some(0));
     assert_eq!(verify(&with, &[]).code, Some(0));
     // The judge's derived value must be on record: a re-rolled seed, or none, fails.
     let other = field(&derive(&h3, &["--judge"]), "seed");
     assert_error(
-        &verify(&with, &["--seed", &other]),
+        &verify(&with, &["--seed", &other, "--seed-file", &seed_file]),
         "verify-evidence",
         "derived seed",
     );
@@ -1282,6 +1305,45 @@ fn derive_seed_is_tied_to_history_and_recorded_in_evidence() {
         "verify-evidence",
         "does not record",
     );
+    // A missing, linked or malformed seed file fails closed.
+    assert_error(
+        &verify(
+            &with,
+            &["--seed", &seed1, "--seed-file", &p(&r, "none.txt")],
+        ),
+        "verify-evidence",
+        "seed file",
+    );
+    let bad_file = put(&r, "bad-seed.txt", "not a seed\n");
+    assert_error(
+        &verify(&with, &["--seed", &seed1, "--seed-file", &bad_file]),
+        "verify-evidence",
+        "seed file",
+    );
+    let link = p(&r, "link-seed.txt");
+    std::os::unix::fs::symlink(&seed_file, &link).unwrap();
+    assert_error(
+        &verify(&with, &["--seed", &seed1, "--seed-file", &link]),
+        "verify-evidence",
+        "seed file",
+    );
+    // A bundle that still carries a seed (RINZLER's synthesized ones) is
+    // checked too, and must agree with the file.
+    let carried = put(
+        &r,
+        "carried.json",
+        &std::fs::read_to_string(&with).unwrap().replacen(
+            '{',
+            &format!("{{\n  \"test_seed\": \"{other}\","),
+            1,
+        ),
+    );
+    assert_error(
+        &verify(&carried, &["--seed", &seed1, "--seed-file", &seed_file]),
+        "verify-evidence",
+        "derived seed",
+    );
+    assert_eq!(verify(&carried, &["--seed", &other]).code, Some(0));
 }
 
 /// A tiny repository whose verdict path is one workflow calling one xtask

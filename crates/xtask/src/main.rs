@@ -38,9 +38,10 @@ const USAGE: &str = "usage: xtask <command> [options]
   lint-workflows [--dir .github/workflows] [--actions-lock locks/actions.lock] [--toolbox-lock locks/toolbox.lock]
   derive-seed --git-dir DIR --base REV --head REV [--inject HEX64 | --judge] [--out FILE]
                 (D-056: test seed from the merge base and the head tree id; the judge refuses injection)
-  make-evidence --head-sha SHA --list LIST.json --junit JUNIT.xml --out BUNDLE.json [--seed HEX64]
+  make-evidence --head-sha SHA --list LIST.json --junit JUNIT.xml --out BUNDLE.json [--seed HEX64 --seed-out FILE]
                 (--privacy-scan F --privacy-scan-exit N --privacy-meta F --privacy-meta-exit N | --privacy-unavailable)
-  verify-evidence BUNDLE.json --sha SHA [--seed HEX64] --privacy-scan F --privacy-scan-exit N --privacy-meta F --privacy-meta-exit N
+                (D-056: the seed goes to its own file, never into the bundle: schema v1 stays as main reads it)
+  verify-evidence BUNDLE.json --sha SHA [--seed HEX64 [--seed-file FILE]] --privacy-scan F --privacy-scan-exit N --privacy-meta F --privacy-meta-exit N
   resolve-pr --pulls PULLS.json --sha SHA [--head-repo OWNER/NAME] [--base main]
   check-pr --pr PR.json --number N --sha SHA [--base main]
   check-protected --changed FILES.txt --protected locks/protected-paths.txt
@@ -350,6 +351,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 "privacy-meta",
                 "privacy-meta-exit",
                 "seed",
+                "seed-out",
             ];
             usage(a.only(&known, 0))?;
             let head = a.sha("head-sha")?;
@@ -370,12 +372,22 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     meta: privacy_run(&a, "meta", false)?,
                 }
             };
-            let mut b = evidence::make_bundle(&head, tests, privacy);
-            if let Some(s) = a.opts.get("seed") {
-                if !seed::valid_seed(s) {
-                    return Err("--seed: want 64 lowercase hex digits".to_string().into());
+            let b = evidence::make_bundle(&head, tests, privacy);
+            // D-056: the seed is recorded in its own file next to the bundle.
+            // The bundle keeps the schema main's verifier reads (an unknown
+            // `test_seed` field would fail it: the bootstrap deadlock of the
+            // review-final CI notes). A later card can move it into the schema.
+            match (a.opts.get("seed"), a.opts.get("seed-out")) {
+                (Some(s), Some(f)) => {
+                    if !seed::valid_seed(s) {
+                        return Err("--seed: want 64 lowercase hex digits".to_string().into());
+                    }
+                    write(f, &format!("{s}\n"))?;
                 }
-                b.test_seed = Some(s.clone());
+                (None, None) => {}
+                _ => {
+                    return Err("--seed and --seed-out go together".to_string().into());
+                }
             }
             let text = serde_json::to_string_pretty(&b).map_err(|e| e.to_string())?;
             write(a.get("out")?, &text)?;
@@ -394,6 +406,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     "privacy-meta",
                     "privacy-meta-exit",
                     "seed",
+                    "seed-file",
                 ],
                 1,
             ))?;
@@ -403,12 +416,20 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 meta: privacy_run(&a, "meta", true)?,
             };
             evidence::verify(&bundle, &a.sha("sha")?, &judge).map_err(Fail::Check)?;
-            // D-056: the judge's own derived seed must be the one on record.
+            // D-056: the judge's own derived seed must be the one on record:
+            // in the evidence's seed file (make-evidence --seed-out) and, if
+            // a bundle carries one (RINZLER's synthesized bundles), there too.
             if let Some(want) = a.opts.get("seed") {
                 if !seed::valid_seed(want) {
                     return Err("--seed: want 64 lowercase hex digits".to_string().into());
                 }
-                seed::check_recorded(bundle.test_seed.as_deref(), want)?;
+                let file = match a.opts.get("seed-file") {
+                    Some(f) => Some(seed::read_seed_file(Path::new(f))?),
+                    None => None,
+                };
+                seed::check_recorded_all(file.as_deref(), bundle.test_seed.as_deref(), want)?;
+            } else if a.opts.contains_key("seed-file") {
+                return Err("--seed-file needs --seed".to_string().into());
             }
             println!(
                 "verify-evidence: ok ({} tests passed{})",

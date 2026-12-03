@@ -66,8 +66,12 @@ pub struct Bundle {
     pub summary: Summary,
     pub privacy: Privacy,
     /// D-056: the seed the tests ran with (`seed::derive`, 64 hex). Optional
-    /// so schema v1 bundles stay valid; the judge requires it to match its
-    /// own derived value whenever it is given one (`verify-evidence --seed`).
+    /// so schema v1 bundles stay valid. `make-evidence` no longer writes it
+    /// (the seed goes to its own file, `--seed-out`: main's verifier refuses
+    /// unknown fields, so a bundle carrying it could never pass main's judge);
+    /// when a bundle does carry one (RINZLER's synthesized bundles), the
+    /// judge requires it to match its own derived value (`verify-evidence
+    /// --seed`), like the seed file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_seed: Option<String>,
 }
