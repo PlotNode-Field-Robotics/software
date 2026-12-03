@@ -13,7 +13,8 @@
 # supply-chain/ (config, audits, imports.lock) as the store, so a PR cannot add
 # exemptions to itself (supply-chain/ is a protected path; it needs a FLYNN card).
 # Until locks/toolbox.lock points at an image that ships cargo-vet, the step fails
-# closed with a message saying so.
+# closed with a message saying so. The self-test runs cargo vet too, with the
+# fixture's store (selftest-fixture/supply-chain/) in place of main's.
 #
 # Policy files are written by the RECTIFIER work package; this hook only
 # references them. selftest-fixture != "" (judge-selftest.yml only) reads the
@@ -80,11 +81,9 @@ runs:
           exit 1
         fi
         cp -- "$P/deny.toml" "$W/policy/deny.toml"
-        if [ -z "$FIXTURE" ]; then
-          { [ -f "$P/supply-chain/config.toml" ] && [ ! -L "$P/supply-chain" ] && [ ! -L "$P/supply-chain/config.toml" ]; } \
-            || { echo "::error title=RECTIFIER not configured::Cargo files changed, but main has no supply-chain/config.toml, so cargo vet cannot run (fail closed)"; exit 1; }
-          cp -R -P -- "$P/supply-chain" "$W/policy/supply-chain"
-        fi
+        { [ -f "$P/supply-chain/config.toml" ] && [ ! -L "$P/supply-chain" ] && [ ! -L "$P/supply-chain/config.toml" ]; } \
+          || { echo "::error title=RECTIFIER not configured::Cargo files changed, but main has no supply-chain/config.toml, so cargo vet cannot run (fail closed)"; exit 1; }
+        cp -R -P -- "$P/supply-chain" "$W/policy/supply-chain"
         toolchain=$(sed -n 's/^channel *= *"\([0-9A-Za-z.-]*\)".*/\1/p' rust-toolchain.toml | head -1)
         [ -n "$toolchain" ] || { echo "::error::cannot read main's toolchain"; exit 1; }
         # The target as plain files, minus everything that could steer cargo or the policy.
@@ -140,5 +139,5 @@ runs:
           exit 1
         fi
         {
-          echo "RECTIFIER: cargo deny and cargo vet --locked (if main has a supply-chain store) passed with main's policy"
+          echo "RECTIFIER: cargo deny and cargo vet --locked passed with main's policy"
         } | tee -a "$GITHUB_STEP_SUMMARY"
