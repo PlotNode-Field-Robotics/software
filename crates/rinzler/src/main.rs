@@ -743,6 +743,10 @@ mod tests {
             "1000",
             "--zoo-diff-ok",
             "true",
+            "--run-attempt",
+            "1",
+            "--ref",
+            "refs/heads/main",
             "--out",
             &s(&out),
         ]);

@@ -4377,6 +4377,15 @@ exit $c
             .spawn()
             .unwrap();
         let pid = child.id();
+        // Between fork and exec the child still has the test's own command
+        // line, or none: wait until it is `sleep`.
+        for _ in 0..500 {
+            let c = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            if c.starts_with(b"sleep\0") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         symlink(format!("/proc/{pid}"), root.join(pid.to_string())).unwrap();
         let left = g.leftovers().unwrap();
         assert_eq!(left.len(), 1, "{left:?}");
