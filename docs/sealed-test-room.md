@@ -80,7 +80,7 @@ everything in the PR tree:
                              ─► junit.xml in a host-only store
           4. copies list.json and junit.xml to $W/sealed-out (host-only); removes the room
         ▼
- upload $W/sealed-out ─► tests-check (unchanged: main's xtask, source inventory, mutants)
+ upload $W/sealed-out ─► tests-check (main's xtask, source inventory; no mutants per PR, D-115)
 ```
 
 Code:
@@ -215,7 +215,11 @@ locally with the pinned toolbox image on the victim crate:
  upload /out ─► tests-check (unchanged)
 ```
 
-Code: `crates/xtask/src/mutrun.rs`; the action's mutants branch; RINZLER
+D-115: the judge's action no longer has a mutants branch (no mutation
+testing per PR); `mutants-nightly.yml` runs the same `mutants-run` on main
+every night.
+
+Code: `crates/xtask/src/mutrun.rs`; `mutants-nightly.yml`; RINZLER
 (`crates/rinzler/src/runner.rs`) and `mutants-baseline.yml` call the same
 `mutants-run`, so the baseline locks come from the same execution.
 
