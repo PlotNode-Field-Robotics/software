@@ -623,7 +623,8 @@ the lint (no `GITHUB_ENV`/`GITHUB_PATH` writes).
   Sizing: the baseline's full run took about 30 minutes per shard on 24
   shards; a diff night whose packages run mutates whole crates is at most
   about twice that. Each shard uploads `mutants-shard-<k>` with a `shard`
-  file naming `k/24`.
+  file naming `k/24`. At most 8 shards run at once (`max-parallel: 8`):
+  the organization's 20 concurrent jobs are shared with every judge run.
 - **Verdict** (job `verdict`, always runs): a shard artifact that is not a
   plain directory naming its own shard fails closed; `xtask
   mutants-nightly` then applies the judge's mutants rules (above, unchanged)
