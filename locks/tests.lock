@@ -718,6 +718,7 @@ rinzler::bin/rinzler runner::tests::containers_lists_every_container_or_says_why
 rinzler::bin/rinzler runner::tests::d115_check_tests_runs_as_the_judge_and_the_nightly_verdict_beside_it
 rinzler::bin/rinzler runner::tests::d115_mutation_entries_are_judged_by_the_nightly_verdict
 rinzler::bin/rinzler runner::tests::describe_names_pid_and_command
+rinzler::bin/rinzler runner::tests::dir_or_keeps_an_existing_directory_only
 rinzler::bin/rinzler runner::tests::each_command_leads_its_own_process_group
 rinzler::bin/rinzler runner::tests::every_command_gets_the_entry_s_tmpdir_when_it_has_one
 rinzler::bin/rinzler runner::tests::exec_reads_output_larger_than_a_pipe
