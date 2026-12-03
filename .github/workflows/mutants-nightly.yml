@@ -1,12 +1,14 @@
-# Nightly mutation testing on main (D-115).
+# Nightly mutation testing on main (D-115), the night shift (D-146).
 #
 # PRs run no mutation testing (the judge passes `check-tests --no-mutants`).
-# This workflow runs it on main instead, and the judge's guard job (shared
-# with SAILER's merge) blocks every PR while the newest completed run here is
-# red, or older than 36 h (`xtask mutants-fresh`, rule mutants-stale). A
-# valid FLYNN card for exactly a PR's head lets that PR pass with a warning
-# (the D-087 rule for RINZLER's nightly). Accepted trade-off (D-115): a weak
-# test can sit on main for up to a day.
+# This workflow runs it on main instead, at 08:00 UTC, in full every night
+# (a scheduled run is always `mode=full`). The judge's guard job (shared
+# with SAILER's merge, `xtask mutants-fresh`, rule mutants-stale) never
+# waits for it: the newest completed run decides, and a red verdict stops
+# PRs without a card only once the reds since the last green fall on 3
+# distinct UTC dates; no completed run for 7 days stops them too (dead-man).
+# A valid FLYNN card for exactly a PR's head lets that PR pass with a
+# warning (D-087). No merge starts a mutation run.
 #
 # Jobs:
 #   plan     (actions: read) the anchor: the newest green night, read from
@@ -15,8 +17,9 @@
 #            RINZLER's (crates/flynn/src/rinzler.rs, `xtask mutants-anchor`).
 #            mode=diff: mutate the code changed since it (the judge's plan:
 #            `xtask mutants-plan --base <anchor>`, diff and packages runs);
-#            mode=full: no green night (none, red, or older than the 3 days a
-#            marker is kept), or dispatched with full=true: the whole
+#            mode=full: every scheduled run (D-146), no green night (none,
+#            red, or older than the 3 days a marker is kept), or dispatched
+#            with full=true: the whole
 #            workspace (`mutants-run --full`), and rule 1 and D-058 still
 #            judged for every change since the floor (locks/mutants-floor.lock,
 #            B1 of the part-C review), so no change is ever anchored past
@@ -51,7 +54,7 @@ name: mutants nightly
 
 on:
   schedule:
-    - cron: "17 4 * * *"
+    - cron: "0 8 * * *" # D-146: the night shift, 08:00 UTC
   workflow_dispatch:
     inputs:
       full:
@@ -115,7 +118,8 @@ jobs:
           A="$RUNNER_TEMP/mutants-api"
           bash .github/actions/judge-guard/fetch-markers.sh mutants-nightly-marker "$A"
           flag=()
-          if [ "$FULL" = true ]; then flag=(--full); fi
+          # D-146: a scheduled run is always full; a dispatch keeps its input.
+          if [ "$FULL" = true ] || [ "$GITHUB_EVENT_NAME" = schedule ]; then flag=(--full); fi
           target/release/xtask mutants-anchor --mutants-api "$A" --git-dir .git --rev "$GITHUB_SHA" \
             --now "$(date -u +%s)" --floor-lock locks/mutants-floor.lock "${flag[@]}" | tee "$RUNNER_TEMP/anchor.txt"
           mode=$(sed -n 's/^mode=//p' "$RUNNER_TEMP/anchor.txt")
@@ -137,9 +141,9 @@ jobs:
     if: needs.plan.outputs.mode == 'full' || needs.plan.outputs.mode == 'diff'
     strategy:
       fail-fast: false
-      # At most 8 shards at once: the org has 20 concurrent jobs in all, and
-      # 24 at once would starve every judge run (3 waves of 8 instead).
-      max-parallel: 8
+      # At most 12 shards at once: the org has 20 concurrent jobs in all, so
+      # 12 leave 8 for PR checks (2 waves of 12; 24 at once would starve them).
+      max-parallel: 12
       matrix:
         k: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
     runs-on: ubuntu-24.04

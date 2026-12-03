@@ -1,6 +1,7 @@
 # RINZLER: the gate attacks itself (issue #60, D-035 B).
 #
-# Nightly, on demand, and on pushes to its own branch. Job `zoo` applies
+# Nightly, on demand, and on a push to main that changes what its verdict
+# depends on (D-146, the night shift). Job `zoo` applies
 # every zoo/ entry (known-bad PR fixtures) to a scratch copy of a tree and
 # runs the gate's real check entry points on it (crates/rinzler), twice:
 #   - side `main`: main's tree, main's xtask + privacy-gate;
@@ -20,14 +21,27 @@
 #
 # The judge (D-035 B, review-2 J-12.a; crates/flynn/src/rinzler.rs,
 # .github/actions/judge-guard) blocks every PR unless the newest completed
-# run of this workflow on main succeeded and its `rinzler-last-run` is at
-# most 36 h old and green (`xtask rinzler-fresh`). A PR that changes judge
+# run of this workflow on main (push, schedule or dispatch; cancelled runs
+# skipped) is red, or none completed for 7 days (`xtask rinzler-fresh`,
+# D-146): a red RINZLER on main means a known hole in the judge. Pending or
+# old runs never block. A PR that changes judge
 # paths also needs a green `rinzler-pr-marker` from rinzler-pr.yml for
 # exactly its head (`xtask zoo-diff`, rule zoo-diff-not-run).
 #
 # PR runs (a PR's judge) are `rinzler-pr.yml`, never this file: here only
 # this repository's own commit runs. The judge accepts a `rinzler-last-run`
-# only from this file, on main, from a schedule or dispatch event.
+# only from this file, on refs/heads/main (attempt 1), from a push, schedule
+# or dispatch event.
+#
+# The push paths are what can change the zoo verdict, derived from
+# `flynn::zoo::is_judge_path` plus zoo/: the crates and files listed in
+# locks/tcb.lock (the judge crates, locks/, privacy/, toolbox/, supply-chain/,
+# deny.toml, the root manifests and toolchain pin), the tcb locks themselves
+# (locks/), `builds_judge` (.cargo, .config, any Cargo.toml or build.rs,
+# Cargo.lock, rust-toolchain*) and `reads_judge_input` (.github/, deny.toml,
+# supply-chain/, .gitmodules, any .gitattributes). A new judge crate also
+# changes locks/tcb.lock, so it is covered. Several merges in a row queue
+# (cancel-in-progress: false; GitHub keeps one pending run, the newest).
 #
 # The unsealed path (tests and cargo-mutants on the runner, as rinzler-pr.yml
 # runs them) is `rinzler-native.yml`, a separate workflow on purpose: nothing
@@ -46,7 +60,33 @@ on:
     - cron: "23 7 * * *"
   workflow_dispatch:
   push:
-    branches: ["wip/s1-rinzler", "wip/s1-bundle"]
+    branches: [main]
+    paths:
+      - "crates/courier/**"
+      - "crates/flynn/**"
+      - "crates/flynn-lives/**"
+      - "crates/privacy-gate/**"
+      - "crates/rinzler/**"
+      - "crates/sshsig/**"
+      - "crates/xtask/**"
+      - "**/Cargo.toml"
+      - "**/build.rs"
+      - "Cargo.lock"
+      - "rust-toolchain"
+      - "rust-toolchain.toml"
+      - ".cargo"
+      - ".cargo/**"
+      - ".config"
+      - ".config/**"
+      - ".github/**"
+      - ".gitmodules"
+      - "**/.gitattributes"
+      - "locks/**"
+      - "privacy/**"
+      - "toolbox/**"
+      - "supply-chain/**"
+      - "deny.toml"
+      - "zoo/**"
 
 permissions: {}
 
@@ -56,7 +96,7 @@ defaults:
 
 concurrency:
   group: rinzler-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   zoo:
@@ -84,10 +124,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Main's side: on main, exactly this run's commit (a push run judges the
+      # commit it was started for, not a newer main that landed while it
+      # queued); on any other ref, main's tip.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: matrix.side == 'main'
         with:
-          ref: main
+          ref: ${{ github.ref == 'refs/heads/main' && github.sha || 'main' }}
           path: main
           fetch-depth: 0
           persist-credentials: false

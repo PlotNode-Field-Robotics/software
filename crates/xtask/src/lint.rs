@@ -2268,6 +2268,86 @@ mod tests {
         assert!(nightly.contains("name: mutants-nightly-marker"));
     }
 
+    /// D-146 (the night shift): mutation runs in full at 08:00 UTC on a
+    /// schedule and by dispatch only, 12 shards at a time (the baseline
+    /// too); RINZLER also runs on a push to main that touches judge paths,
+    /// and never cancels a run in progress.
+    #[test]
+    fn night_shift_workflow_shapes() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let read =
+            |f: &str| std::fs::read_to_string(root.join(".github/workflows").join(f)).unwrap();
+        let on_of = |doc: &Yaml| -> Yaml {
+            key(doc, "on")
+                .or_else(|| match doc {
+                    Yaml::Hash(h) => h.get(&Yaml::Boolean(true)),
+                    _ => None,
+                })
+                .cloned()
+                .unwrap()
+        };
+        let nightly = read("mutants-nightly.yml");
+        let n = first_doc(&nightly);
+        let mut on = triggers(&n);
+        on.sort();
+        assert_eq!(on, ["schedule", "workflow_dispatch"]);
+        assert!(nightly.contains("    - cron: \"0 8 * * *\""));
+        assert!(nightly.contains(
+            "if [ \"$FULL\" = true ] || [ \"$GITHUB_EVENT_NAME\" = schedule ]; then flag=(--full); fi"
+        ));
+        for f in ["mutants-nightly.yml", "mutants-baseline.yml"] {
+            let text = read(f);
+            let lines: Vec<&str> = text
+                .lines()
+                .filter(|l| l.trim_start().starts_with("max-parallel:"))
+                .collect();
+            assert_eq!(lines.len(), 1, "{f}");
+            assert!(
+                lines[0].trim().starts_with("max-parallel: 12"),
+                "{f}: {}",
+                lines[0]
+            );
+        }
+        let r = first_doc(&read("rinzler.yml"));
+        let on = on_of(&r);
+        let mut t = triggers(&r);
+        t.sort();
+        assert_eq!(t, ["push", "schedule", "workflow_dispatch"]);
+        let push = key(&on, "push").unwrap();
+        let list = |k: &str| -> Vec<String> {
+            key(push, k)
+                .and_then(Yaml::as_vec)
+                .map(|v| {
+                    v.iter()
+                        .filter_map(Yaml::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        assert_eq!(list("branches"), ["main"]);
+        let paths = list("paths");
+        for p in [
+            "crates/xtask/**",
+            "crates/flynn/**",
+            "crates/rinzler/**",
+            "zoo/**",
+            "locks/**",
+            ".github/**",
+            "Cargo.lock",
+            "**/Cargo.toml",
+            "toolbox/**",
+            "supply-chain/**",
+            "deny.toml",
+            "rust-toolchain.toml",
+        ] {
+            assert!(paths.iter().any(|x| x == p), "{p}");
+        }
+        assert!(!paths.iter().any(|x| x.starts_with("docs")));
+        let c = key(&r, "concurrency").unwrap();
+        assert!(key(c, "cancel-in-progress").is_some_and(is_false));
+    }
+
     /// D-115: both files with job mutants-run, or both without it (and
     /// without top-level env MUTANTS_SHARDS); never a half state.
     #[test]
