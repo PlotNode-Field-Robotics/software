@@ -131,9 +131,13 @@ real gate.
    RINZLER's (`xtask rinzler-fresh`, rule `rinzler-stale`) and the nightly
    mutants run's (`xtask mutants-fresh`, rule `mutants-stale`, D-115). The
    newest completed run of the right workflow on main (schedule or
-   dispatch, this repository, a commit on main) must have succeeded, hold
-   exactly one marker artifact whose run id and event are its own, and be
-   at most 36 h old and green. A red or stale night blocks every PR; a
+   dispatch, this repository, a commit on main; newest by run id, from the
+   workflow's run list, so a run that died before its marker blocks too)
+   must have succeeded, hold exactly one marker artifact whose run id and
+   event are its own, be a first attempt (marker and run API) whose marker
+   records the ref `refs/heads/main` (a tag named `main` looks like the
+   branch to the run API; markers of format 1, without a ref, are
+   refused), and be at most 36 h old and green. A red or stale night blocks every PR; a
    valid FLYNN card for exactly the PR head lets it pass with a warning
    (D-087; D-115 applies the same rule to the mutants night). The same
    action runs in SAILER's merge, so a red night blocks merges too.
@@ -602,54 +606,103 @@ crates it depends on, transitively).
 ## Nightly mutation testing (D-115)
 
 `.github/workflows/mutants-nightly.yml`, on a schedule (04:17 UTC) and by
-manual dispatch (input `full=true` forces a full run). Main's code only, no
-PR code, no secrets, read-only tokens, pinned actions; a gate workflow for
-the lint (no `GITHUB_ENV`/`GITHUB_PATH` writes).
+manual dispatch (input `full=true` adds a full run, see below). Main's code
+only, no PR code, no secrets, read-only tokens, pinned actions; a gate
+workflow for the lint (no `GITHUB_ENV`/`GITHUB_PATH` writes). It runs on
+`refs/heads/main` only: job `plan` fails on any other ref, and job `verdict`
+(the marker) runs only there.
 
-- **Anchor** (job `plan`, `actions: read`): the newest green night,
-  `xtask mutants-anchor` over the `mutants-nightly-marker` artifacts
-  (downloaded as data by `fetch-markers.sh`), verified by exactly the
-  provenance and marker checks the judge uses (`flynn::rinzler::last_green`):
-  a red, failed, forged, foreign or off-main run is passed over, and the
-  anchor must be an ancestor of the commit under test. Artifacts live 3
-  days and the anchor at most 7, so after a long red streak the night runs
-  in full.
+- **Anchor and floor** (job `plan`, `actions: read`): the anchor is the
+  newest green night, `xtask mutants-anchor` over the
+  `mutants-nightly-marker` artifacts (downloaded as data by
+  `fetch-markers.sh`), verified by exactly the provenance and marker checks
+  the judge uses (`flynn::rinzler::last_green`): a red, failed, forged,
+  foreign, off-main, re-run or tag-made run is passed over, and the anchor
+  must be an ancestor of the commit under test. The anchor is at most 3
+  days old, the time a marker artifact is kept (`MARKER_RETENTION_DAYS`; the
+  workflow lint caps every artifact at 3 days). The floor is the commit in
+  `locks/mutants-floor.lock` (now 4781d7a, main before D-115): everything up
+  to it was judged by a per-PR mutation judge. Unreadable API data, or a
+  floor that is not exactly one sha on main's history, fails the plan (a red
+  night), never a quiet full run.
   - `mode=diff`: the judge's plan since the anchor (`xtask mutants-plan
     --base <anchor>`: the changed `.rs` files with `--in-diff`, and the
     packages whose tests changed with `cover.diff`, D-104);
-  - `mode=full`: no green night (or `full=true`): `mutants-run --full`, the
-    whole workspace;
-  - `mode=none`: the anchor is main's head, or the plan is empty: no
-    shards, a green marker.
-- **Shards** (job `shard`): 24 runners, one `--shard k/24` each, through
-  the sealed mutants path (`xtask mutants-run`, the pinned toolbox image),
-  as `mutants-baseline.yml` does. Jobs have 120 minutes, cargo-mutants 110.
-  Sizing: the baseline's full run took about 30 minutes per shard on 24
-  shards; a diff night whose packages run mutates whole crates is at most
-  about twice that. Each shard uploads `mutants-shard-<k>` with a `shard`
-  file naming `k/24`. At most 8 shards run at once (`max-parallel: 8`):
-  the organization's 20 concurrent jobs are shared with every judge run.
-- **Verdict** (job `verdict`, always runs): a shard artifact that is not a
-  plain directory naming its own shard fails closed; `xtask
-  mutants-nightly` then applies the judge's mutants rules (above, unchanged)
-  to main's commit: any missed mutant or timeout (D-058) not in
-  `locks/mutants-missed.lock`, any unviable mutant not in
+  - `mode=full`: no green night within 3 days, or `full=true`:
+    `mutants-run --full`, the whole workspace, AND rule 1 (`mutants-missing`
+    for changed units, macro-wrapped units, `static-logic`) and D-058 for
+    every change since the floor. So there is no night without rule 1: a
+    diff night judges since a green night, which judged since a green night
+    or the floor. `full=true` can only find more than a diff night, so it
+    needs no card;
+  - `mode=none`: the anchor is main's head, or the plan since it is empty:
+    no shards, a green marker with the anchor.
+- **Shards** (job `shard`, action `.github/actions/mutants-shard`): 24
+  runners, one `--shard k/24` each, through the sealed mutants path (`xtask
+  mutants-run`, the pinned toolbox image), as `mutants-baseline.yml` does,
+  with the test seed (D-056) derived by `xtask derive-seed --judge` from the
+  anchor (or the floor) and the commit, passed to every mutant's tests. Jobs
+  have 120 minutes, cargo-mutants 110. Sizing: the baseline's full run took
+  about 30 minutes per shard on 24 shards; a diff night whose packages run
+  mutates whole crates is at most about twice that. Each shard uploads
+  `mutants-shard-<k>` with a `shard` file naming `k/24`. At most 8 shards run
+  at once (`max-parallel: 8`): the organization's 20 concurrent jobs are
+  shared with every judge run. The lint ties the shard count, the matrix
+  and the `/24` in the job name together.
+- **Verdict** (job `verdict`, action `.github/actions/mutants-verdict`): a
+  shard artifact that is not a plain directory naming its own shard fails
+  closed; `xtask mutants-nightly` then applies the judge's mutants rules
+  (above, unchanged) to main's commit: any missed mutant or timeout (D-058)
+  not in `locks/mutants-missed.lock`, any unviable mutant not in
   `locks/mutants-unviable.lock` whose unit has no caught mutant, any missing
-  or unfinished evidence, and (diff mode) rule 1 and `static-logic` for code
-  changed since the anchor, make the run red. A full run judges no unit as
-  changed (rule 1 needs an anchor).
+  or unfinished evidence, and rule 1 and `static-logic` for the code changed
+  since the anchor (diff) or the floor (full), make the run red.
 - **Marker**: `mutants-nightly-marker` (`last-run.json`, format
-  `mutants-nightly/1`: sha, run id, event, finished_at, anchor, shards,
-  tested, caught, errors, ok), written whatever happened (green only with a
-  successful verdict whose stats show 0 errors), kept 3 days.
+  `mutants-nightly/2`: sha, run id, run attempt, event, ref, finished_at,
+  anchor, shards, tested, caught, errors, ok), written whatever happened
+  (green only with a successful verdict whose stats show 0 errors), kept 3
+  days.
+- **Self-test** (judge-selftest.yml, every `wip/**` push): jobs
+  `mutants-run-weakened` and `tests-check-weakened` run the same two actions
+  with the branch's xtask over cfa9ce7 (a weakened assertion in
+  `crates/sshsig/tests/sshsig.rs`) from a8e62ce, and require the verdict to
+  refuse exactly `mutant-missed` for `delete match arm "--require-uv"`.
 
-The judge's guard blocks every PR while the newest completed nightly run is
-red or older than 36 h (see job `guard`). A red night is cleared by a fix
-that lands (a carded PR: tests, or a lock line for an accepted miss) or by
-Joshua's card on the PR (D-115). Bootstrap: after this lands, dispatch
-`mutants-nightly.yml` on main once; until its first green marker exists,
-every unsigned PR is blocked. Accepted trade-off (D-115): a weak test can
-sit on main for up to a day.
+The judge's guard blocks every PR unless the newest completed run of this
+workflow on main (by run id, from the workflow's run list, so a run that
+died before its marker counts too) is green, at most 36 h old, a first
+attempt, and from `refs/heads/main` (see job `guard`). A red night is
+cleared by a fix that lands (a carded PR: tests, or a lock line for an
+accepted miss) or by Joshua's card on the PR (D-115, D-087). Accepted
+trade-off (D-115): a weak test can sit on main for up to a day.
+
+**After this lands** (markers of format 1 are refused from then on): dispatch
+on main `rinzler.yml` and `mutants-nightly.yml` once each (or wait for the
+schedules); until each has a green format-2 marker, every unsigned PR is
+blocked. A PR that changes judge paths also needs a new `rinzler-pr.yml`
+dispatch for its head (format 2).
+
+**Before the first full night** (S4): the first night has no anchor, so it
+is a full run judged against `locks/mutants-missed.lock` and
+`locks/mutants-unviable.lock`; any miss or unviable mutant those locks lack
+makes it red. Check them first: dispatch `mutants-baseline.yml` on main
+(workflow_dispatch; it mutates the whole workspace with the same sealed
+path and writes both locks with `xtask mutants-lock`), download its
+artifact `mutants-missed-lock` (both files) and `diff` each file against
+the one on main. Apart from `#` comment lines they must be identical, and
+its step summary's "lock lines" counts must match main's files. A line the
+run has and main lacks is a miss (or an unviable mutant) main has today:
+fix it or lock it with a carded PR before the first full night, or that
+night is red. A line main has and the run lacks is stale and harmless.
+Then dispatch `mutants-nightly.yml` (it is `mode=full` anyway). One
+difference remains: the nightly passes the judge's test seed (D-056), the
+baseline does not, so a test that depends on the seed can differ.
+
+Retention follow-up: markers are kept 3 days because the workflow lint
+caps every artifact at 3 (`MAX_RETENTION_DAYS`). Allowing longer retention
+for the three marker artifacts only (a named exception in the lint, a
+carded change after this lands) would let the anchor live longer and make
+full nights rarer; the floor already keeps them safe.
 
 ## FLYNN KEY guard cards
 
