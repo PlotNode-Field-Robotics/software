@@ -2308,6 +2308,53 @@ mod tests {
         assert!(nightly.contains("name: mutants-nightly-marker"));
     }
 
+    /// Owner decision 2026-12-03 (on-merge-checks): both main runs start on
+    /// every push to main and only there, never cancel a run in progress,
+    /// keep their marker 90 days, and still keep a schedule (drift alarm).
+    #[test]
+    fn main_runs_start_on_every_push_to_main_and_keep_their_marker() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for (file, marker) in LONG_RETENTION {
+            let text = std::fs::read_to_string(root.join(".github/workflows").join(file)).unwrap();
+            let doc = &YamlLoader::load_from_str(&text).unwrap()[0];
+            let on = key(doc, "on")
+                .or_else(|| match doc {
+                    Yaml::Hash(h) => h.get(&Yaml::Boolean(true)),
+                    _ => None,
+                })
+                .unwrap();
+            let branches: Vec<&str> = key(on, "push")
+                .and_then(|p| key(p, "branches"))
+                .and_then(Yaml::as_vec)
+                .unwrap()
+                .iter()
+                .filter_map(Yaml::as_str)
+                .collect();
+            assert_eq!(branches, ["main"], "{file}");
+            assert!(
+                key(on, "push").and_then(|p| key(p, "paths")).is_none(),
+                "{file}"
+            );
+            assert!(key(on, "schedule").is_some() && key(on, "workflow_dispatch").is_some());
+            assert!(
+                !triggers(doc).iter().any(|t| t.starts_with("pull_request")),
+                "{file}"
+            );
+            let c = key(doc, "concurrency").unwrap();
+            assert!(key(c, "cancel-in-progress").is_some_and(is_false), "{file}");
+            let at = text.find(&format!("name: {marker}\n")).unwrap();
+            let line = text[at..]
+                .lines()
+                .find(|l| l.trim_start().starts_with("retention-days:"))
+                .unwrap();
+            assert_eq!(
+                line.trim().split(" #").next(),
+                Some("retention-days: 90"),
+                "{file}"
+            );
+        }
+    }
+
     /// D-115: both files with job mutants-run, or both without it (and
     /// without top-level env MUTANTS_SHARDS); never a half state.
     #[test]

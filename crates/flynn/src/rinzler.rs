@@ -60,16 +60,18 @@ pub const MUTANTS_FORMAT: &str = "mutants-nightly/2";
 pub const MAIN_REF: &str = "refs/heads/main";
 /// Oldest marker the judge accepts.
 pub const MAX_AGE_SECS: i64 = 36 * 3600;
-/// How long the workflows keep a marker artifact (`retention-days`; the
-/// workflow lint caps every artifact at 3 days).
-pub const MARKER_RETENTION_DAYS: i64 = 3;
+/// How long the workflows keep a main marker artifact (`retention-days`;
+/// owner decision 2026-12-03: the workflow lint allows the two main markers
+/// up to 90 days, GitHub's maximum in a public repository, `LONG_RETENTION`;
+/// the PR marker keeps the 3-day cap).
+pub const MARKER_RETENTION_DAYS: i64 = 90;
 /// Oldest green night the nightly mutates from ([`last_green`]), and the
 /// oldest main marker the judge reads by content ([`verify_main`]): never
 /// older than a marker is kept, so neither assumes a marker that may have
 /// expired (B1). Older, or none: a full run, with rule 1 from the floor.
 /// (A literal, not `MARKER_RETENTION_DAYS * 86400`: arithmetic in a const
 /// is logic no mutant reaches, rule static-logic; a test ties the two.)
-pub const ANCHOR_MAX_AGE_SECS: i64 = 259_200;
+pub const ANCHOR_MAX_AGE_SECS: i64 = 7_776_000;
 /// Largest marker file read.
 pub const MAX_MARKER: u64 = 64 * 1024;
 
@@ -397,11 +399,8 @@ pub struct Content<'a> {
 /// [`ANCHOR_MAX_AGE_SECS`] old (as long as a marker is kept). A run whose
 /// commit main has moved past in a way that matters blocks, naming the run
 /// of the tip that is queued or running (`runs-live.json`, information
-/// only) or saying that none is.
-///
-/// Transition: a marker at most [`MAX_AGE_SECS`] old also passes when main
-/// changed since (the age rule this replaces), until rinzler.yml and
-/// mutants-nightly.yml run on every push to main.
+/// only) or saying that none is. Age never excuses a change: a run of the
+/// old judge never vouches for a new one.
 pub fn verify_main(
     dir: &Path,
     want: Want,
@@ -743,15 +742,6 @@ fn scan<M: RunMarker>(
                     "{ok}; nothing it depends on changed from {head} to main's tip {}",
                     c.tip
                 )),
-                Some(what)
-                    if now - created <= MAX_AGE_SECS
-                        && m.check(now, MAX_AGE_SECS, Some(want_sha)).is_ok() =>
-                {
-                    Ok(format!(
-                        "{ok}; since {head}: {what}; passed by the {}h rule until this workflow runs on every push to main",
-                        MAX_AGE_SECS / 3600
-                    ))
-                }
                 Some(what) => Err(format!(
                     "it ran at {head}, and main changed since ({what}); {}",
                     waiting(dir, workflow, c.tip)
@@ -1008,7 +998,7 @@ mod tests {
                 .unwrap_err()
                 .contains("none found")
         );
-        // A two-day-old green night is still an anchor (3 days max).
+        // A two-day-old green night is still an anchor (90 days max).
         api.add(art(
             1,
             MUTANTS_ARTIFACT,
@@ -1063,13 +1053,13 @@ mod tests {
                 .0
                 .contains("run 1005")
         );
-        // Older than 3 days: no anchor (a full run).
+        // Older than 90 days: no anchor (a full run).
         let mut api = Api::new("anchor-old");
         api.add(art(
             1,
             MUTANTS_ARTIFACT,
-            "2026-11-20T08:00:00Z",
-            Some((MAIN, NOW - 8 * 86400, true)),
+            "2026-09-01T08:00:00Z",
+            Some((MAIN, NOW - 91 * 86400, true)),
         ));
         let e = last_green(&api.dir, &on_main, NOW).unwrap().unwrap_err();
         assert!(e.contains("no green run (1 red or unusable"), "{e}");
@@ -1101,8 +1091,8 @@ mod tests {
                 .contains("bad artifact list")
         );
         // The anchor's age limit is the markers' retention (B1): exactly
-        // 72 h is an anchor, one second more is not.
-        assert_eq!(ANCHOR_MAX_AGE_SECS, 72 * 3600);
+        // 90 days is an anchor, one second more is not.
+        assert_eq!(ANCHOR_MAX_AGE_SECS, 90 * 86400);
         for (at, ok) in [
             (NOW - ANCHOR_MAX_AGE_SECS, true),
             (NOW - ANCHOR_MAX_AGE_SECS - 1, false),
@@ -1347,15 +1337,18 @@ mod tests {
     }
 
     /// B1: the anchor never assumes a marker older than the workflows keep
-    /// it: every marker artifact is kept exactly MARKER_RETENTION_DAYS.
+    /// it: both main markers are kept exactly MARKER_RETENTION_DAYS (90,
+    /// owner decision 2026-12-03); the PR marker 3 (the lint's cap; the
+    /// judge reads it for at most MAX_AGE_SECS).
     #[test]
     fn marker_retention_matches_the_anchor_age() {
         assert_eq!(ANCHOR_MAX_AGE_SECS, MARKER_RETENTION_DAYS * 86400);
+        assert_eq!(MARKER_RETENTION_DAYS, 90);
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        for (wf, name) in [
-            (MUTANTS_WORKFLOW, MUTANTS_ARTIFACT),
-            (WORKFLOW, NIGHTLY_ARTIFACT),
-            (PR_WORKFLOW, PR_ARTIFACT),
+        for (wf, name, days) in [
+            (MUTANTS_WORKFLOW, MUTANTS_ARTIFACT, MARKER_RETENTION_DAYS),
+            (WORKFLOW, NIGHTLY_ARTIFACT, MARKER_RETENTION_DAYS),
+            (PR_WORKFLOW, PR_ARTIFACT, 3),
         ] {
             let text = std::fs::read_to_string(root.join(wf)).unwrap();
             let at = text.find(&format!("name: {name}\n")).unwrap();
@@ -1364,11 +1357,8 @@ mod tests {
                 .lines()
                 .find(|l| l.trim_start().starts_with("retention-days:"))
                 .unwrap();
-            assert_eq!(
-                line.trim(),
-                format!("retention-days: {MARKER_RETENTION_DAYS}"),
-                "{wf}"
-            );
+            let value = line.trim().split(" #").next().unwrap();
+            assert_eq!(value, format!("retention-days: {days}"), "{wf}");
         }
     }
 
@@ -2003,12 +1993,12 @@ mod tests {
         );
     }
 
-    /// The age bound (artifact and marker clock), and the transition:
-    /// a marker at most 36 h old passes although main changed since, until
-    /// the push-to-main runs are on main.
+    /// The 90-day bound (artifact and marker clock); age never excuses a
+    /// change: a run seconds old whose commit main has moved past in a way
+    /// that matters blocks (the former 36 h rule is gone).
     #[test]
     fn main_marker_bounds_are_exact() {
-        assert_eq!(ANCHOR_MAX_AGE_SECS, 259_200);
+        assert_eq!(ANCHOR_MAX_AGE_SECS, 7_776_000);
         for (at, ok) in [
             (NOW - ANCHOR_MAX_AGE_SECS, true),
             (NOW - ANCHOR_MAX_AGE_SECS - 1, false),
@@ -2021,29 +2011,17 @@ mod tests {
                 "{at}"
             );
         }
-        // Artifact clock and marker clock, each on its own.
-        for (created, finished, ok) in [
-            (NOW - MAX_AGE_SECS, NOW - MAX_AGE_SECS, true),
-            (NOW - MAX_AGE_SECS - 1, NOW - 60, false),
-            (NOW - 60, NOW - MAX_AGE_SECS - 1, false),
-        ] {
-            let mut api = Api::new("transition");
-            api.add(art(
-                1,
-                NIGHTLY_ARTIFACT,
-                &crate::util::format_utc(created),
-                Some((MAIN, finished, true)),
-            ));
-            let r = by_content(&api, Want::Nightly, TIP, Some("z"));
-            assert_eq!(r.is_ok(), ok, "{created} {finished}: {r:?}");
-            if let Ok(s) = r {
-                assert!(
-                    s.ends_with(&format!(
-                        "; since {MAIN}: z; passed by the 36h rule until this workflow runs on every push to main"
-                    )),
-                    "{s}"
-                );
-            }
+        for at in [NOW - 60, NOW - MAX_AGE_SECS] {
+            let mut api = Api::new("young");
+            green_at(&mut api, NIGHTLY_ARTIFACT, at);
+            let e = by_content(&api, Want::Nightly, TIP, Some("z")).unwrap_err();
+            assert!(
+                e.contains(&format!(
+                    "run 1001: it ran at {MAIN}, and main changed since (z); "
+                )),
+                "{e}"
+            );
+            assert!(by_content(&api, Want::Nightly, TIP, None).is_ok());
         }
     }
 

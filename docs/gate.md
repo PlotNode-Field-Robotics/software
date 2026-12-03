@@ -616,8 +616,8 @@ crates it depends on, transitively).
 
 ## Nightly mutation testing (D-115)
 
-`.github/workflows/mutants-nightly.yml`, on a schedule (04:17 UTC) and by
-manual dispatch (input `full=true` adds a full run, see below). Main's code
+`.github/workflows/mutants-nightly.yml`, on every push to main, on a
+schedule (04:17 UTC, a drift alarm only) and by manual dispatch (input `full=true` adds a full run, see below). Main's code
 only, no PR code, no secrets, read-only tokens, pinned actions; a gate
 workflow for the lint (no `GITHUB_ENV`/`GITHUB_PATH` writes). It runs on
 `refs/heads/main` only: job `plan` fails on any other ref, and the marker
@@ -630,9 +630,9 @@ artifact is uploaded from another ref.
   `fetch-markers.sh`), verified by exactly the provenance and marker checks
   the judge uses (`flynn::rinzler::last_green`): a red, failed, forged,
   foreign, off-main, re-run or tag-made run is passed over, and the anchor
-  must be an ancestor of the commit under test. The anchor is at most 3
-  days old, the time a marker artifact is kept (`MARKER_RETENTION_DAYS`; the
-  workflow lint caps every artifact at 3 days). The floor is the commit in
+  must be an ancestor of the commit under test. The anchor is at most 90
+  days old, the time a main marker artifact is kept
+  (`MARKER_RETENTION_DAYS`, see Retention below). The floor is the commit in
   `locks/mutants-floor.lock` (now 4781d7a, main before D-115): everything up
   to it was judged by a per-PR mutation judge. Unreadable API data, or a
   floor that is not exactly one sha on main's history, fails the plan (a red
@@ -640,7 +640,7 @@ artifact is uploaded from another ref.
   - `mode=diff`: the judge's plan since the anchor (`xtask mutants-plan
     --base <anchor>`: the changed `.rs` files with `--in-diff`, and the
     packages whose tests changed with `cover.diff`, D-104);
-  - `mode=full`: no green night within 3 days, `full=true`, or, since the
+  - `mode=full`: no green night within 90 days, `full=true`, or, since the
     anchor, a change to the mutation tooling or a build-steering file
     (D-144, `bans::forces_full`): the three mutants locks
     (`mutants-missed`, `mutants-unviable`, `mutants-floor`), the sealed
@@ -684,7 +684,7 @@ artifact is uploaded from another ref.
 - **Marker**: `mutants-nightly-marker` (`last-run.json`, format
   `mutants-nightly/2`: sha, run id, run attempt, event, ref, finished_at,
   anchor, shards, tested, caught, errors, ok), written whatever happened
-  (green only with a successful verdict whose stats show 0 errors), kept 3
+  (green only with a successful verdict whose stats show 0 errors), kept 90
   days.
 - **Self-test** (judge-selftest.yml, every `wip/**` push): jobs
   `mutants-run-weakened` and `tests-check-weakened` run the same two actions
@@ -726,10 +726,10 @@ baseline does not, so a test that depends on the seed can differ.
 Retention (D-127): the workflow lint
 caps every artifact at 3 days (`MAX_RETENTION_DAYS`) except the two main
 markers, `rinzler.yml`'s `rinzler-last-run` and this workflow's
-`mutants-nightly-marker` (`LONG_RETENTION`), which may be kept up to 90
-days, GitHub's maximum for a public repository. The workflows use that once
-they run on every push to main (the following change); until then they keep
-3 days.
+`mutants-nightly-marker` (`LONG_RETENTION`), which are kept 90 days,
+GitHub's maximum for a public repository (`MARKER_RETENTION_DAYS`). So a
+main without merges stays open for 90 days without any schedule, and the
+anchor may be as old.
 
 ## FLYNN KEY guard cards
 
@@ -986,13 +986,17 @@ escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge'
   (`cancel-in-progress: false` makes GitHub cancel a pending run when a
   newer one queues): the newest completed run that was not cancelled does,
   and the content test still refuses it if main changed what it judged.
-  Transition: until both workflows run on every push to main, a marker at
-  most 36 h old also passes when main changed since (the former age rule).
-  Zoo entries `mutants-fresh-run-before-code-change` (a new crate: full),
+  Both workflows run on every push to main (no path filter,
+  `cancel-in-progress: false`), so each merge produces the run that speaks
+  for the new tip; the schedules stay only as a drift alarm, and no rule
+  depends on `event == schedule`. Zoo entries
+  `mutants-fresh-run-before-code-change` (a new crate: full),
   `mutants-fresh-run-before-rust-change` (one new Rust file: a diff run)
   and `control-mutants-fresh-docs-since-run` hold both sides of the
-  mutation rule; RINZLER's own rule gets its entries (check
-  `rinzler-fresh`, `rinzler.json.tmpl`) once this judge is main's.
+  mutation rule; `rinzler-fresh-run-before-judge-change` (a new crate,
+  `Cargo.lock` is in the trusted base) and
+  `control-rinzler-fresh-docs-since-run` hold both sides of RINZLER's
+  (check `rinzler-fresh`, `rinzler.json.tmpl`).
 
   Known gaps of the mutation rule. (1) Many packages' tests read files
   outside their package through the repository root (`../..`): flynn
