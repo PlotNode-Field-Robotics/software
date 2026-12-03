@@ -141,7 +141,10 @@ locks/miracle.toml.sig
 locks/mutants-floor.lock
 locks/mutants-missed.lock
 locks/mutants-unviable.lock
+locks/overrides/pr13-1f178d2.card
 locks/overrides/pr6-a769a07.card
+locks/overrides/pr7-33822e9.card
+locks/overrides/pr8-4781d7a.card
 locks/protected-paths.txt
 locks/ruleset-baseline.json
 locks/settings-baseline.json
