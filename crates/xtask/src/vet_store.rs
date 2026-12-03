@@ -14,6 +14,9 @@
 //! main's `config.toml`. So a crafted file cannot add an import, an audit, a
 //! policy or a criteria: no text of it reaches the store except crate names,
 //! versions, known criteria names and one-line notes from a small alphabet.
+//! Every exemption must carry the exact name of a crates.io package in the
+//! product's `Cargo.lock` (cargo-vet matches by exact name), and nothing else
+//! may sit in the product's `supply-chain/` directory.
 //!
 //! Why the layout matters: `cargo vet --locked` (0.10.3) refuses a store file
 //! that differs from its own serialisation (`Store::validate` with
@@ -36,6 +39,8 @@ const AUDITS: &str = "audits.toml";
 const IMPORTS: &str = "imports.lock";
 const MANIFEST: &str = "Cargo.toml";
 const LOCKFILE: &str = "Cargo.lock";
+/// The one source cargo-vet treats as third party (see `lock_packages`).
+const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 /// cargo-vet's built-in criteria (src/format.rs, `SAFE_TO_DEPLOY`, `SAFE_TO_RUN`).
 const BUILTIN: [&str; 2] = ["safe-to-deploy", "safe-to-run"];
 /// Bounds that keep the judge summary under GitHub's limit of 1 MiB a step.
@@ -521,7 +526,8 @@ fn read_regular(path: &Path, max: u64) -> Result<String, String> {
 }
 
 /// The PR's exemptions text. No `supply-chain` directory or no file in it
-/// means no exemptions; a symlink or anything else in their place is refused.
+/// means no exemptions; a symlink or anything else in their place, and any
+/// other entry in that directory, is refused.
 pub fn read_exemptions(product: &Path) -> Result<String, String> {
     let dir = product.join(STORE_DIR);
     match kind(&dir) {
@@ -529,11 +535,100 @@ pub fn read_exemptions(product: &Path) -> Result<String, String> {
         Some(t) if t.is_dir() => {}
         Some(_) => return refuse(format!("the product's {STORE_DIR} is not a directory")),
     }
+    // Nothing else may sit beside the list (review N2): cargo-vet's own file
+    // names there would read as a store the judge never uses.
+    let entries = std::fs::read_dir(&dir)
+        .and_then(|d| d.collect::<Result<Vec<_>, _>>())
+        .or_else(|e| refuse(format!("the product's {STORE_DIR} cannot be listed ({e})")))?;
+    let mut names: Vec<String> = entries
+        .iter()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n != EXEMPTIONS_FILE)
+        .collect();
+    names.sort();
+    if let Some(n) = names.first() {
+        return refuse(format!(
+            "the product's {STORE_DIR} may hold only {EXEMPTIONS_FILE}, not \"{}\"",
+            show(n)
+        ));
+    }
     let file = dir.join(EXEMPTIONS_FILE);
     if kind(&file).is_none() {
         return Ok(String::new());
     }
     read_regular(&file, MAX_FILE).or_else(|e| refuse(format!("the exemptions file: {e}")))
+}
+
+/// The names of the crates.io packages in the product's `Cargo.lock`: the
+/// packages cargo-vet audits (cargo_metadata 0.20.0, `Source::is_crates_io`:
+/// exactly this source string). Git and path packages are not among them.
+pub fn lock_packages(lock_toml: &str) -> Result<BTreeSet<String>, String> {
+    let t: toml::Table = match toml::from_str(lock_toml) {
+        Ok(t) => t,
+        Err(e) => {
+            return refuse(format!(
+                "the product's {LOCKFILE} is not valid TOML ({})",
+                show(&e.to_string())
+            ));
+        }
+    };
+    let mut set = BTreeSet::new();
+    let packages = match t.get("package") {
+        None => return Ok(set),
+        Some(toml::Value::Array(a)) => a,
+        Some(_) => return refuse(format!("the product's {LOCKFILE}: package is not a list")),
+    };
+    for p in packages {
+        let (Some(toml::Value::String(name)), source) = (p.get("name"), p.get("source")) else {
+            return refuse(format!(
+                "the product's {LOCKFILE}: a package without a name"
+            ));
+        };
+        if matches!(source, Some(toml::Value::String(s)) if s == CRATES_IO) {
+            set.insert(name.clone());
+        }
+    }
+    Ok(set)
+}
+
+/// crates.io treats names that differ only in case or in `-` / `_` as one.
+fn fold(name: &str) -> String {
+    name.to_ascii_lowercase().replace('_', "-")
+}
+
+/// cargo-vet matches an exemption to a package by the exact name. So every
+/// exemption must carry the exact name of a crates.io package the product
+/// locks: a differently-cased or `-`/`_` spelling, or a name the product
+/// does not depend on, would sit in the summary and cover nothing.
+pub fn bind_names(list: &[Exemption], locked: &BTreeSet<String>) -> Result<(), String> {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for e in list {
+        if !seen.insert(&e.name) {
+            continue;
+        }
+        if locked.contains(&e.name) {
+            continue;
+        }
+        return match locked.iter().find(|l| fold(l) == fold(&e.name)) {
+            Some(l) => refuse(format!(
+                "exemptions.{} is not a package name; the product's {LOCKFILE} spells it {l}",
+                e.name
+            )),
+            None => refuse(format!(
+                "exemptions.{} is not a crates.io package in the product's {LOCKFILE}",
+                e.name
+            )),
+        };
+    }
+    let names: Vec<&str> = seen.into_iter().collect();
+    for (i, a) in names.iter().enumerate() {
+        if let Some(b) = names[i + 1..].iter().find(|b| fold(b) == fold(a)) {
+            return refuse(format!(
+                "exemptions.{a} and exemptions.{b} are the same crates.io name"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The product workspace as the dependency checks need it: a real directory
@@ -584,6 +679,9 @@ pub fn run(o: &Opts, token: &str) -> Result<String, String> {
     let product = o.src.join(root);
     check_layout(&product)?;
     let list = parse_exemptions(&read_exemptions(&product)?, &criteria)?;
+    let lock = read_regular(&product.join(LOCKFILE), MAX_POLICY_FILE)
+        .or_else(|e| refuse(format!("the product's {LOCKFILE}: {e}")))?;
+    bind_names(&list, &lock_packages(&lock)?)?;
     let text = summary(&list);
     let log = log_block(token, &text)?;
     std::fs::create_dir(o.out).map_err(|e| format!("cannot create the store directory: {e}"))?;
@@ -1283,6 +1381,37 @@ mod tests {
             read_exemptions(&f).unwrap_err(),
             "product-vet-shape: the product's supply-chain is not a directory"
         );
+        // Nothing else may sit in the directory: a file, a directory or a link,
+        // with or without the list beside it. The first name in byte order is shown.
+        let only = |d: &Path, name: &str| {
+            assert_eq!(
+                read_exemptions(d).unwrap_err(),
+                format!(
+                    "product-vet-shape: the product's supply-chain may hold only exemptions.toml, not \"{name}\""
+                )
+            );
+        };
+        let x = tempdir("vet-store-exemptions-extra");
+        put(&x, "supply-chain/exemptions.toml", ONE);
+        put(
+            &x,
+            "supply-chain/config.toml",
+            "[imports.x]\nurl = \"https://example.invalid/a\"\n",
+        );
+        only(&x, "config.toml");
+        put(&x, "supply-chain/audits.toml", "");
+        only(&x, "audits.toml");
+        let y = tempdir("vet-store-exemptions-extra-dir");
+        std::fs::create_dir_all(y.join("supply-chain/exemptions.toml.d")).unwrap();
+        only(&y, "exemptions.toml.d");
+        let z = tempdir("vet-store-exemptions-extra-link");
+        std::fs::create_dir(z.join("supply-chain")).unwrap();
+        std::os::unix::fs::symlink(
+            d.join("supply-chain/exemptions.toml"),
+            z.join("supply-chain/Exemptions.toml"),
+        )
+        .unwrap();
+        only(&z, "Exemptions.toml");
         // Too large.
         let big = tempdir("vet-store-exemptions-big");
         put(&big, "supply-chain/exemptions.toml", &"#".repeat(262_145));
@@ -1334,6 +1463,127 @@ mod tests {
     const AUDITS_TEXT: &str = "\n# cargo-vet audits file\n\n[audits]\n";
     const IMPORTS_TEXT: &str = "\n# cargo-vet imports lock\n";
 
+    const REG: &str = "registry+https://github.com/rust-lang/crates.io-index";
+    /// A product lockfile: cfg-if from crates.io, one git package, one member.
+    const LOCK: &str = "version = 4\n\n[[package]]\nname = \"cfg-if\"\nversion = \"1.0.5\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"00\"\n\n[[package]]\nname = \"from-git\"\nversion = \"0.1.0\"\nsource = \"git+https://example.invalid/x?rev=1#1\"\n\n[[package]]\nname = \"member\"\nversion = \"0.0.0\"\ndependencies = [\n \"cfg-if\",\n]\n";
+
+    fn set(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn lock_packages_are_the_crates_io_ones_only() {
+        assert_eq!(lock_packages(LOCK), Ok(set(&["cfg-if"])));
+        assert_eq!(lock_packages("version = 4\n"), Ok(set(&[])));
+        // Another registry, or a look-alike of the crates.io source, does not count.
+        for source in [
+            "registry+https://example.invalid/index",
+            "sparse+https://index.crates.io/",
+            "registry+https://github.com/rust-lang/crates.io-index/",
+            "git+https://github.com/rust-lang/crates.io-index",
+        ] {
+            let t =
+                format!("[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsource = \"{source}\"\n");
+            assert_eq!(lock_packages(&t), Ok(set(&[])), "{source}");
+        }
+        let two = format!(
+            "[[package]]\nname = \"b\"\nversion = \"1.0.0\"\nsource = \"{REG}\"\n\n[[package]]\nname = \"a\"\nversion = \"2.0.0\"\nsource = \"{REG}\"\n\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsource = \"{REG}\"\n"
+        );
+        assert_eq!(lock_packages(&two), Ok(set(&["a", "b"])));
+        assert!(
+            lock_packages("[[package\n")
+                .unwrap_err()
+                .starts_with("product-vet-shape: the product's Cargo.lock is not valid TOML (")
+        );
+        assert_eq!(
+            lock_packages("package = 1\n").unwrap_err(),
+            "product-vet-shape: the product's Cargo.lock: package is not a list"
+        );
+        for t in [
+            "[[package]]\nversion = \"1.0.0\"\n",
+            "[[package]]\nname = 1\n",
+            "package = [1]\n",
+        ] {
+            assert_eq!(
+                lock_packages(t).unwrap_err(),
+                "product-vet-shape: the product's Cargo.lock: a package without a name",
+                "{t}"
+            );
+        }
+    }
+
+    #[test]
+    fn exemption_names_are_bound_to_locked_crates_io_packages() {
+        let locked = set(&["cfg-if", "serde_json", "Inflector"]);
+        let e = |n: &str, v: &str| ex(n, v, "safe-to-deploy", None);
+        assert_eq!(bind_names(&[], &locked), Ok(()));
+        assert_eq!(bind_names(&[], &set(&[])), Ok(()));
+        // Exact names pass, any version, several versions of one name too.
+        assert_eq!(
+            bind_names(
+                &[
+                    e("Inflector", "0.11.4"),
+                    e("cfg-if", "0.1.10"),
+                    e("cfg-if", "1.0.5"),
+                    e("serde_json", "1.0.0")
+                ],
+                &locked
+            ),
+            Ok(())
+        );
+        // Not a dependency at all (or only a git or path one).
+        assert_eq!(
+            bind_names(&[e("cfg-if", "1.0.5"), e("left-pad", "1.0.0")], &locked).unwrap_err(),
+            "product-vet-shape: exemptions.left-pad is not a crates.io package in the product's Cargo.lock"
+        );
+        assert_eq!(
+            bind_names(&[e("cfg-if", "1.0.5")], &set(&[])).unwrap_err(),
+            "product-vet-shape: exemptions.cfg-if is not a crates.io package in the product's Cargo.lock"
+        );
+        // Another case, or `_` for `-`: cargo-vet would not match it.
+        for (wrong, right) in [
+            ("Cfg-If", "cfg-if"),
+            ("cfg_if", "cfg-if"),
+            ("serde-json", "serde_json"),
+            ("inflector", "Inflector"),
+        ] {
+            assert_eq!(
+                bind_names(&[e(wrong, "1.0.0")], &locked).unwrap_err(),
+                format!(
+                    "product-vet-shape: exemptions.{wrong} is not a package name; the product's Cargo.lock spells it {right}"
+                )
+            );
+        }
+        // Two spellings of one crates.io name, even if a lockfile held both.
+        let both = set(&["cfg-if", "cfg_if", "other"]);
+        assert_eq!(
+            bind_names(
+                &[
+                    e("cfg-if", "1.0.5"),
+                    e("cfg_if", "1.0.5"),
+                    e("other", "1.0.0")
+                ],
+                &both
+            )
+            .unwrap_err(),
+            "product-vet-shape: exemptions.cfg-if and exemptions.cfg_if are the same crates.io name"
+        );
+        let cased = set(&["Other", "aa", "other"]);
+        assert_eq!(
+            bind_names(
+                &[e("Other", "1.0.0"), e("aa", "1.0.0"), e("other", "1.0.0")],
+                &cased
+            )
+            .unwrap_err(),
+            "product-vet-shape: exemptions.Other and exemptions.other are the same crates.io name"
+        );
+        assert_eq!(
+            bind_names(&[e("aa", "1.0.0"), e("other", "1.0.0")], &cased),
+            Ok(())
+        );
+        assert_eq!(fold("Serde_JSON-x"), "serde-json-x");
+    }
+
     /// A work directory with main's base and a product tree in the target.
     fn world(tag: &str, exemptions: Option<&str>) -> std::path::PathBuf {
         let d = tempdir(tag);
@@ -1341,7 +1591,7 @@ mod tests {
         put(&d, "base/audits.toml", AUDITS_TEXT);
         put(&d, "base/imports.lock", IMPORTS_TEXT);
         put(&d, "src/flynnos/Cargo.toml", "[workspace]\n");
-        put(&d, "src/flynnos/Cargo.lock", "version = 4\n");
+        put(&d, "src/flynnos/Cargo.lock", LOCK);
         if let Some(t) = exemptions {
             put(&d, "src/flynnos/supply-chain/exemptions.toml", t);
         }
@@ -1435,6 +1685,42 @@ mod tests {
         assert_eq!(
             go(&d, "flynnos").unwrap_err(),
             "product-vet-shape: top-level key \"imports\" is not allowed; the file may hold only [[exemptions.NAME]] tables"
+        );
+        nothing(&d);
+        // An exemption for something the product does not lock from crates.io.
+        let d = world(
+            "vet-store-run-unbound",
+            Some(&ONE.replace("cfg-if", "from-git")),
+        );
+        assert_eq!(
+            go(&d, "flynnos").unwrap_err(),
+            "product-vet-shape: exemptions.from-git is not a crates.io package in the product's Cargo.lock"
+        );
+        nothing(&d);
+        let d = world(
+            "vet-store-run-cased",
+            Some(&ONE.replace("cfg-if", "Cfg_If")),
+        );
+        assert_eq!(
+            go(&d, "flynnos").unwrap_err(),
+            "product-vet-shape: exemptions.Cfg_If is not a package name; the product's Cargo.lock spells it cfg-if"
+        );
+        nothing(&d);
+        // A second file beside the list.
+        let d = world("vet-store-run-extra", Some(ONE));
+        put(&d, "src/flynnos/supply-chain/imports.lock", "");
+        assert_eq!(
+            go(&d, "flynnos").unwrap_err(),
+            "product-vet-shape: the product's supply-chain may hold only exemptions.toml, not \"imports.lock\""
+        );
+        nothing(&d);
+        // A lockfile that is not TOML.
+        let d = world("vet-store-run-badlock", Some(ONE));
+        put(&d, "src/flynnos/Cargo.lock", "[[package\n");
+        assert!(
+            go(&d, "flynnos")
+                .unwrap_err()
+                .starts_with("product-vet-shape: the product's Cargo.lock is not valid TOML (")
         );
         nothing(&d);
         // The caller's product root is not this build's.

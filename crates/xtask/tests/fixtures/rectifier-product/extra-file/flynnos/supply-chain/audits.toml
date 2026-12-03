@@ -1,0 +1,7 @@
+
+# cargo-vet audits file
+
+[[audits.cfg-if]]
+who = "nobody"
+criteria = "safe-to-deploy"
+version = "1.0.5"

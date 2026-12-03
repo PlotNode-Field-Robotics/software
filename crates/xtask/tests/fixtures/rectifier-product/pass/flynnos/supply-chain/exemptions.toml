@@ -1,31 +1,29 @@
-# Self-test data: the exemptions a product PR lists (D-148). Only cfg-if is a
-# real dependency of this fixture; the rest exercises the order and the layout
-# cargo vet --locked insists on, and the notes try to leave the job summary.
+# Self-test data: the exemptions a product PR lists (D-148), one for each
+# crates.io dependency of this fixture, written out of order. Two versions of
+# one crate, a version nothing uses and build metadata exercise the order and
+# the layout cargo vet --locked insists on; the notes try to leave the job
+# summary.
 
-[[exemptions.syn]]
-version = "2.0.10"
+[[exemptions.toml_writer]]
+version = "1.2.0+spec-1.1.0"
 criteria = "safe-to-deploy"
+notes = ""
 
 [[exemptions.cfg-if]]
 version = "1.0.5"
 criteria = "safe-to-deploy"
 notes = "it's small; `cfg_if!` only <b>bold</b> & </pre> ``` ::error title=x::not a command"
 
-[[exemptions.syn]]
-version = "1.0.109"
+[[exemptions.itoa]]
+version = "1.0.19"
+criteria = "safe-to-deploy"
+
+[[exemptions.cfg-if]]
+version = "0.1.10"
 criteria = "safe-to-deploy"
 notes = "::add-mask::RECTIFIER"
 
-[[exemptions.toml]]
-version = "1.2.3+spec-1.1.0"
+[[exemptions.cfg-if]]
+version = "1.0.5-rc.1"
 criteria = "safe-to-run"
-notes = ""
-
-[[exemptions.Inflector]]
-version = "0.11.4"
-criteria = "safe-to-deploy"
-notes = "upper case sorts first"
-
-[[exemptions.semver]]
-version = "1.0.0-rc.1"
-criteria = "safe-to-run"
+notes = "a version nothing depends on"

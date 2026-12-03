@@ -68,13 +68,12 @@ fn the_pass_fixture_becomes_a_store_and_a_listed_summary() {
     let o = vet_store("pass");
     assert_eq!(o.code, Some(0), "{}", o.stdout);
     let summary = format!(
-        "### RECTIFIER: product dependencies exempt from review: 6\n\n{INTRO}\n\n```text\n\
-         Inflector 0.11.4 (safe-to-deploy): upper case sorts first\n\
+        "### RECTIFIER: product dependencies exempt from review: 5\n\n{INTRO}\n\n```text\n\
+         cfg-if 0.1.10 (safe-to-deploy): ::add-mask::RECTIFIER\n\
+         cfg-if 1.0.5-rc.1 (safe-to-run): a version nothing depends on\n\
          cfg-if 1.0.5 (safe-to-deploy): it's small; &#96;cfg_if!&#96; only &lt;b&gt;bold&lt;/b&gt; &amp; &lt;/pre&gt; &#96;&#96;&#96; ::error title=x::not a command\n\
-         semver 1.0.0-rc.1 (safe-to-run)\n\
-         syn 1.0.109 (safe-to-deploy): ::add-mask::RECTIFIER\n\
-         syn 2.0.10 (safe-to-deploy)\n\
-         toml 1.2.3+spec-1.1.0 (safe-to-run)\n\
+         itoa 1.0.19 (safe-to-deploy)\n\
+         toml_writer 1.2.0+spec-1.1.0 (safe-to-deploy)\n\
          ```\n"
     );
     assert_eq!(read(o.work.join("summary.md")), summary);
@@ -91,12 +90,11 @@ fn the_pass_fixture_becomes_a_store_and_a_listed_summary() {
     // The store: main's head, then the exemptions in cargo-vet's order and layout.
     let config = format!(
         "{HEAD}\n\
-         [[exemptions.Inflector]]\nversion = \"0.11.4\"\ncriteria = \"safe-to-deploy\"\nnotes = \"upper case sorts first\"\n\n\
+         [[exemptions.cfg-if]]\nversion = \"0.1.10\"\ncriteria = \"safe-to-deploy\"\nnotes = \"::add-mask::RECTIFIER\"\n\n\
+         [[exemptions.cfg-if]]\nversion = \"1.0.5-rc.1\"\ncriteria = \"safe-to-run\"\nnotes = \"a version nothing depends on\"\n\n\
          [[exemptions.cfg-if]]\nversion = \"1.0.5\"\ncriteria = \"safe-to-deploy\"\nnotes = \"it's small; `cfg_if!` only <b>bold</b> & </pre> ``` ::error title=x::not a command\"\n\n\
-         [[exemptions.semver]]\nversion = \"1.0.0-rc.1\"\ncriteria = \"safe-to-run\"\n\n\
-         [[exemptions.syn]]\nversion = \"1.0.109\"\ncriteria = \"safe-to-deploy\"\nnotes = \"::add-mask::RECTIFIER\"\n\n\
-         [[exemptions.syn]]\nversion = \"2.0.10\"\ncriteria = \"safe-to-deploy\"\n\n\
-         [[exemptions.toml]]\nversion = \"1.2.3+spec-1.1.0\"\ncriteria = \"safe-to-run\"\nnotes = \"\"\n"
+         [[exemptions.itoa]]\nversion = \"1.0.19\"\ncriteria = \"safe-to-deploy\"\n\n\
+         [[exemptions.toml_writer]]\nversion = \"1.2.0+spec-1.1.0\"\ncriteria = \"safe-to-deploy\"\nnotes = \"\"\n"
     );
     assert_eq!(read(o.work.join("store/config.toml")), config);
     assert_eq!(
@@ -119,6 +117,27 @@ fn an_imports_table_is_refused_by_rule() {
     );
     assert!(!o.work.join("store").exists());
     assert!(!o.work.join("summary.md").exists());
+}
+
+/// Review N2: only the list may sit in the product's supply-chain directory.
+#[test]
+fn a_second_file_beside_the_list_is_refused_by_rule() {
+    let o = vet_store("extra-file");
+    assert_eq!(o.code, Some(1));
+    assert_eq!(
+        o.stdout,
+        "::error title=xtask vet-store::product-vet-shape: the product's supply-chain may hold only exemptions.toml, not \"audits.toml\"\n"
+    );
+    assert!(!o.work.join("store").exists());
+}
+
+/// The policy-only case changes main's product policy and has no product.
+#[test]
+fn the_policy_only_fixture_holds_a_policy_change_and_no_product() {
+    let fx = Path::new(FIXTURES).join("rectifier-product/policy-only");
+    assert!(fx.join("locks/product/deny.toml").is_file());
+    assert!(!fx.join("flynnos").exists());
+    assert_eq!(std::fs::read_dir(&fx).unwrap().count(), 1);
 }
 
 #[test]
@@ -165,7 +184,13 @@ fn the_cargo_side_fixtures_get_an_honest_store() {
         read(fx.join("store-redirect/flynnos/permissive/config.toml"))
             .contains("[[exemptions.cfg-if]]\nversion = \"1.0.5\"\n")
     );
-    for case in ["pass", "unvetted", "store-redirect", "imports-table"] {
+    for case in [
+        "pass",
+        "unvetted",
+        "store-redirect",
+        "imports-table",
+        "extra-file",
+    ] {
         assert!(
             read(fx.join(case).join("flynnos/Cargo.lock"))
                 .contains("name = \"cfg-if\"\nversion = \"1.0.5\"\nsource = \"registry+"),
@@ -248,14 +273,14 @@ fn no_fixture_crate_is_a_package_of_this_repository() {
             .cloned()
             .collect::<Vec<_>>()
     };
-    // Seven workspace manifests (no package), seven crate manifests set aside.
-    assert_eq!(named("Cargo.toml").len(), 7);
+    // Eight workspace manifests (no package), eight crate manifests set aside.
+    assert_eq!(named("Cargo.toml").len(), 8);
     for p in named("Cargo.toml") {
         let text = read(p.clone());
         assert!(text.starts_with("[workspace]\n"), "{}", p.display());
         assert!(!text.contains("[package]"), "{}", p.display());
     }
-    assert_eq!(named("Cargo.toml.fixture").len(), 7);
+    assert_eq!(named("Cargo.toml.fixture").len(), 8);
     for p in named("Cargo.toml.fixture") {
         let text = read(p.clone());
         assert!(
@@ -269,7 +294,7 @@ fn no_fixture_crate_is_a_package_of_this_repository() {
             p.display()
         );
     }
-    assert_eq!(named("lib.rs.fixture").len(), 7);
+    assert_eq!(named("lib.rs.fixture").len(), 8);
     let rust = files
         .iter()
         .filter(|p| p.extension().is_some_and(|e| e == "rs"))

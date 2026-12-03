@@ -1,0 +1,6 @@
+# Self-test data: a valid list; the file beside it is what must be refused.
+
+[[exemptions.cfg-if]]
+version = "1.0.5"
+criteria = "safe-to-deploy"
+notes = "the real dependency"
