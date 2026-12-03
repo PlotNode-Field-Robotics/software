@@ -18,6 +18,7 @@
 //! no override. Commits that reach `main` only as the second parent of a
 //! SAILER merge are the PR's commits, covered by that merge.
 
+use crate::activity::Standing;
 use crate::allowlist::Allowlist;
 use crate::ledger::{Payload, Record};
 use flynn::git::Git;
@@ -180,8 +181,10 @@ pub struct Report {
     pub allowed: Vec<(String, String)>,
     /// Commits accepted because a signed override card covers them.
     pub overridden: Vec<String>,
+    /// Every commit a valid override card covers, on the chain or not.
+    pub covered: BTreeSet<String>,
     pub findings: Vec<Finding>,
-    /// Allowlist entries that are not on main's first-parent chain.
+    /// Allowlist entries that main does not reach.
     pub stale: Vec<String>,
     /// Main's first-parent chain, and the commits on it that passed as
     /// SAILER merges (for the activity check, W-2).
@@ -424,13 +427,12 @@ pub fn audit(
     let mut rep = Report::default();
     let mut notes = Vec::new();
     let covered = covered_by_overrides(inp, overrides, &mut notes);
-    let on_chain: BTreeSet<&String> = chain.iter().collect();
     rep.chain = chain.iter().cloned().collect();
     rep.stale = inp
         .allow
         .commits
         .keys()
-        .filter(|k| !on_chain.contains(k))
+        .filter(|k| !reaches(inp, k))
         .cloned()
         .collect();
     for c in &chain {
@@ -469,7 +471,40 @@ pub fn audit(
             });
         }
     }
+    rep.covered = covered;
     Ok((rep, notes))
+}
+
+/// Main reaches `c`: it is the tip or one of its ancestors. A malformed id,
+/// or a commit this clone does not have, is not reached.
+fn reaches(inp: &Inputs, c: &str) -> bool {
+    flynn::util::is_commit(c) && inp.repo.git.is_ancestor(c, inp.tip) == Ok(true)
+}
+
+/// How a commit that is not on main's first-parent chain stands (W-2).
+///
+/// A commit main still reaches (for example a SAILER merge that a later
+/// fast-forward put under the second parent of another merge) is judged as
+/// the walk judges a chain commit: allowlisted, covered by a valid override
+/// card (`covered`, from [`Report::covered`]), or a SAILER merge that passes
+/// every check of the walk. A commit main does not reach (pushed, then
+/// force-pushed away) is [`Standing::Gone`] whatever the allowlist or the
+/// cards say, so no reviewed entry can hide it.
+pub fn off_chain(inp: &Inputs, covered: &BTreeSet<String>, c: &str) -> Result<Standing, String> {
+    if !reaches(inp, c) {
+        return Ok(Standing::Gone);
+    }
+    if inp.allow.commits.contains_key(c) || covered.contains(c) {
+        return Ok(Standing::Reviewed);
+    }
+    let Some(meta) = inp.metas.get(c) else {
+        return Ok(Standing::Unaccepted);
+    };
+    if inp.repo.parents(c)?.len() == 2 && check_merge(inp, c, meta)?.is_empty() {
+        Ok(Standing::SailerMerge)
+    } else {
+        Ok(Standing::Unaccepted)
+    }
 }
 
 /// Markdown for the job summary and the issue body. Public text: commit ids,
@@ -486,7 +521,7 @@ pub fn render(rep: &Report, notes: &[String], ledger_len: usize) -> String {
     }
     for c in &rep.stale {
         s.push_str(&format!(
-            "- warning: allowlist entry {c} is not on main's first-parent chain\n"
+            "- warning: allowlist entry {c} is not reachable from main\n"
         ));
     }
     if !rep.activity.is_empty() {
