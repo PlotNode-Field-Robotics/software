@@ -724,6 +724,296 @@ fn zoo_hook() {
     assert!(flynn::zoo::layout(&g(&d), &half).is_err());
 }
 
+// The RINZLER trigger is the trusted base (locks/tcb.lock, D-078), not every
+// protected path.
+
+/// A tcb.lock in the real file's shape: comment header, one path per line.
+const TCB_TEXT: &str =
+    "# TCB lock (synthetic)\n# comment\ncrates/judge/src/lib.rs\n\ntools/judge.sh\n";
+
+/// `zoo_repo()` plus a protected list that covers `crates/` and `.cargo/`,
+/// a judge crate with a test, and (if given) `locks/tcb.lock`. Returns the
+/// repo and main's sha.
+fn tcb_repo(lock: Option<&str>) -> (PathBuf, String) {
+    let (d, _, _) = zoo_repo();
+    write(
+        &d,
+        "locks/protected-paths.txt",
+        ".github/\nlocks/\ntools/\n*/build.rs\ncrates/\n.cargo/\n.config/\nCargo.toml\n",
+    );
+    write(&d, "crates/judge/src/lib.rs", "pub fn f() {}\n");
+    write(&d, "crates/judge/tests/t.rs", "// t\n");
+    write(&d, "tools/judge.sh", "echo j\n");
+    if let Some(l) = lock {
+        write(&d, "locks/tcb.lock", l);
+    }
+    let main = commit(&d, "tcb base");
+    (d, main)
+}
+
+/// A PR on `main` that writes (`Some`) or deletes (`None`) files. Returns how
+/// many judge paths zoo-diff counted (from its summary) and the summary.
+fn judge_paths(d: &Path, main: &str, edits: &[(&str, Option<&str>)]) -> (usize, String) {
+    git(d, &["checkout", "-q", "--detach", main]);
+    for (p, c) in edits {
+        match c {
+            Some(c) => write(d, p, c),
+            None => std::fs::remove_file(d.join(p)).unwrap(),
+        }
+    }
+    let pr = commit(d, "pr");
+    let s = flynn::zoo::check(&g(d), main, Some(&pr)).unwrap();
+    let n = if s.contains("the PR changes no judge path") {
+        0
+    } else {
+        let at = s.find("the PR changes ").unwrap() + "the PR changes ".len();
+        s[at..].split(' ').next().unwrap().parse().unwrap()
+    };
+    (n, s)
+}
+
+#[test]
+fn zoo_trigger_trusted_base_file_triggers_and_untrusted_protected_file_does_not() {
+    let (d, main) = tcb_repo(Some(TCB_TEXT));
+    let (n, s) = judge_paths(
+        &d,
+        &main,
+        &[("crates/judge/src/lib.rs", Some("pub fn g() {}\n"))],
+    );
+    assert_eq!(n, 1, "{s}");
+    assert!(
+        s.contains("trigger: trusted base (1 of 1 changed protected path(s)"),
+        "{s}"
+    );
+    assert!(
+        s.contains("the PR changes 1 judge path(s): behavioural zoo-diff NOT RUN"),
+        "{s}"
+    );
+    // A gate crate's test file is protected but cannot change a verdict.
+    let (n, s) = judge_paths(&d, &main, &[("crates/judge/tests/t.rs", Some("// t2\n"))]);
+    assert_eq!(n, 0, "{s}");
+    assert!(
+        s.contains("the PR changes no judge path, so its judge is main's judge: equal catches"),
+        "{s}"
+    );
+    assert!(
+        s.contains("trigger: trusted base (0 of 1 changed protected path(s)"),
+        "{s}"
+    );
+    // The behavioural run is not needed for it.
+    git(&d, &["checkout", "-q", "--detach", &main]);
+    write(&d, "crates/judge/tests/t.rs", "// t3\n");
+    let pr = commit(&d, "test only");
+    let never = |_: &str| -> Result<String, String> { panic!("no judge path: RINZLER not needed") };
+    assert!(flynn::zoo::check_with_behaviour(&g(&d), &main, Some(&pr), &never).is_ok());
+    // An unprotected file never counts, listed or not.
+    let (n, _) = judge_paths(&d, &main, &[("docs/x.md", Some("x\n"))]);
+    assert_eq!(n, 0);
+    // Mixed: only the trusted one counts.
+    let (n, s) = judge_paths(
+        &d,
+        &main,
+        &[
+            ("tools/judge.sh", Some("echo k\n")),
+            ("crates/judge/tests/t.rs", Some("// t4\n")),
+            ("tools/other.sh", Some("echo o\n")),
+        ],
+    );
+    assert_eq!(n, 1, "{s}");
+    assert!(s.contains("(1 of 3 changed protected path(s)"), "{s}");
+}
+
+#[test]
+fn zoo_trigger_counts_the_union_of_both_locks() {
+    let (d, main) = tcb_repo(Some(TCB_TEXT));
+    // A file the PR adds to the trusted base counts, and so does the lock.
+    let added = format!("{TCB_TEXT}crates/judge/tests/t.rs\n");
+    let (n, s) = judge_paths(
+        &d,
+        &main,
+        &[
+            ("locks/tcb.lock", Some(&added)),
+            ("crates/judge/tests/t.rs", Some("// t2\n")),
+        ],
+    );
+    assert_eq!(n, 2, "{s}");
+    // The new file alone, with a lock that does not list it: not trusted.
+    let (n, _) = judge_paths(&d, &main, &[("crates/judge/tests/t.rs", Some("// t3\n"))]);
+    assert_eq!(n, 0);
+    // A file the PR removes from the lock still counts (it is in main's):
+    // the edit to it and the lock change are two paths.
+    let removed = "# TCB lock\ncrates/judge/src/lib.rs\n";
+    let (n, s) = judge_paths(
+        &d,
+        &main,
+        &[
+            ("locks/tcb.lock", Some(removed)),
+            ("tools/judge.sh", Some("echo k\n")),
+        ],
+    );
+    assert_eq!(n, 2, "{s}");
+    // Deleting a listed file counts too.
+    let (n, _) = judge_paths(&d, &main, &[("tools/judge.sh", None)]);
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn zoo_trigger_tcb_lock_and_roots_always_count() {
+    let (d, main) = tcb_repo(Some(TCB_TEXT));
+    // Neither is listed in TCB_TEXT; both count when changed.
+    let (n, s) = judge_paths(
+        &d,
+        &main,
+        &[("locks/tcb.lock", Some(&format!("{TCB_TEXT}# note\n")))],
+    );
+    assert_eq!(n, 1, "{s}");
+    let (n, s) = judge_paths(&d, &main, &[("locks/tcb.roots", Some("x.yml  # why\n"))]);
+    assert_eq!(n, 1, "{s}");
+    assert!(s.contains("(1 of 1 changed protected path(s)"), "{s}");
+}
+
+#[test]
+fn zoo_trigger_build_steering_files_count_even_when_not_listed() {
+    let (d, main) = tcb_repo(Some(TCB_TEXT));
+    for p in [
+        ".cargo/config.toml",
+        ".config/nextest.toml",
+        "Cargo.toml",
+        "crates/judge/build.rs",
+    ] {
+        let (n, s) = judge_paths(&d, &main, &[(p, Some("x\n"))]);
+        assert_eq!(n, 1, "{p}: {s}");
+    }
+    assert!(flynn::zoo::builds_judge(".cargo/config.toml"));
+    assert!(flynn::zoo::builds_judge(".config/nextest.toml"));
+    assert!(flynn::zoo::builds_judge("Cargo.toml"));
+    assert!(flynn::zoo::builds_judge("Cargo.lock"));
+    assert!(flynn::zoo::builds_judge("crates/x/Cargo.toml"));
+    assert!(flynn::zoo::builds_judge("crates/x/Cargo.lock"));
+    assert!(flynn::zoo::builds_judge("crates/x/build.rs"));
+    assert!(flynn::zoo::builds_judge("build.rs"));
+    assert!(flynn::zoo::builds_judge("rust-toolchain"));
+    assert!(flynn::zoo::builds_judge("rust-toolchain.toml"));
+    assert!(!flynn::zoo::builds_judge("crates/x/.cargo/config.toml"));
+    assert!(!flynn::zoo::builds_judge("crates/x/tests/t.rs"));
+    assert!(!flynn::zoo::builds_judge("crates/x/build.rs.bak"));
+    assert!(!flynn::zoo::builds_judge("docs/Cargo.tomls"));
+    assert!(!flynn::zoo::builds_judge(".cargo"));
+    assert!(!flynn::zoo::builds_judge(".github/workflows/a.yml"));
+}
+
+#[test]
+fn zoo_trigger_falls_back_to_every_protected_path() {
+    let test_edit = [("crates/judge/tests/t.rs", Some("// t2\n"))];
+    // Missing, empty (comments only) and malformed locks at main.
+    for lock in [
+        None,
+        Some("# only a comment\n\n"),
+        Some("crates/judge/src/lib.rs\n../escape\n"),
+        Some("crates/judge/src/lib.rs\n/abs\n"),
+    ] {
+        let (d, main) = tcb_repo(lock);
+        let (n, s) = judge_paths(&d, &main, &test_edit);
+        assert_eq!(n, 1, "{lock:?}: {s}");
+        assert!(
+            s.contains("trigger: every protected path outside zoo/ (locks/tcb.lock is missing"),
+            "{s}"
+        );
+        assert!(s.contains("failing closed"), "{s}");
+    }
+    // A good lock at main, a bad one in the PR: the lock change and the test.
+    let (d, main) = tcb_repo(Some(TCB_TEXT));
+    let (n, s) = judge_paths(
+        &d,
+        &main,
+        &[
+            ("locks/tcb.lock", Some("a/../b\n")),
+            ("crates/judge/tests/t.rs", Some("// t2\n")),
+        ],
+    );
+    assert_eq!(n, 2, "{s}");
+    assert!(s.contains("every protected path outside zoo/"), "{s}");
+    // The PR deletes the lock.
+    let (n, s) = judge_paths(
+        &d,
+        &main,
+        &[
+            ("locks/tcb.lock", None),
+            ("crates/judge/tests/t.rs", Some("// t3\n")),
+        ],
+    );
+    assert_eq!(n, 2, "{s}");
+    // Same fallback for an empty lock in the PR.
+    let (n, _) = judge_paths(
+        &d,
+        &main,
+        &[
+            ("locks/tcb.lock", Some("# nothing\n")),
+            ("crates/judge/tests/t.rs", Some("// t4\n")),
+        ],
+    );
+    assert_eq!(n, 2);
+    // Non-UTF-8 is unreadable.
+    git(&d, &["checkout", "-q", "--detach", &main]);
+    std::fs::write(d.join("locks/tcb.lock"), [0xff, 0xfe, b'\n']).unwrap();
+    let pr = commit(&d, "binary lock");
+    let s = flynn::zoo::check(&g(&d), &main, Some(&pr)).unwrap();
+    assert!(s.contains("the PR changes 1 judge path(s)"), "{s}");
+    assert!(s.contains("every protected path outside zoo/"), "{s}");
+}
+
+#[test]
+fn zoo_trigger_zoo_only_change_does_not_trigger_with_a_lock() {
+    let (d, main) = tcb_repo(Some(TCB_TEXT));
+    let meta = zoo_meta("e3", "canary").replace("expect_message", "expect_rule");
+    let (n, s) = judge_paths(
+        &d,
+        &main,
+        &[
+            ("zoo/entries/e3/meta.toml", Some(meta.as_str())),
+            ("zoo/entries/e3/patch.diff", Some("diff --git a/q b/q\n")),
+        ],
+    );
+    assert_eq!(n, 0, "{s}");
+    assert!(s.contains("1 new"), "{s}");
+    assert!(s.contains("(0 of 0 changed protected path(s)"), "{s}");
+}
+
+#[test]
+fn tcb_lock_parser_mirrors_the_real_lock() {
+    let set = flynn::zoo::parse_tcb_lock(TCB_TEXT).unwrap();
+    assert_eq!(
+        set.into_iter().collect::<Vec<_>>(),
+        ["crates/judge/src/lib.rs", "tools/judge.sh"]
+    );
+    // Padding is trimmed, duplicates collapse, `#` lines and blanks skip.
+    let set = flynn::zoo::parse_tcb_lock("  a/b.rs  \n\n#c\n\ta/b.rs\n").unwrap();
+    assert_eq!(set.into_iter().collect::<Vec<_>>(), ["a/b.rs"]);
+    for bad in [
+        "",
+        "# only\n\n",
+        "/abs\n",
+        "a/../b\n",
+        "./a\n",
+        "a//b\n",
+        "a/\n",
+        "a\\b\n",
+        "ok/x\n../y\n",
+    ] {
+        assert!(flynn::zoo::parse_tcb_lock(bad).is_none(), "{bad:?}");
+    }
+    // The real file parses, lists itself, and has one entry per path line.
+    let real = include_str!("../../../locks/tcb.lock");
+    let set = flynn::zoo::parse_tcb_lock(real).unwrap();
+    let lines = real
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .count();
+    assert_eq!(set.len(), lines);
+    assert!(set.contains("locks/tcb.lock") && set.contains("crates/flynn/src/zoo.rs"));
+    assert!(!set.contains("crates/flynn/tests/flynn.rs"));
+}
+
 // R7 (P4 review of dae3549): the PR side must read what zoo files contain.
 
 #[test]
