@@ -1,0 +1,99 @@
+# RINZLER on the unsealed path: information only (issue #60, D-053).
+#
+# rinzler-pr.yml runs the zoo without the sealed test room (its PR side
+# cannot start containers): tests and cargo-mutants run where rinzler runs.
+# rinzler.yml only takes the sealed path, so a hole of the unsealed path
+# would stay invisible until it blocked a PR. This workflow runs this
+# commit's rinzler and judge over this commit's zoo with no room image and
+# shows the scoreboard; the job fails when an entry escapes or errors.
+#
+# Nothing reads this workflow's result: not rinzler-fresh (it reads only
+# rinzler.yml's runs and artifact), not the judge, not rinzler.yml. Its
+# failure, timeout or missing artifact cannot change any verdict or marker.
+#
+# What the unsealed path can and cannot show:
+# - rinzler isolates entries from each other only as far as one user on one
+#   machine can: each command in its own process group (killed when it
+#   returns), every newer process of this user killed between entries and
+#   the entry refused (Error) if one survives, a new TMPDIR and nextest
+#   target dir per entry, cargo config files watched. It does not reach
+#   processes started through sudo or docker, nor files outside those.
+# - Within one entry nothing is sealed: a test sees and can stop the
+#   cargo-mutants run that runs it. Entries built on that
+#   (forged-mutants-outcomes, mutants-marker-file) escape here by design;
+#   only the sealed path (D-053) catches them.
+#
+# Only this repository's code runs here. No secrets, read-only token.
+name: RINZLER zoo (unsealed, information)
+
+on:
+  schedule:
+    - cron: "41 7 * * *"
+  workflow_dispatch:
+  push:
+    branches: ["wip/s4-rinzler-isolation", "wip/s4-rinzler-isolation-2"]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash # -eo pipefail: a failed command piped into tee still fails the step
+
+concurrency:
+  group: rinzler-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  zoo:
+    name: zoo (head judge, unsealed)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Toolchain (from rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo --version
+
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest@0.9.152
+          fallback: none
+
+      - uses: ./.github/actions/install-cargo-mutants
+
+      - name: Build rinzler and the judge binaries (this commit)
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/bin"; mkdir -p "$B"
+          cargo build --release --locked -p rinzler -p xtask -p privacy-gate
+          cp target/release/rinzler target/release/xtask target/release/privacy-gate "$B/"
+
+      - name: Run the zoo without the sealed room
+        run: |
+          set -euo pipefail
+          O="$RUNNER_TEMP/out"; mkdir -p "$O"
+          unset RINZLER_ROOM_IMAGE
+          "$RUNNER_TEMP/bin/rinzler" run --repo . --zoo zoo --bin-dir "$RUNNER_TEMP/bin" \
+            --work "$RUNNER_TEMP/zoo-work" --out "$O/results-native.jsonl" \
+            --scoreboard "$O/scoreboard-native.md" --inapplicable-ok false > /dev/null
+          cat "$O/scoreboard-native.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rinzler-native-results
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Scoreboard (fails on an escaped or errored entry; nothing reads it)
+        run: target/release/rinzler scoreboard --results "$RUNNER_TEMP/out/results-native.jsonl" --zoo zoo
