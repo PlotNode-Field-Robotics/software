@@ -194,7 +194,10 @@ every command fails.
   the App's read-only Administration was not enough (baseline draft run
   47048576548 reported the gap with the App's token):
   - `ruleset_bypass`: write access to the ruleset (GitHub's rule);
-    repository Administration: read is not enough;
+    repository Administration: read is not enough. The audit App stays
+    read-only: this gap is accepted (D-138, which supersedes D-123), so
+    every baseline from serial 2 on lists it in `accepted_gaps` (draft with
+    `accept_gaps = ruleset_bypass`);
   - `actions_permissions`: repository Administration: read;
   - `environment_variables`: repository Variables: read (also the way to catch an
     environment variable overriding `FLYNN_KEY_FP`; `repo_vars` only shows
