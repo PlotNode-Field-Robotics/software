@@ -119,7 +119,15 @@ every command fails.
   a normal guard card for the exact `base..head` range and it is committed as
   `locks/overrides/<name>.card` (comment format) through a carded PR. The
   walk then accepts the first-parent commits of `head` that `base` does not
-  reach (`git rev-list --first-parent base..head`). `flynn approve` signs
+  reach (`git rev-list --first-parent base..head`), but only if `base` is
+  accepted history: allowlisted, a verified SAILER merge on main's chain, or
+  the head of another override card that counts. A card shows the change
+  from the base's tree to the head's tree; from a base nobody accepted (for
+  example the side parent of a hand merge) it would hide whatever that base
+  brought in. A commit inside a card's range is covered but is no base for
+  another card. So cards chain head to base: PR #6's card from 68fa22f
+  (allowlisted), PR #8's from a769a07 (PR #6's head), PR #7 core's from
+  4781d7a (PR #8's head). `flynn approve` signs
   only a PR's card: `head` is the PR's head and `base` its merge base with
   main at signing time. So a card can be signed only while that range is
   still a PR's range against main (before the break-glass lands); no

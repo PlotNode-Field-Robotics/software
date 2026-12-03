@@ -12,7 +12,9 @@
 //!    judge's own card check against the change and the signers at the merge
 //!    base, valid at merge time; or
 //! 3. be covered by a signed override card (`locks/overrides/*.card`, a FLYNN
-//!    card for the exact range, itself a protected file).
+//!    card for the exact range, itself a protected file) whose base is
+//!    accepted history (allowlisted, a SAILER merge on the chain, or the head
+//!    of another override card that counts).
 //!
 //! Anything else is a finding: a commit pushed while the ruleset was off with
 //! no override. Commits that reach `main` only as the second parent of a
@@ -234,13 +236,23 @@ pub fn load_overrides(repo: &Repo, tip: &str) -> Result<Vec<(String, String)>, S
     Ok(v)
 }
 
-/// The commits each valid override card covers.
-fn covered_by_overrides(
+/// An override card whose signature and manifest check out.
+struct Override {
+    path: String,
+    base: String,
+    head: String,
+    /// `git rev-list --first-parent base..head`.
+    range: Vec<String>,
+}
+
+/// The override cards whose signature (signers and pin at the tip) and
+/// manifest (recomputed for `base..head`) check out.
+fn valid_overrides(
     inp: &Inputs,
     overrides: &[(String, String)],
     notes: &mut Vec<String>,
-) -> BTreeSet<String> {
-    let mut covered = BTreeSet::new();
+) -> Vec<Override> {
+    let mut v = Vec::new();
     let allowed = match inp
         .repo
         .git
@@ -253,11 +265,11 @@ fn covered_by_overrides(
         Ok(a) => a,
         Err(e) => {
             notes.push(format!("override cards ignored: {e}"));
-            return covered;
+            return v;
         }
     };
     for (path, text) in overrides {
-        let one = (|| -> Result<Vec<String>, String> {
+        let one = (|| -> Result<Override, String> {
             let (mtext, sig) = flynn::comment::parse(text)?;
             let (m, _fp) = crate::seal::verify_card(&mtext, &sig, &allowed, inp.flynn_key_fp)?;
             let computed = manifest::compute(&inp.repo.git, &m.base, &m.head)?;
@@ -265,12 +277,54 @@ fn covered_by_overrides(
             if !bad.is_empty() {
                 return Err(bad.join("; "));
             }
-            inp.repo.first_parent_range(&m.base, &m.head)
+            let range = inp.repo.first_parent_range(&m.base, &m.head)?;
+            Ok(Override {
+                path: path.clone(),
+                base: m.base,
+                head: m.head,
+                range,
+            })
         })();
         match one {
-            Ok(range) => covered.extend(range),
+            Ok(o) => v.push(o),
             Err(e) => notes.push(format!("override card {path} ignored: {e}")),
         }
+    }
+    v
+}
+
+/// The commits covered by the override cards that count.
+///
+/// A card shows the change from its base's tree to its head's tree, so it
+/// vouches for the head only if the base's tree was already accepted. A card
+/// counts only once its base is: allowlisted, a commit on main's
+/// first-parent chain that passed as a verified SAILER merge (`merges`), or
+/// the head of a card that already counts. A commit inside a card's range
+/// is covered but is no base (its tree was never shown whole). Cards are
+/// taken one at a time while one is ready, so their order does not matter; a
+/// card whose base never becomes accepted covers nothing (fail closed).
+fn covered_by_overrides(
+    inp: &Inputs,
+    cards: Vec<Override>,
+    merges: &BTreeSet<String>,
+    notes: &mut Vec<String>,
+) -> BTreeSet<String> {
+    let mut accepted = merges.clone();
+    let mut covered = BTreeSet::new();
+    let mut pending = cards;
+    while let Some(i) = pending
+        .iter()
+        .position(|o| inp.allow.commits.contains_key(&o.base) || accepted.contains(&o.base))
+    {
+        let o = pending.remove(i);
+        accepted.insert(o.head);
+        covered.extend(o.range);
+    }
+    for o in pending {
+        notes.push(format!(
+            "override card {} ignored: its base {} is not accepted history (allowlisted, a SAILER merge on main, or the head of a card that counts)",
+            o.path, o.base
+        ));
     }
     covered
 }
@@ -426,7 +480,7 @@ pub fn audit(
     let chain = inp.repo.first_parent_chain(inp.tip)?;
     let mut rep = Report::default();
     let mut notes = Vec::new();
-    let covered = covered_by_overrides(inp, overrides, &mut notes);
+    let cards = valid_overrides(inp, overrides, &mut notes);
     rep.chain = chain.iter().cloned().collect();
     rep.stale = inp
         .allow
@@ -435,6 +489,7 @@ pub fn audit(
         .filter(|k| !reaches(inp, k))
         .cloned()
         .collect();
+    let mut judged = Vec::new();
     for c in &chain {
         rep.checked += 1;
         let meta = inp.metas.get(c);
@@ -461,7 +516,13 @@ pub fn audit(
         if problems.is_empty() {
             rep.merges_ok += 1;
             rep.sailer_merges.insert(c.clone());
-        } else if covered.contains(c) {
+        } else {
+            judged.push((c, subject, problems));
+        }
+    }
+    let covered = covered_by_overrides(inp, cards, &rep.sailer_merges, &mut notes);
+    for (c, subject, problems) in judged {
+        if covered.contains(c) {
             rep.overridden.push(c.clone());
         } else {
             rep.findings.push(Finding {
