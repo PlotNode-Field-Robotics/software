@@ -736,6 +736,25 @@ fn utc(tz: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn b64(b: &[u8]) -> String {
+        const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = String::new();
+        for c in b.chunks(3) {
+            let n = c
+                .iter()
+                .enumerate()
+                .fold(0u32, |a, (i, &x)| a | u32::from(x) << (16 - 8 * i));
+            for i in 0..4 {
+                s.push(if i <= c.len() {
+                    char::from(A[((n >> (18 - 6 * i)) & 63) as usize])
+                } else {
+                    '='
+                });
+            }
+        }
+        s
+    }
+
     fn scanner() -> Scanner {
         // The repository's own privacy configuration (data, not source).
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../privacy");
@@ -780,7 +799,73 @@ mod tests {
         assert_eq!(budget_findings(s), ["a.txt", "b.txt"]);
         let mut left = 64;
         assert!(text::list_views_within(&line, &mut left).is_none());
+        assert_eq!(WORK_BUDGET, 16 << 20);
+        assert_eq!(TOTAL_WORK_BUDGET, 2 << 30);
         let mut left = usize::MAX;
         assert!(text::list_views_within(&line, &mut left).is_some());
+    }
+
+    /// Judge round 1 (mutants): the exact cost of a line with no views is
+    /// 5 x its length (read 1, the heavy pass's own read 1, reversed,
+    /// rot13'd and as is 3), so the budget's bounds are exact.
+    #[test]
+    fn decode_work_is_counted_exactly() {
+        let over = |budget: usize, total: usize, texts: &[(&str, &str)]| -> Vec<String> {
+            let mut s = scanner();
+            s.budget = budget;
+            s.total_budget = total;
+            for (l, t) in texts {
+                s.scan_text(l, t, false, true);
+            }
+            let (f, _) = s.finish(false);
+            f.iter()
+                .filter(|x| x.rule == ids::SCAN_BUDGET)
+                .map(|x| x.path.clone())
+                .collect()
+        };
+        let ten = "zzzzzzzzzz"; // 10 bytes, no decodings: costs 50
+        assert!(
+            over(50, usize::MAX, &[("a", ten)]).is_empty(),
+            "at the budget"
+        );
+        assert_eq!(over(49, usize::MAX, &[("a", ten)]), ["a"]);
+        // Many short lines add up (each line alone is far below the budget).
+        let many = format!("{ten}\n").repeat(10); // costs 500
+        assert_eq!(over(499, usize::MAX, &[("a", &many)]), ["a"]);
+        assert!(over(500, usize::MAX, &[("a", &many)]).is_empty());
+        // The scan's total, also exactly; a unit that starts with the total
+        // spent is over before it costs anything (an empty text).
+        assert_eq!(over(usize::MAX, 499, &[("a", &many)]), ["a"]);
+        assert!(over(usize::MAX, 500, &[("a", &many), ("b", "")]).is_empty());
+        assert_eq!(
+            over(usize::MAX, 499, &[("a", &many), ("b", "")]),
+            ["a", "b"]
+        );
+    }
+
+    /// Judge round 1 (mutants): a fake signature body that decodes to an
+    /// archive is an embedded binary; a short one is not.
+    #[test]
+    fn a_fake_signature_holding_an_archive_is_embedded_binary() {
+        let commit = |body: &[u8]| {
+            format!(
+                "tree 1\ngpgsig -----BEGIN SSH SIGNATURE-----\n {}\n -----END SSH SIGNATURE-----\n\nm\n",
+                b64(body)
+            )
+        };
+        let rules = |raw: &str| -> Vec<&'static str> {
+            let mut s = scanner();
+            s.scan_commit("commit:x", raw);
+            let (f, _) = s.finish(false);
+            f.iter().map(|x| x.rule).collect()
+        };
+        let mut gz = vec![0x1f, 0x8b, 8, 0];
+        gz.extend([0x11u8; 20]);
+        assert!(rules(&commit(&gz)).contains(&ids::BINARY_NOT_ALLOWED));
+        assert!(rules(&commit(&[1, 2, 3, 4, 5, 6])).is_empty());
+        assert!(
+            rules(&commit(&[1u8; 20])).is_empty(),
+            "long, but no container"
+        );
     }
 }

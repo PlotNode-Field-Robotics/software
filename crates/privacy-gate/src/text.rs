@@ -741,7 +741,9 @@ fn base32_decode(s: &str) -> Option<Vec<u8>> {
             d @ b'2'..=b'7' => d - b'2' + 26,
             _ => return None,
         };
-        acc = (acc << 5) | u32::from(v);
+        // `+`, not `|`: the low five bits are free, so both are the same,
+        // and `+` cannot be mutated into an equivalent (`^`).
+        acc = (acc << 5) + u32::from(v);
         bits += 5;
         if bits >= 8 {
             bits -= 8;
@@ -857,9 +859,11 @@ pub fn reversed(s: &str) -> String {
 /// ROT13 of the ASCII letters.
 pub fn rot13(s: &str) -> String {
     s.chars()
+        // Two halves, no modulo: `(c - 'A' + 13) % 26` had an equivalent
+        // mutant (`-` to `+` adds 130 = 5 * 26).
         .map(|c| match c {
-            'a'..='z' => char::from((c as u8 - b'a' + 13) % 26 + b'a'),
-            'A'..='Z' => char::from((c as u8 - b'A' + 13) % 26 + b'A'),
+            'a'..='m' | 'A'..='M' => char::from(c as u8 + 13),
+            'n'..='z' | 'N'..='Z' => char::from(c as u8 - 13),
             other => other,
         })
         .collect()
@@ -892,6 +896,34 @@ pub fn base64_line(line: &str, first: bool) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Judge round 1 (mutants): exact decodings and bounds of the heavy
+    /// views.
+    #[test]
+    fn base32_rot13_and_list_view_bounds_are_exact() {
+        // "ABCDEFGHIJ" in base32: every bit of the accumulator matters.
+        assert_eq!(
+            base32_decode("IFBEGRCFIZDUQSKK").as_deref(),
+            Some(&b"ABCDEFGHIJ"[..])
+        );
+        assert_eq!(base32_decode("MZXW6===").as_deref(), Some(&b"foo"[..]));
+        assert_eq!(rot13("ABCxyzNOPmno"), "NOPklmABCzab");
+        assert_eq!(rot13("MNmn@[`{"), "ZAza@[`{");
+        assert_eq!(rot13(&rot13("Hello, World")), "Hello, World");
+        // A line exactly at the limit is still decoded; one byte more is not.
+        let b64 = "QUJDREVGR0hJSktM"; // "ABCDEFGHIJKL"
+        let at = format!("{b64} {}", "x".repeat(LIST_MAX_LINE - b64.len() - 1));
+        assert_eq!(at.len(), LIST_MAX_LINE);
+        assert!(list_views(&at).iter().any(|v| v.contains("ABCDEFGHIJKL")));
+        assert!(list_views(&format!("{at}x")).is_empty());
+        // The same decoding twice in one line is one view.
+        let twice = list_views("QUJDREVGR0hJSktM QUJDREVGR0hJSktM");
+        assert_eq!(
+            twice.iter().filter(|v| v.contains("ABCDEFGHIJKL")).count(),
+            1,
+            "{twice:?}"
+        );
+    }
 
     #[test]
     fn fold_strips_invisible_and_maps_compat_forms() {

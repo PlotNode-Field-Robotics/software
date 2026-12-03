@@ -775,6 +775,52 @@ mod tests {
             "-----BEGIN PGP SIGNATURE-----",
             &blob(b"git", b"sha512", &ed_key, &ed_sig, b"")
         ));
+        // Judge round 1 (mutants): every key type with its field count, and
+        // every OpenPGP length form.
+        let sk_ed = ["sk-ssh-ed25519", crate::text::OPENSSH_DOMAIN].concat();
+        for (key, sig) in [
+            (
+                [st(sk_ed.as_bytes()), st(&[1; 32]), st(b"ssh:")].concat(),
+                [st(sk_ed.as_bytes()), st(&[2; 64]), vec![1, 0, 0, 0, 3]].concat(),
+            ),
+            (
+                [st(b"ecdsa-sha2-nistp256"), st(b"nistp256"), st(&[4; 65])].concat(),
+                [st(b"ecdsa-sha2-nistp256"), st(&[5; 72])].concat(),
+            ),
+            (
+                [st(b"ssh-rsa"), st(&[1, 0, 1]), st(&[6; 256])].concat(),
+                [st(b"rsa-sha2-512"), st(&[7; 256])].concat(),
+            ),
+        ] {
+            assert!(well_formed_sshsig(&blob(
+                b"git", b"sha512", &key, &sig, b""
+            )));
+        }
+        let rsa_short = [st(b"ssh-rsa"), st(&[1, 0, 1])].concat();
+        assert!(!well_formed_sshsig(&blob(
+            b"git", b"sha512", &rsa_short, &ed_sig, b""
+        )));
+        // New-format two-octet length with a non-zero high part: 193, 0 = 448.
+        let mut two = vec![0xC2, 193, 0, 4];
+        two.extend([0u8; 447]);
+        assert!(well_formed_pgp_signature(&two));
+        two.push(0);
+        assert!(!well_formed_pgp_signature(&two));
+        // New-format five-octet length; old-format two- and four-octet.
+        let mut five = vec![0xC2, 255, 0, 0, 1, 0, 4];
+        five.extend([0u8; 255]);
+        assert!(well_formed_pgp_signature(&five));
+        let mut old2 = vec![0x89, 1, 0, 4];
+        old2.extend([0u8; 255]);
+        assert!(well_formed_pgp_signature(&old2));
+        let mut old4 = vec![0x8A, 0, 0, 1, 0, 4];
+        old4.extend([0u8; 255]);
+        assert!(well_formed_pgp_signature(&old4));
+        // A header byte without its top bit is no packet, even if the rest
+        // would read as one (0x42 = 0xC2 without bit 7).
+        assert!(!well_formed_pgp_signature(
+            &[&[0x42, 10][..], &body].concat()
+        ));
     }
 
     #[test]

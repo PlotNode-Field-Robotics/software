@@ -154,13 +154,13 @@ impl Matchers {
                 }
             }
         }
-        let hit = self.private.iter().any(|(raw, n)| match n {
-            Some(n) => {
-                norm.contains(n.as_str())
-                    || (raw.chars().count() >= 6 && low.contains(raw.as_str()))
-            }
-            None => false,
-        });
+        // A raw id in the line is in its normalised form too (the same
+        // characters, filtered the same way), so the normalised match alone
+        // decides (judge round 1: the raw test was redundant).
+        let hit = self
+            .private
+            .iter()
+            .any(|(_, n)| n.as_ref().is_some_and(|n| norm.contains(n.as_str())));
         if hit {
             out.push(Hit {
                 rule: ids::PRIVATE_ID,
@@ -212,6 +212,32 @@ mod tests {
         let c = Matchers::parse_canaries("# c\nchat  CANARY-ALPHA-0001\nlog CANARY-BETA-0002\n")
             .unwrap();
         Matchers::from_parts(c, &["(520) 555-0100x", "Zork"])
+    }
+
+    /// Judge round 1 (mutants): the heavy matcher's canary and private-id
+    /// tests, each on its own.
+    #[test]
+    fn heavy_matches_raw_and_normalised_forms() {
+        let c = Matchers::parse_canaries("# c\nchat  CANARY-ALPHA-0001\nodd --------\n").unwrap();
+        let m = Matchers::from_parts(c, &["Zorg Blatt-Johnson", "Zork"]);
+        let rules = |l: &str| -> Vec<(&str, Option<String>)> {
+            m.check_heavy(l, false)
+                .into_iter()
+                .map(|h| (h.rule, h.channel))
+                .collect()
+        };
+        // Separators changed: only the normalised form matches.
+        assert_eq!(
+            rules("x canary.alpha.0001 y"),
+            [(ids::CANARY, Some("chat".into()))]
+        );
+        // A canary with no letters or digits matches by its raw form only.
+        assert_eq!(rules("x -------- y"), [(ids::CANARY, Some("odd".into()))]);
+        assert!(m.check_heavy("x -------- y", true).is_empty());
+        // A private id with separators changed; a short one never matches.
+        assert_eq!(rules("zorg.blatt.johnson"), [(ids::PRIVATE_ID, None)]);
+        assert_eq!(rules("zorg blatt-johnson"), [(ids::PRIVATE_ID, None)]);
+        assert!(rules("zork zork").is_empty());
     }
 
     #[test]

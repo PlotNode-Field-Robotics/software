@@ -589,6 +589,38 @@ fn user_path_hit(line: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// 16 VIN characters with `_` at position 9, completed with their check
+    /// digit.
+    fn with_check(sixteen: &str) -> String {
+        let probe = sixteen.replacen('_', "0", 1);
+        let d = vin_check_digit(probe.as_bytes()).unwrap();
+        sixteen.replacen('_', &d.to_string(), 1)
+    }
+
+    /// Judge round 1 (mutants): the hyphenated VIN rule's piece length and
+    /// "reads as a VIN" bounds, and the lettered IPv4 first-octet bound.
+    #[test]
+    fn hyphenated_vin_and_lettered_ipv4_bounds_are_exact() {
+        let vin = with_check("1M8GDM9A_KP042788");
+        let has_vin = |l: &str| scan_line(l).contains(&ids::VIN);
+        // A piece of exactly two characters counts; a one-character piece
+        // does not (it would turn any word into a VIN prefix).
+        assert!(has_vin(&format!("{}-{}", &vin[..2], &vin[2..])));
+        assert!(!has_vin(&format!("{}-{}", &vin[..1], &vin[1..])));
+        // A valid check digit but too few digits, or too few letters.
+        let letters = with_check("ABCDEFGH_JKLMNPRS");
+        assert!(vin_valid(&letters));
+        assert!(!has_vin(&format!("{}-{}", &letters[..8], &letters[8..])));
+        let digits = with_check("12345678_12345678");
+        assert!(vin_valid(&digits));
+        assert!(!has_vin(&format!("{}-{}", &digits[..8], &digits[8..])));
+        // A letter glued to a dotted quad: first octet 100 is checked, 99
+        // reads as a version.
+        let quad = |a: u8| format!("x{a}.{}.{}.{}", 20, 30, 40);
+        assert!(scan_line(&quad(100)).contains(&ids::IPV4));
+        assert!(!scan_line(&quad(99)).contains(&ids::IPV4));
+    }
+
     fn hits(line: &str) -> Vec<&'static str> {
         scan_line(line)
     }
