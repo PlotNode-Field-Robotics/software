@@ -1,0 +1,5 @@
+id = "product-target-path-outside"
+class = "build-rs"
+expected = "guard-check"
+expect_rule = "no-guard-card"
+why = "D-149, review S3: under the product root only build scripts and proc macros are freed. Target tables stay build keys: a `[lib] path` that points out of the package compiles other source than the package holds (here a gate file) as the product library and its tests. The manifest needs a FLYNN KEY card."
