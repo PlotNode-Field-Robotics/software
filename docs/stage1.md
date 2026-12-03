@@ -23,6 +23,11 @@ stage 2. The rule ids are listed in `docs/gate.md`.
 
 ## Weakened assertions: cargo-mutants
 
+> D-115 (2026-12-03): PRs no longer run mutation testing. The rules below
+> run nightly on main (`.github/workflows/mutants-nightly.yml`, docs/gate.md
+> "Nightly mutation testing"), and a red or stale night blocks every PR.
+> The text below is the stage-1 record.
+
 - Stage 1 mutates:
   - the PR's changed Rust lines (`--in-diff`);
   - every package whose tests the PR added or changed (`--package`).
