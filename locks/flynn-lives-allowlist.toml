@@ -83,3 +83,15 @@ commits = [
   "05d7527784657bb043b92fa4442957a1e2ac20c0", # merge: request workflows:write on SAILER's token; lint for it (R7)
   "185333260256d1d69ab7a27584c4d6f2f569771d", # xtask: fix clippy useless format in the new lint test
 ]
+
+# Off main's first-parent chain, but main still reaches it: the walk does not
+# visit it; the W-2 checks (push activity, attest.yml runs) judge it like a
+# chain commit, and this entry is how it passes. An entry here can never
+# accept a commit that main does not reach (pushed, then force-pushed away).
+[[window]]
+id = "pr5-merge-displaced"
+decision = "D-112"
+reason = "PR #5's SAILER merge, main's tip until PR #6 was landed by hand: that fast-forward put it under the second parent of 93fd0cb, so it left main's first-parent chain. Main still reaches it. Its sealed card was signed under the card rules of its day; today's rules also count the two new crate manifests, so the walk's own SAILER-merge check no longer passes it."
+commits = [
+  "68fa22f66915fa65cd44eb63cba2f50af7ed06ff", # Merge PR #5 (3ce28f47968d951131ad68eb6bcd8696358aa1d8)
+]

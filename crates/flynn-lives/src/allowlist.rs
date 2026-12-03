@@ -185,7 +185,11 @@ mod tests {
     fn the_repositorys_allowlist_parses_with_its_decisions() {
         let a =
             Allowlist::parse(include_str!("../../../locks/flynn-lives-allowlist.toml")).unwrap();
-        assert_eq!(a.commits.len(), 35);
+        assert_eq!(a.commits.len(), 36);
+        assert_eq!(
+            a.commits["68fa22f66915fa65cd44eb63cba2f50af7ed06ff"],
+            "pr5-merge-displaced (D-112)"
+        );
         assert_eq!(
             a.commits["9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1"],
             "break-glass-1 (D-033)"
