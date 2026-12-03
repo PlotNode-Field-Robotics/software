@@ -1024,8 +1024,11 @@ pub const ID_TOKEN_JOBS: [(&str, &str); 2] = [
 /// pairs: judge-selftest's must-fail jobs assert that a step fails closed;
 /// FLYNN LIVES' `watch` job reports each check's outcome on its own and
 /// fails the run at the end (D-111).
-pub const CONTINUE_ON_ERROR_JOBS: [(&str, &str); 2] = [
+pub const CONTINUE_ON_ERROR_JOBS: [(&str, &str); 3] = [
     ("judge-selftest.yml", "rectifier-unconfigured"),
+    // D-115 (part-C review S2): the nightly's verdict must refuse a fixed
+    // weakened assertion with exactly mutant-missed.
+    ("judge-selftest.yml", "tests-check-weakened"),
     ("flynn-lives.yml", "watch"),
 ];
 
@@ -1868,7 +1871,7 @@ mod tests {
         for (what, text) in [
             (
                 "nightly mutants",
-                read(".github/workflows/mutants-nightly.yml"),
+                read(".github/actions/mutants-shard/action.yml"),
             ),
             (
                 "mutants baseline",

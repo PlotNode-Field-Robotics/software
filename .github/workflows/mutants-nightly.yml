@@ -146,10 +146,6 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
-    env:
-      K: ${{ matrix.k }}
-      MODE: ${{ needs.plan.outputs.mode }}
-      ANCHOR: ${{ needs.plan.outputs.anchor }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -161,76 +157,24 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           CARGO_TARGET_DIR="$RUNNER_TEMP/xt" cargo build --release --locked -p xtask
 
-      # The judge's plan, from git data (D-104: the code changed since the
-      # anchor, and the code the changed tests reach), or the full run.
-      - name: This shard's plan
-        run: |
-          set -euo pipefail
-          [[ "$K" =~ ^[0-9]+$ && "$SHARDS" =~ ^[1-9][0-9]*$ ]] && [ "$K" -lt "$SHARDS" ] \
-            || { echo "::error::bad shard $K/$SHARDS"; exit 1; }
-          P="$RUNNER_TEMP/plan"; mkdir -p "$P"
-          case "$MODE" in
-            full) echo "--full" > "$RUNNER_TEMP/mode" ;;
-            diff)
-              [[ "$ANCHOR" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad anchor"; exit 1; }
-              "$RUNNER_TEMP/xt/release/xtask" mutants-plan --git-dir .git --base "$ANCHOR" \
-                --head "$GITHUB_SHA" --out-dir "$P"
-              [ "$(tr -d '\n' < "$P/merge-base.txt")" = "$ANCHOR" ] \
-                || { echo "::error::the anchor is not an ancestor of $GITHUB_SHA"; exit 1; }
-              if [ -s "$P/diff-files.txt" ]; then
-                mapfile -t files < "$P/diff-files.txt"
-                git -c core.hooksPath=/dev/null -c core.quotePath=false -c diff.external= diff --text \
-                  --no-ext-diff --no-textconv --no-renames --src-prefix=a/ --dst-prefix=b/ \
-                  "$ANCHOR" "$GITHUB_SHA" -- "${files[@]}" > "$P/in.diff"
-              fi
-              echo "$K/$SHARDS" > "$P/shard"
-              echo "--plan" > "$RUNNER_TEMP/mode"
-              ;;
-            *) echo "::error::bad mode"; exit 1 ;;
-          esac
-
-      # The same sealed mutants path as the baseline (D-053, xtask
-      # mutants-run): the pinned image's cargo-mutants on the host, every
-      # cargo call in a fresh capped container of the pinned image, so the
-      # nightly is compared with locks from the same execution. Own code, so
-      # the fetch container has the network.
-      - name: cargo mutants --shard K/N (sealed, toolbox containers)
-        run: |
-          set -uo pipefail
-          set +e # cargo-mutants exits 2 when it finds missed mutants: record, do not stop
-          E="$RUNNER_TEMP/ev"; W="$RUNNER_TEMP/mut"; mkdir -p "$E" "$W/registry" "$W/git" "$W/bin"
-          echo "$K/$SHARDS" > "$E/shard"
-          image=$(grep -vE '^[[:space:]]*(#|$)' locks/toolbox.lock)
-          [[ "$image" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad locks/toolbox.lock"; exit 1; }
-          toolchain=$(sed -n 's/^channel *= *"\([0-9A-Za-z.-]*\)".*/\1/p' rust-toolchain.toml | head -1)
-          case "$(cat "$RUNNER_TEMP/mode")" in
-            --full) run=(--full "$K/$SHARDS") ;;
-            --plan) run=(--plan "$RUNNER_TEMP/plan") ;;
-            *) echo "::error::no plan"; exit 1 ;;
-          esac
-          docker pull -q "$image" > /dev/null
-          cid=$(docker create "$image") && docker cp "$cid:/usr/local/bin/cargo-mutants" "$W/bin/cargo-mutants"
-          docker rm "$cid" > /dev/null
-          sudo chown -R 10001:10001 "$W/registry" "$W/git"
-          docker run --rm --init --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges \
-            --memory 4g --pids-limit 1024 \
-            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=$GITHUB_WORKSPACE,readonly" \
-            --mount "type=bind,src=$W/registry,dst=/home/toolbox/.cargo/registry" \
-            --mount "type=bind,src=$W/git,dst=/home/toolbox/.cargo/git" \
-            --workdir "$GITHUB_WORKSPACE" -e "RUSTUP_TOOLCHAIN=$toolchain" \
-            --entrypoint cargo "$image" fetch --locked
-          echo "cargo fetch exit: $?"
-          t0=$(date +%s)
-          timeout --signal TERM --kill-after 20s 110m \
-            "$RUNNER_TEMP/xt/release/xtask" mutants-run --cargo-mutants "$W/bin/cargo-mutants" --image "$image" \
-            --src "$GITHUB_WORKSPACE" --scratch "$W/tmp" --state "$W/state" --registry "$W/registry" \
-            --git "$W/git" --name "nightly-$K" --toolchain "$toolchain" --work "$W/work" --out "$E" \
-            "${run[@]}"
-          echo "mutants-run exit: $?"
-          ids=$(docker ps --all --quiet --filter "label=grid.mutants=nightly-$K")
-          [ -z "$ids" ] || docker rm --force $ids > /dev/null 2>&1 || true
-          echo "shard $K/$SHARDS ($MODE): $(( $(date +%s) - t0 ))s" | tee -a "$GITHUB_STEP_SUMMARY"
-          exit 0
+      # The judge's plan from the anchor (D-104), or the full run; the test
+      # seed (D-056); the sealed mutants path (D-053, xtask mutants-run), as
+      # mutants-baseline.yml does, so the nightly is compared with locks from
+      # the same execution. Shared with judge-selftest.yml's mutation
+      # self-test (part-C review S2). Own code: the fetch container has the
+      # network.
+      - uses: ./.github/actions/mutants-shard
+        with:
+          xtask: ${{ runner.temp }}/xt/release/xtask
+          src: ${{ github.workspace }}
+          rev: ${{ github.sha }}
+          mode: ${{ needs.plan.outputs.mode }}
+          anchor: ${{ needs.plan.outputs.anchor }}
+          seed-base: ${{ needs.plan.outputs.mode == 'full' && needs.plan.outputs.floor || needs.plan.outputs.anchor }}
+          k: ${{ matrix.k }}
+          shards: ${{ env.SHARDS }}
+          name: nightly-${{ matrix.k }}
+          out: ${{ runner.temp }}/ev
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -250,7 +194,6 @@ jobs:
     env:
       MODE: ${{ needs.plan.outputs.mode }}
       ANCHOR: ${{ needs.plan.outputs.anchor }}
-      FLOOR: ${{ needs.plan.outputs.floor }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -269,38 +212,23 @@ jobs:
           pattern: mutants-shard-*
           path: ${{ runner.temp }}/dl
 
+      # Shared with judge-selftest.yml's mutation self-test (S2).
       - name: Compare with the locks (any new miss, timeout or unviable mutant is red)
         id: check
         if: always()
-        run: |
-          set -euo pipefail
-          DL="$RUNNER_TEMP/dl"; M="$RUNNER_TEMP/mutants"; mkdir -p "$M"
-          [[ "$SHARDS" =~ ^[1-9][0-9]*$ ]] || { echo "::error::bad SHARDS"; exit 1; }
-          # Each shard's artifact must say it is shard k/N (a swapped one fails closed).
-          for ((k = 0; k < SHARDS; k++)); do
-            d="$DL/mutants-shard-$k"
-            [ -e "$d" ] || continue
-            { [ -d "$d" ] && [ ! -L "$d" ] && [ -f "$d/shard" ] && [ ! -L "$d/shard" ]; } \
-              || { echo "::error::mutants-missing: artifact mutants-shard-$k is not a plain directory with a shard file"; exit 1; }
-            [ "$(head -c 32 "$d/shard")" = "$k/$SHARDS" ] \
-              || { echo "::error::mutants-missing: artifact mutants-shard-$k is not shard $k/$SHARDS"; exit 1; }
-            mv -- "$d" "$M/shard-$k"
-          done
-          case "$MODE" in
-            full)
-              # B1: rule 1 and D-058 for every change since the floor.
-              [[ "$FLOOR" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad floor"; exit 1; }
-              from=(--full --floor "$FLOOR")
-              ;;
-            diff|none)
-              [[ "$ANCHOR" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad anchor"; exit 1; }
-              from=(--anchor "$ANCHOR")
-              ;;
-            *) echo "::error::the plan job gave no mode; failing closed"; exit 1 ;;
-          esac
-          target/release/xtask mutants-nightly --git-dir .git --rev "$GITHUB_SHA" "${from[@]}" \
-            --mutants "$M" --shards "$SHARDS" --stats-out "$RUNNER_TEMP/stats.json" \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+        uses: ./.github/actions/mutants-verdict
+        with:
+          xtask: target/release/xtask
+          git-dir: .git
+          rev: ${{ github.sha }}
+          mode: ${{ needs.plan.outputs.mode }}
+          anchor: ${{ needs.plan.outputs.anchor }}
+          floor: ${{ needs.plan.outputs.floor }}
+          downloads: ${{ runner.temp }}/dl
+          artifact-prefix: mutants-shard-
+          shards: ${{ env.SHARDS }}
+          stats-out: ${{ runner.temp }}/stats.json
+          out: ${{ runner.temp }}/verdict.txt
 
       - name: Marker (written whatever happened above)
         if: always()

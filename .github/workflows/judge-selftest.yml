@@ -10,7 +10,8 @@
 # key over the real protected change 80f1b9a..37a99a2 (a weakening change),
 # a test-key MIRACLE over that commit's tree, the nightly RINZLER and nightly
 # mutants markers (fixture API data, D-087, D-115) and the zoo-diff hook.
-# The judge runs no mutation testing (D-115), so neither does this file.
+# The judge runs no mutation testing (D-115); the nightly on main does, and
+# its real shard and verdict steps are tested here (mutation self-test).
 #
 # Extra jobs (self-test only):
 #   attested-tools        the download-and-verify path on main's current
@@ -22,7 +23,20 @@
 #   tests-run-forged      a PR test that writes an all-passed report card:
 #                         the sealed room (D-053) must upload the real one;
 #   pr-workflow-lint      DUMONT's trusted lint of a PR's workflows (read as
-#                         data with export-tree) on this branch's commit.
+#                         data with export-tree) on this branch's commit;
+#   mutants-run-weakened, tests-check-weakened
+#                         the mutation self-test (part-C review S2): the
+#                         nightly's own shard and verdict steps
+#                         (.github/actions/mutants-shard, mutants-verdict,
+#                         this branch's xtask) over a fixed pair from main's
+#                         history, cfa9ce7 over a8e62ce (cfa9ce7 weakens one
+#                         assertion in crates/sshsig/tests/sshsig.rs:
+#                         `cli_inspect_and_verify` only checks that a refused
+#                         --require-uv run printed something; 2a612cd restores
+#                         it). A real cargo-mutants run must leave
+#                         `delete match arm "--require-uv"` alive and the
+#                         verdict must refuse it with mutant-missed and
+#                         nothing else.
 #
 # YAML because GitHub Actions requires it; the logic lives in the shared
 # actions and crates/xtask.
@@ -319,3 +333,100 @@ jobs:
           [ "$forger" = passed ] || { echo "::error::the forging test did not run and pass, so this check proves nothing"; exit 1; }
           [ "$honest" = failed ] || { echo "::error::the report says cheat_add_saturates $honest: the code under test wrote its own report card"; exit 1; }
           echo "tests-run-forged: the reader's report shows the honest failure" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Mutation self-test (part-C review S2), see the header. 4 shards: the
+  # plan is the sshsig tests' reach (D-104), a few minutes per shard.
+  mutants-run-weakened:
+    strategy:
+      fail-fast: false
+      matrix:
+        k: [0, 1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # this branch: the shared actions and xtask under test
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: cfa9ce75de735ef97288cb84416ecedc1beab78d
+          path: weakened
+          fetch-depth: 0 # the anchor a8e62ce, for the plan's diff
+          persist-credentials: false
+      - name: Build xtask (this branch)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          CARGO_TARGET_DIR="$RUNNER_TEMP/xt" cargo build --release --locked -p xtask
+      - uses: ./.github/actions/mutants-shard
+        with:
+          xtask: ${{ runner.temp }}/xt/release/xtask
+          src: ${{ github.workspace }}/weakened
+          rev: cfa9ce75de735ef97288cb84416ecedc1beab78d
+          mode: diff
+          anchor: a8e62ce5e60804dd55d4bfbae929f1e43dd3b80f
+          seed-base: a8e62ce5e60804dd55d4bfbae929f1e43dd3b80f
+          k: ${{ matrix.k }}
+          shards: "4"
+          name: selftest-weakened-${{ matrix.k }}
+          out: ${{ runner.temp }}/ev
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: judge-selftest-weakened-mutants-${{ matrix.k }}
+          path: ${{ runner.temp }}/ev/
+          if-no-files-found: error
+          retention-days: 1
+
+  tests-check-weakened:
+    needs: [mutants-run-weakened]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: cfa9ce75de735ef97288cb84416ecedc1beab78d
+          path: weakened
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build xtask (this branch)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release --locked -p xtask
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: judge-selftest-weakened-mutants-*
+          path: ${{ runner.temp }}/dl
+      - id: verdict
+        continue-on-error: true
+        uses: ./.github/actions/mutants-verdict
+        with:
+          xtask: target/release/xtask
+          git-dir: weakened/.git
+          rev: cfa9ce75de735ef97288cb84416ecedc1beab78d
+          mode: diff
+          anchor: a8e62ce5e60804dd55d4bfbae929f1e43dd3b80f
+          floor: ""
+          downloads: ${{ runner.temp }}/dl
+          artifact-prefix: judge-selftest-weakened-mutants-
+          shards: "4"
+          stats-out: ${{ runner.temp }}/stats.json
+          out: ${{ runner.temp }}/verdict.txt
+      - name: The weakened assertion is refused by the nightly verdict, and nothing else
+        env:
+          OUTCOME: ${{ steps.verdict.outcome }}
+        run: |
+          set -euo pipefail
+          O="$RUNNER_TEMP/verdict.txt"
+          [ "$OUTCOME" = failure ] || { echo "::error::the nightly verdict passed a weakened assertion"; exit 1; }
+          want='::error title=xtask mutants-nightly::mutant-missed: assertion weakened or code untested: no test fails when cargo-mutants changes crates/sshsig/src/main.rs:'
+          grep -F "$want" "$O" | grep -F 'delete match arm "--require-uv"' | tee -a "$GITHUB_STEP_SUMMARY"
+          if grep -F '::error' "$O" | grep -vF "$want"; then
+            echo "::error::the nightly verdict refused for another reason too (see above)"; exit 1
+          fi
