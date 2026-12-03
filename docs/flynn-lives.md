@@ -74,36 +74,64 @@ every command fails.
      base and the merge time; or
   3. covered by a signed override card (below).
 
+  The card check recomputes the change's manifest with the card rules of
+  the code that runs tonight (main's tip), not with the rules the judge
+  used when the PR merged. A later rule that protects more files therefore
+  flags an older merge whose card was valid when it merged: PR #4's merge
+  (80e3777) is flagged because a later rule made the new crate manifest
+  `crates/rinzler/Cargo.toml` a protected build key. Such a merge needs an
+  override card or an allowlist entry until cards are checked against the
+  rules of their time.
+
   Anything else is flagged: "pushed with the ruleset off, no signed override".
-  An allowlist entry that is not on main's chain is only warned about.
+  An allowlist entry for a commit main does not reach is only warned about.
 - **What the walk cannot see (W-2).** A commit pushed with the ruleset off and
   force-pushed away before the night's run is not on `main` any more, but
   `attest.yml` built and attested it. So the walk also reads GitHub's
   repository activity for `refs/heads/main` and `refs/heads/flynn-ledger`
   (all of it) and every `attest.yml` run on `main`, and flags:
-  - on `main`: a force-push or deletion; a push whose `after` is not on main's
-    first-parent chain; a push that is neither a verified SAILER merge by the
+  - on `main`: a force-push or deletion; a push whose `after` main no
+    longer reaches; a push that is neither a verified SAILER merge by the
     SAILER App nor reviewed history (allowlist or override card);
   - on `flynn-ledger`: a force-push or deletion, or a push by anyone but the
     workflow's `github-actions[bot]`;
-  - an `attest.yml` run whose head is not on main's chain, or is on it but
-    did not arrive as a SAILER merge (reviewed history aside).
-  A reviewed exception goes in the allowlist by activity id (`[[activity]]`
-  with `id`, `decision`, `reason`). Bootstrap pushes whose `after` is an
-  allowlisted commit pass as they are; a bootstrap force-push, if there was
-  one, shows up on the first live run and needs an entry. The activity read
+  - an `attest.yml` run whose head main no longer reaches, or that main
+    reaches but that did not arrive as a SAILER merge (reviewed history
+    aside).
+  A commit that main still reaches but that is not on its first-parent
+  chain (a SAILER merge that a later fast-forward put under the second
+  parent of another merge, like PR #5's merge 68fa22f after D-112) is judged
+  like a chain commit: it passes as a SAILER merge only if it passes every
+  check of walk rule 2, or as reviewed history if it is in the allowlist's
+  `[[window]]` commits or covered by a valid override card. A commit main does
+  not reach (pushed, then force-pushed away) is always flagged: no commit
+  entry and no card can accept it.
+  A reviewed push event goes in the allowlist by activity id (`[[activity]]`
+  with `id`, `decision`, `reason`); that skips the event whatever it is, so
+  prefer a commit entry when main still reaches the commit. An `attest.yml`
+  run has no id entry: it passes only through its head commit. Bootstrap
+  pushes whose `after` is an allowlisted commit pass as they are; a
+  bootstrap force-push, if there was one, shows up on the first live run and
+  needs an entry. The activity read
   uses the job's `GITHUB_TOKEN` (`contents: read`); confirm on the first live
   run that it is enough.
 - **Override card (new break-glass).** After a break-glass push, Joshua signs
-  a normal guard card for the exact `base..head` range (`flynn approve` as for
-  a PR) and it is committed as `locks/overrides/<name>.card` (comment format)
-  through a carded PR. The walk then accepts the commits in that range.
+  a normal guard card for the exact `base..head` range and it is committed as
+  `locks/overrides/<name>.card` (comment format) through a carded PR. The
+  walk then accepts the first-parent commits of `head` that `base` does not
+  reach (`git rev-list --first-parent base..head`). `flynn approve` signs
+  only a PR's card: `head` is the PR's head and `base` its merge base with
+  main at signing time. So a card can be signed only while that range is
+  still a PR's range against main (before the break-glass lands); no
+  command signs a card for any other range.
   The card is read with the same parser as PR comments, so a packed card
   (D-113) would parse too, but override cards are committed **plain**: a
   file has no 65,536-character limit, and the privacy gate refuses gzip
   inside base64 in the tree (`binary-not-allowed`). The walk checks the
   signature against the signers and the FLYNN KEY pin **at the tip** and
-  that the card matches `base..head` exactly; it does not check expiry. So
+  that the card matches `base..head` exactly, recomputed with tonight's card
+  rules (so a later rule that protects more files voids it, as for PR
+  merges above); it does not check expiry. So
   a FLYNN KEY rotation (D-044) stops old override cards from counting until
   they are re-signed or their commits are allowlisted.
   The first one is `locks/overrides/pr6-a769a07.card` (D-112): PR #6's
@@ -143,9 +171,13 @@ every command fails.
   older signed baseline fails. Every new baseline takes the next serial.
 - **Blind spots.** A section the token cannot read is a gap. A gap fails the
   run unless the signed baseline lists it in `accepted_gaps`. With only
-  `GITHUB_TOKEN` expect these four (permission needed to close each); with
-  the audit App there should be none:
-  - `ruleset_bypass`: repository Administration: read (App or fine-grained token);
+  `GITHUB_TOKEN` expect these four (permission needed to close each). With
+  the audit App, `ruleset_bypass` stays a gap: GitHub returns a ruleset's
+  `bypass_actors` only to a caller with write access to the ruleset, and
+  the App's read-only Administration was not enough (baseline draft run
+  47048576548 reported the gap with the App's token):
+  - `ruleset_bypass`: write access to the ruleset (GitHub's rule);
+    repository Administration: read is not enough;
   - `actions_permissions`: repository Administration: read;
   - `environment_variables`: repository Variables: read (also the way to catch an
     environment variable overriding `FLYNN_KEY_FP`; `repo_vars` only shows
@@ -165,8 +197,8 @@ GitHub Apps, New GitHub App):
   installed:** only this account.
 - **Repository permissions** (everything else "No access"; Actions and
   Environments were approved on top of D-096 as D-100):
-  - Administration: **Read-only** (ruleset bypass actors, classic branch
-    protection, Actions permissions);
+  - Administration: **Read-only** (classic branch protection, Actions
+    permissions; not ruleset bypass actors, see "Blind spots");
   - Variables: **Read-only** (repository variables);
   - Environments: **Read-only** (environment variables: the way an
     environment could override `FLYNN_KEY_FP`);
@@ -190,9 +222,11 @@ missing):
 The workflow mints a token with exactly those read permissions for this one
 repository (`actions/create-github-app-token`, masked, never printed) and
 uses it only for `collect`. Without the App the job's token is used and the
-four blind spots stay gaps. Once the App exists, draft the next baseline with
-`accept_gaps = auto` (the default): it accepts no gaps when the App's token
-was used.
+four blind spots stay gaps. `accept_gaps = auto` (the default) accepts no
+gaps when the App's token was used, and `baseline` still writes the file
+when a gap is "NOT accepted", so a baseline drafted that way fails the
+audit. Read the draft run's `gap` lines before signing: every gap must be
+accepted (name it in `accept_gaps`, for example `ruleset_bypass`) or closed.
 
 ### Making the first baseline (needs Joshua once)
 
