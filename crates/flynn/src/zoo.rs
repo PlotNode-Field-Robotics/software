@@ -525,7 +525,17 @@ fn tcb_at(git: &Git, rev: &str) -> Option<BTreeSet<String>> {
 /// workflows): a root `.cargo/` or `.config/` file (cargo and nextest read
 /// them from the work tree root), the toolchain pins, and any manifest,
 /// lock or build script at any depth.
+///
+/// D-147: never a path under the product root ([`protected::in_product`],
+/// the exact first component). The judge's binaries are built from the root
+/// manifest with `-p` gate packages, the root workspace excludes the
+/// product root, and no gate package may depend on a product one, so no
+/// product file steers that build. A later edit of the protected list
+/// cannot bring this trigger back for product files.
 pub fn builds_judge(path: &str) -> bool {
+    if protected::in_product(path) {
+        return false;
+    }
     let name = path.rsplit('/').next().unwrap_or(path);
     path.starts_with(".cargo/")
         || path.starts_with(".config/")
@@ -703,4 +713,82 @@ fn check_counted(git: &Git, main: &str, pr: Option<&str>) -> Result<(String, usi
         )
     };
     Ok((summary, judge_paths))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// D-147, section 5: no file under the product root steers the judge's
+    /// build; every look-alike of the root still does.
+    #[test]
+    fn builds_judge_is_false_under_the_product_root_only() {
+        let root = protected::PRODUCT_ROOT;
+        let names = [
+            "Cargo.toml",
+            "Cargo.lock",
+            "build.rs",
+            "rust-toolchain",
+            "rust-toolchain.toml",
+            "crates/a/Cargo.toml",
+            "crates/a/build.rs",
+            ".cargo/config.toml",
+            ".config/nextest.toml",
+        ];
+        for name in names {
+            let p = format!("{root}/{name}");
+            assert!(!builds_judge(&p), "{p}");
+        }
+        // The same file names anywhere else, as before.
+        for name in &names[..7] {
+            assert!(builds_judge(name), "{name}");
+            for other in [
+                format!("{root}-evil"),
+                format!("{root}x"),
+                format!("crates/{root}"),
+                format!("crates/xtask/tests/fixtures/ws/{root}"),
+                root.to_ascii_uppercase(),
+                format!("F{}", &root[1..]),
+                "crates".to_string(),
+            ] {
+                let p = format!("{other}/{name}");
+                assert!(builds_judge(&p), "{p}");
+            }
+        }
+        assert!(builds_judge(".cargo/config.toml"));
+        assert!(builds_judge(".config/nextest.toml"));
+        // The bare root name is not under the root.
+        assert!(!builds_judge(root));
+        assert!(!builds_judge(&format!("{root}/crates/a/src/lib.rs")));
+    }
+
+    /// What the judge reads from the PR's tree is not narrowed by D-147: a
+    /// product `.gitattributes` can change the bytes git hands the judge.
+    #[test]
+    fn product_files_the_judge_reads_stay_judge_paths() {
+        let root = protected::PRODUCT_ROOT;
+        let none = BTreeSet::new();
+        for name in [".gitattributes", "crates/a/.gitattributes"] {
+            let p = format!("{root}/{name}");
+            assert!(reads_judge_input(&p), "{p}");
+            assert!(is_judge_path(&p, &none), "{p}");
+        }
+        // A carded product toolchain or `.cargo` file is no judge path
+        // (unless the trusted base lists it).
+        for name in [
+            "rust-toolchain.toml",
+            "rust-toolchain",
+            ".cargo/config.toml",
+            "Cargo.toml",
+        ] {
+            let p = format!("{root}/{name}");
+            assert!(!is_judge_path(&p, &none), "{p}");
+            assert!(is_judge_path(&p, &BTreeSet::from([p.clone()])), "{p}");
+        }
+        assert!(is_judge_path("rust-toolchain.toml", &none));
+        assert!(is_judge_path(
+            &format!("{root}x/rust-toolchain.toml"),
+            &none
+        ));
+    }
 }
