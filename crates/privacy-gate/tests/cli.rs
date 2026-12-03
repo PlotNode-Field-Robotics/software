@@ -15,6 +15,11 @@ struct Out {
     text: String, // stdout + stderr
 }
 
+/// The scratch dirs' parent. It may be inside a checkout (Cargo's target
+/// dir), so every git process here gets it as GIT_CEILING_DIRECTORIES:
+/// git never finds a repository above a test's own directory.
+const CEILING: &str = env!("CARGO_TARGET_TMPDIR");
+
 /// A fresh directory under Cargo's target dir, not `temp_dir()`: the hook
 /// tests install and run binaries from here, and /tmp may be mounted noexec
 /// (the judge's sandbox mounts it so).
@@ -45,6 +50,7 @@ fn git_cmd(dir: &Path) -> Command {
         .env("GIT_COMMITTER_DATE", "@1700000000 +0000")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CEILING_DIRECTORIES", CEILING)
         // Config can also be injected through the environment.
         .env_remove("GIT_CONFIG_COUNT")
         .env_remove("GIT_CONFIG_PARAMETERS");
@@ -102,6 +108,7 @@ fn commit(d: &Path, msg: &str) -> String {
 
 fn run(d: &Path, args: &[&str], stdin: &str) -> Out {
     let mut c = Command::new(BIN)
+        .env("GIT_CEILING_DIRECTORIES", CEILING)
         .arg(args[0])
         .arg("--repo")
         .arg(d)
@@ -429,6 +436,7 @@ fn commit_as(d: &Path, msg: &str, committer: (&str, &str)) -> String {
         .arg("-C")
         .arg(d)
         .args(["commit", "-q", "--allow-empty", "-m", msg])
+        .env("GIT_CEILING_DIRECTORIES", CEILING)
         .env("GIT_AUTHOR_DATE", "@1700000000 +0000")
         .env("GIT_COMMITTER_DATE", "@1700000000 +0000")
         .env("GIT_AUTHOR_NAME", "Test Person")
@@ -949,6 +957,7 @@ fn pre_push_hook_is_hardened() {
             .env_remove("PRIVACY_GATE")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CEILING_DIRECTORIES", CEILING)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

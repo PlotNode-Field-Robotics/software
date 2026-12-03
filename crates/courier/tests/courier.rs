@@ -74,6 +74,9 @@ fn git_cmd(dir: &Path, date: &str) -> Command {
         .env("GIT_COMMITTER_DATE", date)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        // The scratch dirs sit under the target dir, which may be inside a
+        // checkout: git must never find a repository above them.
+        .env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"))
         .args([
             "-c",
             "init.defaultBranch=main",
