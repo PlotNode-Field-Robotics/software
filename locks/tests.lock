@@ -197,6 +197,7 @@ flynn rinzler::tests::mutants_nightly_marker_fails_closed
 flynn rinzler::tests::nightly_marker_fails_closed
 flynn rinzler::tests::pr_marker_must_match_the_head
 flynn rinzler::tests::read_capped_bounds
+flynn rinzler::tests::s1_the_newest_completed_run_decides_even_without_a_marker
 flynn rinzler::tests::staleness
 flynn rinzler::tests::staleness_boundaries
 flynn rinzler::tests::staleness_messages
@@ -396,6 +397,7 @@ flynn::mutants comment_render_shape
 flynn::mutants compute_lists_files_and_reasons_in_path_order
 flynn::mutants compute_refuses_submodule_changes_on_either_side
 flynn::mutants compute_trust_root_change_is_a_miracle_with_reasons_for_every_file
+flynn::mutants d115_a_mutation_entry_may_move_to_the_nightly_verdict
 flynn::mutants diff_context_is_two_lines_and_hunks_merge_at_five
 flynn::mutants diff_exact_small_cases
 flynn::mutants diff_uses_longest_common_subsequence
@@ -671,6 +673,8 @@ rinzler::bin/rinzler runner::tests::checks_fail_closed_when_prepare_scan_fails_o
 rinzler::bin/rinzler runner::tests::checks_hand_the_bundle_and_the_judge_results_to_verify_evidence
 rinzler::bin/rinzler runner::tests::checks_record_outcome_exit_and_the_note_for_the_expected_check_only
 rinzler::bin/rinzler runner::tests::checks_runs_the_four_base_checks_with_the_judge_arguments
+rinzler::bin/rinzler runner::tests::d115_check_tests_runs_as_the_judge_and_the_nightly_verdict_beside_it
+rinzler::bin/rinzler runner::tests::d115_mutation_entries_are_judged_by_the_nightly_verdict
 rinzler::bin/rinzler runner::tests::git_returns_trimmed_stdout_and_names_a_failure
 rinzler::bin/rinzler runner::tests::git_uses_the_given_identity_for_commits
 rinzler::bin/rinzler runner::tests::identity_parses_first_entry
@@ -758,6 +762,7 @@ rinzler::bin/rinzler zoo::tests::a_setup_must_be_one_of_the_known_setups
 rinzler::bin/rinzler zoo::tests::adjacent_markers_do_not_overlap
 rinzler::bin/rinzler zoo::tests::bad_entries_fail
 rinzler::bin/rinzler zoo::tests::controls_have_no_expected_check
+rinzler::bin/rinzler zoo::tests::d115_mutation_entries_move_to_the_nightly_verdict_only
 rinzler::bin/rinzler zoo::tests::load_reads_retired_toml_and_keeps_other_files_out
 rinzler::bin/rinzler zoo::tests::mutants_template_exactly_for_mutants_fresh
 rinzler::bin/rinzler zoo::tests::patches_split_at_next_commit_and_pr_text_splits_message
@@ -955,6 +960,7 @@ xtask::bin/xtask lint::tests::mutants_shape_pins_the_needs
 xtask::bin/xtask lint::tests::mutants_shape_pins_the_nightly_without_mutants_run
 xtask::bin/xtask lint::tests::mutants_shard_count_has_one_source
 xtask::bin/xtask lint::tests::mutation_runs_cap_lints_and_bound_builds
+xtask::bin/xtask lint::tests::nightly_shard_count_matrix_and_name_agree
 xtask::bin/xtask lint::tests::non_empty_top_level_permissions_fails
 xtask::bin/xtask lint::tests::pin_not_in_lock_fails
 xtask::bin/xtask lint::tests::pull_request_target_in_a_comment_is_fine

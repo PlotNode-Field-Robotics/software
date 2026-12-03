@@ -23,6 +23,8 @@
 .github/actions/judge-tools/fixture-gate.sh
 .github/actions/judge-tools/require-gh.sh
 .github/actions/judge-tools/verify-attested.sh
+.github/actions/mutants-shard/action.yml
+.github/actions/mutants-verdict/action.yml
 .github/workflows/attest.yml
 .github/workflows/evidence.yml
 .github/workflows/flynn-lives.yml
