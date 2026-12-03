@@ -562,6 +562,10 @@ pub fn lock_files(target: &Path) -> Result<Vec<PathBuf>, String> {
 /// The host reads the source tree (cargo-mutants parses and copies it):
 /// refuse any symlink, so no host file is read through one.
 pub fn no_symlinks(dir: &Path) -> Result<usize, String> {
+    no_symlinks_within(dir, MAX_WALK)
+}
+
+fn no_symlinks_within(dir: &Path, max: usize) -> Result<usize, String> {
     let mut stack = vec![dir.to_path_buf()];
     let mut n = 0;
     while let Some(d) = stack.pop() {
@@ -569,7 +573,7 @@ pub fn no_symlinks(dir: &Path) -> Result<usize, String> {
         for e in rd {
             let e = e.map_err(|e| format!("{RULE}: {}: {e}", d.display()))?;
             n += 1;
-            if n > MAX_WALK {
+            if n > max {
                 return Err(format!("{RULE}: the source tree has too many entries"));
             }
             let t = e
@@ -669,6 +673,12 @@ pub fn full_run(shard: &str) -> Result<Vec<(String, Vec<String>)>, String> {
         "full".to_string(),
         vec!["--shard".into(), shard.into(), "--workspace".into()],
     )])
+}
+
+/// cargo-mutants' `--jobs` when the caller gives none: half the CPUs, at
+/// least one.
+pub fn default_jobs(cpus: usize) -> usize {
+    (cpus / 2).max(1)
 }
 
 /// `k/N` with k < N.
@@ -1675,5 +1685,116 @@ mod tests {
         let l = t.as_path().join("l.json");
         std::os::unix::fs::symlink(&a, &l).unwrap();
         assert!(copy_regular(&l, &b).unwrap_err().contains("regular file"));
+    }
+
+    #[test]
+    fn conf_name_and_cpu_bounds_are_inclusive() {
+        let mut c = conf();
+        c.name = "n".repeat(40);
+        assert_eq!(c.validate(), Ok(()));
+        c.name = "n".repeat(41);
+        assert!(c.validate().unwrap_err().contains("bad name"));
+        let mut c = conf();
+        c.cpus = 1024;
+        assert_eq!(c.validate(), Ok(()));
+        c.cpus = 1025;
+        assert!(c.validate().unwrap_err().contains("cpu limit"));
+        c.cpus = 1;
+        assert_eq!(c.validate(), Ok(()));
+    }
+
+    #[test]
+    fn an_unreadable_package_record_is_an_error_not_a_fresh_run() {
+        let t = flynn_testkit::tempdir("mutrun-pkgs");
+        let st = t.to_str().unwrap();
+        // First call records the set; a later call gets exactly it.
+        assert_eq!(
+            run_packages(st, &s(&["test", "--package=a@1", "--package=b@1"])).unwrap(),
+            s(&["test", "--package=a@1", "--package=b@1"])
+        );
+        assert_eq!(
+            run_packages(st, &s(&["test", "--package=a@1"])).unwrap(),
+            s(&["test", "--package=a@1", "--package=b@1"])
+        );
+        // A record that cannot be read (here a directory) is refused as
+        // such, never taken for "no record yet".
+        let t = flynn_testkit::tempdir("mutrun-pkgs-dir");
+        std::fs::create_dir(t.join(PACKAGES_FILE)).unwrap();
+        let e = run_packages(t.to_str().unwrap(), &s(&["test", "--workspace"])).unwrap_err();
+        assert!(e.contains("directory") && !e.contains("exists"), "{e}");
+    }
+
+    #[test]
+    fn an_unreadable_plan_file_is_an_error_not_an_empty_one() {
+        let t = flynn_testkit::tempdir("mutrun-plan-dir");
+        std::fs::create_dir(t.join("shard")).unwrap();
+        let e = plan_runs(&t).unwrap_err();
+        assert!(e.contains("plan shard"), "{e}");
+    }
+
+    #[test]
+    fn a_read_call_with_a_build_dir_must_run_inside_it() {
+        let c = conf();
+        let (env, args) = (vec![], s(&["metadata"]));
+        let inside = format!("{BD}/crates/v");
+        assert!(docker_argv(&call(&c, Mode::Read, BD, Some(BD), &env, &args)).is_ok());
+        assert!(docker_argv(&call(&c, Mode::Read, &inside, Some(BD), &env, &args)).is_ok());
+        let e = docker_argv(&call(&c, Mode::Read, "/w/src", Some(BD), &env, &args)).unwrap_err();
+        assert!(e.contains("outside the source"), "{e}");
+    }
+
+    #[test]
+    fn lock_files_allows_exactly_the_cap() {
+        let t = flynn_testkit::tempdir("mutrun-locks-cap");
+        let target = t.join("target");
+        for i in 0..MAX_LOCKS {
+            std::fs::create_dir_all(target.join(format!("d{i}"))).unwrap();
+            std::fs::write(target.join(format!("d{i}/.cargo-lock")), "").unwrap();
+        }
+        assert_eq!(lock_files(&target).unwrap().len(), MAX_LOCKS);
+        std::fs::write(target.join(".cargo-lock"), "").unwrap();
+        assert!(lock_files(&target).unwrap_err().contains("lock files"));
+    }
+
+    #[test]
+    fn the_source_walk_allows_exactly_its_cap() {
+        let t = flynn_testkit::tempdir("mutrun-walk-cap");
+        for f in ["a", "b", "c"] {
+            std::fs::write(t.join(f), "").unwrap();
+        }
+        assert_eq!(no_symlinks_within(&t, 3), Ok(3));
+        assert_eq!(no_symlinks_within(&t, 4), Ok(3));
+        assert!(no_symlinks_within(&t, 2).unwrap_err().contains("too many"));
+    }
+
+    #[test]
+    fn a_shard_part_is_one_to_six_plain_digits() {
+        for (x, ok) in [
+            ("+1/2", false),
+            ("1/+2", false),
+            ("0000001/0000002", false),
+            ("000001/000002", true),
+        ] {
+            assert_eq!(valid_shard(x), ok, "{x}");
+        }
+    }
+
+    #[test]
+    fn default_jobs_is_half_the_cpus_at_least_one() {
+        for (cpus, jobs) in [(1, 1), (2, 1), (3, 1), (4, 2), (5, 2), (8, 4), (16, 8)] {
+            assert_eq!(default_jobs(cpus), jobs, "{cpus}");
+        }
+    }
+
+    #[test]
+    fn copy_regular_takes_files_up_to_64_mib() {
+        let t = flynn_testkit::tempdir("mutrun-copy-cap");
+        let (a, b) = (t.join("a.json"), t.join("b.json"));
+        std::fs::write(&a, vec![b'x'; 2 * 1024 * 1024]).unwrap();
+        assert_eq!(copy_regular(&a, &b), Ok(true));
+        assert_eq!(std::fs::metadata(&b).unwrap().len(), 2 * 1024 * 1024);
+        let f = std::fs::OpenOptions::new().write(true).open(&a).unwrap();
+        f.set_len(64 * 1024 * 1024 + 1).unwrap();
+        assert!(copy_regular(&a, &b).unwrap_err().contains("64 MiB"));
     }
 }

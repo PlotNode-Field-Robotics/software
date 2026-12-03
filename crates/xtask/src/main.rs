@@ -1126,7 +1126,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             let cpus = std::thread::available_parallelism().map_or(1, usize::from);
             let jobs: usize = match a.opts.get("jobs") {
                 Some(_) => a.num("jobs")?,
-                None => (cpus / 2).max(1),
+                None => mutrun::default_jobs(cpus),
             };
             let conf = mutrun::Conf {
                 image: a.get("image")?.to_string(),
