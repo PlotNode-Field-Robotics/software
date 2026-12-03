@@ -1,0 +1,85 @@
+# Known break-glass history of main (FLYNN LIVES, D-049/D-051).
+#
+# Every commit on main's first-parent chain that did NOT arrive as a SAILER
+# merge with a sealed ci-ok verdict must be listed here with the decision that
+# approved it. `flynn-lives history` accepts nothing else silently.
+#
+# This is a locks/ file: changing it needs a FLYNN KEY card, so the list can
+# only grow by a reviewed, signed change. Windows are in main's order.
+# Complete as of main 80e3777 (stage 1 merged). New break-glass pushes are
+# NOT added here: they need a signed override card (locks/overrides/*.card,
+# see docs/flynn-lives.md).
+#
+# The grouping of commits into windows below is from the stage-0 log; the
+# commits themselves are exactly the direct (non-SAILER) first-parent commits.
+format = "flynn-lives-allowlist/1"
+
+[[window]]
+id = "stage0-bootstrap"
+decision = "stage-0 bootstrap (D-050 exception: direct pushes before ruleset main-tower and SAILER existed; includes one human web-UI merge, PR #1)"
+reason = "everything up to the commit that landed the stage-0 gate, before the ruleset was active"
+commits = [
+  "6e873fc96cfebb95fba479e686dbdadf6b0d030b", # Add R1 privacy gate
+  "1e27fc87e909b9c830f4230e83c753d7d6ebf7de", # toolbox: pinned multi-arch build image and workflow
+  "8931e2fe98f79ac2085227e733d4c1c9f7f7c2a0", # locks: pin toolbox image digest
+  "3162c02626c9550d2b0ea7ba0b89b9ef88f5d0ff", # experiments: E2/E3/E4/E7/E8 toy-fixture workflows and exp-zoo crate
+  "4ff74ee1604fd4f51e8cb188eabd07ce46e8a4bf", # experiments: fix E7 cheat symmetry, echo summaries to logs
+  "475dc8b11be1664a0321736365c012ae5a8de667", # experiments: E8 cold/warm jobs, Verus release discovery
+  "24109f3da3cf83f44a27d33af2d933fd0a20fc15", # experiments: pin Verus release, strip ANSI from toolchain hint
+  "810e101e0308c3938e9a94a26010af41bd6a22c4", # experiments: Verus toy uses final() for mutable-ref postconditions
+  "d9145f85ccbe11023af92f7a7ff7b9adfae353cc", # experiments: add E2/E3/E4/E7/E8 write-ups with results
+  "d9ad6057db2c504962c66e370d6f287e64b28e31", # exp-e2: match the fake canary stored in env e2-test
+  "3bc549b5779bec3522fb2d332e9e7d410e20c5a2", # Remove build outputs (target/) committed by mistake during stage-0 bootstrap
+  "9193eea4d42d6fc0b410b64d062aa07f94c4fdcd", # flynn: sshsig crate, E5 script, flynn workflow, README
+  "7ce448bd550be96f16acd8e32ad837cb0ce6fe26", # flynn: artifact retention 3 days (gate workflow lint)
+  "47ef4554ad3ed4d358e15a93090dd307c7b53c4f", # privacy: allow OpenSSH algorithm identifiers in sshsig and flynn README
+  "725b2bcc8d4b047e0cc1d87101ddd075130a2e4e", # Merge PR #1 (3e21e5c) sshsig real-signature fix
+  "d17a923b63e062bba3674e9fdb1894c670fbfc6a", # gate: stage-0 build gate skeleton (GAMES, DUMONT, SAILER, attest, DEREZZ)
+  "7f5d0d96bae79dd4e6327b7475b890561f21e40f", # gate: lint flags pull_request_target triggers, not comments
+  "25f30fb84c383666e607adbbe6d1949da409db07", # gate: address P4 review (judge-run tests, bot id, protected globs)
+  "f4a31825b0cf0f06049f92d100a19bfbe9955140", # exp-e4: artifact retention 3 days (gate workflow lint)
+  "a7d3ed502dad34f251b23776a130ffd698003dc5", # gate: SAILER identity, commit exceptions, R7 ignored-file guard
+  "b010bd3ab462f45824c71a6242a90945de2e6224", # gate: split judge tests into tests-run (PR code) and tests-check
+]
+
+[[window]]
+id = "break-glass-1"
+decision = "D-033"
+reason = "ruleset off for under a minute to land the judge shell fix"
+commits = [
+  "9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1", # judge: run the PR-test job under bash; lint container jobs for it (R7)
+]
+
+[[window]]
+id = "break-glass-2"
+decision = "D-097: approved after the fact by Joshua 2026-12-02"
+reason = "ruleset off for under a minute to land the judge docker-run isolation fix (D-033 approved window 1 only)"
+commits = [
+  "c03796369bcf0872d324e1e55f37c7796c490b96", # judge: run PR tests via docker run as non-root; branch self-test
+  "80f1b9ae64d82be016bff95f0e36f5753b9dad61", # judge: keep nextest's store dir off the read-only source mount
+  "37a99a29003091d88ae2fb48f6e2257d38265a8b", # judge: give the read-only source to the container user (git safe.directory)
+]
+
+[[window]]
+id = "break-glass-3"
+decision = "D-097: approved after the fact by Joshua 2026-12-02"
+reason = "MIRACLE landed with the FLYNN card path (third break-glass; D-033 approved window 1 only)"
+commits = [
+  "cade1f36994b374cc54dafc87bbc1fd027f7268d", # flynn: FLYNN KEY guard cards and MIRACLE bootstrap manifest
+  "8bc3f3bf04a12877f6836c88f0312c90ce279f3b", # judge-guard: take the MCP bot id as an input (composite actions cannot read vars)
+  "7c14b2f9b7360eb7b904de8651b995caf6135d61", # privacy: allow the FLYNN KEY type identifier in locks/allowed_signers and locks/miracle.toml
+  "21b2be7e90dc7dc6174a8b679bd9095ebde139ae", # flynn: P4 review fixes (key pin, MIRACLE state, weakening table, namespaces, casefold)
+  "7d3bd55afd056e941e5fc5670380c7af81d45112", # flynn: second-device guard-approve, zoo-diff hook, no 24 h wait; test fixes
+  "70001e602859815a9e9215882ee45903deb01b7a", # flynn: card test no longer expects the removed veto line
+  "39e3e5333a47318cff4ae9769bc834e869c63d49", # guard-approve: pin the approver, name the PR in run-name, read current run_attempt only
+  "6a546936cf957e176bec0adbdc63c430570b2182", # MIRACLE: first FLYNN KEY signature (Touch ID, 2026-12-01)
+]
+
+[[window]]
+id = "break-glass-4"
+decision = "D-036"
+reason = "SAILER workflows:write permission fix (fourth and last bootstrap break-glass)"
+commits = [
+  "05d7527784657bb043b92fa4442957a1e2ac20c0", # merge: request workflows:write on SAILER's token; lint for it (R7)
+  "185333260256d1d69ab7a27584c4d6f2f569771d", # xtask: fix clippy useless format in the new lint test
+]

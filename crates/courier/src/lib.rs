@@ -1,0 +1,155 @@
+//! COURIER: the only path by which anything reaches a public GitHub repository
+//! (D-050, D-055). It runs only on Joshua's Mac.
+//!
+//! Cloud agents drop a git bundle and a sidecar request (TOML) into the inbox.
+//! For each request the courier verifies the bundle, fetches it into a scratch
+//! repository next to the upstream `main` and the bot fork, runs the privacy
+//! gate (as a library) over every new object, the commit metadata and every
+//! text that would become public, and only when all of that is clean pushes
+//! to the bot fork and opens or updates the PR, or posts the comment.
+//!
+//! Invariants:
+//! - A hit blocks. A structural hit (an email, a phone number shape, a hidden
+//!   character) names its location. A private-list or canary hit names
+//!   nothing and freezes the courier until a human clears it (C-1).
+//!   Nothing is ever stripped or rewritten.
+//! - The courier runs as its own macOS user (C-2). Only that user can read
+//!   the private identifier list, the bot's `gh` login and the log; Joshua's
+//!   user (and every agent using it) can only drop requests into the shared
+//!   inbox and read `status.txt`. The list is read by the gate's matcher
+//!   only, never printed, logged or copied.
+//! - Pushes go only to the bot fork, never to `main` or any org repository;
+//!   PRs go only into `main` (C-6).
+//! - Nothing is published while FLYNN LIVES is stale or red (W-1), or when
+//!   the log cannot record it (C-4).
+//! - Token values are never handled: `gh` (with the bot's own config
+//!   directory) talks to GitHub and serves git's credential requests.
+
+pub mod env;
+pub mod freeze;
+pub mod gate;
+pub mod git;
+pub mod github;
+pub mod hidden;
+pub mod identity;
+pub mod layout;
+pub mod log;
+pub mod pin;
+pub mod publish;
+pub mod request;
+pub mod run;
+pub mod util;
+pub mod watchdog;
+
+use std::path::Path;
+
+/// The upstream (org) repository: PR and comment target. Never pushed to.
+pub const UPSTREAM_REPO: &str = "PlotNode-Field-Robotics/software";
+/// The bot account that owns the fork and posts PRs and comments.
+pub const BOT_LOGIN: &str = "plotnode-grid-bot";
+/// The bot's fork: the only repository the courier pushes to.
+pub const FORK_REPO: &str = "plotnode-grid-bot/software";
+/// The only `gh` the courier runs: GitHub's signed, root-owned `.pkg` install
+/// (tools/flynn/README.md: Homebrew's folder is writable by the user).
+pub const GH: &str = "/usr/local/bin/gh";
+/// The bot's `gh` login, kept apart from Joshua's own (log 2026-12-01).
+pub const GH_CONFIG_SUBDIR: &str = ".config/gh-grid-bot";
+/// The private identifier list (never committed, never leaves the Mac).
+pub const PRIVATE_IDS_SUBPATH: &str = ".config/grid/private-identifiers.txt";
+
+/// Where the courier reads from and publishes to. The binary only ever uses
+/// [`Settings::production`]; tests build their own with local repositories.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    /// `owner/name` of the PR/comment target.
+    pub upstream_repo: String,
+    /// Fetch URL of the upstream repository (read-only use).
+    pub upstream_url: String,
+    /// `owner/name` of the bot fork.
+    pub fork_repo: String,
+    /// Fetch and push URL of the bot fork.
+    pub fork_url: String,
+    /// Login `gh` must be authenticated as before anything is published.
+    pub bot_login: String,
+    /// Extra `-c key=value` for `git push` only (the credential helper).
+    pub push_config: Vec<String>,
+    /// Extra environment for `git push` only (what the helper needs).
+    pub push_env: Vec<(String, String)>,
+}
+
+impl Settings {
+    /// The real thing: constants only, nothing read from flags, files or the
+    /// environment except `$HOME` (the bot's `gh` config directory lives there).
+    pub fn production(home: &Path) -> Settings {
+        let gh_dir = home.join(GH_CONFIG_SUBDIR);
+        Settings {
+            upstream_repo: UPSTREAM_REPO.into(),
+            upstream_url: format!("https://github.com/{UPSTREAM_REPO}.git"),
+            fork_repo: FORK_REPO.into(),
+            fork_url: format!("https://github.com/{FORK_REPO}.git"),
+            bot_login: BOT_LOGIN.into(),
+            // An empty value first resets any helper list, then only `gh` (bot
+            // login) answers git's credential request. The token passes from gh
+            // to git directly; the courier never sees it.
+            push_config: vec![
+                "credential.helper=".into(),
+                format!("credential.helper=!{GH} auth git-credential"),
+            ],
+            push_env: vec![
+                ("HOME".into(), home.display().to_string()),
+                ("GH_CONFIG_DIR".into(), gh_dir.display().to_string()),
+                ("GH_PROMPT_DISABLED".into(), "1".into()),
+                ("GH_NO_UPDATE_NOTIFIER".into(), "1".into()),
+            ],
+        }
+    }
+
+    /// Owner part of `owner/name`.
+    pub fn fork_owner(&self) -> &str {
+        self.fork_repo.split('/').next().unwrap_or("")
+    }
+
+    pub fn upstream_owner(&self) -> &str {
+        self.upstream_repo.split('/').next().unwrap_or("")
+    }
+
+    /// Structural sanity: the fork is a different repository, owned by the
+    /// bot, and not reachable through the upstream URL.
+    pub fn validate(&self) -> Result<(), String> {
+        let repo_ok = |r: &str| {
+            let p: Vec<&str> = r.split('/').collect();
+            p.len() == 2 && p.iter().all(|s| !s.is_empty() && util::safe_name(s))
+        };
+        if !repo_ok(&self.upstream_repo) || !repo_ok(&self.fork_repo) {
+            return Err("settings: repositories must be owner/name".into());
+        }
+        if self.fork_owner() != self.bot_login {
+            return Err("settings: the fork must be owned by the bot".into());
+        }
+        if self
+            .fork_owner()
+            .eq_ignore_ascii_case(self.upstream_owner())
+        {
+            return Err("settings: the fork owner must differ from the upstream owner".into());
+        }
+        if self.fork_url == self.upstream_url {
+            return Err("settings: fork and upstream URLs are the same".into());
+        }
+        publish::check_push_url(self, &self.fork_url)
+    }
+}
+
+/// A per-test scratch path (not created) under Cargo's target dir, unique to
+/// this test process. Not `std::env::temp_dir()`: these tests write and run
+/// stand-in programs (gh, id, chflags), and a `noexec` /tmp (the judge's
+/// sandbox mounts one) would make every such spawn fail with EACCES. The
+/// target dir always allows exec: the test binary itself runs from it.
+#[cfg(test)]
+pub(crate) fn test_dir(name: &str) -> std::path::PathBuf {
+    let exe = std::env::current_exe().expect("test binary path");
+    // <target>/<profile>/deps/<test binary>
+    let profile = exe.parent().and_then(Path::parent).expect("target dir");
+    profile
+        .join("test-tmp")
+        .join(format!("{name}-{}", std::process::id()))
+}

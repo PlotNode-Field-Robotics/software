@@ -1,0 +1,26 @@
+[package]
+name = "courier"
+version = "0.1.0"
+description = "COURIER (D-050, D-055): the only path from cloud agents to public GitHub. Runs on Joshua's Mac; verifies git bundles, runs the privacy gate with the local private identifier list, then pushes to the bot fork and opens or updates the PR."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+
+[lib]
+name = "courier"
+
+[[bin]]
+name = "courier"
+path = "src/main.rs"
+
+[dependencies]
+# The privacy gate as a library (same code CI and the pre-push hook run), never a shelled-out binary.
+privacy-gate = { path = "../privacy-gate" }
+# serde + toml: parse the sidecar request file (deny_unknown_fields).
+serde = { version = "=1.0.229", features = ["derive"] }
+toml = "=1.2.3"
+# serde_json: GitHub REST bodies/responses and the published log's JSON lines.
+serde_json = "=1.0.154"
+# sha2: bundle digests, the published log's hash chain, text hashes. Already in the lock.
+sha2 = "=0.10.9"
