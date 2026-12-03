@@ -1706,3 +1706,462 @@ fn tcb_check_caps_a_long_error_list_and_counts_the_rest() {
     assert_eq!(e.len(), 41);
     assert!(e[40].ends_with("... and 13 more"), "{}", e[40]);
 }
+
+/// Synthetic cargo-mutants evidence for one run in `<dir>/shard-0/`: one
+/// mutant of the canary fixture's `add` (crates/demo/src/lib.rs:2:5) with
+/// the given outcome, as the sandbox copies it out.
+fn mutants_evidence(dir: &Path, run: &str, summary: &str) -> String {
+    let d = dir.join("shard-0");
+    let mutant = serde_json::json!({"name": "crates/demo/src/lib.rs:2:5: replace add -> u32 with 1",
+        "package": "demo", "file": "crates/demo/src/lib.rs",
+        "span": {"start": {"line": 2, "column": 5}, "end": {"line": 2, "column": 20}}});
+    let outcomes = serde_json::json!({"end_time": "2026-01-01T00:00:00Z", "outcomes": [
+        {"scenario": "Baseline", "summary": "Success"},
+        {"scenario": {"Mutant": mutant}, "summary": summary}]});
+    put(&d, &format!("mutants-{run}.exit"), "0\n");
+    put(
+        &d,
+        &format!("mutants-{run}-list.json"),
+        &serde_json::json!([mutant]).to_string(),
+    );
+    put(&d, &format!("mutants-{run}.json"), &outcomes.to_string());
+    dir.to_str().unwrap().to_string()
+}
+
+/// D-115: the nightly's verdict applies the judge's mutants rules to main:
+/// the code changed since the anchor, or the full run, against the locks.
+#[test]
+fn mutants_nightly_judges_the_anchor_diff_and_the_full_run() {
+    let fx = fixture();
+    let run = |args: &[&str]| {
+        let mut a = vec!["mutants-nightly", "--git-dir"];
+        let g = gd(fx);
+        a.push(&g);
+        a.extend(["--rev", &fx.head, "--shards", "1"]);
+        a.extend(args);
+        xtask(&a)
+    };
+    // Since the anchor: one changed fn, its mutant caught.
+    let d = temp("nightly-caught");
+    let ok = mutants_evidence(&d, "diff", "CaughtMutant");
+    let stats = p(&d, "stats.json");
+    let o = run(&[
+        "--anchor",
+        &fx.base,
+        "--mutants",
+        &ok,
+        "--stats-out",
+        &stats,
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains(&format!(
+        "mutants-nightly: code changed since the last green night {}",
+        fx.base
+    )));
+    assert!(
+        o.stdout
+            .contains("mutants-nightly: 1 mutant(s) tested, 1 caught, 0 error(s)")
+    );
+    assert!(
+        o.stdout.trim_end().ends_with("mutants-nightly: ok"),
+        "{}",
+        o.stdout
+    );
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&stats).unwrap()).unwrap();
+    assert_eq!(
+        v,
+        serde_json::json!({"tested": 1, "caught": 1, "errors": 0})
+    );
+    // A new miss, and a timeout (D-058), make the night red.
+    let d = temp("nightly-missed");
+    let o = run(&[
+        "--anchor",
+        &fx.base,
+        "--mutants",
+        &mutants_evidence(&d, "diff", "MissedMutant"),
+    ]);
+    assert_error(
+        &o,
+        "mutants-nightly",
+        "mutant-missed: assertion weakened or code untested",
+    );
+    let d = temp("nightly-timeout");
+    let o = run(&[
+        "--anchor",
+        &fx.base,
+        "--mutants",
+        &mutants_evidence(&d, "diff", "Timeout"),
+    ]);
+    assert_error(
+        &o,
+        "mutants-nightly",
+        "mutant-missed: mutant timed out (a hang is not caught, D-058)",
+    );
+    // An unviable mutant the unviable lock lacks, in a unit with no caught mutant.
+    let d = temp("nightly-unviable");
+    let o = run(&[
+        "--anchor",
+        &fx.base,
+        "--mutants",
+        &mutants_evidence(&d, "diff", "Unviable"),
+    ]);
+    assert_error(
+        &o,
+        "mutants-nightly",
+        "mutant-unviable: cargo-mutants could not build",
+    );
+    // No evidence for the planned run: missing (fail closed).
+    let o = run(&[
+        "--anchor",
+        &fx.base,
+        "--mutants",
+        &p(&temp("nightly-none"), "x"),
+    ]);
+    assert_error(
+        &o,
+        "mutants-nightly",
+        "mutants-missing: planned mutants run `diff` left no evidence",
+    );
+    // The full run (no green night): run `full`, every unit.
+    let d = temp("nightly-full");
+    let o = run(&[
+        "--full",
+        "--mutants",
+        &mutants_evidence(&d, "full", "CaughtMutant"),
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout
+            .contains("mutants-nightly: full run (no green night to mutate from)")
+    );
+    assert!(o.stdout.contains("mutants: runs full"), "{}", o.stdout);
+    let d = temp("nightly-full-missed");
+    let o = run(&[
+        "--full",
+        "--mutants",
+        &mutants_evidence(&d, "full", "MissedMutant"),
+    ]);
+    assert_error(&o, "mutants-nightly", "mutant-missed:");
+    // The diff run's evidence is not the full run's.
+    let o = run(&["--full", "--mutants", &ok]);
+    assert_error(
+        &o,
+        "mutants-nightly",
+        "mutants-missing: planned mutants run `full` left no evidence",
+    );
+    // An anchor that is not an ancestor of main is refused.
+    let o = run(&["--anchor", &fx.todo_head, "--mutants", &ok]);
+    assert_error(&o, "mutants-nightly", "is not an ancestor of");
+    // Exactly one of --anchor and --full.
+    assert_eq!(
+        run(&["--anchor", &fx.base, "--full", "--mutants", &ok]).code,
+        Some(2)
+    );
+    assert_eq!(run(&["--mutants", &ok]).code, Some(2));
+}
+
+/// The API data of one nightly mutants run, as judge-guard and the nightly
+/// download it (synthetic ids).
+fn mutants_api(
+    dir: &Path,
+    head: &str,
+    event: &str,
+    conclusion: &str,
+    created: &str,
+    marker: &str,
+) -> String {
+    let a = dir.join("api");
+    put(
+        &a,
+        "artifacts.json",
+        &serde_json::json!({"artifacts": [{"id": 31, "name": "mutants-nightly-marker", "expired": false,
+            "created_at": created, "workflow_run": {"id": 41, "repository_id": 5,
+            "head_repository_id": 5, "head_branch": "main", "head_sha": head}}]})
+        .to_string(),
+    );
+    put(
+        &a,
+        "run-41.json",
+        &serde_json::json!({"id": 41, "path": ".github/workflows/mutants-nightly.yml",
+            "event": event, "head_branch": "main", "head_sha": head, "status": "completed",
+            "conclusion": conclusion, "repository": {"id": 5}, "head_repository": {"id": 5}})
+        .to_string(),
+    );
+    put(
+        &a,
+        "run-41-artifacts.json",
+        r#"{"artifacts": [{"name": "mutants-nightly-marker"}]}"#,
+    );
+    put(&a, "marker-31.json", marker);
+    a.to_str().unwrap().to_string()
+}
+
+/// D-115: the marker the nightly writes, the anchor it mutates from, and
+/// the judge's freshness check with D-087's card rule, end to end.
+#[test]
+fn mutants_marker_anchor_and_fresh_round_trip() {
+    let fx = fixture();
+    let now = "1796119200"; // 2026-12-01T10:00:00Z
+    let d = temp("marker");
+    let stats = put(
+        &d,
+        "stats.json",
+        r#"{"tested": 3, "caught": 3, "errors": 0}"#,
+    );
+    let marker = |sha: &str, ok: &str, stats: &str, anchor: &str| {
+        let out = p(&d, "last-run.json");
+        let o = xtask(&[
+            "mutants-marker",
+            "--sha",
+            sha,
+            "--run-id",
+            "41",
+            "--event",
+            "schedule",
+            "--now",
+            "1796112000",
+            "--anchor",
+            anchor,
+            "--shards",
+            "24",
+            "--ok",
+            ok,
+            "--stats",
+            stats,
+            "--out",
+            &out,
+        ]);
+        assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+        std::fs::read_to_string(&out).unwrap()
+    };
+    let green = marker(&fx.base, "true", &stats, "");
+    let v: serde_json::Value = serde_json::from_str(&green).unwrap();
+    assert_eq!(v["format"], "mutants-nightly/1");
+    assert_eq!(
+        (
+            v["ok"].as_bool(),
+            v["anchor"].is_null(),
+            v["tested"].as_u64()
+        ),
+        (Some(true), true, Some(3))
+    );
+    // A failed verdict step, or no stats file, is never green.
+    let v: serde_json::Value =
+        serde_json::from_str(&marker(&fx.base, "false", &stats, "")).unwrap();
+    assert_eq!(v["ok"], false);
+    let none = p(&d, "no-stats.json");
+    let v: serde_json::Value =
+        serde_json::from_str(&marker(&fx.base, "true", &none, &fx.base)).unwrap();
+    assert_eq!(
+        (v["ok"].as_bool(), v["anchor"].as_str()),
+        (Some(false), Some(fx.base.as_str()))
+    );
+
+    // The anchor: the green night at base, an ancestor of head.
+    let api = mutants_api(
+        &temp("anchor"),
+        &fx.base,
+        "schedule",
+        "success",
+        "2026-12-01T08:00:00Z",
+        &green,
+    );
+    let anchor = |rev: &str, extra: &[&str]| {
+        let mut a = vec![
+            "mutants-anchor",
+            "--mutants-api",
+            &api,
+            "--now",
+            now,
+            "--rev",
+            rev,
+        ];
+        let g = gd(fx);
+        a.extend(["--git-dir", g.as_str()]);
+        a.extend(extra);
+        let o = xtask(&a);
+        assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+        o.stdout
+    };
+    let out = anchor(&fx.head, &[]);
+    assert!(
+        out.contains("\nmode=diff\n") && out.ends_with(&format!("anchor={}\n", fx.base)),
+        "{out}"
+    );
+    let out = anchor(&fx.base, &[]);
+    assert!(
+        out.contains("main has not moved since") && out.contains("\nmode=none\n"),
+        "{out}"
+    );
+    let out = anchor(&fx.head, &["--full"]);
+    assert!(out.ends_with("mode=full\nanchor=\n"), "{out}");
+    // A forged green (a push run) is no anchor: a full run.
+    let forged = mutants_api(
+        &temp("anchor-forged"),
+        &fx.base,
+        "push",
+        "success",
+        "2026-12-01T08:00:00Z",
+        &green,
+    );
+    let g = gd(fx);
+    let o = xtask(&[
+        "mutants-anchor",
+        "--mutants-api",
+        &forged,
+        "--now",
+        now,
+        "--rev",
+        &fx.head,
+        "--git-dir",
+        &g,
+    ]);
+    assert!(
+        o.stdout.contains("no green night to mutate from")
+            && o.stdout.ends_with("mode=full\nanchor=\n"),
+        "{}",
+        o.stdout
+    );
+
+    // The judge's check: green and fresh passes.
+    let fresh = |api: &str, extra: &[&str]| {
+        let mut a = vec![
+            "mutants-fresh",
+            "--mutants-api",
+            api,
+            "--now",
+            now,
+            "--rev",
+            &fx.base,
+        ];
+        a.extend(["--git-dir", g.as_str()]);
+        a.extend(extra);
+        xtask(&a)
+    };
+    let o = fresh(&api, &[]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(o.stdout.starts_with("mutants-fresh: the nightly mutants run on main: run 41: last nightly mutants run 2h old, full run, 3 mutants tested, 3 caught"), "{}", o.stdout);
+    // Red, stale and forged block with rule mutants-stale.
+    let red = marker(&fx.base, "false", &stats, "");
+    let red_api = mutants_api(
+        &temp("fresh-red"),
+        &fx.base,
+        "schedule",
+        "success",
+        "2026-12-01T08:00:00Z",
+        &red,
+    );
+    assert_error(
+        &fresh(&red_api, &[]),
+        "mutants-fresh",
+        "mutants-stale: the nightly mutants run on main: run 41: last nightly mutants run did not pass",
+    );
+    let stale_api = mutants_api(
+        &temp("fresh-stale"),
+        &fx.base,
+        "schedule",
+        "success",
+        "2026-11-29T08:00:00Z",
+        &green,
+    );
+    assert_error(
+        &fresh(&stale_api, &[]),
+        "mutants-fresh",
+        "mutants-stale: the nightly mutants run on main: run 41: 50h old (max 36h)",
+    );
+    assert_error(
+        &fresh(&forged, &[]),
+        "mutants-fresh",
+        "mutants-stale: the nightly mutants run on main: none found",
+    );
+    // D-087 pattern: a valid card for exactly this head passes a red night, with a warning.
+    let card = put(
+        &d,
+        "guard.json",
+        &format!(r#"{{"guarded": true, "comment_id": 7, "head": "{SHA}"}}"#),
+    );
+    let o = fresh(&red_api, &["--guard", &card, "--head", SHA]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(o.stdout.starts_with("::warning title=xtask mutants-fresh::D-115, D-087: the nightly mutants run is red or stale"), "{}", o.stdout);
+    assert!(
+        o.stdout
+            .trim_end()
+            .ends_with("mutants-fresh: allowed by the FLYNN card (D-115, D-087), not fresh")
+    );
+    // A card for another head does not.
+    assert_error(
+        &fresh(&red_api, &["--guard", &card, "--head", SHA2]),
+        "mutants-fresh",
+        "mutants-stale:",
+    );
+}
+
+/// D-115: the PR judge's `check-tests --no-mutants` plans and demands no
+/// mutation runs; every other rule stays as strict.
+#[test]
+fn check_tests_no_mutants_leaves_mutation_to_the_nightly() {
+    let fx = fixture();
+    let w = |f: &str| fx.work.join(f).to_str().unwrap().to_string();
+    let g = gd(fx);
+    let run = |list: &str, junit: &str, head: &str, extra: &[&str]| {
+        let (l, j) = (w(list), w(junit));
+        let mut a = vec![
+            "check-tests",
+            "--list",
+            &l,
+            "--junit",
+            &j,
+            "--git-dir",
+            &g,
+            "--base",
+            &fx.base,
+            "--head",
+            head,
+        ];
+        a.extend(extra);
+        xtask(&a)
+    };
+    let o = run(
+        "list-clean.json",
+        "junit-clean.xml",
+        &fx.head,
+        &["--no-mutants"],
+    );
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains("check-tests: mutants: not judged for PRs (D-115); the nightly mutants run on main covers them"),
+        "{}",
+        o.stdout
+    );
+    assert!(!o.stdout.contains("mutants-missing"), "{}", o.stdout);
+    // Still strict: a skipped test, and an unlisted escape hatch.
+    let o = run(
+        "list-skipped.json",
+        "junit-skipped.xml",
+        &fx.head,
+        &["--no-mutants"],
+    );
+    assert_error(
+        &o,
+        "check-tests",
+        "test not passed (Skipped): demo tests::later",
+    );
+    let o = run(
+        "list-clean.json",
+        "junit-clean.xml",
+        &fx.todo_head,
+        &["--no-mutants"],
+    );
+    assert_error(&o, "check-tests", "escape-hatch:");
+    assert!(!o.stdout.contains("mutants-missing"), "{}", o.stdout);
+    // --no-mutants with mutants evidence is a usage error.
+    let m = w("mutants-clean");
+    let o = run(
+        "list-clean.json",
+        "junit-clean.xml",
+        &fx.head,
+        &["--no-mutants", "--mutants", &m],
+    );
+    assert_eq!(o.code, Some(2), "{}{}", o.stdout, o.stderr);
+}

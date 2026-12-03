@@ -7,7 +7,9 @@
 //! - `escapes`: every escape hatch in the PR tree is listed in
 //!   `locks/escape-hatches.lock`.
 //! - `mutants`: the planned cargo-mutants runs left complete evidence with
-//!   no missed mutant.
+//!   no missed mutant. D-115: the PR judge passes `--no-mutants` (not
+//!   judged for PRs); the same rules run nightly on main ([`nightly`],
+//!   `xtask mutants-nightly`).
 //!
 //! Also `xtask inventory` (writes both locks for a commit),
 //! `xtask mutants-plan` (what the sandbox must mutate) and
@@ -53,14 +55,30 @@ pub struct Outcome {
     pub notes: Vec<String>,
 }
 
+/// What `check-tests` does about mutation testing.
+pub enum Mutants<'a> {
+    /// Judge the plan's runs from the evidence in `dir` (`DIR/shard-<k>/`
+    /// for k in 0..shards), against `plan_base`; without `dir` every planned
+    /// run is missing (fail closed). RINZLER's zoo and the canaries.
+    Evidence {
+        plan_base: &'a Side,
+        dir: Option<&'a Path>,
+        shards: usize,
+    },
+    /// D-115: not judged for a PR; the nightly mutants run on main applies
+    /// the same rules ([`nightly`]), and the judge blocks PRs while it is
+    /// red or stale (`xtask mutants-fresh`).
+    Nightly,
+}
+
+pub const NOT_JUDGED: &str = "mutants: not judged for PRs (D-115); the nightly mutants run on main covers them (xtask mutants-fresh)";
+
 pub fn check(
     base: &Side,
-    plan_base: &Side,
     head: &Side,
     results: &[TestResult],
     packages: Option<&BTreeSet<String>>,
-    mutants_dir: Option<&Path>,
-    mutants_shards: usize,
+    mutants: Mutants,
 ) -> Result<Outcome, String> {
     let lock = |s: &Side, p: &str| s.tree.get(p).map(str::to_string);
     let tl = |s: &Side| {
@@ -103,14 +121,28 @@ pub fn check(
     errors.extend(r.errors);
     notes.extend(r.notes);
 
-    let plan = mutants::plan(&plan_base.tree, &head.tree, &plan_base.scan, &head.scan);
-    errors.extend(mutants::judge(
-        &plan,
-        mutants_dir,
-        mutants_shards,
-        &head.tree,
-    )?);
-    notes.push(if plan.is_empty() {
+    match mutants {
+        Mutants::Evidence {
+            plan_base,
+            dir,
+            shards,
+        } => {
+            let plan = mutants::plan(&plan_base.tree, &head.tree, &plan_base.scan, &head.scan);
+            errors.extend(mutants::judge(&plan, dir, shards, &head.tree)?);
+            notes.push(plan_note(&plan));
+        }
+        Mutants::Nightly => notes.push(NOT_JUDGED.to_string()),
+    }
+    notes.push(format!(
+        "source: {} test(s), {} escape hatch(es) in the PR tree",
+        head.scan.tests.len(),
+        head.scan.hatches.len()
+    ));
+    Ok(Outcome { errors, notes })
+}
+
+fn plan_note(plan: &mutants::Plan) -> String {
+    if plan.is_empty() {
         "mutants: nothing to mutate".to_string()
     } else {
         format!(
@@ -123,13 +155,61 @@ pub fn check(
                 plan.packages.iter().cloned().collect::<Vec<_>>().join(", ")
             }
         )
-    });
+    }
+}
+
+/// The nightly mutation run's verdict (D-115).
+#[derive(Debug)]
+pub struct Nightly {
+    pub errors: Vec<String>,
+    pub notes: Vec<String>,
+    pub counts: mutants::Counts,
+}
+
+/// D-115: judge the nightly mutation run over main's commit `rev` with the
+/// PR judge's rules (`mutants::judge`: missed and timed-out mutants (D-058)
+/// not in `locks/mutants-missed.lock`, unviable ones not in
+/// `locks/mutants-unviable.lock` whose unit has no caught mutant, missing or
+/// unfinished evidence, rule 1). With `anchor` (the newest green night; it
+/// must be an ancestor of `rev`) the plan is the code changed since it;
+/// without, the full run over the whole workspace (`mutants-run --full`).
+pub fn nightly(
+    git_dir: &str,
+    rev: &str,
+    anchor: Option<&str>,
+    dir: &Path,
+    shards: usize,
+) -> Result<Nightly, String> {
+    let head = load(git_dir, rev)?;
+    let plan = match anchor {
+        Some(a) => {
+            if !flynn::git::Git::git_dir(git_dir).is_ancestor(a, rev)? {
+                return Err(format!(
+                    "mutants-nightly: anchor {a} is not an ancestor of {rev}; failing closed"
+                ));
+            }
+            let base = load(git_dir, a)?;
+            mutants::plan(&base.tree, &head.tree, &base.scan, &head.scan)
+        }
+        None => mutants::Plan::full(&head.scan),
+    };
+    let (errors, counts) = mutants::judge_counted(&plan, Some(dir), shards, &head.tree)?;
+    let mut notes = vec![match anchor {
+        Some(a) => format!("mutants-nightly: code changed since the last green night {a}"),
+        None => "mutants-nightly: full run (no green night to mutate from)".to_string(),
+    }];
+    notes.push(plan_note(&plan));
     notes.push(format!(
-        "source: {} test(s), {} escape hatch(es) in the PR tree",
-        head.scan.tests.len(),
-        head.scan.hatches.len()
+        "mutants-nightly: {} mutant(s) tested, {} caught, {} error(s)",
+        counts.tested,
+        counts.caught,
+        errors.len()
     ));
-    Ok(Outcome { errors, notes })
+    Ok(Nightly {
+        errors,
+        notes,
+        counts,
+    })
 }
 
 /// `locks/mutants-missed.lock` and `locks/mutants-unviable.lock` from a

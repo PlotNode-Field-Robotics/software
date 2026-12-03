@@ -79,12 +79,28 @@ const USAGE: &str = "usage: xtask <command> [options]
                 (D-048 merge request as a grid-approval/1 envelope signed by a pinned reviewer
                  key; prints the id of the accepted comment)
   check-tests --list LIST.json --junit JUNIT.xml --git-dir DIR --base SHA --head SHA
-              [--mutants DIR [--mutants-shards N]] [--packages P1,P2]
-                (results, plus the source state: test inventory, escape hatches, mutants)
+              [--mutants DIR [--mutants-shards N] | --no-mutants] [--packages P1,P2]
+                (results, plus the source state: test inventory, escape hatches, mutants;
+                 D-115: the PR judge passes --no-mutants, the nightly on main mutates)
   inventory --git-dir DIR --rev SHA --tests-out F --escapes-out F
                 (write locks/tests.lock and locks/escape-hatches.lock for that commit)
   mutants-plan --git-dir DIR --base SHA --head SHA --out-dir DIR
                 (packages.txt and diff-files.txt: what the sandbox must mutate)
+  mutants-fresh --mutants-api DIR --git-dir DIR --rev MAIN_SHA --now UNIX [--guard GUARD.json --head SHA]
+                (D-115: the newest nightly mutants run on main, from API data in DIR, is at
+                 most 36 h old and green, by RINZLER's provenance checks; rule mutants-stale.
+                 With guard-check's --out, a valid FLYNN card for exactly --head lets a red or
+                 stale night pass, with a warning (D-087 pattern))
+  mutants-anchor --mutants-api DIR --git-dir DIR --rev SHA --now UNIX [--full]
+                (D-115: prints mode=full|diff|none and anchor=SHA: the newest green night the
+                 nightly mutates from, by the same checks; none found = a full run)
+  mutants-nightly --git-dir DIR --rev SHA (--anchor SHA | --full) --mutants DIR --shards N
+              [--stats-out F]
+                (D-115: the nightly's verdict: the judge's mutants rules over the code changed
+                 since the anchor, or the full run, against locks/mutants-*.lock)
+  mutants-marker --sha SHA --run-id N --event E --now UNIX --anchor SHA|\"\" --shards N
+              --ok true|false [--stats F] --out F
+                (D-115: the nightly's last-run.json, artifact mutants-nightly-marker)
   mutants-lock --git-dir DIR --rev SHA --mutants DIR --shards N --out F --unviable-out F
                 (locks/mutants-missed.lock and locks/mutants-unviable.lock from a
                  full run: DIR/shard-<k>/mutants-full*)
@@ -117,6 +133,8 @@ const USAGE: &str = "usage: xtask <command> [options]
 const ZOO_PR_REF: &str = "refs/remotes/guard-target";
 /// Rule id: the newest RINZLER run on main is missing, stale or red (D-035 B).
 const RINZLER_STALE: &str = "rinzler-stale";
+/// Rule id: the newest nightly mutants run on main is missing, stale or red (D-115).
+const MUTANTS_STALE: &str = "mutants-stale";
 
 struct Args {
     positional: Vec<String>,
@@ -233,6 +251,8 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
         "make-evidence" => &["privacy-unavailable"],
         "derive-seed" => &["judge"],
         "tcb" => &["check", "explain", "zoo", "table"],
+        "check-tests" => &["no-mutants"],
+        "mutants-anchor" | "mutants-nightly" => &["full"],
         _ => &[],
     };
     let a = Args::parse(raw, flags).map_err(Fail::Usage)?;
@@ -656,6 +676,157 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 guard::rinzler_fresh_or_carded(ok, guard.as_ref(), head)?
             );
         }
+        "mutants-fresh" => {
+            usage(a.only(
+                &["mutants-api", "git-dir", "rev", "now", "guard", "head"],
+                0,
+            ))?;
+            let git = flynn::git::Git::git_dir(a.get("git-dir")?);
+            let main = a.sha("rev")?.to_string();
+            let on_main = |sha: &str| git.is_ancestor(sha, &main);
+            let ok = flynn::rinzler::verify_api_dir(
+                Path::new(a.get("mutants-api")?),
+                flynn::rinzler::Want::Mutants,
+                &on_main,
+                &|_| Ok(true),
+                a.num("now")?,
+            )
+            .map_err(|e| format!("{MUTANTS_STALE}: {e}"));
+            // D-115 with D-087's rule: guard-check's verdict for this head (same job).
+            let guard = a.opts.get("guard").map(|f| read_json(f)).transpose()?;
+            let head = a.opts.get("head").map(String::as_str).unwrap_or("");
+            println!(
+                "{}",
+                guard::fresh_or_carded(&guard::MUTANTS_NIGHT, ok, guard.as_ref(), head)?
+            );
+        }
+        "mutants-anchor" => {
+            usage(a.only(&["mutants-api", "git-dir", "rev", "now"], 0))?;
+            let git_dir = a.get("git-dir")?;
+            let rev = a.sha("rev")?.to_string();
+            let now: i64 = a.num("now")?;
+            let api = a.get("mutants-api")?;
+            let (mode, anchor, why) = if a.flags.iter().any(|f| f == "full") {
+                (
+                    "full",
+                    String::new(),
+                    "a full run was asked for".to_string(),
+                )
+            } else {
+                let git = flynn::git::Git::git_dir(git_dir);
+                let on_main = |sha: &str| git.is_ancestor(sha, &rev);
+                match flynn::rinzler::last_green(Path::new(api), &on_main, now) {
+                    Err(e) => (
+                        "full",
+                        String::new(),
+                        format!("no green night to mutate from ({})", truncate(&e, 300)),
+                    ),
+                    Ok((summary, sha)) if sha == rev => {
+                        ("none", sha, format!("{summary}; main has not moved since"))
+                    }
+                    Ok((summary, sha)) => {
+                        let base = bans::load(git_dir, &sha)?;
+                        let head = bans::load(git_dir, &rev)?;
+                        let p = mutants::plan(&base.tree, &head.tree, &base.scan, &head.scan);
+                        let mode = if p.is_empty() { "none" } else { "diff" };
+                        (
+                            mode,
+                            sha,
+                            format!("{summary}; runs [{}]", p.runs().join(", ")),
+                        )
+                    }
+                }
+            };
+            println!("mutants-anchor: {why}");
+            println!("mode={mode}");
+            println!("anchor={anchor}");
+        }
+        "mutants-nightly" => {
+            usage(a.only(
+                &["git-dir", "rev", "anchor", "mutants", "shards", "stats-out"],
+                0,
+            ))?;
+            let full = a.flags.iter().any(|f| f == "full");
+            let anchor = match (a.opts.get("anchor"), full) {
+                (Some(_), false) => Some(a.sha("anchor")?.to_string()),
+                (None, true) => None,
+                _ => return Err(Fail::Usage("give exactly one of --anchor, --full".into())),
+            };
+            let shards: usize = a.num("shards")?;
+            if shards == 0 {
+                return Err(Fail::Usage("--shards must be at least 1".into()));
+            }
+            let n = bans::nightly(
+                a.get("git-dir")?,
+                a.sha("rev")?.as_str(),
+                anchor.as_deref(),
+                Path::new(a.get("mutants")?),
+                shards,
+            )?;
+            if let Some(f) = a.opts.get("stats-out") {
+                let stats = serde_json::json!({
+                    "tested": n.counts.tested,
+                    "caught": n.counts.caught,
+                    "errors": n.errors.len(),
+                });
+                write(f, &format!("{stats}\n"))?;
+            }
+            for note in &n.notes {
+                println!("{note}");
+            }
+            if !n.errors.is_empty() {
+                return Err(Fail::Check(n.errors));
+            }
+            println!("mutants-nightly: ok");
+        }
+        "mutants-marker" => {
+            usage(a.only(
+                &[
+                    "sha", "run-id", "event", "now", "anchor", "shards", "ok", "stats", "out",
+                ],
+                0,
+            ))?;
+            let anchor = match a.get("anchor")? {
+                "" => None,
+                _ => Some(a.sha("anchor")?.to_string()),
+            };
+            let ok = match a.get("ok")? {
+                "true" => true,
+                "false" => false,
+                _ => return Err(Fail::Usage("--ok must be true or false".into())),
+            };
+            // The stats are the verdict step's own file; missing (the step
+            // died) means unknown, and the marker is then red anyway.
+            let stats = match a.opts.get("stats") {
+                Some(f) if Path::new(f).is_file() => read_json(f)?,
+                _ => serde_json::Value::Null,
+            };
+            let num = |k: &str| stats.get(k).and_then(serde_json::Value::as_u64);
+            let errors = num("errors");
+            let m = flynn::rinzler::MutantsMarker {
+                format: flynn::rinzler::MUTANTS_FORMAT.into(),
+                sha: a.sha("sha")?.to_string(),
+                run_id: a.num("run-id")?,
+                event: a.get("event")?.to_string(),
+                finished_at: a.num("now")?,
+                anchor,
+                shards: a.num("shards")?,
+                tested: num("tested").unwrap_or(0),
+                caught: num("caught").unwrap_or(0),
+                errors: errors.unwrap_or(0),
+                // Green only with the verdict step's success and its stats
+                // saying no error.
+                ok: ok && errors == Some(0),
+            };
+            let text = serde_json::to_string_pretty(&m).map_err(|e| e.to_string())?;
+            write(a.get("out")?, &format!("{text}\n"))?;
+            println!(
+                "mutants-marker: {} for {} (ok: {})",
+                flynn::rinzler::MUTANTS_FORMAT,
+                m.sha,
+                m.ok
+            );
+        }
         "check-env-approval" => {
             usage(a.only(
                 &[
@@ -893,24 +1064,35 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 .opts
                 .get("packages")
                 .map(|p| p.split(',').map(str::to_string).collect());
+            let no_mutants = a.flags.iter().any(|f| f == "no-mutants");
+            if no_mutants
+                && (a.opts.contains_key("mutants") || a.opts.contains_key("mutants-shards"))
+            {
+                return Err(Fail::Usage(
+                    "--no-mutants excludes --mutants and --mutants-shards".into(),
+                ));
+            }
             let mdir = a.opts.get("mutants").map(Path::new);
             let shards: usize = match a.opts.get("mutants-shards") {
                 Some(_) => a.num("mutants-shards")?,
                 None => 1,
             };
             // D-104: the mutation plan is always against the merge base.
-            let (_, mb) =
-                bans::merge_base_side(git_dir, a.sha("base")?.as_str(), a.sha("head")?.as_str())?;
-            let plan_base = mb.as_ref().unwrap_or(&base);
-            let o = bans::check(
-                &base,
-                plan_base,
-                &head,
-                &tests,
-                packages.as_ref(),
-                mdir,
-                shards,
-            )?;
+            let mb = if no_mutants {
+                None
+            } else {
+                bans::merge_base_side(git_dir, a.sha("base")?.as_str(), a.sha("head")?.as_str())?.1
+            };
+            let mutants = if no_mutants {
+                bans::Mutants::Nightly
+            } else {
+                bans::Mutants::Evidence {
+                    plan_base: mb.as_ref().unwrap_or(&base),
+                    dir: mdir,
+                    shards,
+                }
+            };
+            let o = bans::check(&base, &head, &tests, packages.as_ref(), mutants)?;
             for n in &o.notes {
                 println!("check-tests: {n}");
             }
