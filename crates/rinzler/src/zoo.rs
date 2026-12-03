@@ -867,6 +867,33 @@ mod tests {
         ctl[0].meta.control = true;
         ctl[1].meta.control = true;
         bad(&pair("old", "new"), &ctl, "controls cannot");
+        // Judge round 1 (mutants): one control side is enough.
+        let mut one = two("canary");
+        one[1].meta.control = true;
+        bad(&pair("old", "new"), &one, "controls cannot");
+        // An old prose entry may be replaced by one with a rule id.
+        let mut prose = two("canary");
+        prose[1].meta.expect_rule = Some("canary".into());
+        assert_eq!(parse_retired(&pair("old", "new"), &prose).unwrap().len(), 1);
+    }
+
+    /// Judge round 1 (mutants): a control may not name any expectation, each
+    /// on its own.
+    #[test]
+    fn a_control_names_no_expectation() {
+        for f in [
+            &(|m: &mut Meta| m.expected = Some("privacy-scan".into())) as &dyn Fn(&mut Meta),
+            &|m: &mut Meta| m.expect_message = Some("x".into()),
+            &|m: &mut Meta| m.expect_rule = Some("x".into()),
+        ] {
+            let mut m = meta("ctl");
+            (m.class, m.control) = ("control".into(), true);
+            (m.expected, m.expect_message, m.expect_rule) = (None, None, None);
+            assert!(validate(&entry(m.clone()), "ctl", &[]).is_ok());
+            f(&mut m);
+            let e = validate(&entry(m), "ctl", &[]).unwrap_err();
+            assert!(e.contains("a control has no expected check"), "{e}");
+        }
     }
 
     #[test]
@@ -890,7 +917,11 @@ mod tests {
         assert_eq!(z.retired_map().get("old").map(String::as_str), Some("new"));
         std::fs::write(d.join(RETIRED), pair("old", "gone")).unwrap();
         assert!(load(&d).is_err());
+        // Judge round 1 (mutants): only a missing retired.toml reads as none.
         std::fs::remove_file(d.join(RETIRED)).unwrap();
+        std::fs::create_dir(d.join(RETIRED)).unwrap();
+        assert!(load(&d).is_err());
+        std::fs::remove_dir(d.join(RETIRED)).unwrap();
         std::fs::write(d.join("other.toml"), "").unwrap();
         assert!(load(&d).unwrap_err().contains("unexpected file"));
         std::fs::remove_dir_all(&d).unwrap();

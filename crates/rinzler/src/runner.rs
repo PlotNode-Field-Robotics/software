@@ -1067,7 +1067,7 @@ fn mutants(cfg: &Config, e: &Entry, s: &Scratch) -> Result<PathBuf, String> {
         ));
     }
     if let Some(image) = sealed_mutants_image(cfg, std::env::var("RINZLER_ROOM_IMAGE").ok())? {
-        sealed_mutants(cfg, s, &plan, &ev, &image)?;
+        sealed_mutants(cfg, s, &plan, &ev, &image, &on_path("cargo-mutants")?)?;
         runs.clear();
     }
     for (run, extra) in runs {
@@ -1094,25 +1094,7 @@ fn mutants(cfg: &Config, e: &Entry, s: &Scratch) -> Result<PathBuf, String> {
         c.args(&extra);
         let r = exec(c, "cargo mutants")?;
         write(&s.dir.join(format!("mutants-{run}.txt")), &r.text())?;
-        write(
-            &ev.join(format!("mutants-{run}.exit")),
-            &format!("{}\n", r.code.unwrap_or(-1)),
-        )?;
-        for (from, to) in [
-            ("mutants.json", format!("mutants-{run}-list.json")),
-            ("outcomes.json", format!("mutants-{run}.json")),
-        ] {
-            let f = out.join("mutants.out").join(from);
-            if f.exists() {
-                std::fs::copy(&f, ev.join(&to)).map_err(|err| err.to_string())?;
-            }
-        }
-        // As the sandbox: cargo-mutants exits 0 without an output directory
-        // when the diff holds no mutants; say so with an empty list (the
-        // judge requires the list, review-2 J-13).
-        if r.code == Some(0) && !out.join("mutants.out").exists() {
-            write(&ev.join(format!("mutants-{run}-list.json")), "[]\n")?;
-        }
+        record_mutants_run(r.code, &out, &ev, run)?;
     }
     // A hostile sandbox drops evidence files (zoo entries with mutants_drop).
     for f in &e.meta.mutants_drop {
@@ -1156,8 +1138,32 @@ fn toolchain(repo: &Path) -> Result<String, String> {
         .ok_or("rust-toolchain.toml has no channel".into())
 }
 
+/// One native cargo-mutants run's evidence in `ev`, as the judge's sandbox
+/// leaves it: the exit code, the mutant list and the outcomes. cargo-mutants
+/// exits 0 without an output directory when the diff holds no mutants; that
+/// is said with an empty list (the judge requires the list, review-2 J-13).
+fn record_mutants_run(code: Option<i32>, out: &Path, ev: &Path, run: &str) -> Result<(), String> {
+    write(
+        &ev.join(format!("mutants-{run}.exit")),
+        &format!("{}\n", code.unwrap_or(-1)),
+    )?;
+    for (from, to) in [
+        ("mutants.json", format!("mutants-{run}-list.json")),
+        ("outcomes.json", format!("mutants-{run}.json")),
+    ] {
+        let f = out.join("mutants.out").join(from);
+        if f.exists() {
+            std::fs::copy(&f, ev.join(&to)).map_err(|err| err.to_string())?;
+        }
+    }
+    if code == Some(0) && !out.join("mutants.out").exists() {
+        write(&ev.join(format!("mutants-{run}-list.json")), "[]\n")?;
+    }
+    Ok(())
+}
+
 /// As the judge's mutants-run does it (D-053): the judge's `xtask
-/// mutants-run` runs cargo-mutants here, every cargo call in a fresh
+/// mutants-run` runs cargo-mutants (`cm`) here, every cargo call in a fresh
 /// container of the room image, and writes the evidence into `ev`.
 fn sealed_mutants(
     cfg: &Config,
@@ -1165,6 +1171,7 @@ fn sealed_mutants(
     plan: &Path,
     ev: &Path,
     image: &str,
+    cm: &Path,
 ) -> Result<(), String> {
     let canon = |p: &Path| -> Result<String, String> {
         std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -1178,7 +1185,6 @@ fn sealed_mutants(
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")))
         .ok_or("no CARGO_HOME or HOME")?;
-    let cm = on_path("cargo-mutants")?;
     let mut name: String = format!(
         "rinzler-{}",
         s.dir.file_name().and_then(|n| n.to_str()).unwrap_or("x")
@@ -2555,6 +2561,81 @@ exit $c
         assert!(top.join("shard-0/mutants-packages.exit").exists());
         assert!(!s.dir.join("plan/in.diff").exists());
         assert!(!s.dir.join("mutants-diff.txt").exists());
+    }
+
+    /// Judge round 1 (mutants): what an entry must report, and the line a
+    /// catch is explained by.
+    #[test]
+    fn want_prefers_the_rule_id_and_anchors_its_needle() {
+        let mut m = meta("w");
+        (m.expect_rule, m.expect_message) = (Some("vin".into()), Some("old text".into()));
+        let e = entry(m.clone());
+        assert_eq!(Want::of(&e), Some(Want::Rule("vin")));
+        m.expect_rule = None;
+        let e = entry(m.clone());
+        assert_eq!(Want::of(&e), Some(Want::Message("old text")));
+        m.expect_message = None;
+        assert_eq!(Want::of(&entry(m)), None);
+        assert_eq!(Want::Rule("r").needle("guard-check"), "::r: ");
+        assert_eq!(Want::Rule("r").needle("privacy-scan"), "r");
+        assert_eq!(Want::Message("m").needle("guard-check"), "m");
+    }
+
+    /// Judge round 1 (mutants): a native run's evidence, as the sandbox
+    /// leaves it.
+    #[test]
+    fn a_native_mutants_run_is_recorded_as_the_sandbox_would() {
+        let h = harness("mut-record", false);
+        let (out, ev) = (h.root.join("m-out"), h.root.join("ev"));
+        std::fs::create_dir_all(&ev).unwrap();
+        let read = |f: &str| std::fs::read_to_string(ev.join(f)).ok();
+        // Exit 0, no output directory: nothing to mutate, an empty list.
+        record_mutants_run(Some(0), &out, &ev, "diff").unwrap();
+        assert_eq!(read("mutants-diff.exit").as_deref(), Some("0\n"));
+        assert_eq!(read("mutants-diff-list.json").as_deref(), Some("[]\n"));
+        // A failed run without output: no list (the judge fails closed).
+        record_mutants_run(Some(4), &out, &ev, "packages").unwrap();
+        assert_eq!(read("mutants-packages.exit").as_deref(), Some("4\n"));
+        assert_eq!(read("mutants-packages-list.json"), None);
+        record_mutants_run(None, &out, &ev, "killed").unwrap();
+        assert_eq!(read("mutants-killed.exit").as_deref(), Some("-1\n"));
+        assert_eq!(read("mutants-killed-list.json"), None);
+        // With output: the files are copied, never replaced by an empty list.
+        std::fs::create_dir_all(out.join("mutants.out")).unwrap();
+        std::fs::write(out.join("mutants.out/mutants.json"), "[1]").unwrap();
+        std::fs::write(out.join("mutants.out/outcomes.json"), "{}").unwrap();
+        record_mutants_run(Some(0), &out, &ev, "full").unwrap();
+        assert_eq!(read("mutants-full-list.json").as_deref(), Some("[1]"));
+        assert_eq!(read("mutants-full.json").as_deref(), Some("{}"));
+    }
+
+    /// Judge round 1 (mutants): the sealed path hands main's xtask the run.
+    #[test]
+    fn the_sealed_mutants_path_calls_mutants_run() {
+        let h = harness("mut-sealed-call", false);
+        let e = test_entry("sc");
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        std::fs::write(
+            s.repo.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"1.97.0\"\n",
+        )
+        .unwrap();
+        let (plan, ev) = (s.dir.join("plan"), s.dir.join("ev"));
+        std::fs::create_dir_all(&plan).unwrap();
+        let cm = h.root.join("bin/cargo-mutants");
+        sealed_mutants(&h.cfg, &s, &plan, &ev, "ghcr.io/o/t@sha256:00", &cm).unwrap();
+        let a = h.args("xtask.mutants-run");
+        let after = |k: &str| a.iter().position(|x| x == k).map(|i| a[i + 1].clone());
+        assert_eq!(a[0], "mutants-run");
+        assert_eq!(after("--cargo-mutants").as_deref(), cm.to_str());
+        assert_eq!(after("--image").as_deref(), Some("ghcr.io/o/t@sha256:00"));
+        assert_eq!(after("--toolchain").as_deref(), Some("1.97.0"));
+        assert!(after("--name").unwrap().ends_with("-mut"), "{a:?}");
+        assert_eq!(
+            std::fs::read_to_string(plan.join("shard")).unwrap(),
+            "0/1\n"
+        );
+        assert!(s.dir.join("mutants-run.txt").exists());
     }
 
     #[test]
