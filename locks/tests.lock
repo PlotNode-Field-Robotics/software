@@ -29,6 +29,7 @@ courier identity::tests::the_setup_helpers_refuse_planted_links
 courier identity::tests::the_setup_script_makes_what_the_courier_checks
 courier layout::tests::fresh_dirs_never_collide
 courier layout::tests::layout_paths_and_private_dirs
+courier layout::tests::open_flags_are_nofollow_and_nonblock
 courier layout::tests::private_files_and_dirs_are_owner_only
 courier layout::tests::private_files_are_new_0600_and_never_replace
 courier layout::tests::uid_probe_matches_a_file_we_create
@@ -40,6 +41,7 @@ courier log::tests::the_anchor_catches_cut_off_and_deleted_logs
 courier log::tests::the_flag_is_set_once_when_the_log_is_created
 courier log::tests::trailers_round_trip
 courier pin::tests::ledger_state_counts_and_floors
+courier pin::tests::only_a_signed_sailer_merge_with_a_green_sailer_ci_ok_passes
 courier pin::tests::pins_round_trip_and_damage_is_refused
 courier pin::tests::the_ledger_may_only_grow
 courier publish::tests::production_settings_point_at_the_bot_fork_only
@@ -62,6 +64,7 @@ courier run::tests::limits_are_what_the_readme_says
 courier run::tests::private_list_checks_never_show_content
 courier run::tests::ref_choice
 courier run::tests::size_limits
+courier run::tests::the_run_lock_is_released_though_a_copy_of_its_descriptor_lives
 courier util::tests::busy_executables_are_retried_and_other_errors_are_not
 courier util::tests::clean_neutralises_controls_and_truncates
 courier util::tests::now_is_after_2026
@@ -75,18 +78,21 @@ courier watchdog::tests::green_fresh_run_on_the_tip_passes
 courier watchdog::tests::runs_that_are_not_ours_do_not_count
 courier watchdog::tests::the_newest_run_decides
 courier watchdog::tests::waivers
+courier::bin/courier tests::the_command_line_is_read_exactly
 courier::cli help_and_usage
 courier::cli home_must_be_usable
 courier::cli run_refuses_anyone_but_the_courier_user
 courier::cli the_reexec_marker_never_skips_the_environment_check
 courier::cli verify_log_reports_the_chain_and_its_anchor
 courier::courier a_fifo_in_the_inbox_does_not_hang_the_run
+courier::courier a_freeze_mid_batch_counts_the_requests_left
 courier::courier a_freeze_that_cannot_be_written_stops_the_run
 courier::courier a_list_hit_holds_the_whole_batch_until_a_human_clears_it
 courier::courier a_list_hit_is_not_an_oracle
 courier::courier a_log_that_fails_after_a_push_freezes_the_courier
 courier::courier a_new_tip_is_waited_for_quietly
 courier::courier a_pr_that_does_not_show_the_scanned_commit_fails
+courier::courier an_empty_inbox_is_reported_by_a_real_run_only
 courier::courier api_flows_validate_github_answers
 courier::courier base64_private_identifier_is_blocked
 courier::courier bot_pr_body_edits_do_not_freeze_the_courier
@@ -196,7 +202,9 @@ flynn-lives seal::tests::seal_ledger_reads_pages_dedupes_and_only_extends
 flynn-lives seal::tests::verdicts_and_cards_come_out_in_chronological_order
 flynn-lives trust::tests::a_trust_root_without_a_usable_key_is_an_error
 flynn-lives trust::tests::the_repositorys_trust_root_names_a_flynn_key
+flynn-lives::bin/flynn-lives tests::a_signature_is_ssh_keygen_stdout_only_when_it_succeeded
 flynn-lives::bin/flynn-lives tests::pub_path_appends_pub_only_when_missing
+flynn-lives::bin/flynn-lives tests::the_mac_signer_needs_both_ssh_keygen_and_the_provider
 flynn-lives::cli baseline_then_audit_end_to_end_with_vars_from_the_environment
 flynn-lives::cli commands_report_what_is_missing_and_never_fall_through_to_unknown
 flynn-lives::cli empty_vars_json_is_no_vars_not_a_parse_error_and_sign_baseline_needs_a_mac
