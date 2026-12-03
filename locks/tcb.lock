@@ -74,6 +74,7 @@ crates/flynn/src/approval/verify.rs
 crates/flynn/src/approve.rs
 crates/flynn/src/buildscript.rs
 crates/flynn/src/card.rs
+crates/flynn/src/checks.rs
 crates/flynn/src/comment.rs
 crates/flynn/src/git.rs
 crates/flynn/src/lib.rs
@@ -134,6 +135,7 @@ deny.toml
 locks/actions.lock
 locks/allowed_signers
 locks/approval-words.txt
+locks/checks.toml
 locks/escape-hatches.lock
 locks/flynn-lives-allowlist.toml
 locks/miracle.toml
