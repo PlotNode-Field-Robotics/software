@@ -148,6 +148,8 @@ jobs:
           [ "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)" ] \
             || { echo "::error::checkout is not main"; exit 1; }
 
+      # (D-104: the plan is against the merge base of main and the PR, and the
+      # packages run covers only what the changed tests reach.)
       # Does the PR need mutation testing (crates/xtask/src/mutants.rs)? Main's
       # xtask over git data only; job mutants-run runs only if so (tests-check
       # re-derives the same plan and fails closed on missing evidence).

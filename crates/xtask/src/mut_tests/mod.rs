@@ -8,4 +8,5 @@ mod guard;
 mod lint;
 mod main_fns;
 mod mutants;
+mod mutcover;
 mod util;

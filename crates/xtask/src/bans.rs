@@ -31,6 +31,23 @@ pub fn load(git_dir: &str, rev: &str) -> Result<Side, String> {
     Ok(Side { tree, scan })
 }
 
+/// D-104: the side the mutation plan is made against: the merge base of
+/// `base` (main) and `head`. `None` when it is `base` itself. A stale PR is
+/// then judged for its own changes only, and tests changed in one commit and
+/// code in another are one diff.
+pub fn merge_base_side(
+    git_dir: &str,
+    base: &str,
+    head: &str,
+) -> Result<(String, Option<Side>), String> {
+    let mb = flynn::git::Git::git_dir(git_dir).merge_base(base, head)?;
+    if mb == base {
+        return Ok((mb, None));
+    }
+    let side = load(git_dir, &mb)?;
+    Ok((mb, Some(side)))
+}
+
 pub struct Outcome {
     pub errors: Vec<String>,
     pub notes: Vec<String>,
@@ -38,6 +55,7 @@ pub struct Outcome {
 
 pub fn check(
     base: &Side,
+    plan_base: &Side,
     head: &Side,
     results: &[TestResult],
     packages: Option<&BTreeSet<String>>,
@@ -85,7 +103,7 @@ pub fn check(
     errors.extend(r.errors);
     notes.extend(r.notes);
 
-    let plan = mutants::plan(&base.tree, &head.tree, &base.scan, &head.scan);
+    let plan = mutants::plan(&plan_base.tree, &head.tree, &plan_base.scan, &head.scan);
     errors.extend(mutants::judge(
         &plan,
         mutants_dir,

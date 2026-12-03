@@ -89,6 +89,7 @@ crates/xtask/src/inventory.rs
 crates/xtask/src/lint.rs
 crates/xtask/src/main.rs
 crates/xtask/src/mutants.rs
+crates/xtask/src/mutcover.rs
 crates/xtask/src/mutrun.rs
 crates/xtask/src/rustsrc.rs
 crates/xtask/src/sealed.rs

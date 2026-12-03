@@ -36,8 +36,10 @@
 # of the tests (judge job `mutants-run`, a matrix of N runners). Before any
 # PR data is on disk the host gets main's xtask, which plans from git data
 # only (`xtask mutants-plan`, base-sha..expected-sha): the changed .rs files
-# (`cargo mutants --in-diff`) and the packages whose tests changed
-# (`cargo mutants --package`). After the same `fetch` phase, the mutants
+# (`cargo mutants --in-diff`, diffed against the merge base) and the packages
+# whose tests changed (`cargo mutants --package` plus `--in-diff cover.diff`:
+# D-104, only the code those tests reach; the full-crate run is
+# mutants-baseline's). After the same `fetch` phase, the mutants
 # path is sealed too (D-053, docs/sealed-test-room.md "The mutants path"):
 # main's cargo-mutants runs `--shard k/N` of each ON THE HOST (`xtask
 # mutants-run`), and every cargo call it makes runs in a fresh container
@@ -132,10 +134,16 @@ runs:
           # Mutation plan: main's xtask over git data only (base..target), before any overlay.
           [[ "$SHARD" =~ ^[0-9]+/[1-9][0-9]*$ ]] || { echo "::error::bad shard"; exit 1; }
           "$J/xtask" mutants-plan --git-dir "$W/src/.git" --base "$BASE_SHA" --head "$EXPECTED_SHA" --out-dir "$W/plan"
+          # D-104: the diff is against the merge base (main's xtask wrote it), so
+          # tests changed in one commit and code in another are one diff, and
+          # main's later changes are not the PR's. cover.diff (the code the
+          # changed tests reach) was written by the same xtask run.
+          mb=$(tr -d '\n' < "$W/plan/merge-base.txt")
+          [[ "$mb" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad merge base"; exit 1; }
           if [ -s "$W/plan/diff-files.txt" ]; then
             mapfile -t files < "$W/plan/diff-files.txt"
             git -C "$W/src" -c core.hooksPath=/dev/null -c core.quotePath=false -c diff.external= diff --text --no-ext-diff --no-textconv \
-              --no-renames --src-prefix=a/ --dst-prefix=b/ "$BASE_SHA" "$EXPECTED_SHA" -- "${files[@]}" > "$W/plan/in.diff"
+              --no-renames --src-prefix=a/ --dst-prefix=b/ "$mb" "$EXPECTED_SHA" -- "${files[@]}" > "$W/plan/in.diff"
           fi
           echo "$SHARD" > "$W/plan/shard"
         fi

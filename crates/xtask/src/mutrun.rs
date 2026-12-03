@@ -621,7 +621,21 @@ pub fn plan_runs(plan: &Path) -> Result<Vec<(String, Vec<String>)>, String> {
         .map(str::to_string)
         .collect();
     if !pkgs.is_empty() {
-        let mut a = vec!["--shard".to_string(), shard];
+        // D-104: the packages run mutates only what main's plan covers
+        // (cover.diff); a planned package without a cover fails closed.
+        let cover = plan.join("cover.diff");
+        if rd("cover.diff")?.is_empty() {
+            return Err(format!("{RULE}: plan has packages but an empty cover.diff"));
+        }
+        let c = cover
+            .to_str()
+            .ok_or(format!("{RULE}: non-UTF-8 plan path"))?;
+        let mut a = vec![
+            "--shard".to_string(),
+            shard,
+            "--in-diff".to_string(),
+            c.to_string(),
+        ];
         for p in pkgs {
             if !p
                 .bytes()
@@ -1561,6 +1575,10 @@ mod tests {
         std::fs::write(p.join("in.diff"), "diff --git a/x b/x\n").unwrap();
         std::fs::write(p.join("packages.txt"), "xtask\n\nzoo-victim\n").unwrap();
         let d = p.join("in.diff").to_str().unwrap().to_string();
+        // D-104: a planned package needs main's cover.diff.
+        assert!(plan_runs(p).unwrap_err().contains("cover.diff"));
+        std::fs::write(p.join("cover.diff"), "--- a/x\n").unwrap();
+        let c = p.join("cover.diff").to_str().unwrap().to_string();
         assert_eq!(
             plan_runs(p).unwrap(),
             vec![
@@ -1570,6 +1588,8 @@ mod tests {
                     s(&[
                         "--shard",
                         "1/12",
+                        "--in-diff",
+                        &c,
                         "--package",
                         "xtask",
                         "--package",

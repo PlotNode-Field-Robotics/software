@@ -11,9 +11,17 @@
 //! - run `diff`: `cargo mutants --in-diff` over the PR's changed Rust files
 //!   (mutants in changed shipped code), if any `.rs` file under `crates/`
 //!   changed;
-//! - run `packages`: `cargo mutants -p <pkg>..` over every package whose
-//!   tests the PR added or changed (the code those tests cover; stage-1
-//!   proxy: the whole package).
+//! - run `packages`: `cargo mutants -p <pkg>.. --in-diff cover.diff` over
+//!   every package whose tests the PR added or changed. D-104 (amends
+//!   D-038): `cover.diff` marks only the code those tests reach
+//!   (`mutcover`: a name-based closure from the changed test files, both
+//!   versions), or the whole package when that cannot be trusted (test-only
+//!   PR, changed fixture or manifest, a test that spawns a process, nothing
+//!   mutable reached). The full-crate run is mutants-baseline's.
+//!
+//! The plan is always made against the merge base of main and the PR
+//! (`bans::merge_base_side`), never main's tip: tests changed in one commit
+//! and code in another are one diff.
 //!
 //! cargo-mutants runs PR code, so it runs only in the tests-run sandbox; its
 //! files are untrusted data here. The judge refuses (rule `mutant-missed`)
@@ -72,6 +80,11 @@ pub struct Plan {
     /// Directory of each planned package in the head tree (D-058: the
     /// packages run must hold a tested mutant under it).
     pub package_dirs: BTreeMap<String, String>,
+    /// D-104: the `--in-diff` file of the packages run (`cover.diff`): the
+    /// code the changed tests reach, or whole packages (`mutcover`).
+    pub cover_diff: String,
+    /// Planned packages the packages run mutates whole.
+    pub whole_packages: BTreeSet<String>,
 }
 
 impl Plan {
@@ -112,12 +125,21 @@ pub fn plan(base_tree: &Tree, head_tree: &Tree, base: &Scan, head: &Scan) -> Pla
         .iter()
         .map(|t| ((t.binary.as_str(), t.name.as_str()), t.hash.as_str()))
         .collect();
-    let mut packages: BTreeSet<String> = head
+    let mut packages: BTreeSet<String> = BTreeSet::new();
+    // D-104: why each package is planned (see `mutcover`).
+    let mut test_files: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut non_test: BTreeSet<String> = BTreeSet::new();
+    for t in head
         .tests
         .iter()
         .filter(|t| before.get(&(t.binary.as_str(), t.name.as_str())) != Some(&t.hash.as_str()))
-        .map(|t| t.package.clone())
-        .collect();
+    {
+        packages.insert(t.package.clone());
+        test_files
+            .entry(t.package.clone())
+            .or_default()
+            .insert(t.file.clone());
+    }
     // Changed test code that is not a #[test] fn (helpers in cfg(test)
     // modules, tests/common/, benches/): the package's tests changed too.
     let files: BTreeSet<&String> = base.test_code.keys().chain(head.test_code.keys()).collect();
@@ -126,6 +148,10 @@ pub fn plan(base_tree: &Tree, head_tree: &Tree, base: &Scan, head: &Scan) -> Pla
             && let Some(p) = head.package_of(f)
         {
             packages.insert(p.name.clone());
+            test_files
+                .entry(p.name.clone())
+                .or_default()
+                .insert(f.clone());
         }
     }
     // Any other changed file in a package (fixtures and data read by tests,
@@ -137,6 +163,7 @@ pub fn plan(base_tree: &Tree, head_tree: &Tree, base: &Scan, head: &Scan) -> Pla
             && let Some(p) = head.package_of(f)
         {
             packages.insert(p.name.clone());
+            non_test.insert(p.name.clone());
         }
     }
     let had: BTreeSet<(&str, &str, &str)> = base
@@ -144,7 +171,7 @@ pub fn plan(base_tree: &Tree, head_tree: &Tree, base: &Scan, head: &Scan) -> Pla
         .iter()
         .map(|u| (u.file.as_str(), u.kind, u.hash.as_str()))
         .collect();
-    let changed_units = head
+    let changed_units: Vec<Unit> = head
         .units
         .iter()
         .filter(|u| !had.contains(&(u.file.as_str(), u.kind, u.hash.as_str())))
@@ -156,12 +183,22 @@ pub fn plan(base_tree: &Tree, head_tree: &Tree, base: &Scan, head: &Scan) -> Pla
         .filter(|p| packages.contains(&p.name))
         .map(|p| (p.name.clone(), p.dir.clone()))
         .collect();
+    let cover = crate::mutcover::cover(
+        (base_tree, base),
+        (head_tree, head),
+        &packages,
+        &non_test,
+        &test_files,
+        &changed_units,
+    );
     Plan {
         diff_files,
         packages,
         changed_units,
         head_units: head.units.clone(),
         package_dirs,
+        cover_diff: cover.diff,
+        whole_packages: cover.whole,
     }
 }
 
@@ -174,6 +211,7 @@ pub fn write_plan(p: &Plan, dir: &Path) -> Result<(), String> {
     for (name, text) in [
         ("packages.txt", lines(&mut p.packages.iter())),
         ("diff-files.txt", lines(&mut p.diff_files.iter())),
+        ("cover.diff", p.cover_diff.clone()),
     ] {
         let f = dir.join(name);
         std::fs::write(&f, text).map_err(|e| format!("{}: {e}", f.display()))?;
@@ -1142,6 +1180,7 @@ pub mod tests {
             changed_units: vec![],
             head_units: vec![],
             package_dirs: [("v".to_string(), "crates/v".to_string())].into(),
+            ..Plan::default()
         };
         let head = tree(&[("crates/v/src/lib.rs", SRC)]);
         // No evidence at all: both runs, both shards, are missing.
@@ -1220,6 +1259,7 @@ pub mod tests {
             changed_units: vec![],
             head_units: vec![],
             package_dirs: BTreeMap::new(),
+            ..Plan::default()
         };
         let head = tree(&[("crates/v/src/lib.rs", SRC)]);
         let m = located("replace + with * in add");

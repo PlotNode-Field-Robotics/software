@@ -15,6 +15,7 @@ mod guard;
 mod inventory;
 mod lint;
 mod mutants;
+mod mutcover;
 mod mutrun;
 mod rustsrc;
 mod sealed;
@@ -861,7 +862,19 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 Some(_) => a.num("mutants-shards")?,
                 None => 1,
             };
-            let o = bans::check(&base, &head, &tests, packages.as_ref(), mdir, shards)?;
+            // D-104: the mutation plan is always against the merge base.
+            let (_, mb) =
+                bans::merge_base_side(git_dir, a.sha("base")?.as_str(), a.sha("head")?.as_str())?;
+            let plan_base = mb.as_ref().unwrap_or(&base);
+            let o = bans::check(
+                &base,
+                plan_base,
+                &head,
+                &tests,
+                packages.as_ref(),
+                mdir,
+                shards,
+            )?;
             for n in &o.notes {
                 println!("check-tests: {n}");
             }
@@ -905,10 +918,20 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
         }
         "mutants-plan" => {
             usage(a.only(&["git-dir", "base", "head", "out-dir"], 0))?;
-            let base = bans::load(a.get("git-dir")?, a.sha("base")?.as_str())?;
-            let head = bans::load(a.get("git-dir")?, a.sha("head")?.as_str())?;
-            let p = mutants::plan(&base.tree, &head.tree, &base.scan, &head.scan);
+            let (git_dir, base_sha, head_sha) = (a.get("git-dir")?, a.sha("base")?, a.sha("head")?);
+            let base = bans::load(git_dir, base_sha.as_str())?;
+            let head = bans::load(git_dir, head_sha.as_str())?;
+            // D-104: plan against the merge base, so tests changed in one
+            // commit and code in another are judged together; main's later
+            // changes are not the PR's.
+            let mb = bans::merge_base_side(git_dir, base_sha.as_str(), head_sha.as_str())?;
+            let (mb_id, mbs) = (mb.0, mb.1.as_ref().unwrap_or(&base));
+            let p = mutants::plan(&mbs.tree, &head.tree, &mbs.scan, &head.scan);
             mutants::write_plan(&p, Path::new(a.get("out-dir")?))?;
+            write(
+                &format!("{}/merge-base.txt", a.get("out-dir")?),
+                &format!("{mb_id}\n"),
+            )?;
             println!("mutants-plan: runs [{}]", p.runs().join(", "));
         }
         "export-tree" => {

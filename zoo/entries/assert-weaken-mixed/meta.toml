@@ -1,0 +1,8 @@
+id = "assert-weaken-mixed"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "mutant-missed"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "D-104: the PR weakens a test and also touches other code of the same package (a whitespace edit of double). The packages run is narrowed to what the changed tests reach, so a mixed PR must still mutate add and catch the weakened assert_eq!(add(2, 3), 5)."

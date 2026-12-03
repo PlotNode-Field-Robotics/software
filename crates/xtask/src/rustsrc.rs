@@ -928,6 +928,13 @@ fn attr_mentions_path(a: &syn::Attribute) -> bool {
     }
 }
 
+/// Does this attribute mark the item as test code (`#[test]`, a test-only
+/// `cfg`, or a `cfg` that differs between test and shipped builds)? The same
+/// notion `Scan::test_code` uses; `mutants.rs` reads it for the D-104 cover.
+pub fn is_test_code_attr(a: &syn::Attribute) -> bool {
+    attr_test_only(a) || attr_divergent(a) || is_test_attr(a)
+}
+
 /// `#[test]`, `#[tokio::test]` and similar (last segment `test`, no arguments).
 fn is_test_attr(a: &syn::Attribute) -> bool {
     matches!(&a.meta, syn::Meta::Path(p) if path_segs(p).last().map(String::as_str) == Some("test"))
