@@ -26,12 +26,23 @@
 # Only this repository's code runs here. No secrets, read-only token.
 name: RINZLER zoo (unsealed, information)
 
+# No schedule: checks run on merge, not on a clock. It runs when a merge
+# to main changes what it exercises (rinzler, the judge, the zoo, the
+# toolchain), and on demand (`gh workflow run rinzler-native.yml --ref ...`).
 on:
-  schedule:
-    - cron: "41 7 * * *"
   workflow_dispatch:
   push:
-    branches: ["wip/s4-rinzler-isolation", "wip/s4-rinzler-isolation-2"]
+    branches: [main]
+    paths:
+      - "crates/rinzler/**"
+      - "crates/xtask/**"
+      - "crates/privacy-gate/**"
+      - "crates/flynn/**"
+      - "zoo/**"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/actions/install-cargo-mutants/**"
+      - ".github/workflows/rinzler-native.yml"
 
 permissions: {}
 
