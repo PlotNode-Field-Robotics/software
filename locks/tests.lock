@@ -159,6 +159,17 @@ flynn buildscript::tests::what_a_build_script_reaches_needs_a_card
 flynn buildscript::tests::workspace_package_build_key
 flynn card::tests::diff_separates_far_hunks
 flynn card::tests::diff_shows_changes_with_context
+flynn comment::tests::crc32_matches_the_standard_check_value
+flynn comment::tests::fit_keeps_plain_up_to_the_limit_in_characters
+flynn comment::tests::fit_refuses_a_card_too_big_even_packed
+flynn comment::tests::mentions_sees_through_packing
+flynn comment::tests::one_manifest_block_only_plain_or_packed
+flynn comment::tests::packed_caps_fail_closed
+flynn comment::tests::packed_envelope_cards_read_the_same
+flynn comment::tests::packed_manifest_must_be_utf8_text_with_lf_ends
+flynn comment::tests::packed_pr6_card_round_trips_to_the_signed_bytes
+flynn comment::tests::packed_rejects_bad_gzip
+flynn comment::tests::packed_rejects_non_canonical_base64
 flynn comment::tests::rejects_extra_or_missing
 flynn comment::tests::round_trip_and_crlf
 flynn git::tests::parse_raw_entries
@@ -241,6 +252,7 @@ flynn-lives::history a_card_for_a_different_change_does_not_cover_the_merge
 flynn-lives::history a_merge_onto_a_moved_main_is_flagged
 flynn-lives::history a_merge_whose_tree_is_not_the_judged_tree_is_flagged
 flynn-lives::history a_merge_without_a_matching_sealed_verdict_is_flagged
+flynn-lives::history a_packed_override_card_covers_the_same_commits
 flynn-lives::history a_sailer_merge_with_a_sealed_success_is_accounted_for
 flynn-lives::history a_signed_override_card_covers_the_commits_it_names
 flynn-lives::history allowlist_entries_off_the_chain_are_reported_not_trusted
@@ -251,6 +263,7 @@ flynn-lives::history metas_reads_the_commit_list_shape
 flynn-lives::history only_cards_with_a_valid_pinned_signature_are_sealed
 flynn-lives::history protected_changes_need_a_valid_sealed_card
 flynn-lives::history seal_ledger_collects_signed_cards_from_the_pr_comments
+flynn-lives::history the_pr6_override_card_is_signed_by_the_pinned_flynn_key
 flynn-lives::settings a_blind_spot_not_accepted_in_the_signed_baseline_fails
 flynn-lives::settings a_correctly_signed_but_non_canonical_or_wrong_format_baseline_is_refused
 flynn-lives::settings a_readable_section_that_was_a_gap_is_compared
@@ -337,6 +350,7 @@ flynn::flynn cli_ignores_shadow_git_on_path_and_git_env
 flynn::flynn cli_manifest_card_verify_comment
 flynn::flynn cli_miracle_writes_placeholder
 flynn::flynn cli_sign_refuses_guard_manifest_and_card_is_not_for_approval
+flynn::flynn comment_packs_a_card_too_big_for_a_github_comment
 flynn::flynn compute_refuses_bad_ranges
 flynn::flynn manifest_canonical_round_trip_and_validation
 flynn::flynn miracle_compute_sign_verify
@@ -777,6 +791,7 @@ xtask::bin/xtask approval::tests::guard_check_accepts_an_envelope_card_and_repor
 xtask::bin/xtask approval::tests::guard_check_still_accepts_a_legacy_card_with_its_phrase
 xtask::bin/xtask approval::tests::merge_request_refusals
 xtask::bin/xtask approval::tests::nonce_used_elsewhere_only_counts_bot_comments_on_other_issues
+xtask::bin/xtask approval::tests::nonce_used_elsewhere_sees_through_a_packed_card
 xtask::bin/xtask approval::tests::the_merge_envelope_command_is_routed
 xtask::bin/xtask bans::tests::mutants_lock_collects_the_misses_of_every_shard_and_counts_what_ran
 xtask::bin/xtask bans::tests::mutants_lock_refuses_incomplete_evidence
@@ -873,6 +888,7 @@ xtask::bin/xtask guard::tests::new_commit_voids_the_card
 xtask::bin/xtask guard::tests::no_card_fails_closed_and_unprotected_change_passes
 xtask::bin/xtask guard::tests::only_the_pinned_key_counts
 xtask::bin/xtask guard::tests::owner_card_accepted_other_users_not
+xtask::bin/xtask guard::tests::packed_card_passes_and_a_packed_copy_elsewhere_is_a_reused_nonce
 xtask::bin/xtask guard::tests::policy_must_match_main
 xtask::bin/xtask guard::tests::rejects_bad_cards
 xtask::bin/xtask guard::tests::symlinks_gitlinks_and_gitmodules_are_refused_anywhere

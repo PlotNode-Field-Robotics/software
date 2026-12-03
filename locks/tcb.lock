@@ -136,6 +136,7 @@ locks/miracle.toml
 locks/miracle.toml.sig
 locks/mutants-missed.lock
 locks/mutants-unviable.lock
+locks/overrides/pr6-a769a07.card
 locks/protected-paths.txt
 locks/ruleset-baseline.json
 locks/tcb.lock
