@@ -11,7 +11,8 @@
 //! 4. every `actions/checkout` step sets `persist-credentials: false`.
 //! 5. no `${{ github.event.* }}` / `${{ github.head_ref }}` inside `run:`
 //!    (pass such values through `env:` instead).
-//! 6. every `actions/upload-artifact` step sets `retention-days` to 1..=3.
+//! 6. every `actions/upload-artifact` step sets `retention-days` to 1..=3
+//!    (1..=90 for the main markers in [`LONG_RETENTION`]).
 //! 7. no `${{ }}` at all inside a `script:` input (github-script); no
 //!    `inputs.*`, `steps.*.outputs` or `needs.*.outputs` inside `run:`.
 //! 8. job `container:` images are the `locks/toolbox.lock` image (when given);
@@ -21,6 +22,18 @@ use std::collections::BTreeSet;
 use yaml_rust2::{Yaml, YamlLoader};
 
 pub const MAX_RETENTION_DAYS: i64 = 3;
+
+/// Owner decision 2026-12-03 (on-merge-checks): the main markers the judge
+/// reads, as (workflow file, artifact name), may be kept up to
+/// [`MAX_MARKER_RETENTION_DAYS`], so that a quiet main stays open without a
+/// schedule. Each is one small JSON verdict of a run of main's own code (no
+/// PR data); every other artifact keeps the 3-day cap.
+pub const LONG_RETENTION: [(&str, &str); 2] = [
+    ("rinzler.yml", "rinzler-last-run"),
+    ("mutants-nightly.yml", "mutants-nightly-marker"),
+];
+/// GitHub's longest artifact retention in a public repository.
+pub const MAX_MARKER_RETENTION_DAYS: i64 = 90;
 
 /// Parse `locks/actions.lock`: one `owner/repo@<sha>` per line, optional
 /// trailing text (version comment); `#` starts a comment line.
@@ -336,7 +349,7 @@ pub fn lint_workflow_with(
             Some(Yaml::Array(s)) => s.as_slice(),
             _ => &[],
         };
-        lint_steps(&format!("job {jn}"), steps, lock, &mut err);
+        lint_steps(&format!("job {jn}"), name, steps, lock, &mut err);
     }
     errs
 }
@@ -399,6 +412,7 @@ fn check_run_name(name: &str, doc: &Yaml, err: &mut dyn FnMut(String)) {
 /// Per-step rules shared by workflow jobs and composite actions.
 fn lint_steps(
     scope: &str,
+    wf: &str,
     steps: &[Yaml],
     lock: Option<&BTreeSet<String>>,
     err: &mut dyn FnMut(String),
@@ -455,10 +469,16 @@ fn lint_steps(
             serr("actions/checkout needs `persist-credentials: false`".into());
         }
         if action == "actions/upload-artifact" {
+            // `wf` is the workflow's file name ("" in a composite action).
+            let artifact = with.and_then(|w| key(w, "name")).and_then(Yaml::as_str);
+            let max = match artifact {
+                Some(a) if LONG_RETENTION.contains(&(wf, a)) => MAX_MARKER_RETENTION_DAYS,
+                _ => MAX_RETENTION_DAYS,
+            };
             match with.and_then(|w| key(w, "retention-days")).and_then(as_int) {
-                Some(d) if (1..=MAX_RETENTION_DAYS).contains(&d) => {}
+                Some(d) if (1..=max).contains(&d) => {}
                 _ => serr(format!(
-                    "actions/upload-artifact needs `retention-days` 1..={MAX_RETENTION_DAYS}"
+                    "actions/upload-artifact needs `retention-days` 1..={max}"
                 )),
             }
         }
@@ -500,7 +520,7 @@ pub fn lint_action(name: &str, text: &str, lock: Option<&BTreeSet<String>>) -> V
         }
     }
     check_action_hardening(name, steps, &mut err);
-    lint_steps("action", steps, lock, &mut err);
+    lint_steps("action", "", steps, lock, &mut err);
     errs
 }
 
@@ -636,8 +656,10 @@ pub fn check_selftest_parity(judge: &str, selftest: &str) -> Vec<String> {
 /// `--mutants-shards`. Without it, that action must take no `mutants-shards`
 /// and call `check-tests --no-mutants`, and `mutants-nightly.yml` must be
 /// the nightly whose marker the guard reads: on schedule and
-/// workflow_dispatch only, with an `if: always()` job whose `if: always()`
-/// upload-artifact step is named `mutants-nightly-marker`.
+/// workflow_dispatch, and optionally on push to the branch main only (owner
+/// decision 2026-12-03, on-merge-checks: [`main_push_only`]), with an
+/// `if: always()` job whose `if: always()` upload-artifact step is named
+/// `mutants-nightly-marker`.
 pub const NIGHTLY_WORKFLOW: &str = "mutants-nightly.yml";
 pub const NIGHTLY_MARKER: &str = "mutants-nightly-marker";
 pub const TESTS_CHECK_ACTION_FILE: &str = "actions/judge-tests-check/action.yml";
@@ -699,6 +721,23 @@ fn has_marker_upload(job: &Yaml) -> bool {
                     .and_then(Yaml::as_str)
                     == Some(NIGHTLY_MARKER)
         })
+}
+
+/// `on: push:` is exactly `branches: [main]`: no other branch, no tags, no
+/// `branches-ignore`, no `paths` filter (a merge with nothing to mutate
+/// still refreshes the marker).
+fn main_push_only(doc: &Yaml) -> bool {
+    let on = key(doc, "on").or_else(|| match doc {
+        Yaml::Hash(h) => h.get(&Yaml::Boolean(true)),
+        _ => None,
+    });
+    let Some(push @ Yaml::Hash(h)) = on.and_then(|o| key(o, "push")) else {
+        return false;
+    };
+    h.len() == 1
+        && key(push, "branches")
+            .and_then(Yaml::as_vec)
+            .is_some_and(|b| b.len() == 1 && b[0].as_str() == Some("main"))
 }
 
 pub fn check_mutants_shape(
@@ -769,9 +808,10 @@ pub fn check_mutants_shape(
     let n = first_doc(nightly);
     let mut on = triggers(&n);
     on.sort();
-    if on != ["schedule", "workflow_dispatch"] {
+    let pushed = on == ["push", "schedule", "workflow_dispatch"] && main_push_only(&n);
+    if on != ["schedule", "workflow_dispatch"] && !pushed {
         errs.push(format!(
-            "{NIGHTLY_WORKFLOW}: must run on schedule and workflow_dispatch only"
+            "{NIGHTLY_WORKFLOW}: must run on schedule and workflow_dispatch, and optionally on push to main only (`push: branches: [main]`)"
         ));
     }
     let marker = match key(&n, "jobs") {
@@ -2566,7 +2606,7 @@ mod tests {
             vec!["mutants-nightly.yml: missing (without job mutants-run the guard reads its mutants-nightly-marker)".to_string()]
         );
         let triggers = vec![
-            "mutants-nightly.yml: must run on schedule and workflow_dispatch only".to_string(),
+            "mutants-nightly.yml: must run on schedule and workflow_dispatch, and optionally on push to main only (`push: branches: [main]`)".to_string(),
         ];
         let marker = vec![
             "mutants-nightly.yml: needs an `if: always()` job with an `if: always()` actions/upload-artifact step named mutants-nightly-marker".to_string(),
@@ -2587,6 +2627,35 @@ mod tests {
             "on: [workflow_dispatch, schedule]\n",
         );
         assert_eq!(check(&list), Vec::<String>::new());
+        // Owner decision 2026-12-03 (on-merge-checks): push to main only.
+        let with_push = |push: &str| {
+            SHAPE_NIGHTLY.replace(
+                "  workflow_dispatch:\n",
+                &format!("  workflow_dispatch:\n  push:\n{push}"),
+            )
+        };
+        assert_eq!(
+            check(&with_push("    branches: [main]\n")),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            check(&with_push("    branches:\n      - main\n")),
+            Vec::<String>::new()
+        );
+        for bad in [
+            "    branches: [main, dev]\n",
+            "    branches: [dev]\n",
+            "    branches: []\n",
+            "    branches: main\n",
+            "    branches: [main]\n    paths: [\"crates/**\"]\n",
+            "    branches: [main]\n    tags: [main]\n",
+            "    branches-ignore: [dev]\n",
+            "    tags: [main]\n",
+        ] {
+            assert_eq!(check(&with_push(bad)), triggers, "{bad}");
+        }
+        let push_only = with_push("    branches: [main]\n").replace("  workflow_dispatch:\n", "");
+        assert_eq!(check(&push_only), triggers);
         // The marker upload: each property broken alone.
         let job_if = SHAPE_NIGHTLY.replace(
             "    if: always()\n    steps:\n      - run: echo verdict",
@@ -2696,6 +2765,57 @@ mod tests {
                 .iter()
                 .any(|m| m.contains("retention-days"))
         );
+    }
+
+    /// Owner decision 2026-12-03 (on-merge-checks): the two main markers may
+    /// be kept up to 90 days, by workflow and artifact name; nothing else.
+    #[test]
+    fn marker_retention_up_to_90_days_for_the_main_markers_only() {
+        assert_eq!(MAX_MARKER_RETENTION_DAYS, 90);
+        let wf = |name: &str, days: &str| {
+            good()
+                .replace(
+                    "name: x\n          path: x",
+                    &format!("name: {name}\n          path: x"),
+                )
+                .replace("retention-days: 3", &format!("retention-days: {days}"))
+        };
+        let bad = |errs: &[String], max: i64| {
+            errs.iter().any(|e| {
+                e.contains(&format!(
+                    "actions/upload-artifact needs `retention-days` 1..={max}"
+                ))
+            })
+        };
+        for (file, name) in LONG_RETENTION {
+            for days in ["1", "3", "90"] {
+                let e = lint_workflow(file, &wf(name, days), None);
+                assert!(e.is_empty(), "{file} {name} {days}: {e:?}");
+            }
+            for days in ["0", "91"] {
+                assert!(
+                    bad(&lint_workflow(file, &wf(name, days), None), 90),
+                    "{days}"
+                );
+            }
+            // Another artifact of that workflow, or that artifact elsewhere.
+            assert!(bad(&lint_workflow(file, &wf("other", "90"), None), 3));
+            assert!(bad(&lint_workflow("judge.yml", &wf(name, "90"), None), 3));
+            assert!(bad(
+                &lint_workflow(file, &wf(&format!("{name}-x"), "4"), None),
+                3
+            ));
+        }
+        assert_eq!(
+            LONG_RETENTION,
+            [
+                ("rinzler.yml", "rinzler-last-run"),
+                ("mutants-nightly.yml", "mutants-nightly-marker")
+            ]
+        );
+        // A composite action keeps the 3-day cap, whatever it names.
+        let action = "name: a\nruns:\n  using: composite\n  steps:\n    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n      with:\n        name: rinzler-last-run\n        path: p\n        retention-days: 90\n";
+        assert!(bad(&lint_action("rinzler.yml", action, None), 3));
     }
 
     #[test]

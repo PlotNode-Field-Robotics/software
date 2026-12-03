@@ -200,7 +200,7 @@ fn lint_workflows_reads_the_tests_check_action_and_the_nightly() {
     assert_error(
         &o,
         "lint-workflows",
-        "mutants-nightly.yml: must run on schedule and workflow_dispatch only",
+        "mutants-nightly.yml: must run on schedule and workflow_dispatch, and optionally on push to main only (`push: branches: [main]`)",
     );
     assert!(!o.stdout.contains(": missing ("), "{}", o.stdout);
 }
