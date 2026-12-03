@@ -530,6 +530,13 @@ fn tokens_before(ts: &proc_macro2::TokenStream, at: (usize, usize)) -> usize {
 /// Parse `locks/mutants-missed.lock` or `locks/mutants-unviable.lock`
 /// (`name` is the path, for messages). A duplicate line is an error: the
 /// lock is a set.
+///
+/// A 4-field line (`<file>\t<function>\t<mutation>\t<hash>`) is the
+/// format main's judge read before token positions (review-2 P4). It is
+/// accepted so the lock can stay readable by the judge that merges this
+/// format (the bootstrap), and it is inert: without a position it never
+/// matches a missed mutant (as `?` never does), so it allows nothing.
+/// `xtask mutants-lock` writes only 5-field lines.
 pub fn parse_key_lock(name: &str, text: &str) -> Result<MissedLock, String> {
     let mut out = MissedLock::new();
     for (n, l) in text.lines().enumerate() {
@@ -537,15 +544,22 @@ pub fn parse_key_lock(name: &str, text: &str) -> Result<MissedLock, String> {
             continue;
         }
         let f: Vec<&str> = l.split('\t').collect();
-        let [file, function, mutation, hash, pos] = f.as_slice() else {
-            return Err(format!(
-                "{name}:{}: want <file>\\t<function>\\t<mutation>\\t<hash>\\t<pos>",
-                n + 1
-            ));
+        let (file, function, mutation, hash, pos) = match f.as_slice() {
+            [file, function, mutation, hash, pos] => (file, function, mutation, hash, Some(pos)),
+            [file, function, mutation, hash] => (file, function, mutation, hash, None),
+            _ => {
+                return Err(format!(
+                    "{name}:{}: want <file>\\t<function>\\t<mutation>\\t<hash>\\t<pos>",
+                    n + 1
+                ));
+            }
         };
         if hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(format!("{name}:{}: bad hash", n + 1));
         }
+        let Some(pos) = pos else {
+            continue;
+        };
         let pos_ok = *pos == "?"
             || pos
                 .strip_prefix('t')
@@ -1768,6 +1782,42 @@ pub mod tests {
         late["function"]["span"]["start"]["line"] = json!(2);
         late["span"]["start"] = json!({"line": 1, "column": 5});
         assert_eq!(missed_key(&late, &t).pos, "?");
+    }
+
+    /// The bootstrap: main's 4-field lines parse (so main's judge and this
+    /// one read the same file) and allow nothing.
+    #[test]
+    fn a_four_field_line_parses_and_is_inert() {
+        let head = tree(&[("crates/v/src/lib.rs", SRC)]);
+        let k = missed_key(&located("replace + with * in add"), &head);
+        let v1 = format!("{}\t{}\t{}\t{}\n", k.file, k.function, k.mutation, k.hash);
+        let lock = parse_key_lock(MISSED_LOCK, &format!("# header\n{v1}{v1}")).unwrap();
+        assert!(lock.is_empty());
+        let bad = v1.replace(&k.hash, "not-a-hash-16chr");
+        assert!(
+            parse_key_lock(MISSED_LOCK, &bad)
+                .unwrap_err()
+                .contains("bad hash")
+        );
+        let mixed = format!("{v1}{}", format_missed_lock(std::slice::from_ref(&k)));
+        let lock = parse_key_lock(MISSED_LOCK, &mixed).unwrap();
+        assert!(lock.len() == 1 && lock.contains(&k));
+        // Judged: a v1 line does not allow the missed mutant it names.
+        let d = unit_dir("v1-inert");
+        let p = Plan {
+            diff_files: vec!["crates/v/src/lib.rs".into()],
+            ..Plan::default()
+        };
+        write_shard(
+            &d.join("shard-0"),
+            "diff",
+            evidence_of(&[(located("replace + with * in add"), "MissedMutant")]),
+        );
+        let locked = tree(&[("crates/v/src/lib.rs", SRC), (MISSED_LOCK, &v1)]);
+        let e = judge(&p, Some(&d), 1, &locked).unwrap();
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].starts_with(MUTANT_MISSED), "{e:?}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

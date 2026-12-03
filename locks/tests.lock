@@ -789,6 +789,7 @@ xtask::bin/xtask mut_tests::util::thirty_day_months_have_no_31st
 xtask::bin/xtask mut_tests::util::truncate_marks_only_real_cuts
 xtask::bin/xtask mutants::tests::a_changed_unit_without_a_mutant_fails
 xtask::bin/xtask mutants::tests::a_decoy_on_the_macro_closing_line_never_covers_it
+xtask::bin/xtask mutants::tests::a_four_field_line_parses_and_is_inert
 xtask::bin/xtask mutants::tests::a_key_position_counts_the_tokens_strictly_before_the_mutant
 xtask::bin/xtask mutants::tests::a_lock_position_is_t_and_digits
 xtask::bin/xtask mutants::tests::a_missing_mutants_list_is_missing_even_at_exit_0
