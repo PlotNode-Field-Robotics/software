@@ -23,6 +23,7 @@ mod sealed;
 mod seed;
 mod tcb;
 mod util;
+mod vet_store;
 
 // Mutation-gap tests (stage 1 burn-down): one file per module under test.
 #[cfg(test)]
@@ -153,7 +154,11 @@ const USAGE: &str = "usage: xtask <command> [options]
               (--plan DIR | --full K/N) [--jobs N] [--memory 6g] [--pass-env NAME,NAME]
                 (sealed mutants path, D-053: main's cargo-mutants on the host, every cargo
                  call in a fresh container through mutants-cargo; evidence to --out)
-  mutants-cargo ARGS...   (cargo-mutants' $CARGO for mutants-run; also run as a `cargo` symlink)";
+  mutants-cargo ARGS...   (cargo-mutants' $CARGO for mutants-run; also run as a `cargo` symlink)
+  vet-store --base DIR --src DIR --product-root NAME --out DIR --summary FILE
+                (D-147: the cargo-vet store for the product workspace: main's policy in --base
+                 plus the exemptions the PR's tree in --src lists, each shown in the summary;
+                 rule product-vet-shape for anything else in that file)";
 
 /// Where `.github/actions/judge-guard` fetches the judged head.
 const ZOO_PR_REF: &str = "refs/remotes/guard-target";
@@ -1544,6 +1549,20 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 del.len(),
                 stale.len()
             );
+        }
+        "vet-store" => {
+            usage(a.only(&["base", "src", "product-root", "out", "summary"], 0))?;
+            let log = vet_store::run(
+                &vet_store::Opts {
+                    base: Path::new(a.get("base")?),
+                    src: Path::new(a.get("src")?),
+                    product_root: a.get("product-root")?,
+                    out: Path::new(a.get("out")?),
+                    summary: Path::new(a.get("summary")?),
+                },
+                &vet_store::random_token()?,
+            )?;
+            print!("{log}");
         }
         _ => return Err(Fail::Usage(format!("unknown command {cmd:?}"))),
     }
