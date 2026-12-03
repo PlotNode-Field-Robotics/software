@@ -820,8 +820,13 @@ pub const GATE_WORKFLOWS: [&str; 6] = [
 pub const ID_TOKEN_WORKFLOWS: [&str; 2] = ["attest.yml", "exp-e4.yml"];
 
 /// Single (workflow, job id) pairs also allowed `id-token: write`: the
-/// toolbox image attestation job. Top-level `id-token` stays refused there.
-pub const ID_TOKEN_JOBS: [(&str, &str); 1] = [("toolbox.yml", "attest")];
+/// toolbox image attestation job, and FLYNN LIVES' ledger attestation
+/// (D-110). Top-level `id-token` stays refused there, and so does any
+/// other job of those workflows.
+pub const ID_TOKEN_JOBS: [(&str, &str); 2] = [
+    ("toolbox.yml", "attest"),
+    ("flynn-lives.yml", "publish-ledger"),
+];
 
 /// `continue-on-error` is refused everywhere except these (workflow, job id)
 /// pairs: judge-selftest's must-fail jobs assert that a step fails closed.
@@ -2101,6 +2106,24 @@ mod hardening_tests {
         let tb = t.replace("  a:\n", "  attest:\n");
         assert!(!has(&lint_workflow("toolbox.yml", &tb, None), "id-token"));
         assert!(has(&lint_workflow("other.yml", &tb, None), "id-token"));
+        // D-110: flynn-lives.yml, only the job `publish-ledger`.
+        let fl = t.replace("  a:\n", "  publish-ledger:\n");
+        assert!(!has(
+            &lint_workflow("flynn-lives.yml", &fl, None),
+            "id-token"
+        ));
+        assert!(has(&lint_workflow("flynn-lives.yml", &t, None), "id-token"));
+        let watch = t.replace("  a:\n", "  watch:\n");
+        assert!(has(
+            &lint_workflow("flynn-lives.yml", &watch, None),
+            "id-token"
+        ));
+        assert!(has(
+            &lint_workflow("flynn-lives.yml", &top, None),
+            "id-token"
+        ));
+        assert!(has(&lint_workflow("toolbox.yml", &fl, None), "id-token"));
+        assert!(has(&lint_workflow("other.yml", &fl, None), "id-token"));
     }
 
     #[test]
