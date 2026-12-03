@@ -130,8 +130,8 @@ struct Fake {
     /// hour old.
     watchdog_runs: Option<Value>,
     upstream: Option<PathBuf>,
-    /// Make this path a folder when the bot login is checked (a log that can
-    /// no longer be written once the run is under way).
+    /// Make this path a folder (replacing a file there) when the bot login is
+    /// checked (a log that can no longer be written once the run is under way).
     sabotage: Option<PathBuf>,
     calls: Vec<(String, String, Option<Value>)>,
     preflight_error: Option<String>,
@@ -234,6 +234,7 @@ impl Api for Fake {
         Ok(match method {
             "GET" if path == "user" => {
                 if let Some(p) = &self.sabotage {
+                    let _ = fs::remove_file(p);
                     fs::create_dir_all(p).unwrap();
                 }
                 json!({ "login": self.login })
@@ -636,6 +637,7 @@ fn expect_list_hit(w: &World, dry_run: bool) -> String {
     let before = w.fork_refs();
     let inbox_before = w.inbox_names();
     let status_before = w.status();
+    let log_before = w.log_text();
     let (s, out) = w.go(&mut api, dry_run);
     assert!(s.frozen, "{out}");
     assert_eq!(
@@ -682,11 +684,39 @@ fn expect_list_hit(w: &World, dry_run: bool) -> String {
     let d = w.layout.root.join(&held);
     let findings = fs::read_to_string(d.join("findings.txt")).unwrap();
     assert!(findings.contains("PRIVATE-LIST HIT"), "{findings}");
+    let mut request_shas = Vec::new();
     for name in &inbox_before {
         if name.ends_with(".toml") {
             let id = name.trim_end_matches(".toml");
             assert!(d.join(name).exists(), "{name} kept");
             assert!(findings.contains(&format!("{id}: ")), "{findings}");
+            let raw = fs::read(w.layout.inbox().join(name)).unwrap();
+            request_shas.push(courier::util::sha256_hex(&raw));
+        }
+        if name.ends_with(".bundle") {
+            assert_eq!(
+                fs::read(d.join(name)).unwrap(),
+                fs::read(w.layout.inbox().join(name)).unwrap(),
+                "{name} kept, byte for byte"
+            );
+        }
+    }
+    // A real run logs one `blocked` line per hit (hashes only); a dry run
+    // logs nothing.
+    let log = w.log_text();
+    if dry_run {
+        assert_eq!(log, log_before, "a dry run does not log");
+    } else {
+        let new: Vec<Value> = log[log_before.len()..]
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert!(!new.is_empty(), "the hit is logged");
+        for e in &new {
+            assert_eq!(e["action"], "blocked", "{e}");
+            assert_eq!(e["findings"], 1, "{e}");
+            let sha = e["request_sha256"].as_str().unwrap();
+            assert!(request_shas.iter().any(|r| r == sha), "{e}");
         }
     }
     assert!(
@@ -1722,6 +1752,48 @@ fn structural_values_in_file_names_do_not_freeze() {
         "{out}"
     );
     w.cleanup();
+}
+
+/// A freeze in the middle of a batch stops the run and says how many
+/// requests are left: here the second of three (the first is blocked and
+/// reported before the log breaks).
+#[test]
+fn a_freeze_mid_batch_counts_the_requests_left() {
+    let w = World::new("mid-freeze");
+    w.write("a.md", "a\n");
+    w.commit("a");
+    w.bundle("r0");
+    w.comment("r0", 3, "a comment with a bundle");
+    w.pr("r1", "wip/x", "X", "Body", "");
+    w.comment("r2", 3, "later");
+    let mut api = w.fake();
+    api.sabotage = Some(courier::log::anchor_path(&w.layout.log()));
+    let (s, out) = w.go(&mut api, false);
+    assert_eq!((s.blocked, s.failed, s.published), (1, 1, 0), "{out}");
+    assert!(
+        out.contains("courier: frozen; 1 request(s) left in the inbox"),
+        "{out}"
+    );
+    assert_eq!(w.inbox_names(), ["r2.toml"]);
+    w.cleanup();
+}
+
+/// An empty inbox is reported in status.txt by a real run only; a dry run
+/// writes nothing.
+#[test]
+fn an_empty_inbox_is_reported_by_a_real_run_only() {
+    for dry_run in [true, false] {
+        let w = World::new(if dry_run { "empty-dry" } else { "empty" });
+        let (s, out) = w.go(&mut w.fake(), dry_run);
+        assert_eq!(s, Summary::default(), "{out}");
+        assert!(out.contains("courier: inbox empty"), "{out}");
+        if dry_run {
+            assert!(!w.layout.status().exists(), "a dry run writes nothing");
+        } else {
+            assert!(w.status().contains("inbox empty"), "{}", w.status());
+        }
+        w.cleanup();
+    }
 }
 
 #[test]

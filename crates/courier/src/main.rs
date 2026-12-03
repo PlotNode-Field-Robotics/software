@@ -62,10 +62,29 @@ fn fail(msg: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Cmd {
+    Run { dry_run: bool },
+    VerifyLog,
+    Help,
+    Usage,
+}
+
+fn parse(argv: &[&str]) -> Cmd {
+    match argv {
+        ["run"] => Cmd::Run { dry_run: false },
+        ["run", "--dry-run"] => Cmd::Run { dry_run: true },
+        ["verify-log"] => Cmd::VerifyLog,
+        ["help"] | ["--help"] | ["-h"] => Cmd::Help,
+        _ => Cmd::Usage,
+    }
+}
+
 fn cli(argv: &[&str], home: &Path, out: &mut dyn Write) -> u8 {
     let layout = Layout::production(home);
-    match argv {
-        ["run"] | ["run", "--dry-run"] => {
+    match parse(argv) {
+        Cmd::Run { dry_run } => {
             let who = identity::check_home_is(home, Path::new(COURIER_HOME))
                 .and_then(|()| identity::check(Path::new(identity::ID), COURIER_USER, home));
             if let Err(e) = who {
@@ -79,7 +98,7 @@ fn cli(argv: &[&str], home: &Path, out: &mut dyn Write) -> u8 {
                 settings: &settings,
                 layout: &layout,
                 private_ids: &ids,
-                dry_run: argv.get(1) == Some(&"--dry-run"),
+                dry_run,
                 now: util::now_secs(),
                 chflags: chflags.exists().then_some(chflags),
             };
@@ -99,7 +118,7 @@ fn cli(argv: &[&str], home: &Path, out: &mut dyn Write) -> u8 {
                 }
             }
         }
-        ["verify-log"] => match log::verify(&layout.log()) {
+        Cmd::VerifyLog => match log::verify(&layout.log()) {
             Ok(h) => {
                 let _ = writeln!(out, "published.log: {} line(s), head {}", h.lines, h.hash);
                 0
@@ -109,13 +128,38 @@ fn cli(argv: &[&str], home: &Path, out: &mut dyn Write) -> u8 {
                 2
             }
         },
-        ["help"] | ["--help"] | ["-h"] => {
+        Cmd::Help => {
             let _ = out.write_all(USAGE.as_bytes());
             0
         }
-        _ => {
+        Cmd::Usage => {
             eprint!("{USAGE}");
             2
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_command_line_is_read_exactly() {
+        assert_eq!(parse(&["run"]), Cmd::Run { dry_run: false });
+        assert_eq!(parse(&["run", "--dry-run"]), Cmd::Run { dry_run: true });
+        assert_eq!(parse(&["verify-log"]), Cmd::VerifyLog);
+        for h in ["help", "--help", "-h"] {
+            assert_eq!(parse(&[h]), Cmd::Help);
+        }
+        for bad in [
+            &[][..],
+            &["run", "--dry"],
+            &["run", "--dry-run", "x"],
+            &["--dry-run", "run"],
+            &["verify-log", "--dry-run"],
+            &["RUN"],
+        ] {
+            assert_eq!(parse(bad), Cmd::Usage, "{bad:?}");
         }
     }
 }

@@ -237,7 +237,10 @@ pub fn parse_anchor(text: &str) -> Result<Head, String> {
         lines: seq,
         hash: hash.to_string(),
     };
-    if m.len() != 3 || m.get("v") != Some(&json!(1)) || render_anchor(&h) != text {
+    // The exact rendering: this alone also refuses any other version, any
+    // extra or repeated key, and any other spacing or order (a text equal to
+    // `render_anchor` has exactly the keys v=1, seq and head).
+    if render_anchor(&h) != text {
         return Err(bad());
     }
     Ok(h)
@@ -645,10 +648,22 @@ mod tests {
             &a.replace("\"v\":1", "\"v\":2"),
             a.trim_end(),
             &a.replace('}', ",\"x\":1}"),
+            &a.replace('}', ",\"v\":1}"),
+            &a.replace(':', ": "),
         ] {
             fs::write(anchor_path(&p), bad).unwrap();
             assert!(verify(&p).unwrap_err().contains("damaged"), "{bad:?}");
         }
+        // An anchor that is there but cannot be read is an error, never "no
+        // anchor" (which, with no log either, would pass as a fresh log).
+        fs::remove_file(anchor_path(&p)).unwrap();
+        fs::remove_file(&p).unwrap();
+        fs::create_dir(anchor_path(&p)).unwrap();
+        assert!(
+            verify(&p)
+                .unwrap_err()
+                .contains("cannot read published.head"),
+        );
         assert!(
             verify(&d.join("x.log")).is_ok(),
             "nothing at all is a fresh log"

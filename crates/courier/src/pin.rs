@@ -322,6 +322,158 @@ mod tests {
         );
     }
 
+    /// GitHub's answers for one merge commit and its head's check runs.
+    struct Answers {
+        commit: Value,
+        run: Value,
+    }
+
+    impl Api for Answers {
+        fn preflight(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn call(&mut self, method: &str, path: &str, _: Option<&Value>) -> Result<Value, String> {
+            assert_eq!(method, "GET");
+            if path.contains("/check-runs?check_name=ci-ok") {
+                Ok(json!({ "check_runs": [self.run.clone()] }))
+            } else if path.starts_with("repos/o/r/commits/") {
+                Ok(self.commit.clone())
+            } else {
+                Err(format!("unexpected {path}"))
+            }
+        }
+    }
+
+    /// `git <args>` in `dir` with `input` on stdin; stdout, trimmed.
+    fn git_in(dir: &std::path::Path, args: &[&str], input: &str) -> String {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut c = Command::new(crate::git::GIT)
+            .env_clear()
+            .envs(crate::env::CHILD_ENV)
+            .envs([
+                ("GIT_AUTHOR_NAME", "Test"),
+                ("GIT_AUTHOR_EMAIL", "test@example.com"),
+                ("GIT_AUTHOR_DATE", "@1800000000 +0000"),
+                ("GIT_COMMITTER_NAME", "Test"),
+                ("GIT_COMMITTER_EMAIL", "test@example.com"),
+                ("GIT_COMMITTER_DATE", "@1800000000 +0000"),
+            ])
+            .arg("--git-dir")
+            .arg(dir)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let o = c.wait_with_output().unwrap();
+        assert!(o.status.success(), "git {args:?}");
+        String::from_utf8(o.stdout).unwrap().trim().to_string()
+    }
+
+    /// W-1a: every part of "a carded SAILER merge" is checked on its own.
+    #[test]
+    fn only_a_signed_sailer_merge_with_a_green_sailer_ci_ok_passes() {
+        let d = crate::test_dir("courier-sailer");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let dir = d.join("up.git");
+        Git::none()
+            .run(&["init", "-q", "--bare", dir.to_str().unwrap()])
+            .unwrap();
+        let git = Git::bare(&dir);
+        let t0 = git_in(&dir, &["mktree"], "");
+        let blob = git_in(&dir, &["hash-object", "-w", "--stdin"], "name: v2\n");
+        let t1 = git_in(&dir, &["mktree"], &format!("100644 blob {blob}\tw.yml\n"));
+        let commit = |tree: &str, parents: &[&str], msg: &str| {
+            let mut a = vec!["commit-tree", tree];
+            for p in parents {
+                a.extend(["-p", p]);
+            }
+            a.extend(["-m", msg]);
+            git_in(&dir, &a, "")
+        };
+        let base = commit(&t0, &[], "base");
+        let head = commit(&t1, &[&base], "change the watchdog");
+        let twin = commit(&t1, &[&base], "the same tree, another commit");
+        let good = commit(&t1, &[&base, &head], &format!("Merge PR #7 ({head})"));
+        let signed = json!({ "author": { "login": SAILER_LOGIN },
+            "committer": { "login": "web-flow" }, "commit": { "verification": { "verified": true } } });
+        let green = json!({ "app": { "id": SAILER_APP_ID }, "name": "ci-ok",
+            "status": "completed", "conclusion": "success" });
+        let check = |c: &str, commit: &Value, run: &Value| {
+            let mut api = Answers {
+                commit: commit.clone(),
+                run: run.clone(),
+            };
+            check_sailer_merge(&git, &mut api, "o/r", c)
+        };
+        assert_eq!(check(&good, &signed, &green), Ok(()));
+        // The subject: "Merge PR #<digits> (<the head>)".
+        for subject in [
+            format!("Merge PR #7a ({head})"),
+            format!("Merge PR #x7 ({head})"),
+            format!("Merge PR # ({head})"),
+            format!("Merge PR #7 ({head}"),
+            format!("Merged PR #7 ({head})"),
+        ] {
+            let c = commit(&t1, &[&base, &head], &subject);
+            let e = check(&c, &signed, &green).unwrap_err();
+            assert!(
+                e.ends_with("is not a SAILER merge (subject)"),
+                "{subject}: {e}"
+            );
+        }
+        // The parents: exactly two, the second being the head the subject names.
+        for (parents, names) in [
+            (vec![base.as_str(), head.as_str()], twin.as_str()),
+            (
+                vec![base.as_str(), head.as_str(), twin.as_str()],
+                head.as_str(),
+            ),
+            (vec![base.as_str(), twin.as_str()], head.as_str()),
+        ] {
+            let c = commit(&t1, &parents, &format!("Merge PR #7 ({names})"));
+            let e = check(&c, &signed, &green).unwrap_err();
+            assert!(e.ends_with("is not a SAILER merge (parents)"), "{e}");
+        }
+        // The tree: the merged head's.
+        let c = commit(&t0, &[&base, &head], &format!("Merge PR #7 ({head})"));
+        let e = check(&c, &signed, &green).unwrap_err();
+        assert!(e.ends_with("its tree is not the merged head's tree"), "{e}");
+        // Authored by SAILER, committed by GitHub, verified: each on its own.
+        for (field, value) in [
+            ("/author/login", json!("someone")),
+            ("/committer/login", json!("someone")),
+            ("/commit/verification/verified", json!(false)),
+        ] {
+            let mut v = signed.clone();
+            *v.pointer_mut(field).unwrap() = value;
+            let e = check(&good, &v, &green).unwrap_err();
+            assert!(
+                e.ends_with("not merged by the SAILER App and signed by GitHub"),
+                "{field}: {e}"
+            );
+        }
+        // The head's ci-ok: SAILER's app, the name, completed, success: each on its own.
+        for (field, value) in [
+            ("/app/id", json!(1)),
+            ("/name", json!("ci")),
+            ("/status", json!("in_progress")),
+            ("/conclusion", json!("failure")),
+        ] {
+            let mut v = green.clone();
+            *v.pointer_mut(field).unwrap() = value;
+            let e = check(&good, &signed, &v).unwrap_err();
+            assert!(
+                e.ends_with("its head has no successful ci-ok from the SAILER App"),
+                "{field}: {e}"
+            );
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn pins_round_trip_and_damage_is_refused() {
         let p = pin(3, &"c".repeat(64), 1);

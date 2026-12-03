@@ -111,11 +111,13 @@ pub fn parse_utc(s: &str) -> Option<u64> {
     };
     let (y, mo, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
     let (h, mi, se) = (num(11..13)?, num(14..16)?, num(17..19)?);
-    if !(1..=12).contains(&mo) || d == 0 || h > 23 || mi > 59 || se > 59 {
+    if h > 23 || mi > 59 || se > 59 {
         return None;
     }
     let days = days_from_civil(i64::from(y), mo, d);
-    // Reject 2026-02-30 and the like: the date must round-trip.
+    // The date must round-trip. That alone refuses 2026-02-30, any month
+    // outside 1..=12 and day 0 (`civil_from_days` never yields them; both
+    // are at most 99 here, so the arithmetic cannot overflow).
     if civil_from_days(days) != (i64::from(y), mo, d) {
         return None;
     }
@@ -223,6 +225,9 @@ mod tests {
             "2026-00-02T13:20:00Z",
             "2026-02-30T13:20:00Z",
             "2026-12-00T13:20:00Z",
+            "2026-99-99T13:20:00Z",
+            "2026-00-00T13:20:00Z",
+            "2026-04-31T13:20:00Z",
             "2026-12-02T24:00:00Z",
             "2026-12-02T23:60:00Z",
             "2026-12-02T23:59:60Z",

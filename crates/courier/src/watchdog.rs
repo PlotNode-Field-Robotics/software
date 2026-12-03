@@ -174,6 +174,11 @@ mod tests {
     }
 
     const NOW: u64 = 1_800_000_000; // 2027-01-15T08:00:00Z
+    // The limits as the design states them, written out here so the tests
+    // check the values themselves, not whatever the constants hold.
+    const AGE_26_H: u64 = 93_600;
+    const GRACE_2_H: u64 = 7_200;
+    const WAIVER_7_DAYS: u64 = 604_800;
 
     #[test]
     fn green_fresh_run_on_the_tip_passes() {
@@ -187,7 +192,7 @@ mod tests {
         .unwrap();
         assert!(ok.contains("run 7") && ok.contains("green"), "{ok}");
         // Exactly 26 h is still fine; one second more is not.
-        let edge = utc_rfc3339(NOW - MAX_AGE_SECS);
+        let edge = utc_rfc3339(NOW - AGE_26_H);
         assert!(
             verdict(
                 &json!({ "workflow_runs": [run(1, &edge, "success")] }),
@@ -197,7 +202,7 @@ mod tests {
             )
             .is_ok()
         );
-        let old = utc_rfc3339(NOW - MAX_AGE_SECS - 1);
+        let old = utc_rfc3339(NOW - AGE_26_H - 1);
         let e = verdict(
             &json!({ "workflow_runs": [run(1, &old, "success")] }),
             UP,
@@ -302,11 +307,11 @@ mod tests {
             Verdict::Wait(_)
         ));
         assert!(matches!(
-            decide(&none, UP, &tip(), NOW, NOW - GRACE_SECS),
+            decide(&none, UP, &tip(), NOW, NOW - GRACE_2_H),
             Verdict::Wait(_)
         ));
         assert!(matches!(
-            decide(&none, UP, &tip(), NOW, NOW - GRACE_SECS - 1),
+            decide(&none, UP, &tip(), NOW, NOW - GRACE_2_H - 1),
             Verdict::Dead(_)
         ));
         // A red run is never waited for.
@@ -343,15 +348,12 @@ mod tests {
         };
         w(&format!("until={}\n", utc_rfc3339(NOW + 86_400)));
         assert_eq!(read_waiver(&l, uid, NOW).unwrap(), Some(NOW + 86_400));
-        w(&format!("until={}", utc_rfc3339(NOW + MAX_WAIVER_SECS)));
+        w(&format!("until={}", utc_rfc3339(NOW + WAIVER_7_DAYS)));
         assert_eq!(
             read_waiver(&l, uid, NOW).unwrap(),
-            Some(NOW + MAX_WAIVER_SECS)
+            Some(NOW + WAIVER_7_DAYS)
         );
-        w(&format!(
-            "until={}\n",
-            utc_rfc3339(NOW + MAX_WAIVER_SECS + 1)
-        ));
+        w(&format!("until={}\n", utc_rfc3339(NOW + WAIVER_7_DAYS + 1)));
         assert!(read_waiver(&l, uid, NOW).unwrap_err().contains("7 days"));
         w(&format!("until={}\n", utc_rfc3339(NOW)));
         assert_eq!(read_waiver(&l, uid, NOW).unwrap(), None, "expired");

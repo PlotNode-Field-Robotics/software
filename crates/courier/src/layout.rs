@@ -229,7 +229,7 @@ pub fn read_regular(p: &Path, max: u64) -> Result<Vec<u8>, String> {
     // not wait for a writer; fstat then refuses it (N-4).
     let f = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .custom_flags(O_NOFOLLOW_NONBLOCK)
         .open(p)
         .map_err(|e| format!("cannot open {}: {e}", p.display()))?;
     let md = f
@@ -267,6 +267,14 @@ pub const O_NONBLOCK: i32 = 0x0004;
 #[cfg(not(target_os = "macos"))]
 pub const O_NONBLOCK: i32 = 0o4000;
 
+/// `O_NOFOLLOW | O_NONBLOCK` as one constant. The two bits are disjoint, so
+/// `|`, `^` and `+` all give this value and a mutation test cannot tell them
+/// apart; a unit test ties the constant to its two parts instead.
+#[cfg(target_os = "macos")]
+pub const O_NOFOLLOW_NONBLOCK: i32 = 0x0104;
+#[cfg(not(target_os = "macos"))]
+pub const O_NOFOLLOW_NONBLOCK: i32 = 0o404_000;
+
 /// Refuse a file that group or others can write (someone else could change
 /// what the courier trusts). `what` names it in the error.
 pub fn check_not_shared_writable(p: &Path, what: &str) -> Result<(), String> {
@@ -287,7 +295,7 @@ pub fn check_not_shared_writable(p: &Path, what: &str) -> Result<(), String> {
 pub fn open_private_file(p: &Path, uid: u32, what: &str) -> Result<fs::File, String> {
     let f = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .custom_flags(O_NOFOLLOW_NONBLOCK)
         .open(p)
         .map_err(|e| format!("{what} {}: {e}", p.display()))?;
     let md = f
@@ -557,6 +565,12 @@ mod tests {
     }
 
     #[test]
+    fn open_flags_are_nofollow_and_nonblock() {
+        assert_eq!(O_NOFOLLOW & O_NONBLOCK, 0, "disjoint bits");
+        assert_eq!(O_NOFOLLOW_NONBLOCK, O_NOFOLLOW | O_NONBLOCK);
+    }
+
+    #[test]
     fn private_files_and_dirs_are_owner_only() {
         let d = tmp("private");
         fs::create_dir_all(&d).unwrap();
@@ -605,6 +619,10 @@ mod tests {
         assert!(!check_private_if_present(&d.join("none"), uid, "x").unwrap());
         assert!(check_private_if_present(&p, uid, "x").unwrap());
         assert!(check_private_if_present(&link, uid, "x").is_err());
+        // Only "not there" means absent: a path that cannot even be looked
+        // at (under a file: ENOTDIR) is an error, not a missing file.
+        let e = check_private_if_present(&p.join("x"), uid, "ids").unwrap_err();
+        assert!(e.starts_with("ids "), "{e}");
         // Folders.
         let sub = d.join("sub");
         fs::create_dir(&sub).unwrap();

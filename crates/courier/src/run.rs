@@ -1241,6 +1241,36 @@ mod tests {
         );
     }
 
+    /// The run lock is released when the run ends even while another copy
+    /// of its descriptor is still open (what a child forked by another
+    /// thread holds for a moment): the lock belongs to the open file.
+    #[test]
+    fn the_run_lock_is_released_though_a_copy_of_its_descriptor_lives() {
+        let d = crate::test_dir("courier-unlock");
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let p = d.join("run.lock");
+        let open = || {
+            fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&p)
+                .unwrap()
+        };
+        let f = open();
+        f.try_lock().unwrap();
+        let copy = f.try_clone().unwrap();
+        assert!(open().try_lock().is_err(), "held while the run lasts");
+        drop(Unlock(f));
+        assert!(
+            open().try_lock().is_ok(),
+            "released although a copy is still open"
+        );
+        drop(copy);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn private_list_checks_never_show_content() {
         use std::os::unix::fs::PermissionsExt;
