@@ -18,14 +18,36 @@ struct Out {
 /// The scratch dirs' parent. It may be inside a checkout (Cargo's target
 /// dir), so every git process here gets it as GIT_CEILING_DIRECTORIES:
 /// git never finds a repository above a test's own directory.
-const CEILING: &str = env!("CARGO_TARGET_TMPDIR");
+fn ceiling() -> PathBuf {
+    scratch_root()
+}
 
-/// A fresh directory under Cargo's target dir, not `temp_dir()`: the hook
-/// tests install and run binaries from here, and /tmp may be mounted noexec
-/// (the judge's sandbox mounts it so).
+/// True when `d` can be created and written to (create-and-remove probe).
+fn writable(d: &Path) -> bool {
+    if std::fs::create_dir_all(d).is_err() {
+        return false;
+    }
+    let probe = d.join(format!(".probe-{}", std::process::id()));
+    std::fs::write(&probe, b"").is_ok() && std::fs::remove_file(&probe).is_ok()
+}
+
+/// The scratch root: Cargo's target tmp dir when it is writable (plain CI
+/// runners, the mutants sandbox), else `temp_dir()` (the sealed test room
+/// mounts the target read-only and gives tests an exec `/tmp`). Both allow exec.
+fn scratch_root() -> PathBuf {
+    let t = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    if writable(&t) {
+        t
+    } else {
+        std::env::temp_dir()
+    }
+}
+
+/// A fresh directory under the scratch root: the hook tests install and run
+/// binaries from here, so it must allow exec.
 fn tmp() -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
-    let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+    let p = scratch_root().join(format!(
         "pg-test-{}-{}",
         std::process::id(),
         N.fetch_add(1, Ordering::SeqCst)
@@ -50,7 +72,7 @@ fn git_cmd(dir: &Path) -> Command {
         .env("GIT_COMMITTER_DATE", "@1700000000 +0000")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CEILING_DIRECTORIES", CEILING)
+        .env("GIT_CEILING_DIRECTORIES", ceiling())
         // Config can also be injected through the environment.
         .env_remove("GIT_CONFIG_COUNT")
         .env_remove("GIT_CONFIG_PARAMETERS");
@@ -108,7 +130,7 @@ fn commit(d: &Path, msg: &str) -> String {
 
 fn run(d: &Path, args: &[&str], stdin: &str) -> Out {
     let mut c = Command::new(BIN)
-        .env("GIT_CEILING_DIRECTORIES", CEILING)
+        .env("GIT_CEILING_DIRECTORIES", ceiling())
         .arg(args[0])
         .arg("--repo")
         .arg(d)
@@ -467,7 +489,7 @@ fn commit_as(d: &Path, msg: &str, committer: (&str, &str)) -> String {
         .arg("-C")
         .arg(d)
         .args(["commit", "-q", "--allow-empty", "-m", msg])
-        .env("GIT_CEILING_DIRECTORIES", CEILING)
+        .env("GIT_CEILING_DIRECTORIES", ceiling())
         .env("GIT_AUTHOR_DATE", "@1700000000 +0000")
         .env("GIT_COMMITTER_DATE", "@1700000000 +0000")
         .env("GIT_AUTHOR_NAME", "Test Person")
@@ -1020,7 +1042,7 @@ fn pre_push_hook_is_hardened() {
             .env_remove("PRIVACY_GATE")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CEILING_DIRECTORIES", CEILING)
+            .env("GIT_CEILING_DIRECTORIES", ceiling())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

@@ -76,7 +76,7 @@ fn git_cmd(dir: &Path, date: &str) -> Command {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         // The scratch dirs sit under the target dir, which may be inside a
         // checkout: git must never find a repository above them.
-        .env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"))
+        .env("GIT_CEILING_DIRECTORIES", scratch_root())
         .args([
             "-c",
             "init.defaultBranch=main",
@@ -289,9 +289,30 @@ struct World {
     ids: PathBuf,
 }
 
+/// True when `d` can be created and written to (create-and-remove probe).
+fn writable(d: &std::path::Path) -> bool {
+    if std::fs::create_dir_all(d).is_err() {
+        return false;
+    }
+    let probe = d.join(format!(".probe-{}", std::process::id()));
+    std::fs::write(&probe, b"").is_ok() && std::fs::remove_file(&probe).is_ok()
+}
+
+/// The scratch root: Cargo's target tmp dir when it is writable (plain CI
+/// runners, the mutants sandbox), else `temp_dir()` (the sealed test room
+/// mounts the target read-only and gives tests an exec `/tmp`). Both allow exec.
+fn scratch_root() -> std::path::PathBuf {
+    let t = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    if writable(&t) {
+        t
+    } else {
+        std::env::temp_dir()
+    }
+}
+
 fn tmp(tag: &str) -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
-    let p = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+    let p = scratch_root().join(format!(
         "courier-it-{tag}-{}-{}",
         std::process::id(),
         N.fetch_add(1, Ordering::SeqCst)

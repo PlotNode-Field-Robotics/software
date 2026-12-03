@@ -943,13 +943,19 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// A scratch directory under Cargo's target dir (stand-in programs run
-    /// from it; /tmp may be noexec), per test and process.
+    /// A scratch directory for stand-in programs (they run from it, so it
+    /// must allow exec): `<target>/<profile>/test-tmp` when writable, else
+    /// `temp_dir()` (the sealed test room mounts the target read-only and
+    /// gives tests an exec /tmp). Per test and process.
     fn exec_dir(name: &str) -> PathBuf {
         let exe = std::env::current_exe().unwrap();
         let profile = exe.parent().and_then(Path::parent).unwrap();
-        let d = profile
-            .join("test-tmp")
+        let tt = profile.join("test-tmp");
+        let tt_ok = std::fs::create_dir_all(&tt).is_ok() && {
+            let p = tt.join(format!(".probe-{}", std::process::id()));
+            std::fs::write(&p, b"").is_ok() && std::fs::remove_file(&p).is_ok()
+        };
+        let d = (if tt_ok { tt } else { std::env::temp_dir() })
             .join(format!("sealed-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();

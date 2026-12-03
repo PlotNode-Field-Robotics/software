@@ -664,12 +664,18 @@ fn zoo_diff_hands_the_rinzler_api_dir_and_now_to_the_behavioural_check() {
 
 /// `room-exec` runs `docker` from PATH and exits with the child's status
 /// (a signal as 128 + its number; no docker is 125). A fake docker stands in
-/// (under the target tmp dir: /tmp may be noexec).
+/// (under the target tmp dir when writable, else `temp_dir()`: the sealed
+/// test room mounts the target read-only and gives tests an exec /tmp).
 #[test]
 fn room_exec_exits_with_the_status_of_docker() {
     use std::os::unix::fs::PermissionsExt;
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("room-exec-{}", std::process::id()));
+    let t = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let t_ok = std::fs::create_dir_all(&t).is_ok() && {
+        let p = t.join(format!(".probe-{}", std::process::id()));
+        std::fs::write(&p, b"").is_ok() && std::fs::remove_file(&p).is_ok()
+    };
+    let root = if t_ok { t } else { std::env::temp_dir() };
+    let d = root.join(format!("room-exec-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     let run = |path: &Path| -> Option<i32> {

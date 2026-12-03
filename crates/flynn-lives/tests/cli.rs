@@ -393,13 +393,26 @@ fn baseline_then_audit_end_to_end_with_vars_from_the_environment() {
 
 // ---- commands that read GitHub, with a fake `gh` that answers from files ----
 
-/// Like `tempdir`, but under Cargo's target dir. Tests that write and run a
-/// stand-in `gh` need a directory that allows exec, and /tmp may be mounted
-/// `noexec` (the judge's sandbox mounts it so); the target dir never is, as
-/// the test binary itself runs from it.
+/// True when `d` can be created and written to (create-and-remove probe).
+fn writable(d: &Path) -> bool {
+    if std::fs::create_dir_all(d).is_err() {
+        return false;
+    }
+    let probe = d.join(format!(".probe-{}", std::process::id()));
+    std::fs::write(&probe, b"").is_ok() && std::fs::remove_file(&probe).is_ok()
+}
+
+/// Like `tempdir`, for tests that write and run a stand-in `gh` (the root must
+/// allow exec): Cargo's target tmp dir when writable, else `temp_dir()` (the
+/// sealed test room mounts the target read-only and gives tests an exec `/tmp`).
 fn exec_tempdir(tag: &str) -> std::path::PathBuf {
-    let d = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("flynn-lives-{tag}-{}", std::process::id()));
+    let t = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let root = if writable(&t) {
+        t
+    } else {
+        std::env::temp_dir()
+    };
+    let d = root.join(format!("flynn-lives-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d

@@ -1615,16 +1615,20 @@ exit $c
     fn harness(name: &str, cargo_project: bool) -> H {
         use std::os::unix::fs::PermissionsExt;
         let lock = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        // Not `temp_dir()`: the harness writes and runs stand-in tools, and
-        // /tmp may be mounted noexec (the judge's sandbox mounts it so). The
-        // target dir allows exec: this test binary runs from it. It may lie
-        // inside a checkout, so the root is made its own (empty) repository
-        // below, and the base manifest its own workspace: neither git nor
-        // cargo may ever find the checkout around it.
+        // The harness writes and runs stand-in tools, so the root must allow
+        // exec: `<target>/<profile>/test-tmp` when writable, else `temp_dir()`
+        // (the sealed test room mounts the target read-only and gives tests an
+        // exec /tmp). It may lie inside a checkout, so the root is made its own
+        // (empty) repository below, and the base manifest its own workspace:
+        // neither git nor cargo may ever find the checkout around it.
         let exe = std::env::current_exe().unwrap();
         let profile = exe.parent().and_then(Path::parent).unwrap();
-        let root = profile
-            .join("test-tmp")
+        let tt = profile.join("test-tmp");
+        let tt_ok = std::fs::create_dir_all(&tt).is_ok() && {
+            let p = tt.join(format!(".probe-{}", std::process::id()));
+            std::fs::write(&p, b"").is_ok() && std::fs::remove_file(&p).is_ok()
+        };
+        let root = (if tt_ok { tt } else { std::env::temp_dir() })
             .join(format!("rinzler-h-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let repo = root.join("main");

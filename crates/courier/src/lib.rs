@@ -139,17 +139,21 @@ impl Settings {
     }
 }
 
-/// A per-test scratch path (not created) under Cargo's target dir, unique to
-/// this test process. Not `std::env::temp_dir()`: these tests write and run
-/// stand-in programs (gh, id, chflags), and a `noexec` /tmp (the judge's
-/// sandbox mounts one) would make every such spawn fail with EACCES. The
-/// target dir always allows exec: the test binary itself runs from it.
+/// A per-test scratch path (not created), unique to this test process. These
+/// tests write and run stand-in programs (gh, id, chflags), so the root must
+/// allow exec: `<target>/<profile>/test-tmp` when that is writable (the test
+/// binary itself runs from the target dir), else `std::env::temp_dir()` (the
+/// sealed test room mounts the target read-only and gives tests an exec `/tmp`).
 #[cfg(test)]
 pub(crate) fn test_dir(name: &str) -> std::path::PathBuf {
     let exe = std::env::current_exe().expect("test binary path");
     // <target>/<profile>/deps/<test binary>
     let profile = exe.parent().and_then(Path::parent).expect("target dir");
-    profile
-        .join("test-tmp")
-        .join(format!("{name}-{}", std::process::id()))
+    let t = profile.join("test-tmp");
+    let probe_ok = std::fs::create_dir_all(&t).is_ok() && {
+        let p = t.join(format!(".probe-{}", std::process::id()));
+        std::fs::write(&p, b"").is_ok() && std::fs::remove_file(&p).is_ok()
+    };
+    let root = if probe_ok { t } else { std::env::temp_dir() };
+    root.join(format!("{name}-{}", std::process::id()))
 }

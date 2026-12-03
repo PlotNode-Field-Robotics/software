@@ -6,11 +6,30 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// A per-test scratch dir under Cargo's target dir, not `temp_dir()`: the
-/// fake `gh` is run from it, and /tmp may be mounted noexec (the judge's
-/// sandbox mounts it so). The target dir allows exec.
+/// True when `d` can be created and written to (create-and-remove probe).
+fn writable(d: &Path) -> bool {
+    if std::fs::create_dir_all(d).is_err() {
+        return false;
+    }
+    let probe = d.join(format!(".probe-{}", std::process::id()));
+    std::fs::write(&probe, b"").is_ok() && std::fs::remove_file(&probe).is_ok()
+}
+
+/// The scratch root: Cargo's target tmp dir when it is writable (plain CI
+/// runners, the mutants sandbox), else `temp_dir()` (the sealed test room
+/// mounts the target read-only and gives tests an exec `/tmp`). Both allow exec.
+fn scratch_root() -> PathBuf {
+    let t = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    if writable(&t) {
+        t
+    } else {
+        std::env::temp_dir()
+    }
+}
+
+/// A per-test scratch dir: the fake `gh` is run from it, so the root allows exec.
 fn scratch(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()))
+    scratch_root().join(format!("{name}-{}", std::process::id()))
 }
 
 fn script() -> PathBuf {
