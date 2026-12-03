@@ -98,16 +98,24 @@ fn line(a: &Value, what: &str) -> String {
     )
 }
 
+/// An `[[activity]]` entry may accept this event: a deletion (no commit
+/// after it), or an event whose `after` main still reaches. An event that
+/// put main on a commit main no longer reaches is W-2's case itself; no
+/// entry accepts it (its attested build has no entry either).
+fn reviewable(kind: &str, after: &str, k: &Known) -> bool {
+    kind == "branch_deletion" || matches!(k.standing(after), Ok(st) if st != Standing::Gone)
+}
+
 /// Problems in main's activity (pure).
 pub fn check_main(acts: &[Value], k: &Known) -> Vec<String> {
     let mut out = Vec::new();
     for a in acts {
         let id = a.get("id").and_then(Value::as_u64).unwrap_or(0);
-        if k.allow.activities.contains_key(&id) {
-            continue;
-        }
         let kind = s(a, "activity_type");
         let after = s(a, "after");
+        if k.allow.activities.contains_key(&id) && reviewable(kind, after, k) {
+            continue;
+        }
         if !ADVANCES.contains(&kind) {
             out.push(line(
                 a,
@@ -372,6 +380,45 @@ mod tests {
                     "attest.yml run 34 (push) built {} which cannot be judged: no answer for {}",
                     c('e'),
                     c('e')
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_activity_entry_never_accepts_a_commit_main_no_longer_reaches() {
+        let mut x = sets();
+        for id in [40, 41, 42, 43, 44, 45] {
+            x.allow.activities.insert(id, "D-1".into());
+        }
+        let k = Known {
+            off_chain: &judge,
+            ..known(&x)
+        };
+        let acts = [
+            // Accepted: a reached commit (on the chain, or off it), a deletion.
+            act(40, "force_push", "someone", &c('a')),
+            act(41, "push", "someone", &c('u')),
+            act(42, "branch_deletion", "someone", &c('0')),
+            // Not accepted: main no longer reaches the commit, or cannot tell.
+            act(43, "push", "someone", &c('g')),
+            act(44, "force_push", "someone", &c('g')),
+            act(45, "push", "someone", &c('e')),
+        ];
+        assert_eq!(
+            check_main(&acts, &k),
+            vec![
+                line(
+                    &acts[3],
+                    "main pointed at a commit that is not on its first-parent chain now (pushed, then removed)"
+                ),
+                line(
+                    &acts[4],
+                    "main was rewritten or deleted (force-push or deletion)"
+                ),
+                line(
+                    &acts[5],
+                    &format!("cannot judge this commit: no answer for {}", c('e'))
                 ),
             ]
         );

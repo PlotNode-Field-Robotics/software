@@ -104,12 +104,21 @@ every command fails.
   like a chain commit: it passes as a SAILER merge only if it passes every
   check of walk rule 2, or as reviewed history if it is in the allowlist's
   `[[window]]` commits or covered by a valid override card. A commit main does
-  not reach (pushed, then force-pushed away) is always flagged: no commit
-  entry and no card can accept it.
+  not reach (pushed, then force-pushed away) is flagged for as long as GitHub
+  still lists the push or the `attest.yml` run that names it: no commit
+  entry, no card and no activity entry can accept it.
   A reviewed push event goes in the allowlist by activity id (`[[activity]]`
-  with `id`, `decision`, `reason`); that skips the event whatever it is, so
-  prefer a commit entry when main still reaches the commit. An `attest.yml`
-  run has no id entry: it passes only through its head commit. Bootstrap
+  with `id`, `decision`, `reason`). Such an entry accepts the event (a
+  force-push or deletion too) only if main still reaches its `after`
+  commit, or if it is a deletion; prefer a commit entry when the commit is
+  the point. An `attest.yml` run has no id entry: it passes only through its
+  head commit.
+  Limit: these findings are worked out again every night from GitHub's live
+  activity feed and runs list; nothing about them is written to the ledger.
+  If GitHub stops listing an old event or run (GitHub documents no
+  retention for the activity feed; a run goes when it is deleted),
+  its finding goes with it. Lists GitHub caps (filtered workflow-run lists
+  stop at 1,000 results) fail the check instead of coming back short. Bootstrap
   pushes whose `after` is an allowlisted commit pass as they are; a
   bootstrap force-push, if there was one, shows up on the first live run and
   needs an entry. The activity read
