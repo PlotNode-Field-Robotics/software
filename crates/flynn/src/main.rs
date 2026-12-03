@@ -549,3 +549,93 @@ mod tests {
         assert!(fmt(&["--format", "x"]).unwrap_err().contains("not \"x\""));
     }
 }
+
+/// The checks between a drawn card and a signature.
+#[cfg(test)]
+mod signing_tests {
+    use super::*;
+    use flynn_testkit::{git, tempdir};
+
+    fn opts(v: &[&str]) -> Args {
+        let raw: Vec<String> = v.iter().map(|s| s.to_string()).collect();
+        match args(&raw, &["key", "out"], 0) {
+            Ok(a) => a,
+            Err(_) => panic!("bad test args"),
+        }
+    }
+
+    /// The message of a check failure (exit code 1).
+    fn check_failure(r: Result<(), Fail>) -> String {
+        match r {
+            Err(Fail::Check(m)) => m,
+            Err(Fail::Usage(m)) => panic!("expected a check failure, got a usage error: {m}"),
+            Ok(()) => panic!("expected a check failure, got success"),
+        }
+    }
+
+    /// An origin repository: `main`, and PR #7 appending to a protected lock.
+    fn origin_with_pr_7() -> PathBuf {
+        let d = tempdir("signing-origin");
+        let put = |p: &str, s: &str| {
+            let f = d.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, s).unwrap();
+        };
+        git(&d, &["init", "-q"]);
+        put("locks/protected-paths.txt", "locks/\n");
+        put("locks/a.lock", "one\n");
+        git(&d, &["add", "-A"]);
+        git(&d, &["commit", "-q", "-m", "base"]);
+        git(&d, &["checkout", "-q", "-b", "pr"]);
+        put("locks/a.lock", "one\ntwo\n");
+        git(&d, &["add", "-A"]);
+        git(&d, &["commit", "-q", "-m", "pr"]);
+        let head = git(&d, &["rev-parse", "HEAD"]);
+        git(&d, &["update-ref", "refs/pull/7/head", &head]);
+        git(&d, &["checkout", "-q", "main"]);
+        d
+    }
+
+    #[test]
+    fn an_ok_card_goes_on_to_the_terminal_question() {
+        let origin = origin_with_pr_7();
+        let d = tempdir("signing-approve");
+        let (out, work, answer) = (d.join("card.json"), d.join("work"), d.join("answer"));
+        // Where the terminal should be: a file that already holds the right
+        // answer. `confirm` refuses it unread, so nothing is ever signed and
+        // the key (a path that does not exist) is never looked at.
+        std::fs::write(&answer, "7\n").unwrap();
+        let tty = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&answer)
+            .unwrap();
+        let a = opts(&[
+            "--key",
+            &d.join("no-such-key.pub").to_string_lossy(),
+            "--out",
+            &out.to_string_lossy(),
+        ]);
+        let r = approve_in(
+            &a,
+            &approve::Target::Pr(7),
+            &origin.to_string_lossy(),
+            DEFAULT_TTL,
+            &work,
+            Some(tty),
+            false,
+        );
+        // The card drawn from what flynn fetched and wrote is the OK one ...
+        let m = Manifest::parse(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        let card = card::render_with(&m, &Git::git_dir(&work.to_string_lossy()), Some(7), None);
+        assert!(card.trim_end().ends_with(card::VERDICT_OK), "{card}");
+        // ... so it is not refused as a card that does not match: flynn goes
+        // on to the question, and stops there because a file is no terminal.
+        assert_eq!(
+            check_failure(r),
+            "signing needs your terminal: the answer is not coming from one"
+        );
+        assert_eq!(std::fs::read_to_string(&answer).unwrap(), "7\n");
+        assert!(!d.join("card.json.sig").exists());
+    }
+}
