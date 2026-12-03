@@ -234,6 +234,11 @@ jobs:
       # flynn-audit (variable FLYNN_AUDIT_APP_ID, secret FLYNN_AUDIT_APP_KEY).
       # Without it the job's own token reads what it can, and the blind spots
       # show as gaps. The token is masked by the action and never printed.
+      # No permission-* inputs on purpose: the token inherits the installation's
+      # own read-only grant. Naming them failed with HTTP 422 (a requested key
+      # not in the installation's grant), and the repository Variables
+      # permission (API key actions_variables) has no action input at all, so
+      # it could never be requested by name.
       - name: Is the audit App configured?
         id: has_app
         if: always()
@@ -255,11 +260,6 @@ jobs:
           private-key: ${{ secrets.FLYNN_AUDIT_APP_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
-          permission-actions: read
-          permission-administration: read
-          permission-environments: read
-          permission-variables: read
-          permission-organization-administration: read
 
       - name: Read the live settings
         id: collect
