@@ -16,6 +16,8 @@
 //!    `inputs.*`, `steps.*.outputs` or `needs.*.outputs` inside `run:`.
 //! 8. job `container:` images are the `locks/toolbox.lock` image (when given);
 //!    service images are pinned by digest.
+//! 9. D-147 (`product-root-outside-sandbox`): no workflow, and no composite
+//!    action but the sandbox actions, names the product root.
 
 use std::collections::BTreeSet;
 use yaml_rust2::{Yaml, YamlLoader};
@@ -178,8 +180,54 @@ fn image_pinned(image: &str) -> bool {
 /// `<file>: <message>`, or `<rule>: <file>: <rest>` when the message starts
 /// with a hardening rule id (`wf-*`, review F11): the annotation's rule id
 /// then names the property, not just the command.
+/// Rule id (D-147, N4: a reminder, not a control): the product root is
+/// named in a workflow, or in a composite action that is not one of the
+/// sandbox actions. Product code is built and run only inside those (no
+/// network, no token, no cache); every other job would build it on the
+/// runner.
+pub const PRODUCT_OUTSIDE_SANDBOX: &str = "product-root-outside-sandbox";
+
+/// The composite actions that may name the product root.
+pub const PRODUCT_SANDBOX_ACTIONS: [&str; 3] = [
+    "actions/judge-tests-run/action.yml",
+    "actions/judge-rectifier/action.yml",
+    "actions/mutants-shard/action.yml",
+];
+
+/// Does `text` name the product root as a path word: not inside a longer
+/// name (`flynnos-x`, `flynnosx`, `my_flynnos`, `flynnos.yml`)?
+fn names_product_root(text: &str) -> bool {
+    let root = flynn::protected::PRODUCT_ROOT;
+    let part = |c: char| c.is_ascii_alphanumeric() || "_-.".contains(c);
+    text.match_indices(root).any(|(i, _)| {
+        !text[..i].chars().next_back().is_some_and(part)
+            && !text[i + root.len()..].chars().next().is_some_and(part)
+    })
+}
+
+/// Rule [`PRODUCT_OUTSIDE_SANDBOX`] over one YAML document: every string
+/// in it, keys and values (comments are not part of the document).
+fn check_product_root(doc: &Yaml, err: &mut dyn FnMut(String)) {
+    let mut all = vec![];
+    strings_in(doc, &mut all);
+    if let Some(s) = all.iter().find(|s| names_product_root(s)) {
+        err(format!(
+            "{PRODUCT_OUTSIDE_SANDBOX}: the product root `{}` is named here (`{}`); only the sandbox actions (judge-tests-run, judge-rectifier, mutants-shard) may name it: product code is never built or run on a runner outside them",
+            flynn::protected::PRODUCT_ROOT,
+            crate::util::truncate(
+                s.lines()
+                    .find(|l| names_product_root(l))
+                    .unwrap_or(s)
+                    .trim(),
+                120
+            )
+        ));
+    }
+}
+
 fn with_name(name: &str, m: &str) -> String {
     match m.split_once(": ") {
+        Some((id, rest)) if id == PRODUCT_OUTSIDE_SANDBOX => format!("{id}: {name}: {rest}"),
         Some((id, rest))
             if id.starts_with("wf-")
                 && id
@@ -234,6 +282,7 @@ pub fn lint_workflow_with(
 
     check_run_name(name, doc, &mut err);
     check_hardening(name, doc, &mut err);
+    check_product_root(doc, &mut err);
 
     // Every workflow (review-2 J-02.1): a failure piped into `tee` must
     // still fail its step.
@@ -482,6 +531,9 @@ pub fn lint_action(name: &str, text: &str, lock: Option<&BTreeSet<String>>) -> V
         err("expected exactly one YAML document".into());
         return errs;
     };
+    if !PRODUCT_SANDBOX_ACTIONS.contains(&name) {
+        check_product_root(doc, &mut err);
+    }
     let runs = key(doc, "runs");
     if runs.and_then(|r| key(r, "using")).and_then(Yaml::as_str) != Some("composite") {
         err("only `runs: using: composite` actions are allowed".into());
@@ -1591,6 +1643,91 @@ mod tests {
         format!(
             "name: ok\non:\n  pull_request:\npermissions: {{}}\ndefaults:\n  run:\n    shell: bash\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@{SHA} # v7.0.1\n        with:\n          persist-credentials: false\n      - name: use env\n        env:\n          HEAD: ${{{{ github.event.pull_request.head.sha }}}}\n        run: echo \"$HEAD\" ${{{{ runner.os }}}}\n      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n        with:\n          name: x\n          path: x\n          retention-days: 3\n"
         )
+    }
+
+    #[test]
+    fn the_product_root_is_named_only_in_the_sandbox_actions() {
+        let step = "      - name: build the product\n        run: cargo test --manifest-path flynnos/Cargo.toml\n";
+        let wf = format!("{}{step}", good());
+        assert_eq!(
+            lint_workflow("evidence.yml", &wf, None),
+            vec!["product-root-outside-sandbox: evidence.yml: the product root `flynnos` is named here (`cargo test --manifest-path flynnos/Cargo.toml`); only the sandbox actions (judge-tests-run, judge-rectifier, mutants-shard) may name it: product code is never built or run on a runner outside them".to_string()]
+        );
+        // Anywhere in the document: an env value, a path filter, a key, an input.
+        for extra in [
+            "        env:\n          P: flynnos\n",
+            "        working-directory: ./flynnos\n",
+            "        with:\n          dir: \"flynnos\"\n",
+            "        env:\n          flynnos: x\n",
+        ] {
+            let e = lint_workflow(
+                "x.yml",
+                &format!("{}      - run: echo\n{extra}", good()),
+                None,
+            );
+            assert_eq!(e.len(), 1, "{extra}: {e:?}");
+            assert!(
+                e[0].starts_with("product-root-outside-sandbox: x.yml: "),
+                "{e:?}"
+            );
+        }
+        // Not the root: longer names, another case, a comment.
+        for free in [
+            "      - run: ls flynnos-evil flynnosx my_flynnos flynnos.yml xflynnos FlynnOS\n",
+            "      - run: echo hi # flynnos/Cargo.toml\n",
+        ] {
+            let e = lint_workflow("x.yml", &format!("{}{free}", good()), None);
+            assert_eq!(e, Vec::<String>::new(), "{free}");
+        }
+        assert!(lint_workflow("x.yml", &good(), None).is_empty());
+        // Composite actions: only the three sandbox actions may name it.
+        let action = "name: a\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: ls \"$SRC/flynnos\"\n";
+        for ok in PRODUCT_SANDBOX_ACTIONS {
+            assert_eq!(lint_action(ok, action, None), Vec::<String>::new(), "{ok}");
+        }
+        assert_eq!(PRODUCT_SANDBOX_ACTIONS.len(), 3);
+        for other in [
+            "actions/judge-tests-check/action.yml",
+            "actions/judge-tools/action.yml",
+            "actions/judge-tests-run-x/action.yml",
+        ] {
+            assert_eq!(
+                lint_action(other, action, None),
+                vec![format!(
+                    "product-root-outside-sandbox: {other}: the product root `flynnos` is named here (`ls \"$SRC/flynnos\"`); only the sandbox actions (judge-tests-run, judge-rectifier, mutants-shard) may name it: product code is never built or run on a runner outside them"
+                )]
+            );
+        }
+        // An action that is not composite is still read.
+        let e = lint_action(
+            "actions/x/action.yml",
+            "name: flynnos\nruns:\n  using: node20\n",
+            None,
+        );
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e[0].starts_with("product-root-outside-sandbox: actions/x/action.yml: "));
+        for (text, want) in [
+            ("flynnos", true),
+            ("a/flynnos/b", true),
+            ("\"flynnos\"", true),
+            ("x flynnos-x flynnos", true),
+            ("", false),
+            ("flynnos-", false),
+            ("-flynnos", false),
+            ("flynnos_", false),
+            (".flynnos", false),
+            ("flynno", false),
+        ] {
+            assert_eq!(names_product_root(text), want, "{text:?}");
+        }
+        assert_eq!(
+            with_name("f.yml", "product-root-outside-sandbox: x"),
+            "product-root-outside-sandbox: f.yml: x"
+        );
+        assert_eq!(
+            with_name("f.yml", "product-root: x"),
+            "f.yml: product-root: x"
+        );
     }
 
     fn lock() -> BTreeSet<String> {
