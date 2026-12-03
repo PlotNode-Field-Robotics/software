@@ -15,6 +15,7 @@ pub mod approval;
 pub mod approve;
 pub mod buildscript;
 pub mod card;
+pub mod checks;
 pub mod comment;
 pub mod git;
 pub mod manifest;

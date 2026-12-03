@@ -1,0 +1,121 @@
+# The judge's check table (format checks/1; ids and texts are fixed in
+# crates/flynn/src/checks.rs). enforce = the check gates merges; shadow = it
+# runs and only reports. A never-waivable check must be enforce.
+# `waivers` switches the waiver mechanism itself. The judge reads main's
+# table; a change to it needs a FLYNN card.
+format = "checks/1"
+waivers = "shadow"
+
+[[check]]
+id = "tests"
+state = "enforce"
+waivable = true
+what = "the workspace tests"
+
+[[check]]
+id = "rectifier"
+state = "enforce"
+waivable = true
+what = "dependency policy (cargo deny, cargo vet)"
+
+[[check]]
+id = "canaries"
+state = "enforce"
+waivable = true
+what = "the gate's self-check (canaries)"
+
+[[check]]
+id = "lint"
+state = "enforce"
+waivable = true
+what = "workflow structure lint (parity, fixtures, shards)"
+
+[[check]]
+id = "tcb"
+state = "enforce"
+waivable = true
+what = "TCB lock drift and missing zoo entries"
+
+[[check]]
+id = "rinzler-fresh"
+state = "enforce"
+waivable = true
+what = "a fresh green RINZLER nightly"
+
+[[check]]
+id = "mutants-fresh"
+state = "enforce"
+waivable = true
+what = "a fresh green mutation run"
+
+[[check]]
+id = "zoo-diff"
+state = "enforce"
+waivable = true
+what = "the RINZLER zoo-diff marker for this head"
+
+[[check]]
+id = "privacy"
+state = "enforce"
+waivable = false
+what = "privacy gate (diff, commit metadata, PR text)"
+
+[[check]]
+id = "evidence"
+state = "enforce"
+waivable = false
+what = "the evidence bundle verifies"
+
+[[check]]
+id = "pr"
+state = "enforce"
+waivable = false
+what = "the judged PR and head resolve"
+
+[[check]]
+id = "card"
+state = "enforce"
+waivable = false
+what = "a FLYNN card for protected paths"
+
+[[check]]
+id = "miracle"
+state = "enforce"
+waivable = false
+what = "the MIRACLE trust root"
+
+[[check]]
+id = "ancestor"
+state = "enforce"
+waivable = false
+what = "main is an ancestor of the merged head"
+
+[[check]]
+id = "workflow-security"
+state = "enforce"
+waivable = false
+what = "workflow security lint rules"
+
+[[check]]
+id = "tcb-protected"
+state = "enforce"
+waivable = false
+what = "every trusted file is protected"
+
+[[check]]
+id = "zoo-append-only"
+state = "enforce"
+waivable = false
+what = "the zoo stays append-only"
+
+[[check]]
+id = "check-diff"
+state = "enforce"
+waivable = false
+what = "secrets and anti-cheat (check-diff)"
+
+[[check]]
+id = "decide"
+state = "enforce"
+waivable = false
+what = "the decision step itself"
