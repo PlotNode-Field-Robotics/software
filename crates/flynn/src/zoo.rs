@@ -25,8 +25,15 @@
 //!   blocked, card or no card); the file itself is append-only, so a pair
 //!   can be neither removed nor re-pointed. RINZLER treats a retired entry as
 //!   superseded and requires both judges to catch its replacement;
-//! - if the PR changes no gate-protected path outside `zoo/`, its judge is
-//!   main's judge: equal catches, B passes;
+//! - if the PR changes no judge path, its judge is main's judge: equal
+//!   catches, B passes. A judge path is a changed gate-protected path outside
+//!   `zoo/` that can change a verdict: listed in `locks/tcb.lock` at the
+//!   merge base or at the PR head (D-078; the union, so a file the PR adds
+//!   to, removes from or edits in the trusted base all count), the two
+//!   tcb locks themselves, or a file that steers how the judge is built
+//!   (see [`builds_judge`]). If `locks/tcb.lock` is missing, unreadable,
+//!   empty or malformed at either side, every protected path outside `zoo/`
+//!   counts (fail closed);
 //! - if it changes the judge, the guard job cannot run the PR's judge, so B
 //!   needs a fresh green RINZLER run of main's workflow over exactly the PR
 //!   head (`rinzler-pr.yml` dispatched on main with `pr_sha`, marker checked by
@@ -39,13 +46,17 @@ use crate::git::Git;
 use crate::protected;
 use crate::util::clean;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const DIR: &str = "zoo/";
 pub const EMPTY: &str = "zoo empty: B not active";
 /// The swap-only retire file (D-057), `zoo/retired.toml`.
 pub const RETIRED: &str = "retired.toml";
 const PROTECTED: &str = "locks/protected-paths.txt";
+/// The trusted base (D-078): every file that can turn a red verdict green.
+pub const TCB_LOCK: &str = "locks/tcb.lock";
+/// The extra verdict roots the trusted base is derived from.
+pub const TCB_ROOTS: &str = "locks/tcb.roots";
 
 /// Size caps (bytes), checked before a blob is read.
 const MAX_META: u64 = 16 * 1024;
@@ -386,7 +397,7 @@ pub fn same_tree(git: &Git, rev: &str, now: &[(String, String)]) -> Result<bool,
 pub const NOT_RUN: &str = "zoo-diff-not-run";
 
 /// The judge's check with the behavioural part: as [`check`], and if the
-/// PR changes gate paths outside `zoo/`, `behaviour(pr)` (the RINZLER marker
+/// PR changes judge paths outside `zoo/`, `behaviour(pr)` (the RINZLER marker
 /// for exactly that head) must pass, else the PR is blocked.
 pub fn check_with_behaviour(
     git: &Git,
@@ -403,7 +414,7 @@ pub fn check_with_behaviour(
             "{summary}; behavioural zoo-diff ran in RINZLER: {ran}"
         )),
         Err(e) => Err(format!(
-            "{NOT_RUN}: the PR changes {judge_paths} gate path(s) and the behavioural zoo-diff has not passed for its head {pr}: {e}. Dispatch main's RINZLER for this head (`gh workflow run rinzler-pr.yml --ref main -f pr_sha={pr}`), then re-run the judge; blocked"
+            "{NOT_RUN}: the PR changes {judge_paths} judge path(s) and the behavioural zoo-diff has not passed for its head {pr}: {e}. Dispatch main's RINZLER for this head (`gh workflow run rinzler-pr.yml --ref main -f pr_sha={pr}`), then re-run the judge; blocked"
         )),
     }
 }
@@ -414,6 +425,56 @@ pub fn check_with_behaviour(
 /// uses [`check_with_behaviour`].
 pub fn check(git: &Git, main: &str, pr: Option<&str>) -> Result<String, String> {
     check_counted(git, main, pr).map(|(s, _)| s)
+}
+
+/// Parse `locks/tcb.lock` the way `xtask tcb` does (`parse_lock`): trimmed
+/// lines, blank lines and `#` comments skipped, one repo-relative path per
+/// line, no annotation. `None` (fail closed) if a path is malformed or the
+/// list is empty. `flynn` cannot depend on `xtask`, so the format is mirrored.
+pub fn parse_tcb_lock(text: &str) -> Option<BTreeSet<String>> {
+    let mut set = BTreeSet::new();
+    for l in text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        let safe = !l.starts_with('/')
+            && !l.contains(['\\', '\n', '\r'])
+            && l.split('/').all(|c| !c.is_empty() && c != "." && c != "..");
+        if !safe {
+            return None;
+        }
+        set.insert(l.to_string());
+    }
+    if set.is_empty() { None } else { Some(set) }
+}
+
+/// The trusted base at `rev`; `None` if the lock is missing, unreadable,
+/// empty or malformed.
+fn tcb_at(git: &Git, rev: &str) -> Option<BTreeSet<String>> {
+    let raw = git.file_at(rev, TCB_LOCK).ok()??;
+    parse_tcb_lock(std::str::from_utf8(&raw).ok()?)
+}
+
+/// Files that steer how the judge is built or run but are not found by the
+/// trusted-base derivation (it follows references from the verdict
+/// workflows): a root `.cargo/` or `.config/` file (cargo and nextest read
+/// them from the work tree root), the toolchain pins, and any manifest,
+/// lock or build script at any depth.
+pub fn builds_judge(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    path.starts_with(".cargo/")
+        || path.starts_with(".config/")
+        || matches!(
+            name,
+            "Cargo.toml" | "Cargo.lock" | "build.rs" | "rust-toolchain" | "rust-toolchain.toml"
+        )
+}
+
+/// Can this changed, protected path outside `zoo/` change a verdict?
+/// `tcb` is the union of both sides' trusted base.
+fn is_judge_path(path: &str, tcb: &BTreeSet<String>) -> bool {
+    path == TCB_LOCK || path == TCB_ROOTS || tcb.contains(path) || builds_judge(path)
 }
 
 fn check_counted(git: &Git, main: &str, pr: Option<&str>) -> Result<(String, usize), String> {
@@ -504,11 +565,31 @@ fn check_counted(git: &Git, main: &str, pr: Option<&str>) -> Result<(String, usi
     if prot.is_empty() {
         return Err(format!("{PROTECTED} is empty at main; failing closed"));
     }
-    let judge_paths = git
+    let changed: Vec<String> = git
         .raw_diff(&mb, pr)?
         .into_iter()
         .filter(|c| !c.path.starts_with(DIR) && protected::is_protected(&c.path, &prot))
-        .count();
+        .map(|c| c.path)
+        .collect();
+    let (judge_paths, rule) = match (tcb_at(git, &mb), tcb_at(git, pr)) {
+        (Some(a), Some(b)) => {
+            let tcb: BTreeSet<String> = a.union(&b).cloned().collect();
+            let n = changed.iter().filter(|p| is_judge_path(p, &tcb)).count();
+            (
+                n,
+                format!(
+                    "trigger: trusted base ({n} of {} changed protected path(s) outside zoo/ can change a verdict)",
+                    changed.len()
+                ),
+            )
+        }
+        _ => (
+            changed.len(),
+            format!(
+                "trigger: every protected path outside zoo/ ({TCB_LOCK} is missing, unreadable, empty or malformed at the merge base or the PR head; failing closed)"
+            ),
+        ),
+    };
     let n = head.entries.len();
     let added = n.saturating_sub(base.entries.len());
     let swaps = head.retired.len().saturating_sub(base.retired.len());
@@ -519,11 +600,11 @@ fn check_counted(git: &Git, main: &str, pr: Option<&str>) -> Result<(String, usi
     };
     let summary = if judge_paths == 0 {
         format!(
-            "zoo {n} entries ({added} new), none dropped or changed{swapped}; the PR changes no gate path outside zoo/, so its judge is main's judge: equal catches"
+            "zoo {n} entries ({added} new), none dropped or changed{swapped}; the PR changes no judge path, so its judge is main's judge: equal catches; {rule}"
         )
     } else {
         format!(
-            "zoo {n} entries ({added} new), none dropped or changed{swapped}; the PR changes {judge_paths} gate path(s): behavioural zoo-diff NOT RUN here (it would run PR code; the judge needs RINZLER's marker for this head)"
+            "zoo {n} entries ({added} new), none dropped or changed{swapped}; the PR changes {judge_paths} judge path(s): behavioural zoo-diff NOT RUN here (it would run PR code; the judge needs RINZLER's marker for this head); {rule}"
         )
     };
     Ok((summary, judge_paths))

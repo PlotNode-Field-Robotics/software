@@ -750,11 +750,22 @@ escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge'
 - `xtask zoo-diff`: the zoo is append-only (a PR that drops or edits an
   entry or setup is blocked), new entries match stable rule ids
   (`expect_rule`; old entries keep `expect_message`, D-037), and a PR that
-  changes judge paths (gate-protected paths outside `zoo/`) needs a
+  changes judge paths needs a
   `rinzler-pr-marker` for exactly its head that passes the same checks, from
   `rinzler-pr.yml`, run on a main commit whose `zoo/` is identical to main's
   `zoo/` now (review F9: a marker made before main gained entries never ran
-  the PR's judge over them), else rule `zoo-diff-not-run`. The bot (or the owner)
+  the PR's judge over them), else rule `zoo-diff-not-run`. A judge path is a
+  changed gate-protected path outside `zoo/` that can change a verdict: a file
+  listed in `locks/tcb.lock` at the merge base or in the PR head's copy (the
+  union, so a file the PR adds to, removes from or edits in the trusted base
+  counts, D-078), `locks/tcb.lock` and `locks/tcb.roots` themselves, and the
+  files that steer how the judge is built (`.cargo/` and `.config/` at the
+  root; `Cargo.toml`, `Cargo.lock`, `build.rs`, `rust-toolchain` and
+  `rust-toolchain.toml` at any depth). A protected file outside that set, such
+  as a gate crate's `tests/`, needs no run: main's judge judges those tests.
+  If `locks/tcb.lock` is missing, unreadable, empty or malformed at either
+  side, every protected path outside `zoo/` counts (fail closed). The summary
+  line says which rule applied. The bot (or the owner)
   dispatches it on main: `gh workflow run rinzler-pr.yml --ref main -f
   pr_sha=<head>`. A trusted job checks that the sha is the head of an open
   PR into main; main's judge runs main's zoo over main's tree with no PR
