@@ -364,6 +364,23 @@ pub fn status(git: &Git, base: &str, head: &str) -> Result<String, String> {
     }
 }
 
+/// The `zoo/` tree at `rev`: (path, blob id) of every file under [`DIR`].
+pub fn tree_at(git: &Git, rev: &str) -> Result<Vec<(String, String)>, String> {
+    Ok(git
+        .tree_entries(rev)?
+        .into_iter()
+        .filter(|e| e.path.starts_with(DIR))
+        .map(|e| (e.path, e.oid))
+        .collect())
+}
+
+/// Review F9: `rev` holds exactly the `zoo/` tree `now` (from [`tree_at`]):
+/// a RINZLER marker made at a main commit with another zoo never ran the
+/// PR's judge over today's entries.
+pub fn same_tree(git: &Git, rev: &str, now: &[(String, String)]) -> Result<bool, String> {
+    Ok(tree_at(git, rev)? == now)
+}
+
 /// Rule id: the PR changes judge paths and no fresh green RINZLER run of
 /// main's workflow over its head exists.
 pub const NOT_RUN: &str = "zoo-diff-not-run";

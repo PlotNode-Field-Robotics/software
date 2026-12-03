@@ -537,6 +537,50 @@ fn zoo_repo() -> (PathBuf, String, String) {
     (d, base, main)
 }
 
+#[test]
+fn zoo_tree_is_the_zoo_dir_only_and_compares_exactly() {
+    let (d, base, main) = zoo_repo();
+    let git = g(&d);
+    assert_eq!(flynn::zoo::tree_at(&git, &base).unwrap(), vec![]);
+    let now = flynn::zoo::tree_at(&git, &main).unwrap();
+    let paths: Vec<&str> = now.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "zoo/README.md",
+            "zoo/entries/e1/meta.toml",
+            "zoo/entries/e1/patch.diff",
+            "zoo/entries/e2/meta.toml",
+            "zoo/entries/e2/patch.diff",
+            "zoo/setup/victim.diff",
+        ]
+    );
+    let readme = git.tree_entries(&main).unwrap();
+    let readme = readme.iter().find(|e| e.path == "zoo/README.md").unwrap();
+    assert_eq!(now[0].1, readme.oid);
+    assert!(flynn::zoo::same_tree(&git, &main, &now).unwrap());
+    assert!(!flynn::zoo::same_tree(&git, &base, &now).unwrap());
+    // A change outside zoo/ keeps the zoo; any change inside it does not.
+    write(
+        &d,
+        "src/lib.rs",
+        "pub fn g() {}
+",
+    );
+    let code = commit(&d, "code");
+    assert!(flynn::zoo::same_tree(&git, &code, &now).unwrap());
+    write(
+        &d,
+        "zoo/README.md",
+        "zoo, edited
+",
+    );
+    let zoo = commit(&d, "zoo edit");
+    assert!(!flynn::zoo::same_tree(&git, &zoo, &now).unwrap());
+    assert!(flynn::zoo::same_tree(&git, &zoo, &now[..0]).is_ok_and(|b| !b));
+    assert!(flynn::zoo::tree_at(&git, "no-such-rev").is_err());
+}
+
 /// A PR on top of `main` that writes `files` (path, content); returns its error.
 fn zoo_pr_err(d: &Path, main: &str, files: &[(&str, &str)]) -> String {
     git(d, &["checkout", "-q", "--detach", main]);

@@ -598,16 +598,8 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             };
             let on_main = |sha: &str| git.is_ancestor(sha, &main);
             // Review F9: the PR marker's run judged main's zoo/ as it is now.
-            let zoo_at = |rev: &str| -> Result<Vec<(String, String)>, String> {
-                Ok(git
-                    .tree_entries(rev)?
-                    .into_iter()
-                    .filter(|e| e.path.starts_with(flynn::zoo::DIR))
-                    .map(|e| (e.path, e.oid))
-                    .collect())
-            };
-            let zoo_now = zoo_at(&main)?;
-            let same_zoo = |sha: &str| Ok(zoo_at(sha)? == zoo_now);
+            let zoo_now = flynn::zoo::tree_at(&git, &main)?;
+            let same_zoo = |sha: &str| flynn::zoo::same_tree(&git, sha, &zoo_now);
             let behaviour = |head: &str| -> Result<String, String> {
                 match (api, now) {
                     (Some(d), Some(n)) => flynn::rinzler::verify_api_dir(

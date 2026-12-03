@@ -550,6 +550,48 @@ fn guard_check_passes_unprotected_changes_and_blocks_protected_ones() {
 }
 
 #[test]
+fn rinzler_fresh_and_sealed_run_are_routed_and_fail_closed() {
+    let d = temp("routed");
+    std::fs::create_dir_all(d.join("api")).unwrap();
+    let o = xtask(&[
+        "rinzler-fresh",
+        "--rinzler-api",
+        &p(&d, "api"),
+        "--git-dir",
+        &p(&d, "no-such.git"),
+        "--rev",
+        SHA,
+        "--now",
+        "1796119200",
+    ]);
+    assert_error(
+        &o,
+        "rinzler-fresh",
+        "rinzler-stale: the nightly RINZLER run on main: no artifact list",
+    );
+    let o = xtask(&[
+        "sealed-run",
+        "--nextest",
+        "/bin/false",
+        "--image",
+        "x",
+        "--room",
+        "r",
+        "--src",
+        "rel/src",
+        "--target",
+        &p(&d, "t"),
+        "--meta",
+        &p(&d, "m"),
+        "--work",
+        &p(&d, "w"),
+        "--out",
+        &p(&d, "o"),
+    ]);
+    assert_error(&o, "sealed-run", "sealed-room: bad path \"rel/src\"");
+}
+
+#[test]
 fn zoo_diff_and_verify_miracle_report_check_failures_not_usage_errors() {
     let d = temp("zoo");
     let o = xtask(&["zoo-diff", "--git-dir", &p(&d, "no-such.git"), "--rev", SHA]);
