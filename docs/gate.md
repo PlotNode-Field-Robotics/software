@@ -734,8 +734,8 @@ would create it without reviewers, and the check fails.
 known-bad PRs; RINZLER (`crates/rinzler`, `.github/workflows/rinzler.yml`)
 applies each to a scratch copy and runs the gate's real checks on it, with
 main's judge and with a candidate judge, and blocks if the candidate
-catches fewer (zoo-diff) or any entry escapes (scoreboard, R7). Each run
-writes a marker (`last-run.json`). The judge's `guard` job (shared action,
+catches fewer (zoo-diff) or, in main's own run (`rinzler.yml`), any entry
+escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge's `guard` job (shared action,
 `crates/flynn/src/rinzler.rs`) makes it bite (D-035 B, review-2 J-12.a):
 - `xtask rinzler-fresh` (rule `rinzler-stale`): the newest completed run
   of main's own `rinzler.yml` on main (event schedule or dispatch, this
@@ -763,7 +763,12 @@ writes a marker (`last-run.json`). The judge's `guard` job (shared action,
   no-new-privileges, `--network none`, dependencies fetched first by the
   sandboxed fetch phase, `permissions: {}`, no caches), with main's rinzler
   and main's zoo mounted read-only; a trusted job then runs main's
-  zoo-diff and scoreboard over that output as data and writes the marker.
+  zoo-diff over that output as data and writes the marker. The PR judge's
+  scoreboard is printed there as information only: zoo-diff already blocks
+  every entry main's judge catches and the PR's does not, and fails closed
+  on runner errors and missing entries on either side, so an entry that
+  escapes both judges is a hole in main, reported and blocked on by main's
+  own run (`rinzler-fresh`), never by the PR that fixes it (D-117).
   No PR code ever runs where a token, a cache or another artifact is
   reachable. No workflow restores or saves a cache (toolbox.yml and
   attest.yml dropped theirs: E3, any job on a ref can write that ref's
