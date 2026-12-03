@@ -45,6 +45,7 @@ on:
     # Other PRs cannot change the result and would only take runners.
     paths:
       - ".github/**"
+      - ".cargo/**"
       - "crates/xtask/**"
       - "crates/flynn/**"
       - "crates/sshsig/**"
@@ -240,15 +241,26 @@ jobs:
           T=$(mktemp -d)
           cp "$J/xtask" "$T/xtask"; chmod u+w "$T/xtask"
           bash "$V" "$T/xtask" "$sha"
+          # A negative case counts only when the verifier itself says no:
+          # it exits non-zero AND prints gh's refusal. A wrong gh version or
+          # a bad REPO_ID (other messages, exit 2) is not a refusal. A gh
+          # failure for any other reason prints the same line (the verifier
+          # hides gh's stderr), but gh and the network just worked: the
+          # genuine binary was verified one line above.
+          refused() { # FILE COMMIT
+            local out
+            if out=$(bash "$V" "$1" "$2" 2>&1); then return 1; fi
+            grep -qF 'verify-attested: gh attestation verify rejected' <<< "$out"
+          }
           printf '\0' >> "$T/xtask"
-          if bash "$V" "$T/xtask" "$sha"; then echo "::error::tampered binary accepted"; exit 1; fi
+          refused "$T/xtask" "$sha" || { echo "::error::tampered binary accepted, or the verifier failed for another reason than a refusal"; exit 1; }
           # A fixed commit id that cannot exist. Not this checkout's HEAD:
           # dispatched on a commit equal to main's attested head, HEAD is
           # $sha itself and the check would test nothing (and fail). Not
           # HEAD^ either: with reproducible builds a parent can share the
           # digest and be attested too.
           other=$(printf '%039d1' 0)
-          if bash "$V" "$J/xtask" "$other"; then echo "::error::binary accepted for another commit"; exit 1; fi
+          refused "$J/xtask" "$other" || { echo "::error::binary accepted for another commit, or the verifier failed for another reason than a refusal"; exit 1; }
           echo "attested-tools: verified for $sha; tampered binary and wrong commit rejected" | tee -a "$GITHUB_STEP_SUMMARY"
 
   pr-workflow-lint:
