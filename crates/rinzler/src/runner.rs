@@ -17,6 +17,10 @@
 //!   A stage-1 judge also gets the source state (`--git-dir/--base/--head`,
 //!   scoped to the entry's package) and live cargo-mutants evidence for its
 //!   own `mutants-plan`;
+//! - `mutants-fresh` (entries with `mutants.json.tmpl`, D-115): `xtask
+//!   mutants-fresh` over the entry's API data for the nightly mutants run
+//!   (and its optional guard-check verdict for the head), as the judge's
+//!   guard job runs it: a red, stale or forged night must block;
 //! - `verify-evidence` (entries with a bundle): `xtask verify-evidence` of
 //!   the forged bundle against the judge's own privacy results and, like
 //!   judge.yml, the judge's own test seed (`xtask derive-seed --judge`,
@@ -720,7 +724,88 @@ fn checks(cfg: &Config, e: &Entry, s: &Scratch) -> Result<BTreeMap<String, Ran>,
     if let Some(tmpl) = &e.pulls {
         out.insert("resolve-pr".into(), resolve_pr(cfg, s, tmpl)?);
     }
+    if let Some(tmpl) = &e.mutants {
+        out.insert(
+            "mutants-fresh".into(),
+            mutants_fresh(cfg, s, tmpl, want_for("mutants-fresh"))?,
+        );
+    }
     Ok(out)
+}
+
+/// `mutants.json.tmpl`, filled: `api` maps each file the judge's guard
+/// downloads (`artifacts.json`, `run-<id>.json`, `run-<id>-artifacts.json`,
+/// `marker-<id>.json`) to its JSON; `guard`, if present, is guard-check's
+/// verdict for the head (a card), passed as `--guard`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MutantsApi {
+    api: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    guard: Option<serde_json::Value>,
+}
+
+/// The template's clock values for `now`: `fresh` 2 h before, `stale` 50 h
+/// before (the judge accepts at most 36 h).
+fn mutants_vars(now: i64) -> Vec<(&'static str, String)> {
+    let (fresh, stale) = (now - 2 * 3600, now - 50 * 3600);
+    vec![
+        ("now", now.to_string()),
+        ("fresh_at", flynn::util::format_utc(fresh)),
+        ("fresh_unix", fresh.to_string()),
+        ("stale_at", flynn::util::format_utc(stale)),
+        ("stale_unix", stale.to_string()),
+    ]
+}
+
+/// D-115: the judge's `xtask mutants-fresh` over the entry's API data, at
+/// the scratch main commit and the runner's clock, as judge-guard runs it.
+/// Caught = the night is refused (rule mutants-stale); a control must pass.
+fn mutants_fresh(cfg: &Config, s: &Scratch, tmpl: &str, want: Option<&str>) -> Result<Ran, String> {
+    let mut vars = s.vars.clone();
+    vars.extend([("main", s.base.clone()), ("head", s.head.clone())]);
+    vars.extend(mutants_vars(cfg.now));
+    let t: MutantsApi = serde_json::from_str(&zoo::fill(tmpl, &vars)?)
+        .map_err(|e| format!("mutants.json.tmpl: {e}"))?;
+    let dir = s.dir.join("mutants-api");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for (name, v) in &t.api {
+        let ok = name.ends_with(".json")
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+            && !name.starts_with('.');
+        if !ok {
+            return Err(format!("mutants.json.tmpl: bad api file name {name:?}"));
+        }
+        write(&dir.join(name), &v.to_string())?;
+    }
+    let git_dir = s.repo.join(".git");
+    let now = cfg.now.to_string();
+    let mut args = vec![
+        "mutants-fresh".to_string(),
+        "--mutants-api".into(),
+        p(&dir)?.into(),
+        "--git-dir".into(),
+        p(&git_dir)?.into(),
+        "--rev".into(),
+        s.base.clone(),
+        "--now".into(),
+        now,
+    ];
+    if let Some(g) = &t.guard {
+        let f = s.dir.join("mutants-guard.json");
+        write(&f, &g.to_string())?;
+        args.extend([
+            "--guard".into(),
+            p(&f)?.into(),
+            "--head".into(),
+            s.head.clone(),
+        ]);
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let o = run_bin(cfg, "xtask", &args, None)?;
+    Ok(ran(&o, want))
 }
 
 /// The judge's own test seed for this head (D-056): `xtask derive-seed
@@ -2281,6 +2366,7 @@ exit $c
             patch: patch_adding("hello.txt", "hello %%RINZLER:email%%"),
             bundle: None,
             pulls: None,
+            mutants: None,
         }
     }
 
@@ -2946,6 +3032,74 @@ exit $c
         h.set("xtask.resolve-pr.code", code);
         h.set("xtask.resolve-pr.out", out);
         resolve_pr(&h.cfg, &s, "[]").unwrap()
+    }
+
+    /// D-115: `mutants-fresh` entries hand the judge's `xtask mutants-fresh`
+    /// the template's API files (placeholders filled: main, head, clock),
+    /// the scratch main as `--rev`, the runner's clock, and the card (if
+    /// any) as `--guard` for the head; a refusal with the rule is a catch.
+    #[test]
+    fn mutants_fresh_runs_the_judge_over_the_entry_api_data() {
+        let h = harness("mf", false);
+        let mut m = meta("mf");
+        m.expected = Some("mutants-fresh".into());
+        let mut e = entry(m);
+        e.mutants = Some(
+            r#"{"api": {"artifacts.json": {"sha": "%%RINZLER:main%%", "at": "%%RINZLER:stale_at%%", "n": %%RINZLER:fresh_unix%%}},
+                "guard": {"guarded": true, "comment_id": 7, "head": "%%RINZLER:head%%"}}"#
+                .into(),
+        );
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        h.set("xtask.mutants-fresh.code", "1");
+        h.set(
+            "xtask.mutants-fresh.out",
+            "::error title=xtask mutants-fresh::mutants-stale: the nightly mutants run on main: red\n",
+        );
+        let r = mutants_fresh(
+            &h.cfg,
+            &s,
+            e.mutants.as_deref().unwrap(),
+            Some("::mutants-stale: "),
+        )
+        .unwrap();
+        assert_eq!(r.run.outcome, Outcome::Blocked);
+        assert!(caught_for_reason(
+            "mutants-fresh",
+            &r.text,
+            Want::Rule("mutants-stale")
+        ));
+        let a = h.args("xtask.mutants-fresh");
+        assert_eq!(a[0], "mutants-fresh");
+        let at = |k: &str| a[a.iter().position(|x| x == k).unwrap() + 1].clone();
+        assert_eq!(at("--rev"), s.base);
+        assert_eq!(at("--now"), h.cfg.now.to_string());
+        assert_eq!(at("--head"), s.head);
+        let api: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(Path::new(&at("--mutants-api")).join("artifacts.json"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(api["sha"], s.base.as_str());
+        assert_eq!(
+            api["at"],
+            flynn::util::format_utc(h.cfg.now - 50 * 3600).as_str()
+        );
+        assert_eq!(api["n"], h.cfg.now - 2 * 3600);
+        let g: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(at("--guard")).unwrap()).unwrap();
+        assert_eq!(g["head"], s.head.as_str());
+        // No card in the template: no --guard; a file name with a path is refused.
+        let r = mutants_fresh(&h.cfg, &s, r#"{"api": {}}"#, None).unwrap();
+        assert_eq!(r.run.outcome, Outcome::Blocked);
+        assert!(
+            !h.args("xtask.mutants-fresh")
+                .contains(&"--guard".to_string())
+        );
+        let e2 = mutants_fresh(&h.cfg, &s, r#"{"api": {"../x.json": {}}}"#, None)
+            .err()
+            .unwrap_or_default();
+        assert!(e2.contains("bad api file name"), "{e2}");
+        assert!(mutants_fresh(&h.cfg, &s, r#"{"api": {}, "extra": 1}"#, None).is_err());
     }
 
     #[test]

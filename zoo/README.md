@@ -62,6 +62,14 @@ delete of the old entry's files.
     runner or the baseline is broken and the run fails closed.
 - `entries/<id>/patch.diff`: the attack, a `git diff` patch (`git apply`).
 - `entries/<id>/bundle.json.tmpl`: forged evidence bundles only.
+- `entries/<id>/mutants.json.tmpl`: `mutants-fresh` entries (D-115) and
+  controls only: `{"api": {"<file>.json": ..}, "guard": ..}`, the API data
+  of the nightly mutants run the judge's guard downloads (`artifacts.json`,
+  `run-<id>.json`, `run-<id>-artifacts.json`, `marker-<id>.json`) and,
+  optionally, guard-check's verdict for the head (a card). RINZLER runs
+  `xtask mutants-fresh` over it at the scratch main commit; caught = rule
+  `mutants-stale`. Placeholders: `main`, `head`, `now`, `fresh_at` /
+  `fresh_unix` (2 h before now), `stale_at` / `stale_unix` (50 h before).
 - `entries/<id>/pulls.json.tmpl`: `resolve-pr` entries only: the open-PR
   list the judge resolves the evidence run's PR from (liveness attacks such
   as a decoy PR at the same head sha; caught = the victim PR #1 from

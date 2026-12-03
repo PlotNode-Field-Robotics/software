@@ -8,7 +8,7 @@
 //!
 //! - empty or missing `zoo/` at main: "zoo empty: B not active";
 //! - the zoo must have RINZLER's layout (`README.md`, `setup/<name>.diff`,
-//!   `entries/<id>/{meta.toml,patch.diff[,bundle.json.tmpl|pulls.json.tmpl]}`), every
+//!   `entries/<id>/{meta.toml,patch.diff[,bundle.json.tmpl|pulls.json.tmpl|mutants.json.tmpl]}`), every
 //!   `meta.toml` must parse and validate, and every file is size-capped:
 //!   at main, anything else fails closed; in the PR, it blocks;
 //! - the zoo is append-only: a PR that drops **or changes** any file of an
@@ -65,7 +65,7 @@ const MAX_META: u64 = 16 * 1024;
 const MAX_FILE: u64 = 1024 * 1024;
 
 /// The check names RINZLER runs (an entry's `expected` must be one).
-pub const CHECKS: [&str; 7] = [
+pub const CHECKS: [&str; 8] = [
     "privacy-scan",
     "privacy-meta",
     "guard-check",
@@ -73,6 +73,8 @@ pub const CHECKS: [&str; 7] = [
     "check-tests",
     "verify-evidence",
     "resolve-pr",
+    // D-115: the judge's check of the nightly mutants marker.
+    "mutants-fresh",
 ];
 
 /// `zoo/entries/<id>/meta.toml`, as RINZLER reads it (`crates/rinzler/src/zoo.rs`).
@@ -287,7 +289,7 @@ fn validate_entry(
             "zoo/entries/{id}/patch.diff: not a `git diff` patch"
         ));
     }
-    for name in ["bundle.json.tmpl", "pulls.json.tmpl"] {
+    for name in ["bundle.json.tmpl", "pulls.json.tmpl", "mutants.json.tmpl"] {
         if let Some(b) = files.get(name) {
             text(git, b, MAX_FILE, &format!("zoo/entries/{id}/{name}"))?;
         }
@@ -334,7 +336,11 @@ pub fn layout(git: &Git, rev: &str) -> Result<Layout, String> {
                 if valid_name(id)
                     && matches!(
                         *f,
-                        "meta.toml" | "patch.diff" | "bundle.json.tmpl" | "pulls.json.tmpl"
+                        "meta.toml"
+                            | "patch.diff"
+                            | "bundle.json.tmpl"
+                            | "pulls.json.tmpl"
+                            | "mutants.json.tmpl"
                     ) =>
             {
                 l.entries
