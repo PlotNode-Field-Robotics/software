@@ -73,6 +73,30 @@ envelope needs a rule for checking a stored approval after it has expired. The
 verifier checks `now` at the time of use, and an envelope lives at most
 7 days. Once that is settled, drop `grid-miracle` from the FLYNN KEY line.
 
+## Waivers and the change fingerprint (`flynn-guard/2`)
+
+Owner decisions 2026-12-03 (waiver-format, card-fingerprint): waivers and the
+change fingerprint go into the legacy format as `flynn-guard/2` now, and are
+ported to the envelope later. This bends D-067 (one envelope for every
+approval) on purpose: the envelope cannot carry them before step 2 (a new
+`allowed_signers` line and a MIRACLE re-sign), and FLYNN LIVES does not seal
+envelope cards yet. The models are kept format-free so the port is 1:1:
+
+- `Waive { checks, ids }` (`flynn::manifest::Waive`) becomes `what.waive`
+  of a `guard` envelope (`{"ids": [...]}`, sorted, unique, waivable ids
+  from `flynn::checks::CHECKS`), so `what.digest` covers it.
+- `Waive.checks` (sha256 of `locks/checks.toml` at base) becomes a new
+  policy name, `policy.checks`. Add `checks` to `POLICY_NAMES`
+  (`approval/mod.rs`); a `guard` envelope with `what.waive` must name it.
+- `Change { files, fingerprint }` (`flynn::manifest::fingerprint`) becomes
+  `what.change` in place of `what.files`, with the same fingerprint text,
+  so an envelope card is also constant in size. The weakening reasons stay
+  bound through the fingerprint; `weakening.flag` stays as is.
+- The waiver lifetime (24 h default, 72 h maximum) and the `WAIVE` phrase
+  marker (`approval::phrase::waiver_phrase`) apply to the envelope too.
+- Until then the judge's `check_legacy_card` refuses `flynn-guard/2`; the
+  waiver rules in the judge (D3 card choice, `ci-decide`) take it up.
+
 ## Rotating the FLYNN KEY (D-043, D-044)
 
 - A `rotate` envelope is signed by `recovery` or `joshua`.
