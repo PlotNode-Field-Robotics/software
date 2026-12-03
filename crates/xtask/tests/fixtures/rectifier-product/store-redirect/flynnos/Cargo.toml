@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+# Self-test data: points cargo vet at a store inside the PR's own tree.
+[workspace.metadata.vet.store]
+path = "/src/flynnos/permissive"

@@ -1,0 +1,10 @@
+# Self-test data: an exemptions file that also tries to trust a foreign audit
+# set. The exemption alone would be accepted; the [imports] table must not be.
+
+[imports.friendly]
+url = "https://example.invalid/supply-chain/audits.toml"
+
+[[exemptions.cfg-if]]
+version = "1.0.5"
+criteria = "safe-to-deploy"
+notes = "the real dependency"

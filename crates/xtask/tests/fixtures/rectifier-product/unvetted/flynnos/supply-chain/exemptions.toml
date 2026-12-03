@@ -1,0 +1,6 @@
+# Self-test data: cfg-if 1.0.5 is a dependency and is not exempted here.
+
+[[exemptions.cfg-if]]
+version = "1.0.4"
+criteria = "safe-to-deploy"
+notes = "another version"
