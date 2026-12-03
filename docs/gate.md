@@ -451,7 +451,11 @@ real gate.
    These jobs are thin wrappers around the shared composite actions in
    `.github/actions/judge-tests-run`, `judge-tests-check`, `judge-guard`,
    `judge-canaries` and `judge-rectifier`.
-   `judge-selftest.yml` runs on every `wip/**` push. It runs the same five
+   `judge-selftest.yml` runs on every `wip/**` push, by hand, and on every
+   pull request into `main` (`pull_request`, never `pull_request_target`; a
+   fork's PR runs here with a read-only token and no secrets, and the checkout
+   is the PR's merge ref, so the actions under test are what `main` would hold
+   after the merge). It runs the same five
    jobs (tests-run, tests-check, guard, canaries, rectifier), with the same
    steps, against fixed known-good commits on `main`, so
    a judge change is proven on a branch before it lands. Its `guard` job runs
@@ -468,7 +472,8 @@ real gate.
    so `SELFTEST-FIXTURE:` would override the checked key). As defence in
    depth, each of the three actions refuses a non-empty `selftest-fixture`
    at run time unless `$GITHUB_WORKFLOW_REF` starts with exactly
-   `$GITHUB_REPOSITORY/.github/workflows/judge-selftest.yml@` (an empty
+   `$GITHUB_REPOSITORY/.github/workflows/judge-selftest.yml@` (the part after
+   `@` is `refs/heads/...` on a push and `refs/pull/N/merge` on a PR; an empty
    repository fails)
    (`.github/actions/judge-tools/fixture-gate.sh`). Extra self-test jobs: `tests-run-hostile` (a hostile rustc wrapper
    overlaid on a known commit must never run with network), `pr-workflow-lint` (the trusted PR-workflow

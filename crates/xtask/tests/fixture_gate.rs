@@ -70,3 +70,19 @@ fn fixture_in_the_selftest_and_empty_fixture_pass() {
     );
     assert_eq!(gate("", "").0, Some(0));
 }
+
+#[test]
+fn a_pull_request_run_of_the_selftest_passes_and_no_other_workflow_does() {
+    // On `pull_request` the ref part is refs/pull/N/merge; the path part is the same.
+    let pr = "Org/repo/.github/workflows/judge-selftest.yml@refs/pull/7/merge";
+    assert_eq!(gate(pr, "crates/xtask/tests/fixtures/rectifier").0, Some(0));
+    for r in [
+        "Org/repo/.github/workflows/judge.yml@refs/pull/7/merge",
+        "Org/repo/.github/workflows/flynn.yml@refs/pull/7/merge",
+        "Org/repo/.github/workflows/judge-selftest.yml.evil@refs/pull/7/merge",
+        "evil/repo/.github/workflows/judge-selftest.yml@refs/pull/7/merge",
+        "Org/repo/.github/workflows/judge-selftest.yml",
+    ] {
+        assert_eq!(gate(r, "fx").0, Some(1), "{r}");
+    }
+}
