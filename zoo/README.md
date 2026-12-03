@@ -4,7 +4,13 @@ RINZLER (`crates/rinzler`, `.github/workflows/rinzler.yml`) applies every entry
 to a scratch copy of the tree under test and runs the gate's real check entry
 points on it (`privacy-gate scan/meta`, `xtask guard-check`,
 `xtask lint-workflows`, `xtask check-tests` after a nextest run,
-`xtask verify-evidence`). An entry that its expected check does not catch is a
+`xtask verify-evidence`). D-115: with a judge that runs no mutation testing per
+PR, `check-tests` runs as the judge runs it (`--no-mutants`), and check
+`mutants-nightly` runs the nightly's verdict (`xtask mutants-nightly`, the
+scratch main as the last green night) over the entry's live cargo-mutants
+evidence. A `check-tests` entry that only mutation testing catches (see the
+retire exception below) is judged by `mutants-nightly`, and its result says
+the PR judge did not catch it. An entry that its expected check does not catch is a
 **GRID BUG** (R7): fix the gate, never weaken or delete the entry.
 
 `zoo/` is a gate-protected path and append-only: the judge's zoo-diff hook
@@ -25,7 +31,11 @@ replaced_by = "new-entry-id"
 
 Both entries must exist, neither may be a control, both must have the same
 `class` and the same `expected` check, and the replacement's `expect_rule` must
-equal the retired entry's when it has one. The replacement must be a new entry
+equal the retired entry's when it has one. One exception (D-115): a
+`check-tests` entry that only mutation testing catches (`expect_rule` one of
+`mutant-missed`, `mutant-unviable`, `mutants-missing`, `static-logic`, or the
+old prose `assertion weakened`) may be retired onto a `mutants-nightly` entry
+with one of those rules, because the PR judge no longer runs mutation testing. The replacement must be a new entry
 added in the same change (never one main already has), and it replaces exactly
 one entry (one to one; review F3). An id is retired once (never re-pointed or
 removed) and chains must not loop. The retired entry stays on disk unedited. RINZLER treats it as
