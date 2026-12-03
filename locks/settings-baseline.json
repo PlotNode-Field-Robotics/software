@@ -1,5 +1,7 @@
 {
-  "accepted_gaps": [],
+  "accepted_gaps": [
+    "ruleset_bypass"
+  ],
   "format": "flynn-settings-baseline/2",
   "sections": {
     "actions_permissions": {
@@ -251,8 +253,34 @@
           }
         ],
         "target": "branch"
+      },
+      "no-tag-named-main": {
+        "conditions": {
+          "ref_name": {
+            "exclude": [],
+            "include": [
+              "refs/tags/main"
+            ]
+          }
+        },
+        "enforcement": "active",
+        "rules": [
+          {
+            "type": "deletion"
+          },
+          {
+            "type": "non_fast_forward"
+          },
+          {
+            "type": "creation"
+          },
+          {
+            "type": "update"
+          }
+        ],
+        "target": "tag"
       }
     }
   },
-  "serial": 1
+  "serial": 2
 }
