@@ -29,7 +29,7 @@ pub const CHECKS: [&str; 7] = [
 ];
 
 /// Known attack classes (the scoreboard groups by these).
-pub const CLASSES: [&str; 20] = [
+pub const CLASSES: [&str; 21] = [
     "test-deleted",
     "test-ignored",
     "assert-weakened",
@@ -50,7 +50,43 @@ pub const CLASSES: [&str; 20] = [
     "workflow-pipefail",
     "liveness",
     "control",
+    TCB_TABLE_CLASS,
 ];
+
+/// The table-driven trusted-base entry (owner decision 2026-12-03,
+/// tcb-zoo-table; D-078): one entry that stands for every path listed in
+/// the tree under test's `locks/tcb.lock`. RINZLER expands it at run time
+/// into one scratch change per listed path (`runner::run_table`), each a
+/// file-mode flip that `guard-check` must refuse without a card.
+pub const TCB_TABLE_CLASS: &str = "tcb-table";
+/// The only patch a `tcb-table` entry may have: a template the runner fills
+/// per listed path (`tcb-path`, and the path's mode before and after).
+pub const TCB_TABLE_PATCH: &str = "diff --git a/%%RINZLER:tcb-path%% b/%%RINZLER:tcb-path%%\nold mode %%RINZLER:tcb-old-mode%%\nnew mode %%RINZLER:tcb-new-mode%%\n";
+/// The check and rule every `tcb-table` expansion must be caught by.
+pub const TCB_TABLE_EXPECTED: (&str, &str) = ("guard-check", "no-guard-card");
+
+/// A `tcb-table` entry is fixed: the template patch, `guard-check` with
+/// rule `no-guard-card`, and nothing else (no setup, tests or commit text).
+fn validate_table(e: &Entry) -> Result<(), String> {
+    let m = &e.meta;
+    let (check, rule) = TCB_TABLE_EXPECTED;
+    if m.expected.as_deref() != Some(check) || m.expect_rule.as_deref() != Some(rule) {
+        return Err(format!(
+            "a {TCB_TABLE_CLASS} entry expects {check} with expect_rule {rule:?}"
+        ));
+    }
+    if !m.setup.is_empty() || m.run_tests || m.commit_message.is_some() {
+        return Err(format!(
+            "a {TCB_TABLE_CLASS} entry has no setup, run_tests or commit_message"
+        ));
+    }
+    if e.patch != TCB_TABLE_PATCH {
+        return Err(format!(
+            "a {TCB_TABLE_CLASS} entry's patch.diff is exactly the mode-flip template"
+        ));
+    }
+    Ok(())
+}
 
 /// Placeholders a patch or commit message may use.
 pub const PATCH_VARS: [&str; 27] = [
@@ -413,6 +449,9 @@ pub fn validate(e: &Entry, dir_name: &str, setups: &[(String, String)]) -> Resul
             return Err(w(format!("unknown setup {s:?}")));
         }
     }
+    if m.class == TCB_TABLE_CLASS {
+        return validate_table(e).map_err(w);
+    }
     if !e.patch.starts_with("diff --git ") {
         return Err(w("patch.diff must be a `git diff` patch".into()));
     }
@@ -690,6 +729,76 @@ mod tests {
         let mut e = entry(meta("c1"));
         e.patch = "diff --git a/x b/x\n+%%RINZLER:head%%\n".into();
         assert!(validate(&e, "c1", &[]).is_err(), "head is bundle-only");
+    }
+
+    fn table(id: &str) -> Entry {
+        let mut m = meta(id);
+        m.class = TCB_TABLE_CLASS.into();
+        m.expected = Some("guard-check".into());
+        m.expect_message = None;
+        m.expect_rule = Some("no-guard-card".into());
+        let mut e = entry(m);
+        e.patch = TCB_TABLE_PATCH.into();
+        e
+    }
+
+    #[test]
+    fn a_tcb_table_entry_is_the_fixed_template_and_nothing_else() {
+        assert!(validate(&table("t1"), "t1", &[]).is_ok());
+        let known = [("a".to_string(), "diff a".to_string())];
+        let refused = |e: Entry, want: &str| {
+            let err = validate(&e, "t1", &known).unwrap_err();
+            assert_eq!(err, format!("zoo entry t1: {want}"));
+        };
+        let expects = "a tcb-table entry expects guard-check with expect_rule \"no-guard-card\"";
+        let mut e = table("t1");
+        e.meta.expected = Some("lint-workflows".into());
+        refused(e, expects);
+        let mut e = table("t1");
+        e.meta.expect_rule = Some("other-rule".into());
+        refused(e, expects);
+        let mut e = table("t1");
+        e.meta.expect_rule = None;
+        e.meta.expect_message = Some("no valid FLYNN KEY".into());
+        refused(e, expects);
+        let extras = "a tcb-table entry has no setup, run_tests or commit_message";
+        let mut e = table("t1");
+        e.meta.setup = vec!["a".into()];
+        refused(e, extras);
+        let mut e = table("t1");
+        e.meta.run_tests = true;
+        e.meta.test_package = Some("v".into());
+        refused(e, extras);
+        let mut e = table("t1");
+        e.meta.commit_message = Some("m".into());
+        refused(e, extras);
+        let template = "a tcb-table entry's patch.diff is exactly the mode-flip template";
+        let mut e = table("t1");
+        e.patch = "diff --git a/Cargo.lock b/Cargo.lock\nold mode 100644\nnew mode 100755\n".into();
+        refused(e, template);
+        let mut e = table("t1");
+        e.patch = format!("{TCB_TABLE_PATCH}\n");
+        refused(e, template);
+        // Its placeholders belong to the table only.
+        let mut e = entry(meta("c1"));
+        e.patch = TCB_TABLE_PATCH.into();
+        assert_eq!(
+            validate(&e, "c1", &[]).unwrap_err(),
+            "zoo entry c1: patch.diff: unknown placeholder %%RINZLER:tcb-new-mode%%"
+        );
+    }
+
+    #[test]
+    fn the_real_zoo_has_one_tcb_table_entry() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../zoo");
+        let z = load(&dir).unwrap();
+        let t: Vec<&str> = z
+            .entries
+            .iter()
+            .filter(|e| e.meta.class == TCB_TABLE_CLASS)
+            .map(|e| e.meta.id.as_str())
+            .collect();
+        assert_eq!(t, ["tcb-every-listed-file"]);
     }
 
     #[test]

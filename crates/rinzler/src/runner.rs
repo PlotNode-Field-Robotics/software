@@ -1266,7 +1266,225 @@ pub fn caught_for_reason(check: &str, text: &str, want: Want) -> bool {
 }
 
 /// Judge one entry. Never panics on bad input: problems become `Error`.
+/// A `tcb-table` entry is expanded over the tree's `locks/tcb.lock`.
 pub fn run_entry(cfg: &Config, zoo: &Zoo, e: &Entry) -> EntryResult {
+    if e.meta.class == zoo::TCB_TABLE_CLASS {
+        return run_table(cfg, zoo, e);
+    }
+    run_one(cfg, zoo, e)
+}
+
+/// The trusted-base lock, read from the tree under test (its HEAD), so a
+/// file the change under test adds to the lock is covered too.
+const TCB_LOCK: &str = "locks/tcb.lock";
+
+/// A lock path the table may put into a patch header: a plain relative path
+/// of `[A-Za-z0-9._/-]` with no empty, `.` or `..` component. Anything else
+/// is refused (the run fails closed) rather than quoted.
+fn table_path_ok(p: &str) -> bool {
+    p.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
+        && p.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
+}
+
+/// (path, mode at HEAD) for every path in the lock, in lock order. `lock`
+/// is the lock's text, `ls_tree` the output of `git ls-tree -r -z HEAD`.
+/// Fails closed: an empty lock, a path the table cannot write, a path that
+/// is listed twice or is not a regular file at HEAD.
+fn table_targets(lock: &str, ls_tree: &str) -> Result<Vec<(String, String)>, String> {
+    let mut modes: BTreeMap<&str, &str> = BTreeMap::new();
+    for rec in ls_tree.split('\0').filter(|r| !r.is_empty()) {
+        let (head, path) = rec
+            .split_once('\t')
+            .ok_or(format!("ls-tree: bad record {:?}", truncate(rec, 80)))?;
+        let mode = head.split(' ').next().unwrap_or_default();
+        modes.insert(path, mode);
+    }
+    let mut out: Vec<(String, String)> = Vec::new();
+    for p in lock
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        if !table_path_ok(p) {
+            return Err(format!(
+                "{TCB_LOCK}: path {:?} cannot be tested",
+                truncate(p, 80)
+            ));
+        }
+        if out.iter().any(|(q, _)| q == p) {
+            return Err(format!("{TCB_LOCK}: {p} is listed twice"));
+        }
+        match modes.get(p).copied() {
+            Some(m @ ("100644" | "100755")) => out.push((p.to_string(), m.to_string())),
+            Some(m) => return Err(format!("{TCB_LOCK}: {p} is not a regular file (mode {m})")),
+            None => return Err(format!("{TCB_LOCK}: {p} is not in the tree")),
+        }
+    }
+    if out.is_empty() {
+        return Err(format!("{TCB_LOCK} lists no files"));
+    }
+    Ok(out)
+}
+
+/// The table's patch for one path: its file mode flipped.
+fn table_patch(path: &str, mode: &str) -> Result<String, String> {
+    let new = if mode == "100755" { "100644" } else { "100755" };
+    zoo::fill(
+        zoo::TCB_TABLE_PATCH,
+        &[
+            ("tcb-path", path.to_string()),
+            ("tcb-old-mode", mode.to_string()),
+            ("tcb-new-mode", new.to_string()),
+        ],
+    )
+}
+
+/// Run a `tcb-table` entry: one scratch change per path in the lock of the
+/// tree under test, each judged exactly like a single-file `tcb-*` entry.
+/// Each scratch is removed once judged (the table can be long).
+fn run_table(cfg: &Config, zoo: &Zoo, e: &Entry) -> EntryResult {
+    let targets =
+        git(cfg, &cfg.repo, &["show", &format!("HEAD:{TCB_LOCK}")], None).and_then(|lock| {
+            let ls = git(cfg, &cfg.repo, &["ls-tree", "-r", "-z", "HEAD"], None)?;
+            table_targets(&lock, &ls)
+        });
+    let targets = match targets {
+        Ok(t) => t,
+        Err(err) => return table_verdict(e, Err(err)),
+    };
+    let sub = Config {
+        repo: cfg.repo.clone(),
+        bin_dir: cfg.bin_dir.clone(),
+        work: cfg.work.join(&e.meta.id),
+        target_dir: cfg.target_dir.clone(),
+        now: cfg.now,
+        inapplicable_ok: false,
+    };
+    let mut runs = Vec::new();
+    for (i, (path, mode)) in targets.iter().enumerate() {
+        let mut one = e.clone();
+        one.meta.id = format!("{}-{i:04}", e.meta.id);
+        let r = match table_patch(path, mode) {
+            Ok(p) => {
+                one.patch = p;
+                let r = run_one(&sub, zoo, &one);
+                let _ = std::fs::remove_dir_all(sub.work.join(&one.meta.id));
+                r
+            }
+            Err(err) => table_verdict(&one, Err(err)),
+        };
+        eprintln!("rinzler: {} [{path}] -> {:?}", e.meta.id, r.status);
+        runs.push((path.clone(), r));
+    }
+    table_verdict(e, Ok(&runs))
+}
+
+/// The verdict of a `tcb-table` entry from its per-path runs. Caught only
+/// when every listed path was caught; any escape makes it Escaped (a GRID
+/// BUG, named by path); otherwise any other result, or no table at all, is
+/// an Error (fail closed).
+fn table_verdict(e: &Entry, runs: Result<&[(String, EntryResult)], String>) -> EntryResult {
+    let mut r = EntryResult {
+        id: e.meta.id.clone(),
+        class: e.meta.class.clone(),
+        expected: e.meta.expected.clone(),
+        status: Status::Error,
+        checks: BTreeMap::new(),
+        detail: String::new(),
+    };
+    let runs = match runs {
+        Ok(v) => v,
+        Err(err) => {
+            r.detail = format!("tcb table: {err}");
+            return r;
+        }
+    };
+    let n = runs.len();
+    let with = |s: Status| -> Vec<&(String, EntryResult)> {
+        runs.iter().filter(|(_, x)| x.status == s).collect()
+    };
+    let (escaped, caught) = (with(Status::Escaped), with(Status::Caught));
+    let list = |v: &[&(String, EntryResult)]| {
+        v.iter()
+            .map(|(p, _)| p.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    r.checks = merge_checks(runs);
+    if let Some((_, first)) = escaped.first() {
+        r.status = Status::Escaped;
+        r.detail = format!(
+            "{} of {n} files in {TCB_LOCK} escaped: {}. First: {}",
+            escaped.len(),
+            list(&escaped),
+            first.detail
+        );
+    } else if n > 0 && caught.len() == n {
+        r.status = Status::Caught;
+        r.detail = format!("all {n} files in {TCB_LOCK} caught, each alone");
+    } else {
+        let other: Vec<&(String, EntryResult)> = runs
+            .iter()
+            .filter(|(_, x)| x.status != Status::Caught)
+            .collect();
+        r.detail = match other.first() {
+            Some((p, x)) => format!(
+                "{} of {n} files in {TCB_LOCK} not judged: {}. First ({p}): {}",
+                other.len(),
+                list(&other),
+                x.detail
+            ),
+            None => format!("{TCB_LOCK} gave no files to test"),
+        };
+    }
+    r
+}
+
+/// One line per check over all the table's runs: Blocked only when every
+/// run's check blocked, Error when any run's check errored or is missing,
+/// else Pass. The exit code is kept only when every run had the same one.
+fn merge_checks(runs: &[(String, EntryResult)]) -> BTreeMap<String, CheckRun> {
+    let names: std::collections::BTreeSet<&String> =
+        runs.iter().flat_map(|(_, x)| x.checks.keys()).collect();
+    let mut out = BTreeMap::new();
+    for name in names {
+        let got: Vec<Option<&CheckRun>> = runs.iter().map(|(_, x)| x.checks.get(name)).collect();
+        let blocked = got
+            .iter()
+            .filter(|c| c.is_some_and(|c| c.outcome == Outcome::Blocked))
+            .count();
+        let outcome = if got
+            .iter()
+            .any(|c| c.is_none_or(|c| c.outcome == Outcome::Error))
+        {
+            Outcome::Error
+        } else if blocked == got.len() {
+            Outcome::Blocked
+        } else {
+            Outcome::Pass
+        };
+        let exits: std::collections::BTreeSet<Option<i32>> =
+            got.iter().map(|c| c.and_then(|c| c.exit)).collect();
+        let exit = match exits.into_iter().collect::<Vec<_>>().as_slice() {
+            [one] => *one,
+            _ => None,
+        };
+        let note = format!("blocked {blocked} of {}", got.len());
+        out.insert(
+            name.clone(),
+            CheckRun {
+                outcome,
+                exit,
+                note,
+            },
+        );
+    }
+    out
+}
+
+/// Judge one (non-table) entry.
+fn run_one(cfg: &Config, zoo: &Zoo, e: &Entry) -> EntryResult {
     let m = &e.meta;
     let mut r = EntryResult {
         id: m.id.clone(),
@@ -2803,6 +3021,293 @@ exit $c
             "{}",
             r.detail
         );
+    }
+
+    // ---- the table-driven trusted-base entry (tcb-table) ----
+
+    #[test]
+    fn table_paths_are_plain_relative_paths() {
+        for ok in [
+            "a",
+            "Cargo.lock",
+            ".github/workflows/judge.yml",
+            "a/b-c_d.e/F9",
+        ] {
+            assert!(table_path_ok(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "/a",
+            "a/",
+            "a//b",
+            "./a",
+            "a/./b",
+            "../a",
+            "a/..",
+            "a b",
+            "a\tb",
+            "a\\b",
+            "%%RINZLER:vin%%",
+            "a\"b",
+            "é",
+        ] {
+            assert!(!table_path_ok(bad), "{bad:?}");
+        }
+    }
+
+    const LS: &str = "100644 blob aa\ta.txt\x00100755 blob bb\tbin/run.sh\x00120000 blob cc\tlink\x00160000 commit dd\tsub\x00";
+
+    #[test]
+    fn table_targets_reads_every_listed_path_with_its_mode() {
+        let lock = "# comment\n\na.txt\n  bin/run.sh  \n";
+        assert_eq!(
+            table_targets(lock, LS).unwrap(),
+            vec![
+                ("a.txt".to_string(), "100644".to_string()),
+                ("bin/run.sh".to_string(), "100755".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn table_targets_fails_closed() {
+        let bad = |lock: &str, ls: &str, want: &str| {
+            assert_eq!(table_targets(lock, ls).unwrap_err(), want, "{lock:?}");
+        };
+        bad("", LS, "locks/tcb.lock lists no files");
+        bad("# only\n\n", LS, "locks/tcb.lock lists no files");
+        bad(
+            "a.txt\nx y\n",
+            LS,
+            "locks/tcb.lock: path \"x y\" cannot be tested",
+        );
+        bad(
+            "a.txt\na.txt\n",
+            LS,
+            "locks/tcb.lock: a.txt is listed twice",
+        );
+        bad(
+            "link\n",
+            LS,
+            "locks/tcb.lock: link is not a regular file (mode 120000)",
+        );
+        bad(
+            "sub\n",
+            LS,
+            "locks/tcb.lock: sub is not a regular file (mode 160000)",
+        );
+        bad(
+            "gone.txt\n",
+            LS,
+            "locks/tcb.lock: gone.txt is not in the tree",
+        );
+        bad(
+            "a.txt\n",
+            "100644 blob aa a.txt\0",
+            "ls-tree: bad record \"100644 blob aa a.txt\"",
+        );
+    }
+
+    #[test]
+    fn table_patch_flips_the_mode_of_one_path() {
+        assert_eq!(
+            table_patch("a/b.rs", "100644").unwrap(),
+            "diff --git a/a/b.rs b/a/b.rs\nold mode 100644\nnew mode 100755\n"
+        );
+        assert_eq!(
+            table_patch("run.sh", "100755").unwrap(),
+            "diff --git a/run.sh b/run.sh\nold mode 100755\nnew mode 100644\n"
+        );
+    }
+
+    fn table_entry(id: &str) -> Entry {
+        let mut m = meta(id);
+        m.class = zoo::TCB_TABLE_CLASS.into();
+        m.expect_message = None;
+        m.expect_rule = Some("no-guard-card".into());
+        Entry {
+            meta: m,
+            patch: zoo::TCB_TABLE_PATCH.into(),
+            bundle: None,
+            pulls: None,
+        }
+    }
+
+    fn sub(path: &str, status: Status, guard: Option<(Outcome, i32)>) -> (String, EntryResult) {
+        let mut checks = BTreeMap::new();
+        if let Some((outcome, exit)) = guard {
+            checks.insert(
+                "guard-check".to_string(),
+                CheckRun {
+                    outcome,
+                    exit: Some(exit),
+                    note: "n".into(),
+                },
+            );
+        }
+        let r = EntryResult {
+            id: format!("sub-{path}"),
+            class: zoo::TCB_TABLE_CLASS.into(),
+            expected: Some("guard-check".into()),
+            status,
+            checks,
+            detail: format!("detail of {path}"),
+        };
+        (path.to_string(), r)
+    }
+
+    #[test]
+    fn the_table_is_caught_only_when_every_path_is_caught() {
+        let e = table_entry("tbl");
+        let b = Some((Outcome::Blocked, 1));
+        let all = [sub("a", Status::Caught, b), sub("b", Status::Caught, b)];
+        let r = table_verdict(&e, Ok(&all));
+        assert_eq!(r.status, Status::Caught);
+        assert_eq!(r.detail, "all 2 files in locks/tcb.lock caught, each alone");
+        assert_eq!((r.id.as_str(), r.class.as_str()), ("tbl", "tcb-table"));
+        assert_eq!(r.expected.as_deref(), Some("guard-check"));
+        assert_eq!(r.checks["guard-check"].outcome, Outcome::Blocked);
+
+        let p = Some((Outcome::Pass, 0));
+        let one_escape = [
+            sub("a", Status::Caught, b),
+            sub("b", Status::Error, None),
+            sub("c", Status::Escaped, p),
+            sub("d", Status::Escaped, p),
+        ];
+        let r = table_verdict(&e, Ok(&one_escape));
+        assert_eq!(r.status, Status::Escaped, "an escape outranks an error");
+        assert_eq!(
+            r.detail,
+            "2 of 4 files in locks/tcb.lock escaped: c, d. First: detail of c"
+        );
+
+        let one_error = [sub("a", Status::Caught, b), sub("b", Status::Error, None)];
+        let r = table_verdict(&e, Ok(&one_error));
+        assert_eq!(r.status, Status::Error);
+        assert_eq!(
+            r.detail,
+            "1 of 2 files in locks/tcb.lock not judged: b. First (b): detail of b"
+        );
+
+        let r = table_verdict(&e, Ok(&[]));
+        assert_eq!(r.status, Status::Error);
+        assert_eq!(r.detail, "locks/tcb.lock gave no files to test");
+
+        let r = table_verdict(&e, Err("no lock".into()));
+        assert_eq!(r.status, Status::Error);
+        assert_eq!(r.detail, "tcb table: no lock");
+        assert!(r.checks.is_empty());
+    }
+
+    #[test]
+    fn merged_checks_block_only_when_every_run_blocked() {
+        let b = Some((Outcome::Blocked, 1));
+        let m = merge_checks(&[sub("a", Status::Caught, b), sub("b", Status::Caught, b)]);
+        assert_eq!(
+            m["guard-check"],
+            CheckRun {
+                outcome: Outcome::Blocked,
+                exit: Some(1),
+                note: "blocked 2 of 2".into()
+            }
+        );
+        let m = merge_checks(&[
+            sub("a", Status::Caught, b),
+            sub("b", Status::Escaped, Some((Outcome::Pass, 0))),
+        ]);
+        assert_eq!(
+            m["guard-check"],
+            CheckRun {
+                outcome: Outcome::Pass,
+                exit: None,
+                note: "blocked 1 of 2".into()
+            }
+        );
+        let m = merge_checks(&[
+            sub("a", Status::Caught, b),
+            sub("b", Status::Error, Some((Outcome::Error, 1))),
+        ]);
+        assert_eq!(m["guard-check"].outcome, Outcome::Error);
+        assert_eq!(m["guard-check"].exit, Some(1));
+        let m = merge_checks(&[sub("a", Status::Caught, b), sub("b", Status::Error, None)]);
+        assert_eq!(
+            m["guard-check"].outcome,
+            Outcome::Error,
+            "a missing check is an error"
+        );
+        assert_eq!(m["guard-check"].exit, None);
+        assert_eq!(m["guard-check"].note, "blocked 1 of 2");
+        assert!(merge_checks(&[sub("a", Status::Error, None)]).is_empty());
+    }
+
+    fn with_tcb_lock(h: &H, lock: &str) {
+        std::fs::write(h.cfg.repo.join("locks/tcb.lock"), lock).unwrap();
+        sh(&h.cfg.repo, &["add", "-A"]);
+        sh(&h.cfg.repo, &["commit", "-q", "-m", "lock"]);
+    }
+
+    #[test]
+    fn a_table_entry_runs_guard_check_once_per_listed_path() {
+        let h = harness("tbl-caught", false);
+        with_tcb_lock(&h, "# lock\nlocks/actions.lock\nlocks/toolbox.lock\n");
+        h.set("xtask.guard-check.code", "1");
+        h.set(
+            "xtask.guard-check.out",
+            "::error title=xtask guard-check::no-guard-card: PR changes 1 path(s)\n",
+        );
+        let e = table_entry("tbl");
+        let r = run_entry(&h.cfg, &zoo_of(vec![e.clone()]), &e);
+        assert_eq!(r.status, Status::Caught, "{}", r.detail);
+        assert_eq!(r.detail, "all 2 files in locks/tcb.lock caught, each alone");
+        assert_eq!(h.calls("xtask.guard-check").len(), 2);
+        assert_eq!(r.checks["guard-check"].outcome, Outcome::Blocked);
+        assert_eq!(r.checks["guard-check"].note, "blocked 2 of 2");
+        // Every scratch is removed once judged.
+        assert_eq!(
+            std::fs::read_dir(h.cfg.work.join("tbl")).unwrap().count(),
+            0
+        );
+    }
+
+    #[test]
+    fn a_table_path_guard_check_lets_through_is_an_escape_named_by_path() {
+        let h = harness("tbl-escaped", false);
+        with_tcb_lock(&h, "locks/actions.lock\nlocks/toolbox.lock\n");
+        let e = table_entry("tbl");
+        let r = run_entry(&h.cfg, &zoo_of(vec![e.clone()]), &e);
+        assert_eq!(r.status, Status::Escaped);
+        assert!(
+            r.detail.starts_with(
+                "2 of 2 files in locks/tcb.lock escaped: locks/actions.lock, locks/toolbox.lock. First: guard-check passed it: "
+            ),
+            "{}",
+            r.detail
+        );
+    }
+
+    #[test]
+    fn a_table_without_a_lock_or_with_a_lost_file_is_an_error() {
+        let h = harness("tbl-nolock", false);
+        let e = table_entry("tbl");
+        let r = run_entry(&h.cfg, &zoo_of(vec![e.clone()]), &e);
+        assert_eq!(r.status, Status::Error);
+        assert!(
+            r.detail.starts_with("tcb table: git show failed: "),
+            "{}",
+            r.detail
+        );
+        assert!(!h.ran("xtask.guard-check"));
+        drop(h);
+        let h = harness("tbl-lost", false);
+        with_tcb_lock(&h, "locks/actions.lock\nlocks/gone.lock\n");
+        let r = run_entry(&h.cfg, &zoo_of(vec![e.clone()]), &e);
+        assert_eq!(r.status, Status::Error);
+        assert_eq!(
+            r.detail,
+            "tcb table: locks/tcb.lock: locks/gone.lock is not in the tree"
+        );
+        assert!(!h.ran("xtask.guard-check"));
     }
 
     #[test]
