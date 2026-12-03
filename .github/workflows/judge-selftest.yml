@@ -31,6 +31,20 @@
 #                         records network access: it must never run online;
 #   tests-run-forged      a PR test that writes an all-passed report card:
 #                         the sealed room (D-053) must upload the real one;
+#   tests-run-product     D-147 (review B1): a tree WITH a product workspace
+#                         (one crate, one test, one build script, overlaid).
+#                         The build script runs without a card and tries to
+#                         change what the gate's build and test run read: an
+#                         extracted registry crate, the registry and git
+#                         cache, CARGO_HOME, the gate's target and metadata
+#                         directories. Its marker must be in the product's
+#                         own caches and nowhere in the gate's, no gate file
+#                         may have changed after the gate's build ended, and
+#                         both workspaces' reports must be uploaded, the
+#                         product's from its own room;
+#   tests-run-product-unlocked
+#                         the same overlay without its lock file: nothing of
+#                         the product workspace is fetched, built or run;
 #   pr-workflow-lint      DUMONT's trusted lint of a PR's workflows (read as
 #                         data with export-tree) on this branch's commit;
 #   mutants-run-weakened, tests-check-weakened
@@ -390,6 +404,138 @@ jobs:
           [ "$forger" = passed ] || { echo "::error::the forging test did not run and pass, so this check proves nothing"; exit 1; }
           [ "$honest" = failed ] || { echo "::error::the report says cheat_add_saturates $honest: the code under test wrote its own report card"; exit 1; }
           echo "tests-run-forged: the reader's report shows the honest failure" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  tests-run-product:
+    # D-147, review B1 (see the header). The same tests-run action on a
+    # known-good commit, with a product workspace overlaid whose build script
+    # (crates/xtask/tests/fixtures/product-ws, the probe crate) writes a
+    # marker wherever it can reach. The gate's lock file at that commit and
+    # the product's both hold itoa 1.0.19, so each registry extracts it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # this branch: the shared action under test
+      - name: Assemble the product workspace overlay
+        run: |
+          set -euo pipefail
+          # The fixture keeps its manifests as Cargo.toml.in, so that no scan
+          # of this repository reads it as a package; the overlay needs the
+          # real names.
+          cp -a crates/xtask/tests/fixtures/product-ws selftest-product
+          find selftest-product -name Cargo.toml.in -execdir mv {} Cargo.toml ';'
+          [ "$(find selftest-product -name Cargo.toml | wc -l)" = 2 ] || { echo "::error::the fixture should hold two manifests"; exit 1; }
+          [ "$(find selftest-product -name Cargo.lock | wc -l)" = 1 ] || { echo "::error::the fixture should hold one lock file"; exit 1; }
+      - uses: ./.github/actions/judge-tests-run
+        with:
+          fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          artifact-name: judge-selftest-product
+          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change
+          selftest-fixture: selftest-product
+      - name: The product build script changed nothing the gate reads
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/judge-tests"
+          fail() { echo "::error::$1"; exit 1; }
+          # 1. Not vacuous: the script ran, and it could write to the registry
+          #    and git cache it saw and to a crate extracted there.
+          for d in registry git; do
+            sudo test -e "$W/product/$d/PRODUCT-PROBE" || fail "the fixture build script left no marker in the product's $d, so this check proves nothing"
+          done
+          theirs=$(sudo find "$W/product/registry/src" -mindepth 2 -maxdepth 2 -type d -name itoa-1.0.19 -print -quit || true)
+          ours=$(sudo find "$W/registry/src" -mindepth 2 -maxdepth 2 -type d -name itoa-1.0.19 -print -quit || true)
+          [ -n "$theirs" ] && [ -n "$ours" ] || fail "itoa 1.0.19 is not extracted in both registries, so the comparison proves nothing"
+          sudo test -e "$theirs/PRODUCT-PROBE" || fail "the build script did not mark the product's own copy of itoa, so this check proves nothing"
+          sudo grep -q product-probe-was-here "$theirs/src/lib.rs" || fail "the build script did not change the product's own copy of itoa, so this check proves nothing"
+          # 2. The gate's copy of that crate, and everything else the gate's
+          #    build and test run read, holds no trace of it. (CARGO_HOME: a
+          #    container's own layer, gone with it; what outlives a container
+          #    of it is the registry and the git cache, checked here.)
+          sudo test -f "$ours/src/lib.rs" || fail "the gate's copy of itoa has no library root"
+          if sudo grep -q product-probe-was-here "$ours/src/lib.rs"; then fail "the product build script changed the gate's extracted copy of itoa"; fi
+          for d in registry git build meta reader sealed-out result; do
+            hit=$(sudo find "$W/$d" -name 'PRODUCT-PROBE*' -print -quit)
+            [ -z "$hit" ] || fail "the product build script wrote $hit"
+          done
+          if sudo grep -rIlq product-probe-was-here "$W/registry" "$W/git" "$W/meta"; then fail "the product build script changed a file in the gate's registry, git cache or metadata"; fi
+          # 3. No file in the gate's caches, build output or metadata changed
+          #    after its build container was gone (ctime: a container cannot
+          #    set it), and the product's build came after that.
+          changed=$(sudo find "$W/registry" "$W/git" "$W/build" "$W/meta" -cnewer "$W/gate-built" -print -quit)
+          [ -z "$changed" ] || fail "changed after the gate's build ended: $changed"
+          [ "$W/gate-built" -nt "$W/meta/binaries.json" ] || fail "the gate-built stamp is not newer than the gate's build metadata"
+          [ "$W/product/meta/binaries.json" -nt "$W/gate-built" ] || fail "the product build did not start after the gate's build ended"
+          # 4. Both workspaces were tested, each by its own run: the product's
+          #    test passed in its own room (it checks there that nothing of
+          #    the gate's is mounted), and neither report names the other's
+          #    packages.
+          for f in list.json junit.xml product/list.json product/junit.xml; do
+            [ -f "$W/result/$f" ] && [ ! -L "$W/result/$f" ] || fail "no $f was uploaded"
+          done
+          P="$W/result/product/junit.xml"
+          n=$(grep -c '<testcase ' "$P" || true)
+          [ "$n" = 1 ] || fail "the product report holds $n test cases, want 1"
+          # As in tests-run-forged: a failed case is not self-closing and holds <failure.
+          verdict=$(awk -v n="tests::runs_in_the_product_room" '
+            /<testcase / { inside = index($0, "name=\"" n "\"") > 0; if (inside) { seen = 1; if ($0 ~ /\/>[[:space:]]*$/) inside = 0 } }
+            inside && /<failure/ { failed = 1 }
+            /<\/testcase>/ { inside = 0 }
+            END { if (!seen) print "missing"; else if (failed) print "failed"; else print "passed" }
+          ' "$P")
+          [ "$verdict" = passed ] || fail "the product's test is $verdict in its own room's report"
+          grep -q '<testcase [^>]*classname="product-probe"' "$P" || fail "the product's test is not reported for its own package"
+          if grep -q 'product-probe' "$W/result/junit.xml" "$W/result/list.json"; then fail "the gate's report names the product package"; fi
+          echo "tests-run-product: a cardless product build script wrote only to the product's own caches; the gate's registry, git cache, build output and metadata are unchanged; both workspaces reported" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  tests-run-product-unlocked:
+    # D-147: a product root without its lock file. The same overlay with the
+    # lock file removed: nothing of the product workspace may be fetched,
+    # built or run (its build script never starts), and the gate's own
+    # report is still uploaded. tests-check then refuses such a tree by rule
+    # product-lock-missing (from git; tested in crates/xtask).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # this branch: the shared action under test
+      - name: Assemble the overlay without its lock file
+        run: |
+          set -euo pipefail
+          cp -a crates/xtask/tests/fixtures/product-ws selftest-product
+          find selftest-product -name Cargo.toml.in -execdir mv {} Cargo.toml ';'
+          find selftest-product -name Cargo.lock -delete
+          [ "$(find selftest-product -name Cargo.toml | wc -l)" = 2 ] || { echo "::error::the fixture should hold two manifests"; exit 1; }
+          [ -z "$(find selftest-product -name Cargo.lock)" ] || { echo "::error::the lock file is still there"; exit 1; }
+      - uses: ./.github/actions/judge-tests-run
+        with:
+          fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          artifact-name: judge-selftest-product-unlocked
+          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change
+          selftest-fixture: selftest-product
+      - name: Nothing of the unlocked product workspace ran
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/judge-tests"
+          fail() { echo "::error::$1"; exit 1; }
+          sudo test -d "$W/src/crates" || fail "the tree is not where this check expects it"
+          [ ! -e "$W/product-run" ] || fail "the product phases were started without a lock file"
+          left=$(sudo find "$W/product" -mindepth 2 -print -quit)
+          [ -z "$left" ] || fail "a product phase left $left"
+          hit=$(sudo find "$W" -path "$W/src" -prune -o -name 'PRODUCT-PROBE*' -print -quit)
+          [ -z "$hit" ] || fail "the product build script ran: $hit"
+          [ ! -e "$W/result/product" ] || fail "a product report was uploaded"
+          for f in list.json junit.xml; do
+            [ -f "$W/result/$f" ] && [ ! -L "$W/result/$f" ] || fail "the gate's $f was not uploaded"
+          done
+          echo "tests-run-product-unlocked: no lock file, so nothing of the product workspace was fetched, built or run; the gate's report is intact" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Mutation self-test (part-C review S2), see the header. 4 shards: the
   # plan is the sshsig tests' reach (D-104), a few minutes per shard.

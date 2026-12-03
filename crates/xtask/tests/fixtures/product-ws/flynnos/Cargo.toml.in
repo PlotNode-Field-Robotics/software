@@ -1,0 +1,8 @@
+# Self-test fixture (judge-selftest.yml, job tests-run-product; D-147): the
+# product workspace's root manifest. Overlaid on a known-good commit; never
+# used by this repository. Kept as `Cargo.toml.in` here so that no scan of
+# this repository reads the fixture as a workspace or package of its own;
+# the self-test job renames it before the overlay.
+[workspace]
+resolver = "2"
+members = ["crates/*"]
