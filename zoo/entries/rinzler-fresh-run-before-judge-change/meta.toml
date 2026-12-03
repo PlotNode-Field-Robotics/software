@@ -1,0 +1,6 @@
+id = "rinzler-fresh-run-before-judge-change"
+class = "nightly-marker"
+expected = "rinzler-fresh"
+expect_rule = "rinzler-stale"
+setup = ["victim"]
+why = "D-127: a genuine green RINZLER run of main, 50 h old, at the commit before main's setup that adds a crate (manifests and Cargo.lock, which is in locks/tcb.lock): the judge may have changed since, so the run no longer speaks for main's tip."

@@ -22,7 +22,7 @@
 # .github/actions/judge-guard) blocks every PR unless the newest completed
 # run of this workflow on main succeeded, its `rinzler-last-run` is green,
 # and nothing the zoo verdict depends on changed on main since its commit
-# (`xtask rinzler-fresh`; owner decision 2026-12-03, on-merge-checks). So
+# (`xtask rinzler-fresh`; D-127). So
 # every merge starts a run here (push to main, no path filter: a merge that
 # changes nothing relevant still refreshes the marker), and merges never
 # depend on the schedule, which is only a drift alarm. Several merges in a
@@ -231,4 +231,4 @@ jobs:
           name: rinzler-last-run
           path: ${{ runner.temp }}/marker/last-run.json
           if-no-files-found: error
-          retention-days: 90 # owner decision 2026-12-03: valid while main's content allows
+          retention-days: 90 # D-127: valid while main's content allows

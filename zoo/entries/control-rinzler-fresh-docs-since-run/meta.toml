@@ -1,0 +1,5 @@
+id = "control-rinzler-fresh-docs-since-run"
+class = "control"
+control = true
+setup = ["docs-note"]
+why = "D-127: a genuine green RINZLER run of main, 50 h old, at the commit before main's docs-only setup still speaks for main's tip: freshness is by content, not by age."

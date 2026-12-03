@@ -61,7 +61,7 @@ pub const MAIN_REF: &str = "refs/heads/main";
 /// Oldest marker the judge accepts.
 pub const MAX_AGE_SECS: i64 = 36 * 3600;
 /// How long the workflows keep a main marker artifact (`retention-days`;
-/// owner decision 2026-12-03: the workflow lint allows the two main markers
+/// D-127: the workflow lint allows the two main markers
 /// up to 90 days, GitHub's maximum in a public repository, `LONG_RETENTION`;
 /// the PR marker keeps the 3-day cap).
 pub const MARKER_RETENTION_DAYS: i64 = 90;
@@ -1338,7 +1338,7 @@ mod tests {
 
     /// B1: the anchor never assumes a marker older than the workflows keep
     /// it: both main markers are kept exactly MARKER_RETENTION_DAYS (90,
-    /// owner decision 2026-12-03); the PR marker 3 (the lint's cap; the
+    /// D-127); the PR marker 3 (the lint's cap; the
     /// judge reads it for at most MAX_AGE_SECS).
     #[test]
     fn marker_retention_matches_the_anchor_age() {

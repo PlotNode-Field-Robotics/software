@@ -4,8 +4,7 @@
 # This workflow runs it on main instead, and the judge's guard job (shared
 # with SAILER's merge) blocks every PR while the newest completed run here is
 # red, or main changed since its commit what its plan would mutate (`xtask
-# mutants-fresh`, rule mutants-stale; owner decision 2026-12-03,
-# on-merge-checks). Every merge starts a run (push to main, no path filter:
+# mutants-fresh`, rule mutants-stale; D-127). Every merge starts a run (push to main, no path filter:
 # a merge with nothing to mutate is a cheap mode=none run that refreshes the
 # marker); the schedule is only a drift alarm, nothing depends on it. Merges
 # in a row queue (cancel-in-progress: false; one pending run, the newest). A
@@ -267,4 +266,4 @@ jobs:
           name: mutants-nightly-marker
           path: ${{ runner.temp }}/marker/last-run.json
           if-no-files-found: error
-          retention-days: 90 # owner decision 2026-12-03: valid while main's content allows
+          retention-days: 90 # D-127: valid while main's content allows

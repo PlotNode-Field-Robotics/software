@@ -2308,7 +2308,7 @@ mod tests {
         assert!(nightly.contains("name: mutants-nightly-marker"));
     }
 
-    /// Owner decision 2026-12-03 (on-merge-checks): both main runs start on
+    /// D-127: both main runs start on
     /// every push to main and only there, never cancel a run in progress,
     /// keep their marker 90 days, and still keep a schedule (drift alarm).
     #[test]

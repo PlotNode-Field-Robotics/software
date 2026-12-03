@@ -1,0 +1,17 @@
+{"api": {
+  "artifacts.json": {"artifacts": [{"id": 31, "name": "rinzler-last-run", "expired": false,
+    "created_at": "%%RINZLER:stale_at%%", "workflow_run": {"id": 41, "repository_id": 5,
+    "head_repository_id": 5, "head_branch": "main", "head_sha": "%%RINZLER:main_parent%%"}}]},
+  "run-41.json": {"id": 41, "path": ".github/workflows/rinzler.yml", "event": "push",
+    "head_branch": "main", "head_sha": "%%RINZLER:main_parent%%", "status": "completed",
+    "conclusion": "success", "run_attempt": 1, "repository": {"id": 5}, "head_repository": {"id": 5}},
+  "runs.json": {"workflow_runs": [{"id": 41, "path": ".github/workflows/rinzler.yml",
+    "event": "push", "head_branch": "main", "head_sha": "%%RINZLER:main_parent%%",
+    "status": "completed", "conclusion": "success", "run_attempt": 1,
+    "repository": {"id": 5}, "head_repository": {"id": 5}}]},
+  "run-41-artifacts.json": {"artifacts": [{"name": "rinzler-last-run"}]},
+  "marker-31.json": {"format": "rinzler-last-run/2", "sha": "%%RINZLER:main_parent%%", "run_id": 41,
+    "run_attempt": 1, "event": "push", "ref": "refs/heads/main", "finished_at": %%RINZLER:stale_unix%%,
+    "score": {"entries": 40, "caught": 37, "escaped": 0, "errors": 0, "controls": 3, "controls_ok": 3},
+    "zoo_diff_ok": true, "ok": true}
+}}
