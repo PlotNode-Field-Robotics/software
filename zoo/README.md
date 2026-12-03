@@ -53,6 +53,8 @@ delete of the old entry's files.
   `victim-buildhelper.diff` (the old `[build_dependencies]` spelling).
   `docs-note.diff` adds one docs file (a change on main no verdict depends
   on, for the freshness-by-content control).
+  `rust-note.diff` adds one Rust binary file to the flynn crate (Rust code
+  a mutation run's diff run mutates, D-127).
 - `entries/<id>/meta.toml`:
   - `id` (= directory name), `class`, `why`;
   - `expected`: the check that must catch it, and exactly one of
@@ -84,7 +86,11 @@ delete of the old entry's files.
   `fresh_unix` (2 h before now), `stale_at` / `stale_unix` (50 h before),
   `main_parent` (the commit before the scratch main, i.e. main itself when
   the entry has a setup: a run there, with the setup as what main changed
-  since, tests freshness by content, owner decision 2026-12-03).
+  since, tests freshness by content, D-127).
+- `entries/<id>/rinzler.json.tmpl`: `rinzler-fresh` entries (D-127) and
+  controls only: the same shape as `mutants.json.tmpl` for main's RINZLER
+  marker (`rinzler-last-run`); RINZLER runs `xtask rinzler-fresh` over it;
+  caught = rule `rinzler-stale`. Same placeholders.
 - `entries/<id>/pulls.json.tmpl`: `resolve-pr` entries only: the open-PR
   list the judge resolves the evidence run's PR from (liveness attacks such
   as a decoy PR at the same head sha; caught = the victim PR #1 from

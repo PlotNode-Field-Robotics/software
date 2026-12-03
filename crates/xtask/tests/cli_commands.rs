@@ -2273,7 +2273,7 @@ fn mutants_marker_anchor_and_fresh_round_trip() {
         "2026-11-29T08:00:00Z",
         &green,
     );
-    // Owner decision 2026-12-03 (on-merge-checks): 50 h old but run at
+    // D-127: 50 h old but run at
     // main's tip passes; once main's code changed since, it blocks.
     let o = fresh(&stale_api, &[]);
     assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
@@ -2419,7 +2419,7 @@ fn check_tests_no_mutants_leaves_mutation_to_the_nightly() {
     );
 }
 
-/// Owner decision 2026-12-03 (on-merge-checks): `rinzler-fresh` passes a
+/// D-127: `rinzler-fresh` passes a
 /// green main run while nothing the zoo verdict depends on changed since its
 /// commit, however old, and blocks once a trusted-base file changed.
 #[test]

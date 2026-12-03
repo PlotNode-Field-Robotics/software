@@ -1,0 +1,6 @@
+id = "mutants-fresh-run-before-rust-change"
+class = "nightly-marker"
+expected = "mutants-fresh"
+expect_rule = "mutants-stale"
+setup = ["rust-note"]
+why = "D-127: a genuine green mutation run, 50 h old, at the commit before main's setup that adds one Rust file to an existing crate (no manifest, lock or build file): the plan's diff run would mutate it, so the run no longer speaks for main's tip."

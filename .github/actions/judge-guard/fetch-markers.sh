@@ -13,7 +13,7 @@
 # instead of being invisible (S1 of the part-C review).
 # Also its newest 5 runs on main of any status (runs-live.json): the judge
 # names a queued or running run of main's tip from it when the newest
-# completed run no longer speaks for the tip (owner decision 2026-12-03),
+# completed run no longer speaks for the tip (D-127),
 # as information only.
 # Needs GH_TOKEN (actions: read) and REPO in the environment.
 # (Shell: glue around the gh CLI, jq and unzip.)

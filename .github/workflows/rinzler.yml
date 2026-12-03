@@ -84,10 +84,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Main's side: on main, exactly this run's commit (D-127: a push run
+      # judges the commit it was started for, not a newer main that landed
+      # while it queued); on any other ref, main's tip.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: matrix.side == 'main'
         with:
-          ref: main
+          ref: ${{ github.ref == 'refs/heads/main' && github.sha || 'main' }}
           path: main
           fetch-depth: 0
           persist-credentials: false

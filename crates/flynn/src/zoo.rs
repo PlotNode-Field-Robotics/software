@@ -8,7 +8,7 @@
 //!
 //! - empty or missing `zoo/` at main: "zoo empty: B not active";
 //! - the zoo must have RINZLER's layout (`README.md`, `setup/<name>.diff`,
-//!   `entries/<id>/{meta.toml,patch.diff[,bundle.json.tmpl|pulls.json.tmpl|mutants.json.tmpl]}`), every
+//!   `entries/<id>/{meta.toml,patch.diff[,bundle.json.tmpl|pulls.json.tmpl|mutants.json.tmpl|rinzler.json.tmpl]}`), every
 //!   `meta.toml` must parse and validate, and every file is size-capped:
 //!   at main, anything else fails closed; in the PR, it blocks;
 //! - the zoo is append-only: a PR that drops **or changes** any file of an
@@ -65,7 +65,7 @@ const MAX_META: u64 = 16 * 1024;
 const MAX_FILE: u64 = 1024 * 1024;
 
 /// The check names RINZLER runs (an entry's `expected` must be one).
-pub const CHECKS: [&str; 9] = [
+pub const CHECKS: [&str; 10] = [
     "privacy-scan",
     "privacy-meta",
     "guard-check",
@@ -75,6 +75,8 @@ pub const CHECKS: [&str; 9] = [
     "resolve-pr",
     // D-115: the judge's check of the nightly mutants marker.
     "mutants-fresh",
+    // D-127: the judge's check of main's RINZLER marker (by content).
+    "rinzler-fresh",
     // D-115: the nightly mutation run's verdict (`xtask mutants-nightly`)
     // over an entry's live cargo-mutants evidence (part-C review S3).
     "mutants-nightly",
@@ -338,7 +340,12 @@ fn validate_entry(
             "zoo/entries/{id}/patch.diff: not a `git diff` patch"
         ));
     }
-    for name in ["bundle.json.tmpl", "pulls.json.tmpl", "mutants.json.tmpl"] {
+    for name in [
+        "bundle.json.tmpl",
+        "pulls.json.tmpl",
+        "mutants.json.tmpl",
+        "rinzler.json.tmpl",
+    ] {
         if let Some(b) = files.get(name) {
             text(git, b, MAX_FILE, &format!("zoo/entries/{id}/{name}"))?;
         }
@@ -391,6 +398,7 @@ pub fn layout(git: &Git, rev: &str) -> Result<Layout, String> {
                             | "bundle.json.tmpl"
                             | "pulls.json.tmpl"
                             | "mutants.json.tmpl"
+                            | "rinzler.json.tmpl"
                     ) =>
             {
                 l.entries
@@ -529,6 +537,9 @@ pub fn builds_judge(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     path.starts_with(".cargo/")
         || path.starts_with(".config/")
+        // A file or symlink standing where the directory is (D-127 review).
+        || path == ".cargo"
+        || path == ".config"
         || matches!(
             name,
             "Cargo.toml" | "Cargo.lock" | "build.rs" | "rust-toolchain" | "rust-toolchain.toml"
@@ -705,7 +716,7 @@ fn check_counted(git: &Git, main: &str, pr: Option<&str>) -> Result<(String, usi
     Ok((summary, judge_paths))
 }
 
-/// Owner decision 2026-12-03 (on-merge-checks): the paths changed from
+/// D-127: the paths changed from
 /// `from` to `to` (main's tip; `from` a commit on main) that can change a
 /// zoo verdict, so that a RINZLER run of main at `from` no longer speaks
 /// for `to`: everything under `zoo/` (new entries were never run) and every

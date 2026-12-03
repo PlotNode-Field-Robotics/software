@@ -1,0 +1,15 @@
+diff --git a/crates/flynn/src/bin/zoo-setup-note.rs b/crates/flynn/src/bin/zoo-setup-note.rs
+new file mode 100644
+index 0000000..3b18e51
+--- /dev/null
++++ b/crates/flynn/src/bin/zoo-setup-note.rs
+@@ -0,0 +1,9 @@
++//! Rust code added on main after a run (a zoo setup): a mutation run's plan
++//! mutates it, so an older run no longer speaks for main.
++fn note() -> u32 {
++    7
++}
++
++fn main() {
++    println!("{}", note());
++}

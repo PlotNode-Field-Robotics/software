@@ -739,6 +739,12 @@ fn checks(cfg: &Config, e: &Entry, s: &Scratch) -> Result<BTreeMap<String, Ran>,
             mutants_fresh(cfg, s, tmpl, want_for("mutants-fresh"))?,
         );
     }
+    if let Some(tmpl) = &e.rinzler {
+        out.insert(
+            "rinzler-fresh".into(),
+            fresh_check(cfg, s, tmpl, want_for("rinzler-fresh"), &RINZLER_FRESH)?,
+        );
+    }
     Ok(out)
 }
 
@@ -771,6 +777,43 @@ fn mutants_vars(now: i64) -> Vec<(&'static str, String)> {
 /// the scratch main commit and the runner's clock, as judge-guard runs it.
 /// Caught = the night is refused (rule mutants-stale); a control must pass.
 fn mutants_fresh(cfg: &Config, s: &Scratch, tmpl: &str, want: Option<&str>) -> Result<Ran, String> {
+    fresh_check(cfg, s, tmpl, want, &MUTANTS_FRESH)
+}
+
+/// A judge check of a main marker over an entry's API data: the xtask
+/// command, its API directory option, the template's file name, and the
+/// prefix of the scratch files it writes.
+struct Fresh {
+    check: &'static str,
+    api_opt: &'static str,
+    tmpl: &'static str,
+    prefix: &'static str,
+}
+
+const MUTANTS_FRESH: Fresh = Fresh {
+    check: "mutants-fresh",
+    api_opt: "--mutants-api",
+    tmpl: "mutants.json.tmpl",
+    prefix: "mutants",
+};
+
+/// D-127: main's RINZLER marker, judged by `xtask rinzler-fresh` (content).
+const RINZLER_FRESH: Fresh = Fresh {
+    check: "rinzler-fresh",
+    api_opt: "--rinzler-api",
+    tmpl: "rinzler.json.tmpl",
+    prefix: "rinzler",
+};
+
+/// The judge's `xtask <check>` over the entry's API data (`f`), at the
+/// scratch main commit and the runner's clock, as judge-guard runs it.
+fn fresh_check(
+    cfg: &Config,
+    s: &Scratch,
+    tmpl: &str,
+    want: Option<&str>,
+    f: &Fresh,
+) -> Result<Ran, String> {
     let mut vars = s.vars.clone();
     vars.extend([
         ("main", s.base.clone()),
@@ -778,9 +821,9 @@ fn mutants_fresh(cfg: &Config, s: &Scratch, tmpl: &str, want: Option<&str>) -> R
         ("main_parent", main_parent(cfg, s)),
     ]);
     vars.extend(mutants_vars(cfg.now));
-    let t: MutantsApi = serde_json::from_str(&zoo::fill(tmpl, &vars)?)
-        .map_err(|e| format!("mutants.json.tmpl: {e}"))?;
-    let dir = s.dir.join("mutants-api");
+    let t: MutantsApi =
+        serde_json::from_str(&zoo::fill(tmpl, &vars)?).map_err(|e| format!("{}: {e}", f.tmpl))?;
+    let dir = s.dir.join(format!("{}-api", f.prefix));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     for (name, v) in &t.api {
         let ok = name.ends_with(".json")
@@ -789,15 +832,15 @@ fn mutants_fresh(cfg: &Config, s: &Scratch, tmpl: &str, want: Option<&str>) -> R
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
             && !name.starts_with('.');
         if !ok {
-            return Err(format!("mutants.json.tmpl: bad api file name {name:?}"));
+            return Err(format!("{}: bad api file name {name:?}", f.tmpl));
         }
         write(&dir.join(name), &v.to_string())?;
     }
     let git_dir = s.repo.join(".git");
     let now = cfg.now.to_string();
     let mut args = vec![
-        "mutants-fresh".to_string(),
-        "--mutants-api".into(),
+        f.check.to_string(),
+        f.api_opt.into(),
         p(&dir)?.into(),
         "--git-dir".into(),
         p(&git_dir)?.into(),
@@ -807,11 +850,11 @@ fn mutants_fresh(cfg: &Config, s: &Scratch, tmpl: &str, want: Option<&str>) -> R
         now,
     ];
     if let Some(g) = &t.guard {
-        let f = s.dir.join("mutants-guard.json");
-        write(&f, &g.to_string())?;
+        let file = s.dir.join(format!("{}-guard.json", f.prefix));
+        write(&file, &g.to_string())?;
         args.extend([
             "--guard".into(),
-            p(&f)?.into(),
+            p(&file)?.into(),
             "--head".into(),
             s.head.clone(),
         ]);
@@ -821,7 +864,7 @@ fn mutants_fresh(cfg: &Config, s: &Scratch, tmpl: &str, want: Option<&str>) -> R
     Ok(ran(&o, want))
 }
 
-/// Owner decision 2026-12-03 (on-merge-checks): the scratch main's parent
+/// D-127: the scratch main's parent
 /// (main itself when the entry has a setup), so a template can name a run of
 /// an earlier main commit and the setup is what main changed since; "" when
 /// there is none (a marker naming it is then refused).
@@ -2482,6 +2525,7 @@ exit $c
             bundle: None,
             pulls: None,
             mutants: None,
+            rinzler: None,
         }
     }
 
@@ -2842,7 +2886,60 @@ exit $c
         assert!(s.head_tree.join("one.txt").exists());
     }
 
-    /// Owner decision 2026-12-03: `%%RINZLER:main_parent%%` is the commit
+    /// D-127: `rinzler-fresh` entries hand the judge's `xtask rinzler-fresh`
+    /// the template's API files with `--rinzler-api`, the scratch main as
+    /// `--rev` and the card (if any); a refusal with rinzler-stale is a catch.
+    #[test]
+    fn rinzler_fresh_runs_the_judge_over_the_entry_api_data() {
+        let h = harness("rf", false);
+        let mut m = meta("rf");
+        m.expected = Some("rinzler-fresh".into());
+        let mut e = entry(m);
+        e.rinzler = Some(
+            r#"{"api": {"runs.json": {"p": "%%RINZLER:main_parent%%", "m": "%%RINZLER:main%%"}},
+                "guard": {"guarded": true, "comment_id": 7, "head": "%%RINZLER:head%%"}}"#
+                .into(),
+        );
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        h.set("xtask.rinzler-fresh.code", "1");
+        h.set(
+            "xtask.rinzler-fresh.out",
+            "::error title=xtask rinzler-fresh::rinzler-stale: the nightly RINZLER run on main: red\n",
+        );
+        let out = checks(&h.cfg, &e, &s).unwrap();
+        assert!(!out.contains_key("mutants-fresh"));
+        let r = &out["rinzler-fresh"];
+        assert_eq!(r.run.outcome, Outcome::Blocked);
+        assert!(caught_for_reason(
+            "rinzler-fresh",
+            &r.text,
+            Want::Rule("rinzler-stale")
+        ));
+        let a = h.args("xtask.rinzler-fresh");
+        assert_eq!(a[0], "rinzler-fresh");
+        let at = |k: &str| a[a.iter().position(|x| x == k).unwrap() + 1].clone();
+        assert_eq!(at("--rev"), s.base);
+        assert_eq!(at("--head"), s.head);
+        assert!(at("--guard").ends_with("rinzler-guard.json"));
+        let api: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(Path::new(&at("--rinzler-api")).join("runs.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(api["m"], s.base.as_str());
+        assert!(at("--rinzler-api").ends_with("rinzler-api"));
+        let bad = fresh_check(
+            &h.cfg,
+            &s,
+            r#"{"api": {"../x.json": {}}}"#,
+            None,
+            &RINZLER_FRESH,
+        )
+        .err()
+        .unwrap_or_default();
+        assert_eq!(bad, "rinzler.json.tmpl: bad api file name \"../x.json\"");
+    }
+
+    /// D-127: `%%RINZLER:main_parent%%` is the commit
     /// before the scratch main (main itself under a setup); "" without one.
     #[test]
     fn mutants_fresh_names_the_commit_before_the_scratch_main() {
@@ -3929,6 +4026,7 @@ exit $c
             bundle: None,
             pulls: None,
             mutants: None,
+            rinzler: None,
         }
     }
 

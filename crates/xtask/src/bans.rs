@@ -159,8 +159,8 @@ fn plan_note(plan: &mutants::Plan) -> String {
 }
 
 /// What a mutation run at `rev` must redo after a green run at `anchor` (a
-/// commit on main, an ancestor of `rev`). Owner decision 2026-12-03
-/// (on-merge-checks): the mutation run's plan job (`xtask mutants-anchor`)
+/// commit on main, an ancestor of `rev`). D-127, D-144: the mutation run's
+/// plan job (`xtask mutants-anchor`)
 /// and the judge (`xtask mutants-fresh`) both ask this, so "nothing to
 /// mutate since the last green run" and "that green run still speaks for
 /// main" are one answer.
@@ -170,9 +170,46 @@ pub enum Redo {
     Nothing,
     /// Rust code, tests or package files changed: the plan's runs.
     Diff(Vec<&'static str>),
-    /// The mutants locks or a file that steers the build changed (why):
-    /// every mutant's verdict may differ, so a full run.
+    /// The mutants locks, the mutation tooling or a file that steers the
+    /// build changed (why): every mutant's verdict may differ, so a full run
+    /// (D-144).
     Full(String),
+}
+
+/// Files that decide which mutants exist or how every one of them is run
+/// and judged, beyond the Rust code a diff run mutates (D-144): the three
+/// mutants locks; the sealed image that supplies cargo-mutants and the
+/// toolchain (`locks/toolbox.lock`, `toolbox/`); the actions and the
+/// workflow that run and judge the shards (and the runner install of
+/// cargo-mutants); and xtask's mutation engine (`mutants.rs` the rules,
+/// `mutrun.rs` the sealed run, `mutcover.rs` what a packages run covers).
+/// A bare name (a file where the directory is) counts too.
+pub const MUTATION_TOOLING: [&str; 12] = [
+    mutants::MISSED_LOCK,
+    mutants::UNVIABLE_LOCK,
+    mutants::FLOOR_LOCK,
+    "locks/toolbox.lock",
+    "toolbox",
+    ".github/actions/install-cargo-mutants",
+    ".github/actions/mutants-shard",
+    ".github/actions/mutants-verdict",
+    ".github/workflows/mutants-nightly.yml",
+    "crates/xtask/src/mutants.rs",
+    "crates/xtask/src/mutrun.rs",
+    "crates/xtask/src/mutcover.rs",
+];
+
+/// D-144: does a change to `path` make the next mutation run on main full?
+/// [`MUTATION_TOOLING`] (a listed file, or anything under a listed
+/// directory) or a build-steering file ([`flynn::zoo::builds_judge`]).
+pub fn forces_full(path: &str) -> bool {
+    flynn::zoo::builds_judge(path)
+        || MUTATION_TOOLING.iter().any(|t| {
+            path == *t
+                || path
+                    .strip_prefix(t)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
 }
 
 pub fn redo(git_dir: &str, anchor: &str, rev: &str) -> Result<Redo, String> {
@@ -183,9 +220,7 @@ pub fn redo(git_dir: &str, anchor: &str, rev: &str) -> Result<Redo, String> {
         .raw_diff(anchor, rev)?
         .into_iter()
         .map(|c| c.path)
-        .filter(|p| {
-            p == mutants::MISSED_LOCK || p == mutants::UNVIABLE_LOCK || flynn::zoo::builds_judge(p)
-        })
+        .filter(|p| forces_full(p))
         .collect();
     if !steering.is_empty() {
         return Ok(Redo::Full(format!(
@@ -379,7 +414,7 @@ mod tests {
         .unwrap();
     }
 
-    /// Owner decision 2026-12-03 (on-merge-checks): one answer for the
+    /// D-127: one answer for the
     /// mutation run's plan and the judge's freshness: nothing, the plan's
     /// runs, or a full run when the locks or the build changed.
     #[test]
@@ -406,10 +441,15 @@ mod tests {
         for p in [
             mutants::MISSED_LOCK,
             mutants::UNVIABLE_LOCK,
+            mutants::FLOOR_LOCK,
             "Cargo.lock",
             "rust-toolchain.toml",
             ".cargo/config.toml",
             "crates/v/build.rs",
+            "locks/toolbox.lock",
+            "toolbox/Dockerfile",
+            ".github/actions/mutants-shard/action.yml",
+            ".github/workflows/mutants-nightly.yml",
         ] {
             r.git(&["read-tree", &docs]);
             let to = r.tree(&[("100644", &x, p)]);
@@ -433,6 +473,50 @@ mod tests {
             )))
         );
         assert!(redo(&gd, &"0".repeat(40), &docs).is_err());
+    }
+
+    /// D-144: the tooling list, file by file and directory by directory,
+    /// with the near misses that must stay a diff run (or nothing).
+    #[test]
+    fn forces_full_names_exactly_the_mutation_tooling() {
+        for p in [
+            "locks/mutants-missed.lock",
+            "locks/mutants-unviable.lock",
+            "locks/mutants-floor.lock",
+            "locks/toolbox.lock",
+            "toolbox",
+            "toolbox/Dockerfile",
+            "toolbox/x/y.sh",
+            ".github/actions/install-cargo-mutants",
+            ".github/actions/install-cargo-mutants/action.yml",
+            ".github/actions/mutants-shard/action.yml",
+            ".github/actions/mutants-verdict/action.yml",
+            ".github/workflows/mutants-nightly.yml",
+            "crates/xtask/src/mutants.rs",
+            "crates/xtask/src/mutrun.rs",
+            "crates/xtask/src/mutcover.rs",
+            "Cargo.toml",
+            ".cargo",
+            "crates/v/build.rs",
+        ] {
+            assert!(forces_full(p), "{p}");
+        }
+        for p in [
+            "toolboxes/x",
+            "locks/toolbox.lock.bak",
+            "locks/tcb.lock",
+            ".github/actions/mutants-shard-x/action.yml",
+            ".github/actions/judge-guard/action.yml",
+            ".github/workflows/mutants-nightly.yml.bak",
+            ".github/workflows/judge.yml",
+            "crates/xtask/src/mutants.rs.orig",
+            "crates/xtask/src/mut_tests/mutants.rs",
+            "crates/xtask/src/bans.rs",
+            "docs/gate.md",
+        ] {
+            assert!(!forces_full(p), "{p}");
+        }
+        assert_eq!(MUTATION_TOOLING.len(), 12);
     }
 
     #[test]

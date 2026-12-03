@@ -23,7 +23,7 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 pub const MAX_RETENTION_DAYS: i64 = 3;
 
-/// Owner decision 2026-12-03 (on-merge-checks): the main markers the judge
+/// D-127: the main markers the judge
 /// reads, as (workflow file, artifact name), may be kept up to
 /// [`MAX_MARKER_RETENTION_DAYS`], so that a quiet main stays open without a
 /// schedule. Each is one small JSON verdict of a run of main's own code (no
@@ -656,8 +656,8 @@ pub fn check_selftest_parity(judge: &str, selftest: &str) -> Vec<String> {
 /// `--mutants-shards`. Without it, that action must take no `mutants-shards`
 /// and call `check-tests --no-mutants`, and `mutants-nightly.yml` must be
 /// the nightly whose marker the guard reads: on schedule and
-/// workflow_dispatch, and optionally on push to the branch main only (owner
-/// decision 2026-12-03, on-merge-checks: [`main_push_only`]), with an
+/// workflow_dispatch, and optionally on push to the branch main only (D-127,
+/// [`main_push_only`]), with an
 /// `if: always()` job whose `if: always()` upload-artifact step is named
 /// `mutants-nightly-marker`.
 pub const NIGHTLY_WORKFLOW: &str = "mutants-nightly.yml";
@@ -2627,7 +2627,7 @@ mod tests {
             "on: [workflow_dispatch, schedule]\n",
         );
         assert_eq!(check(&list), Vec::<String>::new());
-        // Owner decision 2026-12-03 (on-merge-checks): push to main only.
+        // D-127: push to main only.
         let with_push = |push: &str| {
             SHAPE_NIGHTLY.replace(
                 "  workflow_dispatch:\n",
@@ -2767,7 +2767,7 @@ mod tests {
         );
     }
 
-    /// Owner decision 2026-12-03 (on-merge-checks): the two main markers may
+    /// D-127: the two main markers may
     /// be kept up to 90 days, by workflow and artifact name; nothing else.
     #[test]
     fn marker_retention_up_to_90_days_for_the_main_markers_only() {

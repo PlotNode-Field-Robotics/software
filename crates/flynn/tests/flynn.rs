@@ -936,7 +936,10 @@ fn zoo_trigger_build_steering_files_count_even_when_not_listed() {
     assert!(!flynn::zoo::builds_judge("crates/x/tests/t.rs"));
     assert!(!flynn::zoo::builds_judge("crates/x/build.rs.bak"));
     assert!(!flynn::zoo::builds_judge("docs/Cargo.tomls"));
-    assert!(!flynn::zoo::builds_judge(".cargo"));
+    assert!(flynn::zoo::builds_judge(".cargo"));
+    assert!(flynn::zoo::builds_judge(".config"));
+    assert!(!flynn::zoo::builds_judge(".cargox"));
+    assert!(!flynn::zoo::builds_judge("crates/x/.config"));
     assert!(!flynn::zoo::builds_judge(".github/workflows/a.yml"));
 }
 
@@ -1387,7 +1390,7 @@ fn selftest_fixture_is_consistent() {
         ok.contains("run 2002") && ok.contains("code changed since"),
         "{ok}"
     );
-    // Owner decision 2026-12-03: the guard's check by content; the
+    // D-127: the guard's check by content; the
     // fixture's runs are for its target commit, main's tip there.
     let unasked = |_: &str| -> Result<Option<String>, String> { panic!("ran at the tip") };
     let content = flynn::rinzler::Content {
@@ -2005,7 +2008,7 @@ fn comment_packs_a_card_too_big_for_a_github_comment() {
     assert_eq!(comment::parse(&out).unwrap(), (m, s));
 }
 
-// Owner decision 2026-12-03 (on-merge-checks): a RINZLER run of main speaks
+// D-127: a RINZLER run of main speaks
 // for main's tip while nothing its verdict depends on changed since.
 
 /// A main with a trusted base (`locks/tcb.lock`, if given) and a protected

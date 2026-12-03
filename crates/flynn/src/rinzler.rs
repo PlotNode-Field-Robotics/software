@@ -7,7 +7,7 @@
 //! - `rinzler-last-run`: a run of main's judge on main (push, nightly, or
 //!   dispatched on main). The judge requires the newest one to be green and
 //!   to speak for main's tip ([`verify_main`]: nothing its verdict depends
-//!   on changed since its commit; owner decision 2026-12-03), else every PR
+//!   on changed since its commit; D-127), else every PR
 //!   is blocked: a dead or red run cannot age silently.
 //! - `rinzler-pr-marker`: main's `rinzler-pr.yml`, dispatched on main with
 //!   `pr_sha=<PR head>`, ran the zoo with main's judge and with the PR's
@@ -299,8 +299,8 @@ pub enum Want<'a> {
 /// Where a wanted marker comes from: artifact name, workflow file, events.
 fn source(want: Want) -> (&'static str, &'static str, &'static [&'static str]) {
     match want {
-        // A push run on main runs main's code at that commit (owner decision
-        // 2026-12-03, on-merge-checks); branch main and ref refs/heads/main
+        // A push run on main runs main's code at that commit (D-127);
+        // branch main and ref refs/heads/main
         // are checked per run and per marker.
         Want::Nightly => (
             NIGHTLY_ARTIFACT,
@@ -379,7 +379,7 @@ pub fn verify_api_dir(
     r.and_then(|v| v).map(|(summary, _)| summary)
 }
 
-/// Freshness by content (owner decision 2026-12-03, on-merge-checks): main
+/// Freshness by content (D-127): main
 /// now, and what changed on it since a run's commit.
 pub struct Content<'a> {
     /// Main's tip now.
@@ -513,11 +513,16 @@ fn genuine_run(
 
 /// S1: the id of the newest genuine completed run in `runs.json` (the
 /// workflow's runs list), None if it lists none. Err: no or a bad list.
+/// `skip_cancelled` (D-127, content-judged main markers only): a cancelled
+/// run does not decide. With `cancel-in-progress: false` GitHub cancels a
+/// pending run when a newer one queues; it never ran, and the content test
+/// still limits which older green run may speak for main.
 fn newest_completed_run(
     dir: &Path,
     workflow: &str,
     events: &[&str],
     on_main: &dyn Fn(&str) -> Result<bool, String>,
+    skip_cancelled: bool,
 ) -> Result<Option<u64>, String> {
     let text = read_capped(&dir.join("runs.json"), 8 << 20)?.ok_or(format!(
         "{workflow}: no run list (runs.json); failing closed"
@@ -531,12 +536,18 @@ fn newest_completed_run(
     let mut ids = vec![];
     for r in runs {
         if let Some(id) = n(r, &["id"])
+            && !(skip_cancelled && cancelled(r))
             && genuine_run(r, workflow, events, on_main)?
         {
             ids.push(id);
         }
     }
     Ok(ids.into_iter().max())
+}
+
+/// A run that GitHub (or anyone) cancelled.
+fn cancelled(run: &Value) -> bool {
+    s(run, &["conclusion"]) == Some("cancelled")
 }
 
 /// B2: a marker counts only from a first attempt on the branch `main`: the
@@ -609,11 +620,15 @@ fn scan<M: RunMarker>(
     // closed). A PR marker is per head, so not for those.
     let newest_run = match (want, pick) {
         (Want::PrHead(_), _) | (_, Pick::NewestGreen) => None,
-        _ => newest_completed_run(dir, workflow, events, on_main)?,
+        _ => newest_completed_run(dir, workflow, events, on_main, content.is_some())?,
     };
     let no_marker = |rid: u64| {
+        let wait = match content {
+            Some(c) => format!("; {}", waiting(dir, workflow, c.tip)),
+            None => String::new(),
+        };
         format!(
-            "{what}: the newest completed run {rid} of main's {workflow} left no {name} marker (it failed or was cancelled before its verdict); failing closed"
+            "{what}: the newest completed run {rid} of main's {workflow} left no {name} marker (it failed or was cancelled before its verdict){wait}; failing closed"
         )
     };
     // Newest RUN first, by run id (B2: run ids grow with the time a run is
@@ -640,7 +655,11 @@ fn scan<M: RunMarker>(
         let genuine = n(&run, &["id"]) == Some(rid)
             && s(a, &["workflow_run", "head_sha"]) == Some(head)
             && genuine_run(&run, workflow, events, on_main)?;
-        if !genuine {
+        // D-127: by content, a cancelled run's marker is never trusted (a
+        // run cancelled in progress may still upload one); it is passed
+        // over like a run that never ran, and an older green run decides
+        // only for content it already judged.
+        if !genuine || (content.is_some() && cancelled(&run)) {
             skipped += 1;
             continue;
         }
@@ -1896,7 +1915,7 @@ mod tests {
         ));
     }
 
-    /// Owner decision 2026-12-03 (on-merge-checks): a main marker passes when
+    /// D-127: a main marker passes when
     /// it ran at main's tip or nothing it depends on changed since, however
     /// old (up to as long as a marker is kept); a change that matters
     /// blocks, naming the run of the tip to wait for.
@@ -2109,5 +2128,96 @@ mod tests {
         assert_eq!(name_paths(&p(8)), "p0, p1, p2, p3, p4 (+3 more)");
         let long = "a".repeat(121);
         assert_eq!(name_paths(&[long]), format!("{}…", "a".repeat(120)));
+    }
+
+    /// D-127 review: a cancelled run (a pending run GitHub replaced, or one
+    /// cancelled in progress, with or without a marker) never decides by
+    /// content: an older green run speaks for main only if nothing it
+    /// depends on changed since; else the PR waits, told what for. A run
+    /// that failed without a marker still blocks, now with the waiting text.
+    #[test]
+    fn cancelled_runs_never_decide_by_content() {
+        for (want, name, wf) in [
+            (Want::Nightly, NIGHTLY_ARTIFACT, WORKFLOW),
+            (Want::Mutants, MUTANTS_ARTIFACT, MUTANTS_WORKFLOW),
+        ] {
+            let mut api = Api::new("cancel");
+            // 49 h old: past the step-1 transition window, inside the content
+            // bound.
+            api.add(art(1, name, OLD, Some((MAIN, NOW - 49 * 3600, true))));
+            let run = |id: u64, conclusion: &str| {
+                json!({"id": id, "path": wf, "event": "push", "head_branch": "main",
+                    "head_sha": MAIN, "status": "completed", "conclusion": conclusion,
+                    "run_attempt": 1, "repository": {"id": 5}, "head_repository": {"id": 5}})
+            };
+            // A newer replaced (cancelled) run without a marker.
+            let mut runs = api.runs.clone();
+            runs.push(run(1500, "cancelled"));
+            api.write("runs.json", &json!({"workflow_runs": runs}));
+            let ok = by_content(&api, want, TIP, None).unwrap();
+            assert!(ok.contains("run 1001: "), "{ok}");
+            let e = by_content(&api, want, TIP, Some("x")).unwrap_err();
+            assert!(
+                e.contains(&format!(
+                    "run 1001: it ran at {MAIN}, and main changed since (x); no run of {wf} on main's tip {TIP} is queued or running"
+                )),
+                "{e}"
+            );
+            // Without content (the PR-era check) S1 still blocks on it.
+            assert!(
+                api.check(want)
+                    .unwrap_err()
+                    .contains("newest completed run 1500")
+            );
+            // A newer failed run without a marker blocks, with the waiting text.
+            runs.push(run(1600, "failure"));
+            api.write("runs.json", &json!({"workflow_runs": runs}));
+            let e = by_content(&api, want, TIP, None).unwrap_err();
+            assert!(
+                e.ends_with(&format!(
+                    "the newest completed run 1600 of main's {wf} left no {name} marker (it failed or was cancelled before its verdict); no run of {wf} on main's tip {TIP} is queued or running: it starts on every push to main, else dispatch it on main; failing closed"
+                )),
+                "{e}"
+            );
+            // A cancelled run that DID upload a green marker is passed over.
+            let mut api = Api::new("cancel-marker");
+            // 49 h old: past the step-1 transition window, inside the content
+            // bound.
+            api.add(art(1, name, OLD, Some((MAIN, NOW - 49 * 3600, true))));
+            let mut x = art(
+                2,
+                name,
+                "2026-12-01T09:00:00Z",
+                Some((MAIN, NOW - 300, true)),
+            );
+            x.conclusion = "cancelled";
+            api.add(x);
+            let ok = by_content(&api, want, TIP, None).unwrap();
+            assert!(ok.contains("run 1001: "), "{ok}");
+            assert!(
+                by_content(&api, want, TIP, Some("y"))
+                    .unwrap_err()
+                    .contains("run 1001: it ran at")
+            );
+            // Only cancelled is skipped: a newer failed run with a green
+            // marker still blocks.
+            let mut api = Api::new("failed-marker");
+            // 49 h old: past the step-1 transition window, inside the content
+            // bound.
+            api.add(art(1, name, OLD, Some((MAIN, NOW - 49 * 3600, true))));
+            let mut x = art(
+                2,
+                name,
+                "2026-12-01T09:00:00Z",
+                Some((MAIN, NOW - 300, true)),
+            );
+            x.conclusion = "failure";
+            api.add(x);
+            assert!(
+                by_content(&api, want, TIP, None)
+                    .unwrap_err()
+                    .contains("run 1002: concluded \"failure\", not success")
+            );
+        }
     }
 }

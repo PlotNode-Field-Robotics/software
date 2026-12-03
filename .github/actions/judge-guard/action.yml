@@ -13,8 +13,8 @@
 #     the workflow's run list, so a run without a marker blocks too) must
 #     have succeeded, hold exactly one `rinzler-last-run` artifact whose
 #     marker names that run and event, be green, and speak for main's tip:
-#     nothing the zoo verdict depends on changed since its commit (owner
-#     decision 2026-12-03, on-merge-checks; `xtask rinzler-fresh`), else
+#     nothing the zoo verdict depends on changed since its commit (D-127;
+#     `xtask rinzler-fresh`), else
 #     fail closed, naming the queued or running run of the tip. This step
 #     only downloads API data (fetch-markers.sh); crates/flynn/src/rinzler.rs
 #     decides.

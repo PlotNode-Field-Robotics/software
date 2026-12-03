@@ -139,7 +139,7 @@ real gate.
    branch to the run API; markers of format 1, without a ref, are
    refused), be green, and speak for main's tip: it ran there, or nothing
    its verdict depends on changed since its commit (freshness by content,
-   owner decision 2026-12-03 on-merge-checks; see "Freshness of the main
+   D-127; see "Freshness of the main
    runs" below). A red or stale night blocks every PR; a
    valid FLYNN card for exactly the PR head lets it pass with a warning
    (D-087; D-115 applies the same rule to the mutants night). The same
@@ -640,10 +640,16 @@ artifact is uploaded from another ref.
   - `mode=diff`: the judge's plan since the anchor (`xtask mutants-plan
     --base <anchor>`: the changed `.rs` files with `--in-diff`, and the
     packages whose tests changed with `cover.diff`, D-104);
-  - `mode=full`: no green night within 3 days, `full=true`, or the
-    mutants locks or a build-steering file (root `.cargo/`, `.config/`, any
-    `Cargo.toml`, `Cargo.lock` or `build.rs`, `rust-toolchain*`) changed
-    since the anchor (owner decision 2026-12-03):
+  - `mode=full`: no green night within 3 days, `full=true`, or, since the
+    anchor, a change to the mutation tooling or a build-steering file
+    (D-144, `bans::forces_full`): the three mutants locks
+    (`mutants-missed`, `mutants-unviable`, `mutants-floor`), the sealed
+    image (`locks/toolbox.lock`, `toolbox/`, which supply cargo-mutants and
+    the toolchain), the actions `install-cargo-mutants`, `mutants-shard`
+    and `mutants-verdict`, this workflow, xtask's mutation engine
+    (`crates/xtask/src/{mutants,mutrun,mutcover}.rs`), and root `.cargo` /
+    `.config`, any `Cargo.toml`, `Cargo.lock` or `build.rs`,
+    `rust-toolchain*`:
     `mutants-run --full`, the whole workspace, AND rule 1 (`mutants-missing`
     for changed units, macro-wrapped units, `static-logic`) and D-058 for
     every change since the floor. So there is no night without rule 1: a
@@ -717,7 +723,7 @@ Then dispatch `mutants-nightly.yml` (it is `mode=full` anyway). One
 difference remains: the nightly passes the judge's test seed (D-056), the
 baseline does not, so a test that depends on the seed can differ.
 
-Retention (owner decision 2026-12-03, on-merge-checks): the workflow lint
+Retention (D-127): the workflow lint
 caps every artifact at 3 days (`MAX_RETENTION_DAYS`) except the two main
 markers, `rinzler.yml`'s `rinzler-last-run` and this workflow's
 `mutants-nightly-marker` (`LONG_RETENTION`), which may be kept up to 90
@@ -959,7 +965,7 @@ escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge'
   card, and unsigned PRs stay blocked until a run of the merged judge on
   main is green (freshness by content, below).
 
-  Freshness of the main runs (owner decision 2026-12-03, on-merge-checks):
+  Freshness of the main runs (D-127):
   a green run of `rinzler.yml` at commit M speaks for main's tip T while
   nothing its verdict depends on changed from M to T: no file under `zoo/`
   and no judge path in the zoo-diff trigger's sense (a file in
@@ -976,10 +982,32 @@ escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge'
   information only) or says that none is. A dispatch at an old commit
   yields a marker for that commit (a re-run is refused, B2): it counts only
   if nothing relevant changed since, and then its verdict covers the same
-  content. Transition: until both workflows run on every push to main, a
-  marker at most 36 h old also passes when main changed since (the former
-  age rule). Zoo entries `mutants-fresh-run-before-code-change` and
-  `control-mutants-fresh-docs-since-run` hold both sides of the rule.
+  content. A cancelled run never decides by content, marker or not
+  (`cancel-in-progress: false` makes GitHub cancel a pending run when a
+  newer one queues): the newest completed run that was not cancelled does,
+  and the content test still refuses it if main changed what it judged.
+  Transition: until both workflows run on every push to main, a marker at
+  most 36 h old also passes when main changed since (the former age rule).
+  Zoo entries `mutants-fresh-run-before-code-change` (a new crate: full),
+  `mutants-fresh-run-before-rust-change` (one new Rust file: a diff run)
+  and `control-mutants-fresh-docs-since-run` hold both sides of the
+  mutation rule; RINZLER's own rule gets its entries (check
+  `rinzler-fresh`, `rinzler.json.tmpl`) once this judge is main's.
+
+  Known gaps of the mutation rule. (1) Many packages' tests read files
+  outside their package through the repository root (`../..`): flynn
+  (`.github/`, `locks/`, `data/`), flynn-lives (`locks/`), privacy-gate
+  (`privacy/`, `tools/`), rinzler (`privacy/`, `zoo/`), xtask (`.github/`,
+  `locks/`, `zoo/`, `privacy/`, `twin/`, `docs/` and more). The plan
+  (`mutants::plan`) only sees changes inside a package, so a change there
+  can change those tests' results without a mutation run; the PR judge
+  still runs every test on it. (2) The rest of xtask's source state
+  (`rustsrc.rs`, `bans.rs`, `seed.rs`, `sealed.rs`, `main.rs`) is Rust
+  code: a change there is a diff run of that code, not a full run.
+
+  Liveness: a run of `rinzler.yml` on main checks out exactly its own
+  commit for main's side too (`github.sha`), so a newer main that lands
+  while it queues cannot make its zoo-diff spuriously red.
 
   Residual (entry isolation): every entry of one RINZLER run shares one
   runner (or, for the PR side, one sandbox container). rinzler kills each

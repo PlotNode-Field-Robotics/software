@@ -12,6 +12,8 @@
 //! - `zoo/entries/<id>/mutants.json.tmpl`: `mutants-fresh` entries (and
 //!   controls) only: the API data of the nightly mutants run that the judge's
 //!   guard reads (D-115), plus an optional guard-check verdict (a card).
+//! - `zoo/entries/<id>/rinzler.json.tmpl`: `rinzler-fresh` entries (and
+//!   controls) only: the same shape for main's RINZLER marker (D-127).
 //!
 //! Placeholders `%%RINZLER:<name>%%` stand for values the repository may not
 //! hold (see `synth`); they are filled in the scratch copy only.
@@ -21,7 +23,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The gate entry points rinzler runs (names used in meta.toml and results).
-pub const CHECKS: [&str; 9] = [
+pub const CHECKS: [&str; 10] = [
     "privacy-scan",
     "privacy-meta",
     "guard-check",
@@ -30,6 +32,8 @@ pub const CHECKS: [&str; 9] = [
     "verify-evidence",
     "resolve-pr",
     "mutants-fresh",
+    // D-127: the judge's check of main's RINZLER marker, by content.
+    "rinzler-fresh",
     // D-115 (part-C review S3): the nightly mutation verdict over the
     // entry's live cargo-mutants evidence (run_tests entries).
     "mutants-nightly",
@@ -211,6 +215,8 @@ pub struct Entry {
     pub pulls: Option<String>,
     /// `mutants.json.tmpl` (D-115).
     pub mutants: Option<String>,
+    /// `rinzler.json.tmpl` (D-127).
+    pub rinzler: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -458,6 +464,11 @@ pub fn validate(e: &Entry, dir_name: &str, setups: &[(String, String)]) -> Resul
                 "mutants.json.tmpl exactly for mutants-fresh entries (or a control)".into(),
             ));
         }
+        if (x == "rinzler-fresh") != e.rinzler.is_some() {
+            return Err(w(
+                "rinzler.json.tmpl exactly for rinzler-fresh entries (or a control)".into(),
+            ));
+        }
         if x == "mutants-nightly" && !m.run_tests {
             return Err(w(
                 "expected mutants-nightly needs run_tests (live cargo-mutants evidence)".into(),
@@ -532,6 +543,9 @@ pub fn validate(e: &Entry, dir_name: &str, setups: &[(String, String)]) -> Resul
     if let Some(t) = &e.mutants {
         check_vars(&w("mutants.json.tmpl".into()), t, &MUTANTS_VARS)?;
     }
+    if let Some(t) = &e.rinzler {
+        check_vars(&w("rinzler.json.tmpl".into()), t, &MUTANTS_VARS)?;
+    }
     Ok(())
 }
 
@@ -587,6 +601,7 @@ pub fn load(dir: &Path) -> Result<Zoo, String> {
                     | "bundle.json.tmpl"
                     | "pulls.json.tmpl"
                     | "mutants.json.tmpl"
+                    | "rinzler.json.tmpl"
             ) {
                 return Err(format!("zoo/entries/{id}/{fname}: unexpected file"));
             }
@@ -596,6 +611,7 @@ pub fn load(dir: &Path) -> Result<Zoo, String> {
         let bundle_path = p.join("bundle.json.tmpl");
         let pulls_path = p.join("pulls.json.tmpl");
         let mutants_path = p.join("mutants.json.tmpl");
+        let rinzler_path = p.join("rinzler.json.tmpl");
         let e = Entry {
             meta,
             patch: read(&p.join("patch.diff"))?,
@@ -611,6 +627,11 @@ pub fn load(dir: &Path) -> Result<Zoo, String> {
             },
             mutants: if mutants_path.exists() {
                 Some(read(&mutants_path)?)
+            } else {
+                None
+            },
+            rinzler: if rinzler_path.exists() {
+                Some(read(&rinzler_path)?)
             } else {
                 None
             },
@@ -661,6 +682,7 @@ mod tests {
             bundle: None,
             pulls: None,
             mutants: None,
+            rinzler: None,
         }
     }
 
@@ -858,6 +880,61 @@ mod tests {
             .map(|e| e.meta.id.as_str())
             .collect();
         assert_eq!(t, ["tcb-every-listed-file"]);
+    }
+
+    /// D-127: rinzler.json.tmpl belongs exactly to rinzler-fresh entries (or
+    /// a control), with the same placeholders as mutants.json.tmpl.
+    #[test]
+    fn rinzler_template_exactly_for_rinzler_fresh() {
+        let mut m = meta("x");
+        m.class = "nightly-marker".into();
+        m.expected = Some("rinzler-fresh".into());
+        let mut e = entry(m);
+        assert!(
+            validate(&e, "x", &[])
+                .unwrap_err()
+                .contains("rinzler.json.tmpl exactly for rinzler-fresh entries (or a control)")
+        );
+        e.rinzler = Some(r#"{"api": {"a.json": "%%RINZLER:main_parent%%"}}"#.into());
+        assert_eq!(validate(&e, "x", &[]), Ok(()));
+        e.rinzler = Some("%%RINZLER:vin%%".into());
+        assert!(
+            validate(&e, "x", &[])
+                .unwrap_err()
+                .contains("rinzler.json.tmpl")
+        );
+        // A mutants-fresh entry may not carry one, nor the other way round.
+        let mut mm = meta("x");
+        mm.class = "nightly-marker".into();
+        mm.expected = Some("mutants-fresh".into());
+        let mut me = entry(mm);
+        me.mutants = Some("{}".into());
+        me.rinzler = Some("{}".into());
+        assert!(
+            validate(&me, "x", &[])
+                .unwrap_err()
+                .contains("rinzler.json.tmpl exactly")
+        );
+        e.rinzler = Some("{}".into());
+        e.mutants = Some("{}".into());
+        assert!(
+            validate(&e, "x", &[])
+                .unwrap_err()
+                .contains("mutants.json.tmpl exactly")
+        );
+        // A control may carry one.
+        let mut c = meta("x");
+        (
+            c.class,
+            c.control,
+            c.expected,
+            c.expect_message,
+            c.expect_rule,
+        ) = ("control".into(), true, None, None, None);
+        let mut ce = entry(c);
+        ce.rinzler = Some("{}".into());
+        assert_eq!(validate(&ce, "x", &[]), Ok(()));
+        assert!(CHECKS.contains(&"rinzler-fresh"));
     }
 
     /// D-115: mutants.json.tmpl belongs exactly to mutants-fresh entries
