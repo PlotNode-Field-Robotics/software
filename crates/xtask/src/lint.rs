@@ -903,6 +903,106 @@ pub fn check_mutants_shards(name: &str, text: &str) -> Vec<String> {
     errs
 }
 
+/// D-115 (part-C review nit): the nightly's shard count has one source per
+/// workflow. Every `mutants-shard` and `mutants-verdict` step passes
+/// `shards` as a number or `${{ env.SHARDS }}` (top-level env SHARDS), 1..256,
+/// and all of them in one workflow agree; a `mutants-shard` step passes
+/// `k: ${{ matrix.k }}` from a job whose `strategy.matrix.k` is exactly
+/// 0..shards-1 (matrices cannot read env), and a job name that shows
+/// `${{ matrix.k }}/N` shows that count.
+const SHARD_ACTION: &str = "./.github/actions/mutants-shard";
+const VERDICT_ACTION: &str = "./.github/actions/mutants-verdict";
+const SHARDS_ENV_EXPR: &str = "${{ env.SHARDS }}";
+const MATRIX_K: &str = "${{ matrix.k }}";
+
+fn nightly_shard_count(doc: &Yaml, v: &str) -> Option<u64> {
+    let raw = if v == SHARDS_ENV_EXPR {
+        key(doc, "env")
+            .and_then(|e| key(e, "SHARDS"))
+            .and_then(Yaml::as_str)?
+    } else {
+        v
+    };
+    raw.parse::<u64>().ok().filter(|n| (1..=256).contains(n))
+}
+
+pub fn check_nightly_shards(name: &str, text: &str) -> Vec<String> {
+    let Ok(docs) = YamlLoader::load_from_str(text) else {
+        return vec![format!("{name}: YAML parse error")];
+    };
+    let Some(doc) = docs.first() else {
+        return vec![];
+    };
+    let Some(Yaml::Hash(jobs)) = key(doc, "jobs") else {
+        return vec![];
+    };
+    let mut errs = Vec::new();
+    let mut counts = std::collections::BTreeSet::new();
+    for (jn, job) in jobs {
+        let jn = jn.as_str().unwrap_or("?");
+        let Some(Yaml::Array(steps)) = key(job, "steps") else {
+            continue;
+        };
+        for st in steps {
+            let uses = norm_uses(key(st, "uses").and_then(Yaml::as_str).unwrap_or(""));
+            let shard = uses == norm_uses(SHARD_ACTION);
+            if !shard && uses != norm_uses(VERDICT_ACTION) {
+                continue;
+            }
+            let with = |k: &str| {
+                key(st, "with")
+                    .and_then(|w| key(w, k))
+                    .and_then(Yaml::as_str)
+            };
+            let Some(n) = with("shards").and_then(|v| nightly_shard_count(doc, v)) else {
+                errs.push(format!(
+                    "{name}: job {jn}: shards must be a number 1..256 or {SHARDS_ENV_EXPR} (top-level env SHARDS, 1..256)"
+                ));
+                continue;
+            };
+            counts.insert(n);
+            if !shard {
+                continue;
+            }
+            if with("k") != Some(MATRIX_K) {
+                errs.push(format!("{name}: job {jn}: k must be {MATRIX_K}"));
+            }
+            let ks: Option<Vec<u64>> = key(job, "strategy")
+                .and_then(|s| key(s, "matrix"))
+                .and_then(|m| key(m, "k"))
+                .and_then(Yaml::as_vec)
+                .and_then(|v| {
+                    v.iter()
+                        .map(|y| y.as_i64().and_then(|i| u64::try_from(i).ok()))
+                        .collect()
+                });
+            if ks != Some((0..n).collect()) {
+                errs.push(format!(
+                    "{name}: job {jn}: strategy.matrix.k must be exactly 0..{} (shards = {n})",
+                    n - 1
+                ));
+            }
+            if let Some((_, rest)) = key(job, "name")
+                .and_then(Yaml::as_str)
+                .and_then(|t| t.split_once(&format!("{MATRIX_K}/")))
+            {
+                let shown: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                if shown != n.to_string() {
+                    errs.push(format!(
+                        "{name}: job {jn}: its name shows /{shown}, but shards = {n}"
+                    ));
+                }
+            }
+        }
+    }
+    if counts.len() > 1 {
+        errs.push(format!(
+            "{name}: mutants-shard and mutants-verdict steps disagree on the shard count ({counts:?})"
+        ));
+    }
+    errs
+}
+
 pub fn check_guard_fixture(name: &str, text: &str) -> Vec<String> {
     let Ok(docs) = YamlLoader::load_from_str(text) else {
         return vec![format!("{name}: YAML parse error")];
@@ -2062,6 +2162,74 @@ mod tests {
     /// tests-check passes `--no-mutants`, and its guard (shared with
     /// SAILER's merge) checks the nightly mutants marker with the D-087
     /// card rule; the nightly runs main's code only, read-only.
+    /// Nit (part-C review): the nightly's shard count, its matrix and its
+    /// job name agree, per workflow; the real files pass.
+    #[test]
+    fn nightly_shard_count_matrix_and_name_agree() {
+        let wf = |env: &str, jname: &str, ks: &str, k: &str, shards: &str, vshards: &str| {
+            format!(
+                "{env}jobs:\n  shard:\n    name: {jname}\n    strategy:\n      matrix:\n        k: [{ks}]\n    steps:\n      - uses: ./.github/actions/mutants-shard\n        with:\n          k: {k}\n          shards: {shards}\n  verdict:\n    steps:\n      - uses: ./.github/actions/mutants-verdict/\n        with:\n          shards: {vshards}\n"
+            )
+        };
+        let env = "env:\n  SHARDS: \"3\"\n";
+        let e = "\"${{ env.SHARDS }}\"";
+        let mk = "\"${{ matrix.k }}\"";
+        let name = "\"m (shard ${{ matrix.k }}/3)\"";
+        let good = wf(env, name, "0, 1, 2", mk, e, e);
+        assert_eq!(check_nightly_shards("w.yml", &good), Vec::<String>::new());
+        // Literal counts are fine too, without env; and a name without /N.
+        let lit = wf("", "plain", "0, 1, 2", mk, "\"3\"", "\"3\"");
+        assert_eq!(check_nightly_shards("w.yml", &lit), Vec::<String>::new());
+        let bad = |t: String, want: &str| {
+            let errs = check_nightly_shards("w.yml", &t);
+            assert!(errs.iter().any(|x| x.contains(want)), "{want}: {errs:?}");
+        };
+        bad(
+            wf(env, "\"m (shard ${{ matrix.k }}/24)\"", "0, 1, 2", mk, e, e),
+            "w.yml: job shard: its name shows /24, but shards = 3",
+        );
+        bad(
+            wf(env, name, "0, 1", mk, e, e),
+            "w.yml: job shard: strategy.matrix.k must be exactly 0..2 (shards = 3)",
+        );
+        bad(
+            wf(env, name, "1, 2, 3", mk, e, e),
+            "strategy.matrix.k must be exactly 0..2",
+        );
+        bad(
+            wf(env, name, "0, 1, 2", "\"1\"", e, e),
+            "w.yml: job shard: k must be ${{ matrix.k }}",
+        );
+        bad(
+            wf(env, name, "0, 1, 2", mk, e, "\"4\""),
+            "disagree on the shard count ({3, 4})",
+        );
+        for (envx, shards) in [
+            ("", e),
+            ("env:\n  SHARDS: \"0\"\n", e),
+            ("env:\n  SHARDS: \"257\"\n", e),
+            ("env:\n  SHARDS: \"x\"\n", e),
+            (env, "\"${{ env.OTHER }}\""),
+        ] {
+            bad(
+                wf(envx, "plain", "0, 1, 2", mk, shards, "\"3\""),
+                "w.yml: job shard: shards must be a number 1..256",
+            );
+        }
+        bad(
+            wf(env, "plain", "0, 1, 2", mk, e, "\"0\""),
+            "w.yml: job verdict: shards must be a number 1..256",
+        );
+        assert_eq!(nightly_shard_count(&Yaml::Null, "256"), Some(256));
+        assert_eq!(nightly_shard_count(&Yaml::Null, "1"), Some(1));
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for f in ["mutants-nightly.yml", "judge-selftest.yml"] {
+            let t = std::fs::read_to_string(root.join(".github/workflows").join(f)).unwrap();
+            assert!(t.contains("mutants-shard"), "{f}");
+            assert_eq!(check_nightly_shards(f, &t), Vec::<String>::new(), "{f}");
+        }
+    }
+
     #[test]
     fn d115_the_judge_runs_no_mutants_and_checks_the_nightly() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
