@@ -5,10 +5,10 @@
 # mint an OIDC token / write attestations: it downloads the digests file
 # only, runs no cargo and no repository code, and attests those digests.
 #
-# `build-flynn` / `attest-flynn` do the same for `flynn` and `sshsig` on
-# macOS arm64 (review 2, R-02.2a): the card renderer Joshua runs is
-# installed only from this attested main build (artifact
-# `flynn-macos-arm64`), never from a PR or branch run. They are separate
+# `build-flynn` / `attest-flynn` do the same for `flynn`, `sshsig` and
+# `courier` on macOS arm64 (review 2, R-02.2a; D-050): the card renderer and
+# the courier Joshua runs are installed only from this attested main build
+# (artifact `flynn-macos-arm64`), never from a PR or branch run. They are separate
 # jobs so a slow macOS queue never delays the judge tools' attestation.
 #
 # YAML because GitHub Actions requires it.
@@ -122,16 +122,17 @@ jobs:
 
       # No cache restored: flynn's dependencies are few, and the binary
       # attested below is always compiled fresh from this main commit.
-      - name: Build flynn and sshsig (macOS arm64)
+      - name: Build flynn, sshsig and courier (macOS arm64)
         shell: bash
         run: |
           set -euo pipefail
           [ "$(uname -m)" = arm64 ] || { echo "::error::expected an arm64 runner, got $(uname -m)"; exit 1; }
           rustup show active-toolchain || rustup toolchain install
-          cargo build --release --locked -p flynn -p sshsig
+          cargo build --release --locked -p flynn -p sshsig -p courier
           mkdir -p dist
           cp target/release/flynn dist/flynn-aarch64-macos
           cp target/release/sshsig dist/sshsig-aarch64-macos
+          cp target/release/courier dist/courier-aarch64-macos
           file dist/*
 
       - name: Record digests
@@ -175,10 +176,10 @@ jobs:
         run: |
           f="$RUNNER_TEMP/digests-flynn/digests-flynn.txt"
           [ -s "$f" ] || { echo "::error::empty digests file"; exit 1; }
-          if grep -vqE '^[0-9a-f]{64}  (flynn|sshsig)-aarch64-macos$' "$f"; then
+          if grep -vqE '^[0-9a-f]{64}  (flynn|sshsig|courier)-aarch64-macos$' "$f"; then
             echo "::error::unexpected line in digests file"; exit 1
           fi
-          [ "$(wc -l < "$f")" -eq 2 ] || { echo "::error::want exactly flynn and sshsig"; exit 1; }
+          [ "$(wc -l < "$f")" -eq 3 ] || { echo "::error::want exactly flynn, sshsig and courier"; exit 1; }
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

@@ -1,0 +1,611 @@
+//! History audit on real throwaway git repos with synthetic API metadata and
+//! a software test key. No network, no real identities.
+
+use flynn::git::Git;
+use flynn::manifest::{self, Manifest, NAMESPACE};
+use flynn_lives::allowlist::Allowlist;
+use flynn_lives::history::{self, Inputs, Repo};
+use flynn_lives::ledger::{self, Payload, Record};
+use flynn_lives::seal;
+use flynn_testkit::{TestKey, git, tempdir};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+const SAILER: &str = "sailer-test[bot]";
+const T_MERGE: &str = "2026-12-01T12:00:00Z";
+const T_BEFORE: &str = "2026-12-01T11:00:00Z";
+const T_AFTER: &str = "2026-12-01T13:00:00Z";
+const T_CARD: i64 = 1_796_119_200; // 2026-12-01T10:00:00Z
+
+fn write(d: &Path, p: &str, s: &str) {
+    let f = d.join(p);
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    std::fs::write(f, s).unwrap();
+}
+
+fn commit(d: &Path, msg: &str) -> String {
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", msg]);
+    git(d, &["rev-parse", "HEAD"])
+}
+
+struct Fx {
+    dir: PathBuf,
+    key: TestKey,
+    pin: String,
+    root: String,
+}
+
+fn fx() -> Fx {
+    let key = TestKey::sk(5);
+    let line = format!(
+        "flynn namespaces=\"grid-guard,grid-miracle\" {}",
+        key.pub_line("")
+    );
+    let allowed = flynn::signers::AllowedSigners::parse(&line).unwrap();
+    let pin = allowed.signers[0].key.fingerprint();
+    let d = tempdir("lives");
+    git(&d, &["init", "-q"]);
+    write(&d, "locks/protected-paths.txt", ".github/\nlocks/\n");
+    write(&d, "locks/allowed_signers", &format!("{line}\n"));
+    write(&d, "src/lib.rs", "pub fn a() {}\n");
+    let root = commit(&d, "root");
+    Fx {
+        dir: d,
+        key,
+        pin,
+        root,
+    }
+}
+
+impl Fx {
+    fn tip(&self) -> String {
+        git(&self.dir, &["rev-parse", "HEAD"])
+    }
+
+    /// A PR branch with one commit editing `file`; returns its head.
+    fn pr_head(&self, file: &str, body: &str) -> String {
+        let base = self.tip();
+        git(&self.dir, &["checkout", "-q", "-b", "pr", &base]);
+        write(&self.dir, file, body);
+        let h = commit(&self.dir, "pr work");
+        git(&self.dir, &["checkout", "-q", "main"]);
+        git(&self.dir, &["branch", "-q", "-D", "pr"]);
+        h
+    }
+
+    fn merge(&self, pr: u64, head: &str) -> String {
+        git(
+            &self.dir,
+            &[
+                "merge",
+                "--no-ff",
+                "-q",
+                "-m",
+                &format!("Merge PR #{pr} ({head})"),
+                head,
+            ],
+        );
+        self.tip()
+    }
+
+    fn card(&self, base: &str, head: &str, ttl: i64) -> Payload {
+        let g = Git::work_tree(self.dir.to_str().unwrap());
+        let c = manifest::compute(&g, base, head).unwrap();
+        let m = Manifest::new(c, T_CARD, ttl, "00112233445566778899aabbccddeeff".into()).unwrap();
+        let text = m.to_canonical();
+        let sig = self.key.sign(text.as_bytes(), NAMESPACE, 0x21, 1);
+        let body = flynn::comment::render(&text, &sig);
+        let line = std::fs::read_to_string(self.dir.join("locks/allowed_signers")).unwrap();
+        let allowed = flynn::signers::AllowedSigners::parse(&line).unwrap();
+        let mut v = seal::cards(5, &[json!({ "id": 77, "body": body })], &allowed, &self.pin);
+        assert_eq!(v.len(), 1, "the card must seal");
+        v.remove(0)
+    }
+}
+
+fn verdict(head: &str, id: u64, concl: &str, at: &str) -> Payload {
+    Payload::Verdict {
+        pr: 5,
+        head: head.into(),
+        check_run_id: id,
+        verdict: concl.into(),
+        completed_at: at.into(),
+        evidence: "sha256:".to_string() + &"0".repeat(64),
+    }
+}
+
+fn ledger_of(ps: Vec<Payload>) -> Vec<Record> {
+    let mut v = Vec::new();
+    ledger::append_new(&mut v, ps);
+    v
+}
+
+fn api_commit(
+    sha: &str,
+    subject: &str,
+    author: &str,
+    committer: &str,
+    verified: bool,
+    at: &str,
+) -> Value {
+    json!({
+        "sha": sha,
+        "commit": { "message": subject, "committer": { "date": at },
+                    "verification": { "verified": verified, "reason": if verified { "valid" } else { "unsigned" } } },
+        "author": { "login": author }, "committer": { "login": committer }
+    })
+}
+
+fn good_meta(sha: &str, pr: u64, head: &str) -> Value {
+    api_commit(
+        sha,
+        &format!("Merge PR #{pr} ({head})"),
+        SAILER,
+        "web-flow",
+        true,
+        T_MERGE,
+    )
+}
+
+fn run(
+    fx: &Fx,
+    items: &[Value],
+    ledger: &[Record],
+    allow_extra: &[&str],
+    overrides: &[(String, String)],
+) -> history::Report {
+    let repo = Repo::open(fx.dir.to_str().unwrap());
+    let mut commits = vec![fx.root.clone()];
+    commits.extend(allow_extra.iter().map(|s| s.to_string()));
+    let allow = Allowlist::parse(&format!(
+        "format = \"flynn-lives-allowlist/1\"\n[[window]]\nid = \"w\"\ndecision = \"D-1\"\nreason = \"test\"\ncommits = {}\n",
+        serde_json::to_string(&commits).unwrap()
+    ))
+    .unwrap();
+    let mut all = vec![api_commit(&fx.root, "root", "dev", "dev", false, T_BEFORE)];
+    all.extend(items.iter().cloned());
+    let metas: BTreeMap<String, history::Meta> = history::metas(&all);
+    let tip = fx.tip();
+    let inp = Inputs {
+        repo: &repo,
+        tip: &tip,
+        metas: &metas,
+        ledger,
+        allow: &allow,
+        sailer_login: SAILER,
+        flynn_key_fp: &fx.pin,
+    };
+    history::audit(&inp, overrides).unwrap().0
+}
+
+fn problems(r: &history::Report) -> String {
+    r.findings
+        .iter()
+        .flat_map(|f| f.problems.clone())
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+#[test]
+fn a_sailer_merge_with_a_sealed_success_is_accounted_for() {
+    let fx = fx();
+    let h = fx.pr_head("src/lib.rs", "pub fn b() {}\n");
+    let m = fx.merge(5, &h);
+    let l = ledger_of(vec![verdict(&h, 1, "success", T_BEFORE)]);
+    let r = run(&fx, &[good_meta(&m, 5, &h)], &l, &[], &[]);
+    assert!(r.findings.is_empty(), "{:?}", r.findings);
+    assert_eq!((r.checked, r.merges_ok, r.allowed.len()), (2, 1, 1));
+}
+
+#[test]
+fn a_merge_without_a_matching_sealed_verdict_is_flagged() {
+    let fx = fx();
+    let h = fx.pr_head("src/lib.rs", "pub fn b() {}\n");
+    let m = fx.merge(5, &h);
+    let meta = [good_meta(&m, 5, &h)];
+    // No verdict at all.
+    assert!(problems(&run(&fx, &meta, &[], &[], &[])).contains("no sealed ci-ok verdict"));
+    // A verdict for another head.
+    let l = ledger_of(vec![verdict(&"e".repeat(40), 1, "success", T_BEFORE)]);
+    assert!(problems(&run(&fx, &meta, &l, &[], &[])).contains("no sealed ci-ok verdict"));
+    // A success that came after the merge does not count.
+    let l = ledger_of(vec![verdict(&h, 1, "success", T_AFTER)]);
+    assert!(problems(&run(&fx, &meta, &l, &[], &[])).contains("no sealed ci-ok verdict"));
+    // The newest verdict before the merge is a failure.
+    let l = ledger_of(vec![
+        verdict(&h, 1, "success", "2026-12-01T10:00:00Z"),
+        verdict(&h, 2, "failure", T_BEFORE),
+    ]);
+    assert!(problems(&run(&fx, &meta, &l, &[], &[])).contains("is \"failure\""));
+    // A failure first, then a success: the newest decides.
+    let l = ledger_of(vec![
+        verdict(&h, 1, "failure", "2026-12-01T10:00:00Z"),
+        verdict(&h, 2, "success", T_BEFORE),
+    ]);
+    assert!(run(&fx, &meta, &l, &[], &[]).findings.is_empty());
+    // The ledger order does not matter, only time: the newest (a failure) first in the file.
+    let l = ledger_of(vec![
+        verdict(&h, 2, "failure", T_BEFORE),
+        verdict(&h, 1, "success", "2026-12-01T10:00:00Z"),
+    ]);
+    assert!(problems(&run(&fx, &meta, &l, &[], &[])).contains("is \"failure\""));
+    // A verdict that names another PR does not count.
+    let mut other = verdict(&h, 3, "success", T_BEFORE);
+    if let Payload::Verdict { pr, .. } = &mut other {
+        *pr = 9;
+    }
+    assert!(
+        !run(&fx, &meta, &ledger_of(vec![other]), &[], &[])
+            .findings
+            .is_empty()
+    );
+}
+
+#[test]
+fn forged_or_unsigned_merge_identity_is_flagged() {
+    let fx = fx();
+    let h = fx.pr_head("src/lib.rs", "pub fn b() {}\n");
+    let m = fx.merge(5, &h);
+    let l = ledger_of(vec![verdict(&h, 1, "success", T_BEFORE)]);
+    let subj = format!("Merge PR #5 ({h})");
+    let cases = [
+        (
+            api_commit(&m, &subj, "someone", "web-flow", true, T_MERGE),
+            "author is",
+        ),
+        (
+            api_commit(&m, &subj, SAILER, "someone", true, T_MERGE),
+            "not committed and signed by GitHub",
+        ),
+        (
+            api_commit(&m, &subj, SAILER, "web-flow", false, T_MERGE),
+            "not committed and signed by GitHub",
+        ),
+        (
+            api_commit(
+                &m,
+                &format!("Merge PR #5 ({h}) extra"),
+                SAILER,
+                "web-flow",
+                true,
+                T_MERGE,
+            ),
+            "not a SAILER merge",
+        ),
+        (
+            api_commit(
+                &m,
+                &format!("Merge PR #6 ({})", "f".repeat(40)),
+                SAILER,
+                "web-flow",
+                true,
+                T_MERGE,
+            ),
+            "second parent",
+        ),
+    ];
+    let mut odd_reason = api_commit(&m, &subj, SAILER, "web-flow", true, T_MERGE);
+    odd_reason["commit"]["verification"]["reason"] = json!("unknown_key");
+    let cases = cases
+        .into_iter()
+        .chain([(odd_reason, "not committed and signed by GitHub")]);
+    for (meta, want) in cases {
+        let p = problems(&run(&fx, &[meta], &l, &[], &[]));
+        assert!(p.contains(want), "want {want:?} in {p}");
+    }
+    // A commit GitHub has no record of.
+    assert!(problems(&run(&fx, &[], &l, &[], &[])).contains("no record"));
+}
+
+#[test]
+fn a_merge_whose_tree_is_not_the_judged_tree_is_flagged() {
+    let fx = fx();
+    let h = fx.pr_head("src/lib.rs", "pub fn b() {}\n");
+    git(&fx.dir, &["merge", "--no-ff", "--no-commit", "-q", &h]);
+    write(&fx.dir, "src/extra.rs", "pub fn smuggled() {}\n");
+    git(&fx.dir, &["add", "-A"]);
+    git(
+        &fx.dir,
+        &["commit", "-q", "-m", &format!("Merge PR #5 ({h})")],
+    );
+    let m = fx.tip();
+    let l = ledger_of(vec![verdict(&h, 1, "success", T_BEFORE)]);
+    assert!(problems(&run(&fx, &[good_meta(&m, 5, &h)], &l, &[], &[])).contains("tree differs"));
+}
+
+#[test]
+fn a_merge_onto_a_moved_main_is_flagged() {
+    let fx = fx();
+    // The PR branches from root; main then moves; the merge is not a fast-forward of the head.
+    let h = fx.pr_head("src/lib.rs", "pub fn b() {}\n");
+    write(&fx.dir, "src/other.rs", "pub fn o() {}\n");
+    let moved = commit(&fx.dir, "direct");
+    let m = fx.merge(5, &h);
+    let l = ledger_of(vec![verdict(&h, 1, "success", T_BEFORE)]);
+    let r = run(
+        &fx,
+        &[
+            good_meta(&m, 5, &h),
+            api_commit(&moved, "direct", "dev", "dev", false, T_BEFORE),
+        ],
+        &l,
+        &[],
+        &[],
+    );
+    let all = problems(&r);
+    assert!(
+        all.contains("not an ancestor") && all.contains("tree differs"),
+        "{all}"
+    );
+}
+
+#[test]
+fn direct_pushes_are_flagged_unless_allowlisted_or_overridden() {
+    let fx = fx();
+    write(&fx.dir, "src/lib.rs", "pub fn pushed() {}\n");
+    let d = commit(&fx.dir, "pushed with the lock off");
+    let meta = [api_commit(
+        &d,
+        "pushed with the lock off",
+        "dev",
+        "dev",
+        false,
+        T_MERGE,
+    )];
+    let r = run(&fx, &meta, &[], &[], &[]);
+    assert_eq!(r.findings.len(), 1);
+    assert_eq!(r.findings[0].commit, d);
+    assert!(problems(&r).contains("pushed directly"));
+    let r = run(&fx, &meta, &[], &[&d], &[]);
+    assert!(r.findings.is_empty());
+    assert_eq!(r.allowed.len(), 2);
+    assert!(r.allowed[1].1.contains("D-1"));
+    // The same text names the commit.
+    let md = history::render(&run(&fx, &meta, &[], &[], &[]), &[], 0);
+    assert!(md.contains(&d) && md.contains("Flagged commits"));
+}
+
+#[test]
+fn a_signed_override_card_covers_the_commits_it_names() {
+    let fx = fx();
+    write(&fx.dir, "locks/new.lock", "x\n");
+    let d = commit(&fx.dir, "break-glass push");
+    let card = fx.card(&fx.root, &d, 3600);
+    let (text, sig) = match &card {
+        Payload::Card {
+            manifest,
+            signature,
+            ..
+        } => (manifest.clone(), signature.clone()),
+        _ => unreachable!(),
+    };
+    let body = flynn::comment::render(&text, &sig);
+    write(&fx.dir, "locks/overrides/one.card", &body);
+    let o = commit(&fx.dir, "record the override card");
+    let metas = [
+        api_commit(&d, "break-glass push", "dev", "dev", false, T_MERGE),
+        api_commit(&o, "record the override card", "dev", "dev", false, T_MERGE),
+    ];
+    let overrides = history::load_overrides(&Repo::open(fx.dir.to_str().unwrap()), &o).unwrap();
+    assert_eq!(overrides.len(), 1);
+    // Only `.card` files under locks/overrides/ are override cards.
+    write(&fx.dir, "locks/overrides/notes.txt", "not a card\n");
+    write(&fx.dir, "locks/elsewhere.card", "not an override\n");
+    let o2 = commit(&fx.dir, "other files");
+    let repo = Repo::open(fx.dir.to_str().unwrap());
+    assert_eq!(history::load_overrides(&repo, &o2).unwrap().len(), 1);
+    git(&fx.dir, &["reset", "-q", "--hard", &o]);
+    // `o` itself is allowlisted (it is the landing of the card); `d` is covered.
+    let r = run(&fx, &metas, &[], &[&o], &overrides);
+    assert!(r.findings.is_empty(), "{:?}", r.findings);
+    assert_eq!(r.overridden, vec![d.clone()]);
+    // A card signed by another key, or for another range, covers nothing.
+    let bad = body.replace(&d, &fx.root);
+    let r = run(
+        &fx,
+        &metas,
+        &[],
+        &[&o],
+        &[("locks/overrides/one.card".into(), bad)],
+    );
+    assert_eq!(r.findings.len(), 1);
+    let r = run(&fx, &metas, &[], &[&o], &[]);
+    assert_eq!(r.findings.len(), 1);
+}
+
+#[test]
+fn protected_changes_need_a_valid_sealed_card() {
+    let fx = fx();
+    let h = fx.pr_head(".github/workflows/x.yml", "name: x\non: push\njobs: {}\n");
+    let base = fx.tip();
+    let m = fx.merge(5, &h);
+    let meta = [good_meta(&m, 5, &h)];
+    let ok = verdict(&h, 1, "success", T_BEFORE);
+    // No card.
+    let r = run(&fx, &meta, &ledger_of(vec![ok.clone()]), &[], &[]);
+    assert!(
+        problems(&r).contains("no valid FLYNN card"),
+        "{}",
+        problems(&r)
+    );
+    // A good card (valid at merge time).
+    let card = fx.card(&base, &h, 72 * 3600);
+    let l = ledger_of(vec![ok.clone(), card]);
+    assert!(run(&fx, &meta, &l, &[], &[]).findings.is_empty());
+    // A card that had expired by merge time.
+    let l = ledger_of(vec![ok.clone(), fx.card(&base, &h, 60)]);
+    let p = problems(&run(&fx, &meta, &l, &[], &[]));
+    assert!(p.contains("expired"), "{p}");
+}
+
+#[test]
+fn only_cards_with_a_valid_pinned_signature_are_sealed() {
+    let fx = fx();
+    let h = fx.pr_head(".github/workflows/x.yml", "name: x\non: push\njobs: {}\n");
+    let g = Git::work_tree(fx.dir.to_str().unwrap());
+    let c = manifest::compute(&g, &fx.root, &h).unwrap();
+    let m = Manifest::new(c, T_CARD, 3600, "00112233445566778899aabbccddeeff".into()).unwrap();
+    let text = m.to_canonical();
+    let line = std::fs::read_to_string(fx.dir.join("locks/allowed_signers")).unwrap();
+    let allowed = flynn::signers::AllowedSigners::parse(&line).unwrap();
+    let comment =
+        |text: &str, sig: &str| json!({ "id": 1, "body": flynn::comment::render(text, sig) });
+    let good = fx.key.sign(text.as_bytes(), NAMESPACE, 0x21, 1);
+    assert_eq!(
+        seal::cards(5, &[comment(&text, &good)], &allowed, &fx.pin).len(),
+        1
+    );
+    // Wrong pin, a signature over other text, wrong namespace, user-presence flag clear,
+    // a signer that is not listed, chatter and an empty comment list.
+    assert!(
+        seal::cards(
+            5,
+            &[comment(&text, &good)],
+            &allowed,
+            &format!("SHA256:{}", "A".repeat(43))
+        )
+        .is_empty()
+    );
+    let other = fx.key.sign(b"something else", NAMESPACE, 0x21, 1);
+    assert!(seal::cards(5, &[comment(&text, &other)], &allowed, &fx.pin).is_empty());
+    let ns = fx.key.sign(text.as_bytes(), "grid-miracle", 0x21, 1);
+    assert!(seal::cards(5, &[comment(&text, &ns)], &allowed, &fx.pin).is_empty());
+    let nup = fx.key.sign(text.as_bytes(), NAMESPACE, 0x00, 1);
+    assert!(seal::cards(5, &[comment(&text, &nup)], &allowed, &fx.pin).is_empty());
+    let stranger = TestKey::sk(6).sign(text.as_bytes(), NAMESPACE, 0x21, 1);
+    assert!(seal::cards(5, &[comment(&text, &stranger)], &allowed, &fx.pin).is_empty());
+    assert!(
+        seal::cards(
+            5,
+            &[json!({ "id": 2, "body": "merge-request: abc" })],
+            &allowed,
+            &fx.pin
+        )
+        .is_empty()
+    );
+    assert!(seal::cards(5, &[], &allowed, &fx.pin).is_empty());
+}
+
+#[test]
+fn a_card_for_a_different_change_does_not_cover_the_merge() {
+    let fx = fx();
+    let h1 = fx.pr_head(".github/workflows/x.yml", "name: x\non: push\njobs: {}\n");
+    let base = fx.tip();
+    // A card for h1 sits in the ledger, but the merge is of a different head
+    // that changes the workflow differently (same base).
+    let card = fx.card(&base, &h1, 72 * 3600);
+    let h2 = fx.pr_head(
+        ".github/workflows/x.yml",
+        "name: evil\non: push\njobs: {}\n",
+    );
+    let m = fx.merge(5, &h2);
+    let l = ledger_of(vec![verdict(&h2, 1, "success", T_BEFORE), card]);
+    let p = problems(&run(&fx, &[good_meta(&m, 5, &h2)], &l, &[], &[]));
+    assert!(
+        p.contains("no valid FLYNN card") || p.contains("no sealed card"),
+        "{p}"
+    );
+}
+
+#[test]
+fn allowlist_entries_off_the_chain_are_reported_not_trusted() {
+    let fx = fx();
+    let r = run(&fx, &[], &[], &[&"9".repeat(40)], &[]);
+    assert_eq!(r.stale, vec!["9".repeat(40)]);
+    assert!(history::render(&r, &[], 0).contains("warning: allowlist entry"));
+}
+
+#[test]
+fn merge_subject_parsing_is_strict() {
+    let h = "a".repeat(40);
+    assert_eq!(
+        history::parse_merge_subject(&format!("Merge PR #12 ({h})")),
+        Some((12, h.clone()))
+    );
+    for bad in [
+        format!("Merge PR # ({h})"),
+        format!("Merge PR #1x ({h})"),
+        format!("Merge PR #1 ({})", &h[..39]),
+        format!("Merge PR #1 ({h}) tail"),
+        format!("merge PR #1 ({h})"),
+        format!("Merge PR #1 {h}"),
+        format!("Merge PR #+1 ({h})"),
+        format!("Merge PR #-1 ({h})"),
+    ] {
+        assert_eq!(history::parse_merge_subject(&bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn metas_reads_the_commit_list_shape() {
+    let m = history::metas(&[
+        api_commit("abc", "line one\n\nbody", "a", "b", true, T_MERGE),
+        json!({ "no_sha": 1 }),
+    ]);
+    assert_eq!(m.len(), 1);
+    let x = &m["abc"];
+    assert_eq!(
+        (
+            x.subject.as_str(),
+            x.author_login.as_str(),
+            x.committer_login.as_str()
+        ),
+        ("line one", "a", "b")
+    );
+    assert!(x.verified && x.reason == "valid" && x.committed_at == T_MERGE);
+}
+
+#[test]
+fn seal_ledger_collects_signed_cards_from_the_pr_comments() {
+    use flynn_lives::api::Recorded;
+    let fx = fx();
+    let h = fx.pr_head(".github/workflows/x.yml", "name: x\non: push\njobs: {}\n");
+    let card = fx.card(&fx.root, &h, 3600);
+    let Payload::Card {
+        manifest,
+        signature,
+        ..
+    } = &card
+    else {
+        unreachable!()
+    };
+    let body = flynn::comment::render(manifest, signature);
+    let run = json!({ "id": 5, "name": "ci-ok", "head_sha": h, "status": "completed", "conclusion": "success",
+        "completed_at": T_BEFORE, "details_url": "u", "output": { "title": "t", "summary": "s" },
+        "app": { "id": 4242 }, "pull_requests": [{ "number": 5 }] });
+    let api = Recorded::default()
+        .with("repos/o/r/actions/workflows/judge.yml/runs?event=workflow_run&per_page=100&page=1", 200, json!({ "workflow_runs": [] }))
+        .with(&format!("repos/o/r/commits/{h}/check-runs?check_name=ci-ok&app_id=4242&filter=all&per_page=100&page=1"), 200, json!({ "check_runs": [run] }))
+        .with("repos/o/r/issues/5/comments?per_page=100&page=1", 200, json!([{ "id": 77, "body": body }, { "id": 78, "body": "thanks" }]));
+    let signers = std::fs::read_to_string(fx.dir.join("locks/allowed_signers")).unwrap();
+    let heads = [h.clone()];
+    let cfg = seal::SealConfig {
+        repo: "o/r",
+        sailer_app_id: 4242,
+        allowed_signers: &signers,
+        flynn_key_fp: &fx.pin,
+        extra_heads: &heads,
+        extra_prs: &[],
+        baseline: None,
+    };
+    let (text, st) = seal::seal_ledger(&api, &cfg, "").unwrap();
+    assert_eq!((st.verdicts_added, st.cards_added), (1, 1));
+    let recs = ledger::parse(&text).unwrap();
+    assert!(matches!(
+        &recs[1].body.payload,
+        Payload::Card {
+            comment_id: 77,
+            pr: 5,
+            ..
+        }
+    ));
+    // With the wrong pin the card is not sealed (the verdict still is).
+    let cfg2 = seal::SealConfig {
+        flynn_key_fp: &format!("SHA256:{}", "Z".repeat(43)),
+        ..cfg
+    };
+    let (_, st2) = seal::seal_ledger(&api, &cfg2, "").unwrap();
+    assert_eq!((st2.verdicts_added, st2.cards_added), (1, 0));
+}

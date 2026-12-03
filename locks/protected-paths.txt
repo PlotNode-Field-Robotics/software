@@ -9,6 +9,7 @@
 crates/xtask/
 crates/privacy-gate/
 crates/flynn/
+crates/courier/
 crates/sshsig/
 locks/
 locks/allowed_signers
@@ -18,6 +19,7 @@ tools/
 zoo/
 twin/
 crates/rinzler/
+crates/flynn-lives/
 .gitmodules
 deny.toml
 supply-chain/
