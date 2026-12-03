@@ -871,9 +871,11 @@ is merged once by a human; after that, protected changes go through cards.
   - "After the latest push" means after the first GAMES run for that head sha
     (server time). If a branch is force-pushed back to an older sha, the older
     time is used.
-  - GitHub keeps only one *pending* run per concurrency group. A third merge
-    queued behind a running one replaces the pending one, so the bot must ask
-    again.
+  - The merge job's concurrency group sets `queue: max` (GitHub, since
+    2026-05-07), so up to 100 merges wait in line, first in first out. Without
+    it GitHub keeps only one *pending* run per group and a third merge queued
+    behind a running one would silently replace the pending one. Beyond 100
+    waiting runs the extra ones are cancelled, so the bot must ask again.
 - **Bootstrap.**
   - GAMES also runs on pushes to `wip/**` (stage-0 only). DUMONT ignores those
     runs.

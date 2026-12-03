@@ -20,8 +20,10 @@
 #     reviewer, a User with the id in admin-only vars.GUARD_APPROVER_ID (not
 #     MCP_BOT_ID), and only approvals of this run_attempt count. PRs without protected changes skip it;
 #   - the merge is pinned to the judged sha (`sha=`; a 409 stops the run).
-# One merge at a time (concurrency group, never cancelled in progress); inside
-# the lock, just before merging, ci-ok and the bot comment are re-checked.
+# One merge at a time (concurrency group, never cancelled in progress; `queue:
+# max` lets up to 100 wait in line instead of a newer one replacing the single
+# pending run); inside the lock, just before merging, ci-ok and the bot comment
+# are re-checked.
 #
 # Runs main's code only; never checks out or runs PR code. The decide job has
 # a read-only token; the merge job holds the SAILER App token and runs no
@@ -267,6 +269,7 @@ jobs:
     concurrency:
       group: sailer-merge
       cancel-in-progress: false
+      queue: max
     env:
       PR: ${{ needs.decide.outputs.pr }}
       SHA: ${{ needs.decide.outputs.sha }}
