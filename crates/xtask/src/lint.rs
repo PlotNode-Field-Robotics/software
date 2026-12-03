@@ -509,7 +509,9 @@ pub fn lint_action(name: &str, text: &str, lock: Option<&BTreeSet<String>>) -> V
 /// `runs-on`, `permissions`, `timeout-minutes` and `strategy` (the
 /// mutants-run shard matrix), the same sequence of
 /// `uses:` steps with the same `with:` keys, and no `run:` steps (all logic
-/// lives in the shared composite actions under `.github/actions/`).
+/// lives in the shared composite actions under `.github/actions/`). D-115:
+/// the judge has no mutants-run job any more (mutation testing runs nightly
+/// on main); `MUTANTS_RUN_JOB` keeps the two files in step if it comes back.
 pub const PARITY_JOBS: [&str; 6] = [
     "tests-run",
     "mutants-run",
@@ -835,13 +837,15 @@ pub fn check_guard_fixture(name: &str, text: &str) -> Vec<String> {
 /// Gate-path workflows: they may not write `$GITHUB_ENV` / `$GITHUB_PATH`
 /// (an earlier step could steer every later step, including the key-holding one).
 /// The composite actions under `.github/actions/` run on the gate path too.
-pub const GATE_WORKFLOWS: [&str; 6] = [
+pub const GATE_WORKFLOWS: [&str; 7] = [
     "judge.yml",
     "judge-selftest.yml",
     "merge.yml",
     "evidence.yml",
     "attest.yml",
     "derezz.yml",
+    // D-115: its marker unblocks every PR.
+    "mutants-nightly.yml",
 ];
 
 /// Workflows allowed to hold `id-token: write`. `attest.yml` is the only
@@ -862,9 +866,8 @@ pub const ID_TOKEN_JOBS: [(&str, &str); 2] = [
 /// pairs: judge-selftest's must-fail jobs assert that a step fails closed;
 /// FLYNN LIVES' `watch` job reports each check's outcome on its own and
 /// fails the run at the end (D-111).
-pub const CONTINUE_ON_ERROR_JOBS: [(&str, &str); 3] = [
+pub const CONTINUE_ON_ERROR_JOBS: [(&str, &str); 2] = [
     ("judge-selftest.yml", "rectifier-unconfigured"),
-    ("judge-selftest.yml", "tests-check-weakened"),
     ("flynn-lives.yml", "watch"),
 ];
 
@@ -1493,9 +1496,8 @@ mod tests {
 
     fn parity_file(extra_with: &str) -> String {
         format!(
-            "permissions: {{}}\njobs:\n{}{}{}{}{}{}",
+            "permissions: {{}}\njobs:\n{}{}{}{}{}",
             parity_job("tests-run", extra_with),
-            parity_job("mutants-run", extra_with),
             parity_job("tests-check", extra_with),
             parity_job("guard", extra_with),
             parity_job("canaries", extra_with),
@@ -1702,13 +1704,13 @@ mod tests {
         // Read at run time (repository files outside this package).
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
-        // The judge and the baseline run cargo-mutants through `xtask
-        // mutants-run` (the sealed mutants path, D-053), whose policy is in
-        // mutrun.rs; RINZLER's native fallback has its own copy.
+        // The nightly (D-115) and the baseline run cargo-mutants through
+        // `xtask mutants-run` (the sealed mutants path, D-053), whose policy
+        // is in mutrun.rs; RINZLER's native fallback has its own copy.
         for (what, text) in [
             (
-                "judge mutants",
-                read(".github/actions/judge-tests-run/action.yml"),
+                "nightly mutants",
+                read(".github/workflows/mutants-nightly.yml"),
             ),
             (
                 "mutants baseline",
@@ -1765,6 +1767,51 @@ mod tests {
         // The tests (shard "") need no matrix.
         let tests = "jobs:\n  t:\n    steps:\n      - uses: ./.github/actions/judge-tests-run\n        with:\n          shard: \"\"\n";
         assert!(check_mutants_shards("w.yml", tests).is_empty());
+        // D-115: a tests-check step without mutants inputs needs no env.
+        let plain = "jobs:\n  c:\n    steps:\n      - uses: ./.github/actions/judge-tests-check\n        with:\n          base-sha: x\n";
+        assert!(check_mutants_shards("w.yml", plain).is_empty());
+    }
+
+    /// R7 (D-115): the PR judge plans and runs no mutation testing, its
+    /// tests-check passes `--no-mutants`, and its guard (shared with
+    /// SAILER's merge) checks the nightly mutants marker with the D-087
+    /// card rule; the nightly runs main's code only, read-only.
+    #[test]
+    fn d115_the_judge_runs_no_mutants_and_checks_the_nightly() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+        let judge = read(".github/workflows/judge.yml");
+        for gone in ["mutants-run", "mutants-plan", "MUTANTS_SHARDS", "shard:"] {
+            assert!(!judge.contains(gone), "judge.yml still has {gone}");
+        }
+        let check = read(".github/actions/judge-tests-check/action.yml");
+        assert!(check.contains("--no-mutants"));
+        assert!(
+            !check.contains("--mutants "),
+            "judge-tests-check passes mutants evidence"
+        );
+        let run = read(".github/actions/judge-tests-run/action.yml");
+        assert!(!run.contains("mutants-run") && !run.contains("mutants-plan"));
+        let guard = read(".github/actions/judge-guard/action.yml");
+        assert!(guard.contains("fetch_markers mutants-nightly-marker"));
+        assert!(guard.contains(
+            "\"$J/xtask\" mutants-fresh --mutants-api \"$MN\" --git-dir .git --rev \"$MIRACLE_AT\" --now \"$NOW\" \\\n          --guard \"$W/guard.json\" --head \"$EXPECTED_SHA\""
+        ));
+        let nightly = read(".github/workflows/mutants-nightly.yml");
+        assert!(
+            !nightly.contains("pull_request"),
+            "the nightly takes no PR trigger"
+        );
+        assert!(nightly.contains("schedule:") && nightly.contains("workflow_dispatch:"));
+        for w in [
+            "contents: write",
+            "actions: write",
+            "pull-requests: write",
+            "secrets.",
+        ] {
+            assert!(!nightly.contains(w), "mutants-nightly.yml has {w}");
+        }
+        assert!(nightly.contains("name: mutants-nightly-marker"));
     }
 
     /// D-115: both files with job mutants-run, or both without it (and
@@ -1893,8 +1940,8 @@ mod tests {
                 .any(|e| e.contains("permissions"))
         );
         let shards = a.replacen(
-            "  mutants-run:\n",
-            "  mutants-run:\n    strategy:\n      matrix:\n        k: [0, 1]\n",
+            "  tests-run:\n",
+            "  tests-run:\n    strategy:\n      matrix:\n        k: [0, 1]\n",
             1,
         );
         assert!(
