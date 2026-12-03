@@ -43,6 +43,9 @@ pub mod ids {
     pub const GITLINK: &str = "gitlink";
     /// A NUL byte in a `.rs` file (hides the file from diffs; J-03).
     pub const NUL_IN_SOURCE: &str = "nul-in-source";
+    /// Review-final F8: one file's (or object's) decode work ran over its
+    /// budget; the rest was not decoded, so the scan fails closed.
+    pub const SCAN_BUDGET: &str = "scan-budget";
     /// A commit time-zone offset other than +0000 (a location hint; PG-12).
     pub const META_TIMEZONE: &str = "meta-timezone";
     pub const META_AUTHOR: &str = "meta-author";

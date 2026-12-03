@@ -23,6 +23,15 @@ pub struct Scanner {
     used_commit_exceptions: HashSet<String>,
     /// Set by a `meta --commits` run over a bare revision (every reachable commit).
     full_history: bool,
+    /// Review-final F8: decode work per scanned unit ([`WORK_BUDGET`]) and
+    /// per scan ([`TOTAL_WORK_BUDGET`]).
+    pub budget: usize,
+    pub total_budget: usize,
+    work: usize,
+    total_work: usize,
+    work_label: String,
+    over_budget: bool,
+    budget_reported: bool,
 }
 
 /// Stand-in label when a finding is about a path's own text: the path may itself be the leak.
@@ -30,6 +39,16 @@ const PATH_LABEL: &str = "<path-name>";
 
 /// How many decodings deep a value may hide (base64 of hex of text = 2).
 const MAX_DEPTH: usize = 2;
+
+/// Review-final F8: decode work one file, object or text may cost (bytes of
+/// lines decoded and views made, across every line). The largest file in
+/// the tree needs under 1 MiB; one 250 KiB line built to make hundreds of
+/// nested views needs over 20 MiB and runs out, and the scan fails closed
+/// (`scan-budget`) instead of spending time without bound.
+pub const WORK_BUDGET: usize = 16 * 1024 * 1024;
+/// Review-final F8: decode work one whole scan may cost, so many files just
+/// under [`WORK_BUDGET`] cannot hang the courier either.
+pub const TOTAL_WORK_BUDGET: usize = 2 * 1024 * 1024 * 1024;
 
 /// Commits whose committer time is at or after this instant must carry a +0000
 /// offset (agents commit with `TZ=UTC` from stage 1). Older history only warns
@@ -114,7 +133,39 @@ impl Scanner {
             used_images: HashSet::new(),
             used_commit_exceptions: HashSet::new(),
             full_history: false,
+            budget: WORK_BUDGET,
+            total_budget: TOTAL_WORK_BUDGET,
+            work: 0,
+            total_work: 0,
+            work_label: String::new(),
+            over_budget: false,
+            budget_reported: false,
         }
+    }
+
+    /// Spend decode work on the current unit; false once it is over budget.
+    fn charge(&mut self, n: usize) -> bool {
+        self.work = self.work.saturating_add(n);
+        self.total_work = self.total_work.saturating_add(n);
+        if self.work > self.budget || self.total_work > self.total_budget {
+            self.over_budget = true;
+        }
+        !self.over_budget
+    }
+
+    /// Work left in the current unit and the whole scan.
+    fn work_left(&self) -> usize {
+        self.budget
+            .saturating_sub(self.work)
+            .min(self.total_budget.saturating_sub(self.total_work))
+    }
+
+    /// Start a new unit of the work budget (a blob, an object, a text).
+    fn begin_unit(&mut self, label: &str) {
+        self.work_label = label.to_string();
+        self.work = 0;
+        self.over_budget = self.total_work > self.total_budget;
+        self.budget_reported = false;
     }
 
     fn push(&mut self, label: &str, line: usize, hash_of: &str, h: H) {
@@ -193,13 +244,28 @@ impl Scanner {
                     .map(H::lit),
             );
         }
-        if structural && depth == 0 {
+        self.charge(line.len());
+        if structural && depth == 0 && !self.over_budget {
             // Heavier transforms, literal lists only (canaries, private ids): the line
             // reversed or rot13'd, and every deep decoding of it, each also reversed or
-            // rot13'd. Bounded in `text::list_views`.
+            // rot13'd. Bounded in `text::list_views`, and in work (review-final F8).
+            let before = self.work_left();
+            let mut left = before;
             let mut subjects = vec![folded.clone()];
-            subjects.extend(text::list_views(&folded));
+            match text::list_views_within(&folded, &mut left) {
+                Some(v) => {
+                    self.charge(before - left);
+                    subjects.extend(v);
+                }
+                None => {
+                    self.over_budget = true;
+                    subjects.clear();
+                }
+            }
             for t in subjects {
+                if !self.charge(3 * t.len()) {
+                    break;
+                }
                 for w in [text::reversed(&t), text::rot13(&t)]
                     .into_iter()
                     .chain((t != folded).then_some(t))
@@ -214,8 +280,19 @@ impl Scanner {
                 }
             }
         }
-        if structural && depth < MAX_DEPTH {
-            for v in text::decode_views(&folded) {
+        if structural && depth < MAX_DEPTH && !self.over_budget {
+            let views = text::decode_views(&folded);
+            let cost = views
+                .iter()
+                .map(|v| match v {
+                    View::Text(t) => t.len(),
+                    View::Binary(b) => b.len(),
+                })
+                .sum();
+            if !self.charge(cost) {
+                return dedup(out);
+            }
+            for v in views {
                 match v {
                     View::Text(t) => out.extend(self.line_hits(&t, skip_canaries, true, depth + 1)),
                     View::Binary(b) => out.extend(self.embedded(&b)),
@@ -228,6 +305,23 @@ impl Scanner {
     /// Scan a text (1-based lines): each line, wrapped base64 blocks, and the
     /// joined-lines pass for values broken over two lines.
     pub fn scan_text(&mut self, label: &str, body: &str, skip_canaries: bool, structural: bool) {
+        // Review-final F8: the budget is per unit (a file, object or text).
+        if label != self.work_label {
+            self.begin_unit(label);
+        }
+        self.scan_text_lines(label, body, skip_canaries, structural);
+        if self.over_budget && !self.budget_reported {
+            self.budget_reported = true;
+            let mut f = Finding::new(label, 0, ids::SCAN_BUDGET);
+            f.detail = Some(format!(
+                "decode work over its budget ({} MiB); the rest was not decoded, refused (fail closed)",
+                self.budget / (1024 * 1024)
+            ));
+            self.findings.push(f);
+        }
+    }
+
+    fn scan_text_lines(&mut self, label: &str, body: &str, skip_canaries: bool, structural: bool) {
         let lines: Vec<&str> = body.lines().collect();
         let mut per_line: Vec<HashSet<(&'static str, Option<String>)>> = Vec::new();
         for (i, line) in lines.iter().enumerate() {
@@ -319,6 +413,7 @@ impl Scanner {
 
     /// Scan one file's bytes, whole.
     pub fn scan_blob(&mut self, path: &str, bytes: &[u8]) {
+        self.begin_unit(path);
         self.scan_path(path);
         let skip_canaries = path == CANARY_FILE;
         let lossy = String::from_utf8_lossy(bytes).into_owned();
@@ -414,6 +509,7 @@ impl Scanner {
     /// and every rule over the printable runs of its decoded bytes (text in
     /// an opaque field). Any other body gets every rule, raw and decoded.
     fn scan_commit(&mut self, label: &str, raw: &str) {
+        self.begin_unit(label);
         let (rest, blocks) = git::split_signature_armor_blocks(raw);
         self.scan_text(label, &rest, false, true);
         for b in blocks {
@@ -634,4 +730,57 @@ impl Scanner {
 /// `+0000` (or git's `-0000` for "unknown, UTC").
 fn utc(tz: &str) -> bool {
     tz == "+0000" || tz == "-0000"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scanner() -> Scanner {
+        // The repository's own privacy configuration (data, not source).
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../privacy");
+        Scanner::new(
+            Config::load(&p).unwrap(),
+            Matchers::load(&p.join("canaries.txt"), None).unwrap(),
+        )
+    }
+
+    /// R7 (review-final F8): decode work is bounded per unit and per scan;
+    /// running out fails closed with `scan-budget`, once per unit.
+    #[test]
+    fn decode_work_has_a_budget_per_unit_and_per_scan() {
+        let line = "%41%42%43 QUJDREVGR0hJ &#67;&#68; 41424344aabbccdd ".repeat(200);
+        let budget_findings = |s: Scanner| -> Vec<String> {
+            let (f, _) = s.finish(false);
+            f.iter()
+                .filter(|x| x.rule == ids::SCAN_BUDGET)
+                .map(|x| x.path.clone())
+                .collect()
+        };
+        let mut s = scanner();
+        s.scan_text("a.txt", &line, false, true);
+        assert!(budget_findings(s).is_empty(), "the real budget holds it");
+        let mut s = scanner();
+        s.budget = 4096;
+        s.scan_text("a.txt", &line, false, true);
+        s.scan_text("a.txt", &line, false, true);
+        s.scan_text("b.txt", "plain words", false, true);
+        assert_eq!(budget_findings(s), ["a.txt"]);
+        // Each blob is its own unit, even under the same path.
+        let mut s = scanner();
+        s.budget = 4096;
+        s.scan_blob("a.txt", b"plain words\n");
+        s.scan_blob("a.txt", line.as_bytes());
+        assert_eq!(budget_findings(s), ["a.txt"]);
+        // The scan's total carries over units.
+        let mut s = scanner();
+        s.total_budget = 4096;
+        s.scan_text("a.txt", &line, false, true);
+        s.scan_text("b.txt", &line, false, true);
+        assert_eq!(budget_findings(s), ["a.txt", "b.txt"]);
+        let mut left = 64;
+        assert!(text::list_views_within(&line, &mut left).is_none());
+        let mut left = usize::MAX;
+        assert!(text::list_views_within(&line, &mut left).is_some());
+    }
 }

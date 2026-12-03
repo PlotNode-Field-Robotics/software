@@ -762,18 +762,32 @@ pub const LIST_MAX_LINE: usize = 256 * 1024;
 /// adjacent base64 literals joined after decoding, each nested up to `LIST_DEPTH` deep.
 /// Text results only. Bounded in depth, count and line length.
 pub fn list_views(line: &str) -> Vec<String> {
+    let mut unlimited = usize::MAX;
+    list_views_within(line, &mut unlimited).unwrap_or_default()
+}
+
+/// [`list_views`] within a work budget (review-final F8): every line decoded
+/// and every view made costs its length in bytes, taken from `budget`.
+/// `None` when the budget runs out (the caller fails closed).
+pub fn list_views_within(line: &str, budget: &mut usize) -> Option<Vec<String>> {
+    let spend = |n: usize, b: &mut usize| -> Option<()> {
+        *b = b.checked_sub(n)?;
+        Some(())
+    };
     let mut out: Vec<String> = Vec::new();
     if line.len() > LIST_MAX_LINE {
-        return out;
+        return Some(out);
     }
     let mut frontier = vec![line.to_string()];
     for _ in 0..LIST_DEPTH {
         let mut next = Vec::new();
         for l in &frontier {
+            spend(l.len(), budget)?;
             for t in heavy_decodes(l) {
+                spend(t.len(), budget)?;
                 if out.len() + next.len() >= LIST_MAX_VIEWS {
                     out.extend(next);
-                    return out;
+                    return Some(out);
                 }
                 if t != *l && !out.contains(&t) && !next.contains(&t) {
                     next.push(t);
@@ -786,7 +800,7 @@ pub fn list_views(line: &str) -> Vec<String> {
         out.extend(next.iter().cloned());
         frontier = next;
     }
-    out
+    Some(out)
 }
 
 fn heavy_decodes(line: &str) -> Vec<String> {
