@@ -15,6 +15,8 @@
 #                         commit, plus tampered-binary and wrong-commit cases
 #                         that must be rejected;
 #   rectifier-unconfigured  Cargo files changed and no deny.toml: must fail;
+#                         then the full policy with one crate (serde_json)
+#                         missing from the cargo vet store: must fail too;
 #   tests-run-hostile     a PR whose cargo config sets a rustc-wrapper that
 #                         records network access: it must never run online;
 #   tests-run-forged      a PR test that writes an all-passed report card:
@@ -161,9 +163,12 @@ jobs:
           selftest-fixture: crates/xtask/tests/fixtures/rectifier
 
   rectifier-unconfigured:
-    # Cargo files changed, no deny.toml: the hook must fail closed.
+    # Cargo files changed, no deny.toml: the hook must fail closed. Then the
+    # same target with a store that lacks one exemption: cargo vet must fail
+    # (the rectifier job above passes with the full store, so this is the
+    # crate, not the plumbing).
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -178,12 +183,21 @@ jobs:
           fetch-ref: cade1f36994b374cc54dafc87bbc1fd027f7268d
           expected-sha: cade1f36994b374cc54dafc87bbc1fd027f7268d
           selftest-fixture: crates/xtask/tests/fixtures/rectifier-unconfigured
+      - id: unvetted
+        continue-on-error: true
+        uses: ./.github/actions/judge-rectifier
+        with:
+          fetch-ref: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          expected-sha: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          selftest-fixture: crates/xtask/tests/fixtures/rectifier-unvetted
       - name: The hook must have failed closed
         env:
           OUTCOME: ${{ steps.hook.outcome }}
+          UNVETTED: ${{ steps.unvetted.outcome }}
         run: |
           [ "$OUTCOME" = "failure" ] || { echo "::error::RECTIFIER passed without a policy (outcome $OUTCOME)"; exit 1; }
-          echo "rectifier-unconfigured: failed closed as required" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$UNVETTED" = "failure" ] || { echo "::error::RECTIFIER passed with an unaudited crate (outcome $UNVETTED)"; exit 1; }
+          echo "rectifier-unconfigured: failed closed as required (no policy; unaudited crate)" | tee -a "$GITHUB_STEP_SUMMARY"
 
   attested-tools:
     # The faster-loop path on main's current commit: download PERMANENCE
