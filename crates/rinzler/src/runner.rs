@@ -1609,10 +1609,21 @@ exit $c
     fn harness(name: &str, cargo_project: bool) -> H {
         use std::os::unix::fs::PermissionsExt;
         let lock = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let root = std::env::temp_dir().join(format!("rinzler-h-{name}-{}", std::process::id()));
+        // Not `temp_dir()`: the harness writes and runs stand-in tools, and
+        // /tmp may be mounted noexec (the judge's sandbox mounts it so). The
+        // target dir allows exec: this test binary runs from it. It may lie
+        // inside a checkout, so the root is made its own (empty) repository
+        // below, and the base manifest its own workspace: neither git nor
+        // cargo may ever find the checkout around it.
+        let exe = std::env::current_exe().unwrap();
+        let profile = exe.parent().and_then(Path::parent).unwrap();
+        let root = profile
+            .join("test-tmp")
+            .join(format!("rinzler-h-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let repo = root.join("main");
         std::fs::create_dir_all(repo.join("privacy")).unwrap();
+        sh(&root, &["init", "-q"]);
         std::fs::create_dir_all(repo.join("locks")).unwrap();
         std::fs::create_dir_all(repo.join("crates/xtask")).unwrap();
         for (f, t) in [
@@ -1633,7 +1644,7 @@ exit $c
             std::fs::create_dir_all(repo.join("src")).unwrap();
             std::fs::write(
                 repo.join("Cargo.toml"),
-                "[package]\nname = \"base\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dependencies]\n",
+                "[package]\nname = \"base\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dependencies]\n\n[workspace]\n",
             )
             .unwrap();
             std::fs::write(repo.join("src/lib.rs"), "").unwrap();
@@ -1762,7 +1773,8 @@ exit $c
         assert_eq!(head, sh(&h.cfg.repo, &["rev-parse", "HEAD"]));
         let e = git(&h.cfg, &h.cfg.repo, &["no-such-subcommand"], None).unwrap_err();
         assert!(e.starts_with("git no-such-subcommand failed: "), "{e}");
-        // A directory that is not a repository fails too.
+        // Where HEAD does not resolve (the harness root: a repository without
+        // commits, so git never looks further up) it fails too.
         let e = git(&h.cfg, &h.root, &["rev-parse", "HEAD"], None).unwrap_err();
         assert!(e.starts_with("git rev-parse failed: "), "{e}");
     }

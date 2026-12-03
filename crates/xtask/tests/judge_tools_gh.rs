@@ -6,13 +6,20 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// A per-test scratch dir under Cargo's target dir, not `temp_dir()`: the
+/// fake `gh` is run from it, and /tmp may be mounted noexec (the judge's
+/// sandbox mounts it so). The target dir allows exec.
+fn scratch(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()))
+}
+
 fn script() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/actions/judge-tools/require-gh.sh")
 }
 
 /// Exit code of require-gh.sh with a fake `gh` printing `output` (None = no `gh` at all).
 fn run(tag: &str, output: Option<&str>) -> i32 {
-    let dir = std::env::temp_dir().join(format!("require-gh-{tag}-{}", std::process::id()));
+    let dir = scratch(&format!("require-gh-{tag}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     if let Some(o) = output {
@@ -77,7 +84,7 @@ fn refuses_unparsable_or_missing_gh() {
         assert_eq!(run(&format!("bad{i}"), Some(v)), 1, "{v:?}");
     }
     // No gh on the private PATH part: the script must fail (exit 1), not pass.
-    let dir = std::env::temp_dir().join(format!("require-gh-none-{}", std::process::id()));
+    let dir = scratch("require-gh-none");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // `head` only, so that gh really is absent.
@@ -105,7 +112,7 @@ fn verify_script() -> PathBuf {
 /// Runs verify-attested.sh with a fake `gh` (version `ver`; `attestation verify` prints a
 /// statement with the given ids and the file's real sha256). Returns the exit code.
 fn verify(tag: &str, ver: &str, repo_id: &str, owner_id: &str) -> i32 {
-    let dir = std::env::temp_dir().join(format!("verify-att-{tag}-{}", std::process::id()));
+    let dir = scratch(&format!("verify-att-{tag}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let bin = dir.join("tool");
