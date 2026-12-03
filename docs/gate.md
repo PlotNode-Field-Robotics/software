@@ -843,6 +843,7 @@ and voids the card. All other checks (privacy, evidence, tests, the bot's
 | the file is deleted, changes type, or changes mode | yes |
 | a ratchet lock (`LOCK_POLARITY`: `locks/tests.lock`, `locks/actions.lock`) is modified append-only (old text is an exact prefix of the new, ending at a line break) | **no** |
 | an allow-list lock (`locks/mutants-missed.lock`, `locks/escape-hatches.lock`) or a `locks/*.lock` with no polarity row is modified append-only: more exemptions | yes |
+| `locks/checks.toml` is modified and only moves checks (or the waiver mechanism) from shadow to enforce | **no** |
 | anything else: new files (including under `.github/`), any edit to the gate crates, `privacy/` (including `allow.toml`), supply-chain exemptions, `toolbox/`, `tools/`, `Cargo.*`, workflows | yes |
 
 `weakening` is information for Joshua, shown on the card; it does not delay

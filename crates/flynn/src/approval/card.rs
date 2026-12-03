@@ -134,6 +134,8 @@ pub fn to_manifest(e: &Envelope) -> Option<Manifest> {
         weakening: e.weakening.flag,
         weakening_reasons: e.weakening.reasons.clone(),
         files: e.what.files.clone()?,
+        change: None,
+        waive: None,
         created: e.created.clone(),
         expires: e.expires.clone(),
         nonce: e.nonce.clone(),
@@ -192,6 +194,8 @@ pub fn check_envelope_card(
 
 /// A `flynn-guard/1` card, exactly as before ([`crate::check_card`]). The
 /// caller still checks its nonce (the judge's repo-comment scan).
+/// `flynn-guard/2` is refused here: the judge takes it up together with
+/// its waiver rules, so until then guard-check decides exactly as before.
 pub fn check_legacy_card(
     body: &str,
     allowed: &AllowedSigners,
@@ -200,6 +204,12 @@ pub fn check_legacy_card(
     now: i64,
 ) -> Result<AcceptedCard, Vec<String>> {
     let (text, sig) = crate::comment::parse(body).map_err(|e| vec![e])?;
+    if Manifest::parse(&text).is_ok_and(|m| m.format != manifest::FORMAT) {
+        return Err(vec![format!(
+            "{} cards are not accepted by guard-check yet",
+            manifest::FORMAT_V2
+        )]);
+    }
     let ok = crate::check_card(&text, &sig, allowed, pinned_fp, computed, now)?;
     let m = &ok.manifest;
     Ok(AcceptedCard {

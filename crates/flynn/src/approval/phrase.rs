@@ -51,3 +51,21 @@ pub fn code_phrase(canonical: &[u8]) -> String {
     let [a, b, c] = indexes(canonical);
     format!("{} {} {}", word(a), word(b), word(c))
 }
+
+/// The first word of the phrase of a card that waives checks, so a waiver
+/// approval never looks like a plain one, on the Mac or on the phone.
+pub const WAIVE_MARK: &str = "WAIVE";
+
+/// `WAIVE w1 w2 w3`: the marker, then the three words of `canonical`.
+pub fn waiver_phrase(canonical: &[u8]) -> String {
+    format!("{WAIVE_MARK} {}", code_phrase(canonical))
+}
+
+/// The phrase of a signed text: [`waiver_phrase`] for a guard manifest
+/// with a `waive` block, else [`code_phrase`].
+pub fn phrase_for(text: &str) -> String {
+    match crate::manifest::Manifest::parse(text) {
+        Ok(m) if m.waive.is_some() => waiver_phrase(text.as_bytes()),
+        _ => code_phrase(text.as_bytes()),
+    }
+}

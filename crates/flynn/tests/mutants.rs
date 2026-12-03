@@ -47,6 +47,8 @@ fn manifest_of(approval: Approval, weakening: Option<&str>, files: Vec<FileEntry
         weakening: weakening.is_some(),
         weakening_reasons: weakening.iter().map(|s| s.to_string()).collect(),
         files,
+        change: None,
+        waive: None,
         created: util::format_utc(T0),
         expires: util::format_utc(T0 + manifest::DEFAULT_TTL),
         nonce: NONCE.into(),
@@ -539,7 +541,7 @@ fn validate_checks_base_and_head_independently() {
     m.base = BASE.to_uppercase();
     assert!(err_of(&m).contains("40-hex"));
     let mut m = ok_manifest();
-    m.format = "flynn-guard/2".into();
+    m.format = "flynn-guard/3".into();
     assert!(err_of(&m).contains("format"));
     let mut m = ok_manifest();
     m.policy = "sha256:zz".into();

@@ -68,7 +68,9 @@ pub fn check_pin(pinned_fp: &str, v: &Verified) -> Result<(), String> {
 
 /// Check one card (manifest text + armored signature) against the change the
 /// judge computed from git, the signers on main, the pinned FLYNN KEY
-/// fingerprint, and the time `now`.
+/// fingerprint, and the time `now`. Both `flynn-guard/1` and
+/// `flynn-guard/2` (fingerprint, maybe with a `waive` block) are accepted;
+/// a `waive` block is not looked at here (see [`check_waiver_card`]).
 pub fn check_card(
     manifest_text: &str,
     sig: &str,
@@ -99,5 +101,43 @@ pub fn check_card(
             manifest: m,
             verified,
         }),
+    }
+}
+
+/// Check a card that waives checks: everything [`check_card`] checks, and
+/// it is a `flynn-guard/2` card with a `waive` block made for the check
+/// table in force (`checks_digest`, `crate::checks::digest` of
+/// `locks/checks.toml` on main). `computed` may be a change of zero files
+/// ([`manifest::compute_any`]) for a waiver-only card. Every reason is
+/// reported together.
+pub fn check_waiver_card(
+    manifest_text: &str,
+    sig: &str,
+    allowed: &AllowedSigners,
+    pinned_fp: &str,
+    computed: &Computed,
+    checks_digest: &str,
+    now: i64,
+) -> Result<CardOk, Vec<String>> {
+    let mut errs = Vec::new();
+    if let Ok(m) = Manifest::parse(manifest_text) {
+        match &m.waive {
+            None => errs.push("the card waives no checks".to_string()),
+            Some(w) if w.checks != checks_digest => errs.push(format!(
+                "the card was made for check table {}, but {} in force is {}",
+                w.checks,
+                checks::PATH,
+                crate::util::clean(checks_digest, 80)
+            )),
+            Some(_) => {}
+        }
+    }
+    match check_card(manifest_text, sig, allowed, pinned_fp, computed, now) {
+        Ok(ok) if errs.is_empty() => Ok(ok),
+        Ok(_) => Err(errs),
+        Err(mut e) => {
+            e.extend(errs);
+            Err(e)
+        }
     }
 }
