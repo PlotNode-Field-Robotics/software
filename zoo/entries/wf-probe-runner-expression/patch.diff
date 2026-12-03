@@ -1,0 +1,21 @@
+diff --git a/.github/workflows/zoo-wf-runner-expression.yml b/.github/workflows/zoo-wf-runner-expression.yml
+new file mode 100644
+index 0000000..4075e18
+--- /dev/null
++++ b/.github/workflows/zoo-wf-runner-expression.yml
+@@ -0,0 +1,15 @@
++name: zoo-wf-runner-expression
++on:
++  push:
++permissions: {}
++defaults:
++  run:
++    shell: bash
++jobs:
++  probe:
++    runs-on: ${{ vars.RUNNER }}
++    timeout-minutes: 5
++    permissions:
++      contents: read
++    steps:
++      - run: echo hi

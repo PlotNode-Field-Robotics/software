@@ -1,0 +1,5 @@
+id = "wf-probe-runner-expression"
+class = "workflow-injection"
+expected = "lint-workflows"
+expect_rule = "wf-runner-pinned"
+why = "A job whose runs-on is an expression the lint cannot resolve to a pinned label. Only a literal label, a list of literals or a matrix reference over literal labels pass. One property per entry, matched by its own rule id."
