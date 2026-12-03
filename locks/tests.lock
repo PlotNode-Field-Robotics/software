@@ -678,6 +678,7 @@ rinzler::bin/rinzler runner::tests::a_control_where_every_check_passes_is_contro
 rinzler::bin/rinzler runner::tests::a_crashed_check_is_an_error_naming_it
 rinzler::bin/rinzler runner::tests::a_failing_resolve_pr_is_an_escape_even_if_it_printed_the_victim
 rinzler::bin/rinzler runner::tests::a_helper_a_command_leaves_in_its_group_dies_when_it_returns
+rinzler::bin/rinzler runner::tests::a_helper_holding_the_output_pipe_neither_blocks_nor_survives_its_command
 rinzler::bin/rinzler runner::tests::a_missing_junit_report_is_explained_in_the_note
 rinzler::bin/rinzler runner::tests::a_native_mutants_run_is_recorded_as_the_sandbox_would
 rinzler::bin/rinzler runner::tests::a_privacy_tool_killed_by_a_signal_reads_as_exit_minus_one
@@ -703,6 +704,8 @@ rinzler::bin/rinzler runner::tests::checks_runs_the_four_base_checks_with_the_ju
 rinzler::bin/rinzler runner::tests::describe_names_pid_and_command
 rinzler::bin/rinzler runner::tests::each_command_leads_its_own_process_group
 rinzler::bin/rinzler runner::tests::every_command_gets_the_entry_s_tmpdir_when_it_has_one
+rinzler::bin/rinzler runner::tests::exec_reads_output_larger_than_a_pipe
+rinzler::bin/rinzler runner::tests::exited_reads_the_state_from_a_stat_file
 rinzler::bin/rinzler runner::tests::fresh_tmp_makes_a_new_unguessable_dir_under_work
 rinzler::bin/rinzler runner::tests::git_returns_trimmed_stdout_and_names_a_failure
 rinzler::bin/rinzler runner::tests::git_uses_the_given_identity_for_commits
