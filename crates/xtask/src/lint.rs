@@ -1106,13 +1106,126 @@ fn mentions_self_hosted(y: &Yaml) -> bool {
         .any(|s| s.to_ascii_lowercase().contains("self-hosted"))
 }
 
-/// A floating GitHub-hosted runner label such as `ubuntu-latest`,
-/// `macos-latest` or `windows-latest`. Everything is pinned, runners included.
+/// A floating GitHub-hosted runner label: `<os>-latest` and anything that
+/// starts with it (`macos-latest-large`, `ubuntu-latest-xl`), plus the labels
+/// GitHub's runner list gives without an OS version (`ubuntu-slim`,
+/// `xcode-*`). Everything is pinned, runners included.
 fn floating_runner_label(s: &str) -> bool {
     let l = s.trim().to_ascii_lowercase();
-    ["ubuntu", "macos", "windows"]
-        .iter()
-        .any(|os| l.strip_prefix(os).is_some_and(|r| r == "-latest"))
+    l == "ubuntu-slim"
+        || l.starts_with("xcode-")
+        || ["ubuntu", "macos", "windows"]
+            .iter()
+            .any(|os| l.strip_prefix(os).is_some_and(|r| r.starts_with("-latest")))
+}
+
+/// `Ok` for a literal, pinned label; the reason otherwise.
+fn pinned_literal_label(s: &str) -> Result<(), String> {
+    if s.contains("${{") {
+        Err(format!(
+            "`{}` is an expression, not a literal label",
+            s.trim()
+        ))
+    } else if floating_runner_label(s) {
+        Err(format!(
+            "floating runner label `{}`; pin it (ubuntu-24.04, macos-15)",
+            s.trim()
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// The `<name>` of a `runs-on` that is exactly `${{ matrix.<name> }}`.
+fn matrix_ref(s: &str) -> Option<&str> {
+    let name = s
+        .trim()
+        .strip_prefix("${{")?
+        .strip_suffix("}}")?
+        .trim()
+        .strip_prefix("matrix.")?;
+    (!name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+    .then_some(name)
+}
+
+/// Every value `matrix.<name>` can take in the job's `strategy.matrix`: the
+/// `<name>` list and the `include` entries that set it. Each must be a literal
+/// pinned label; a matrix given as an expression, a missing key or a
+/// non-string value is refused.
+fn matrix_runner_problem(job: &Yaml, name: &str) -> Option<String> {
+    let bad = |why: String| Some(format!("`runs-on: ${{{{ matrix.{name} }}}}`: {why}"));
+    let Some(m) = key(job, "strategy").and_then(|s| key(s, "matrix")) else {
+        return bad("the job has no strategy.matrix".into());
+    };
+    if !matches!(m, Yaml::Hash(_)) {
+        return bad("strategy.matrix must be a literal mapping, not an expression".into());
+    }
+    let mut vals: Vec<&Yaml> = Vec::new();
+    match key(m, name) {
+        None => {}
+        Some(Yaml::Array(a)) => vals.extend(a.iter()),
+        Some(_) => return bad(format!("strategy.matrix.{name} must be a list of labels")),
+    }
+    match key(m, "include") {
+        None => {}
+        Some(Yaml::Array(entries)) => {
+            for e in entries {
+                if !matches!(e, Yaml::Hash(_)) {
+                    return bad("strategy.matrix.include must hold mappings".into());
+                }
+                vals.extend(key(e, name));
+            }
+        }
+        Some(_) => return bad("strategy.matrix.include must be a literal list".into()),
+    }
+    if vals.is_empty() {
+        return bad(format!("strategy.matrix has no value for `{name}`"));
+    }
+    for v in vals {
+        let Some(label) = v.as_str() else {
+            return bad(format!(
+                "strategy.matrix.{name} holds a value that is not a string label"
+            ));
+        };
+        if let Err(why) = pinned_literal_label(label) {
+            return bad(why);
+        }
+    }
+    None
+}
+
+/// Why this job's `runs-on` is not accepted, if it is not: a literal pinned
+/// label, a list of them, or exactly `${{ matrix.<name> }}` over literal
+/// pinned labels in the same job. Every other expression, a missing key and
+/// the `{ group, labels }` form (see `wf-self-hosted`) are not.
+fn runs_on_problem(job: &Yaml) -> Option<String> {
+    let form = |got: &str| {
+        Some(format!(
+            "`runs-on` must be a literal label, a list of literal labels, or exactly `${{{{ matrix.<name> }}}}` over literal labels (got {got})"
+        ))
+    };
+    match key(job, "runs-on") {
+        None => form("nothing"),
+        Some(Yaml::String(s)) => match matrix_ref(s) {
+            Some(name) => matrix_runner_problem(job, name),
+            None => pinned_literal_label(s).err(),
+        },
+        Some(Yaml::Array(a)) => {
+            if a.is_empty() {
+                return form("an empty list");
+            }
+            a.iter().find_map(|y| match y {
+                Yaml::String(s) => pinned_literal_label(s).err(),
+                _ => Some("`runs-on` list entries must be literal labels".to_string()),
+            })
+        }
+        Some(Yaml::Hash(h)) if h.contains_key(&Yaml::String("group".into())) => None,
+        Some(Yaml::Hash(_)) => form("a mapping"),
+        Some(_) => form("a value that is not a string or list"),
+    }
 }
 
 fn id_token_write(perms: Option<&Yaml>) -> bool {
@@ -1214,20 +1327,8 @@ fn check_hardening(wf: &str, doc: &Yaml, err: &mut dyn FnMut(String)) {
                 "wf-self-hosted: {jl}: `runs-on` self-hosted runners are refused"
             ));
         }
-        // `${{ matrix.os }}`: the matrix values count too.
-        let mut labels = Vec::new();
-        if let Some(r) = runs_on {
-            strings_in(r, &mut labels);
-            if labels.iter().any(|s| s.contains("matrix."))
-                && let Some(st) = key(job, "strategy")
-            {
-                strings_in(st, &mut labels);
-            }
-        }
-        if labels.iter().any(|s| floating_runner_label(s)) {
-            err(format!(
-                "wf-runner-pinned: {jl}: floating runner label (`*-latest`); pin it (ubuntu-24.04, macos-15)"
-            ));
+        if !reusable && let Some(why) = runs_on_problem(job) {
+            err(format!("wf-runner-pinned: {jl}: {why}"));
         }
         if key(job, "runs-on").and_then(|r| key(r, "group")).is_some() {
             err(format!(
@@ -2578,7 +2679,29 @@ mod hardening_tests {
         assert!(!floating_runner_label("ubuntu-24.04"));
         assert!(!floating_runner_label("macos-15"));
         assert!(!floating_runner_label("latest"));
-        assert!(!floating_runner_label("ubuntu-latest-x"));
+        for l in [
+            "macos-latest-large",
+            "macos-latest-xlarge",
+            "ubuntu-latest-xl",
+            "windows-latest-8-cores",
+            "ubuntu-slim",
+            "Ubuntu-Slim",
+            "xcode-27",
+        ] {
+            assert!(floating_runner_label(l), "{l}");
+        }
+        for l in [
+            "ubuntu-24.04-arm",
+            "macos-15-intel",
+            "windows-2025",
+            "slim",
+            "ubuntu",
+            "ubuntu-slimmer-24.04",
+            "latest-ubuntu",
+            "xcode",
+        ] {
+            assert!(!floating_runner_label(l), "{l}");
+        }
         assert!(!floating_runner_label("my-latest"));
         // direct label
         let t = job("").replace("runs-on: ubuntu-24.04", "runs-on: ubuntu-latest");
@@ -2601,6 +2724,211 @@ mod hardening_tests {
             &lint_workflow("x.yml", &job(m), None),
             "wf-runner-pinned"
         ));
+    }
+
+    fn runs_on_of(text: &str) -> Option<String> {
+        let docs = YamlLoader::load_from_str(text).unwrap();
+        let jobs = key(&docs[0], "jobs").unwrap();
+        runs_on_problem(key(jobs, "a").unwrap())
+    }
+
+    fn job_with(runs_on: &str, strategy: &str) -> String {
+        format!("jobs:\n  a:\n    runs-on: {runs_on}\n{strategy}")
+    }
+
+    #[test]
+    fn literal_labels_are_pinned_or_say_why() {
+        assert_eq!(pinned_literal_label("ubuntu-24.04"), Ok(()));
+        assert_eq!(pinned_literal_label(" macos-15 "), Ok(()));
+        assert_eq!(
+            pinned_literal_label(" macos-latest-large "),
+            Err(
+                "floating runner label `macos-latest-large`; pin it (ubuntu-24.04, macos-15)"
+                    .into()
+            )
+        );
+        assert_eq!(
+            pinned_literal_label("${{ vars.RUNNER }}"),
+            Err("`${{ vars.RUNNER }}` is an expression, not a literal label".into())
+        );
+        assert_eq!(
+            pinned_literal_label("ubuntu-${{ x }}"),
+            Err("`ubuntu-${{ x }}` is an expression, not a literal label".into())
+        );
+    }
+
+    #[test]
+    fn matrix_ref_is_exactly_one_matrix_name() {
+        assert_eq!(matrix_ref("${{ matrix.os }}"), Some("os"));
+        assert_eq!(matrix_ref("  ${{matrix.runner_2-x}}  "), Some("runner_2-x"));
+        assert_eq!(matrix_ref("${{ matrix. }}"), None);
+        assert_eq!(matrix_ref("${{ matrix.os.x }}"), None);
+        assert_eq!(matrix_ref("${{ matrix.os && 'a' || 'b' }}"), None);
+        assert_eq!(matrix_ref("${{ matrix['os'] }}"), None);
+        assert_eq!(matrix_ref("${{ inputs.runner }}"), None);
+        assert_eq!(matrix_ref("x ${{ matrix.os }}"), None);
+        assert_eq!(matrix_ref("${{ matrix.os }} x"), None);
+        assert_eq!(matrix_ref("matrix.os"), None);
+        assert_eq!(matrix_ref("${{ matrix.os "), None);
+    }
+
+    #[test]
+    fn runs_on_accepts_literals_lists_and_literal_matrices() {
+        assert_eq!(runs_on_of(&job_with("ubuntu-24.04", "")), None);
+        assert_eq!(runs_on_of(&job_with("[ubuntu-24.04, x64]", "")), None);
+        let m = "    strategy:\n      matrix:\n        os: [ubuntu-24.04, macos-15]\n";
+        assert_eq!(runs_on_of(&job_with("${{ matrix.os }}", m)), None);
+        let inc = "    strategy:\n      matrix:\n        include:\n          - arch: a\n            runner: ubuntu-24.04\n          - arch: b\n            runner: ubuntu-24.04-arm\n";
+        assert_eq!(runs_on_of(&job_with("${{ matrix.runner }}", inc)), None);
+        // base list and include together
+        let both = "    strategy:\n      matrix:\n        os: [ubuntu-24.04]\n        include:\n          - os: macos-15\n";
+        assert_eq!(runs_on_of(&job_with("${{ matrix.os }}", both)), None);
+        // the group form is `wf-self-hosted`'s to refuse
+        assert_eq!(
+            runs_on_of("jobs:\n  a:\n    runs-on:\n      group: g\n      labels: x\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn runs_on_refuses_floating_expressions_and_odd_forms() {
+        let form = |got: &str| {
+            Some(format!(
+                "`runs-on` must be a literal label, a list of literal labels, or exactly `${{{{ matrix.<name> }}}}` over literal labels (got {got})"
+            ))
+        };
+        let floating = |l: &str| {
+            Some(format!(
+                "floating runner label `{l}`; pin it (ubuntu-24.04, macos-15)"
+            ))
+        };
+        let expr = |l: &str| Some(format!("`{l}` is an expression, not a literal label"));
+        assert_eq!(
+            runs_on_of(&job_with("ubuntu-latest", "")),
+            floating("ubuntu-latest")
+        );
+        assert_eq!(
+            runs_on_of(&job_with("[ubuntu-24.04, macos-latest-large]", "")),
+            floating("macos-latest-large")
+        );
+        assert_eq!(
+            runs_on_of(&job_with("${{ vars.RUNNER }}", "")),
+            expr("${{ vars.RUNNER }}")
+        );
+        assert_eq!(
+            runs_on_of(&job_with("${{ inputs.runner }}", "")),
+            expr("${{ inputs.runner }}")
+        );
+        let cond = "${{ cond && 'ubuntu-latest' || 'x' }}";
+        assert_eq!(
+            runs_on_of(&job_with(&format!("\"{cond}\""), "")),
+            expr(cond)
+        );
+        assert_eq!(
+            runs_on_of(&job_with("${{ fromJSON(needs.a.outputs.r) }}", "")),
+            expr("${{ fromJSON(needs.a.outputs.r) }}")
+        );
+        assert_eq!(
+            runs_on_of(&job_with("[\"${{ matrix.os }}\"]", "")),
+            expr("${{ matrix.os }}")
+        );
+        assert_eq!(runs_on_of(&job_with("[]", "")), form("an empty list"));
+        assert_eq!(
+            runs_on_of(&job_with("[1]", "")),
+            Some("`runs-on` list entries must be literal labels".into())
+        );
+        assert_eq!(
+            runs_on_of("jobs:\n  a:\n    runs-on:\n      labels: x\n"),
+            form("a mapping")
+        );
+        assert_eq!(
+            runs_on_of(&job_with("24", "")),
+            form("a value that is not a string or list")
+        );
+        assert_eq!(runs_on_of("jobs:\n  a:\n    name: x\n"), form("nothing"));
+    }
+
+    #[test]
+    fn runs_on_matrix_must_be_literal_pinned_labels_in_the_same_job() {
+        let r = "${{ matrix.os }}";
+        let pre = "`runs-on: ${{ matrix.os }}`: ";
+        let check = |strategy: &str, want: Option<&str>| {
+            assert_eq!(
+                runs_on_of(&job_with(r, strategy)),
+                want.map(|w| format!("{pre}{w}")),
+                "{strategy}"
+            );
+        };
+        check("", Some("the job has no strategy.matrix"));
+        check(
+            "    strategy: ${{ fromJSON(needs.a.outputs.s) }}\n",
+            Some("the job has no strategy.matrix"),
+        );
+        check(
+            "    strategy:\n      matrix: ${{ fromJSON(needs.a.outputs.m) }}\n",
+            Some("strategy.matrix must be a literal mapping, not an expression"),
+        );
+        check(
+            "    strategy:\n      matrix:\n        os: ${{ fromJSON(needs.a.outputs.o) }}\n",
+            Some("strategy.matrix.os must be a list of labels"),
+        );
+        check(
+            "    strategy:\n      matrix:\n        other: [ubuntu-24.04]\n",
+            Some("strategy.matrix has no value for `os`"),
+        );
+        check(
+            "    strategy:\n      matrix:\n        os: [ubuntu-24.04, macos-latest]\n",
+            Some("floating runner label `macos-latest`; pin it (ubuntu-24.04, macos-15)"),
+        );
+        check(
+            "    strategy:\n      matrix:\n        os: [ubuntu-24.04, '${{ vars.R }}']\n",
+            Some("`${{ vars.R }}` is an expression, not a literal label"),
+        );
+        check(
+            "    strategy:\n      matrix:\n        os: [ubuntu-24.04, 3]\n",
+            Some("strategy.matrix.os holds a value that is not a string label"),
+        );
+        check(
+            "    strategy:\n      matrix:\n        include:\n          - os: ubuntu-latest-xl\n",
+            Some("floating runner label `ubuntu-latest-xl`; pin it (ubuntu-24.04, macos-15)"),
+        );
+        check(
+            "    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.a.outputs.i) }}\n        os: [ubuntu-24.04]\n",
+            Some("strategy.matrix.include must be a literal list"),
+        );
+        check(
+            "    strategy:\n      matrix:\n        os: [ubuntu-24.04]\n        include: [x]\n",
+            Some("strategy.matrix.include must hold mappings"),
+        );
+        // an include entry that does not set the key is fine
+        check(
+            "    strategy:\n      matrix:\n        os: [ubuntu-24.04]\n        include:\n          - extra: y\n",
+            None,
+        );
+    }
+
+    #[test]
+    fn the_gate_refuses_runs_on_expressions_and_latest_variants() {
+        for r in [
+            "${{ vars.RUNNER }}",
+            "macos-latest-large",
+            "[ubuntu-latest-xl]",
+            "ubuntu-slim",
+        ] {
+            let t = job("").replace("runs-on: ubuntu-24.04", &format!("runs-on: {r}"));
+            assert!(
+                has(&lint_workflow("x.yml", &t, None), "wf-runner-pinned"),
+                "{r}"
+            );
+        }
+        // a reusable-workflow call has no runs-on and needs none
+        let t = format!(
+            "name: t\non:\n  push:\npermissions: {{}}\njobs:\n  a:\n    uses: o/r/.github/workflows/w.yml@{SHA}\n"
+        );
+        assert!(!has(&lint_workflow("x.yml", &t, None), "wf-runner-pinned"));
+        // but a plain job without runs-on is refused
+        let t = job("").replace("    runs-on: ubuntu-24.04\n", "");
+        assert!(has(&lint_workflow("x.yml", &t, None), "wf-runner-pinned"));
     }
 
     #[test]
