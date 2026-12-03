@@ -165,3 +165,27 @@ crates/xtask/src/rustsrc.rs	scan_tokens	replace && with || in scan_tokens	960caa
 crates/xtask/src/rustsrc.rs	scan_tokens	replace && with || in scan_tokens	960caa88e25e1c13	t402
 crates/xtask/src/rustsrc.rs	targets	replace targets -> Vec<Target> with vec![Default::default()]	28a3be33d36ccb22	t28
 crates/xtask/src/util.rs	Sha::parse	replace Sha::parse -> Result<Sha, String> with Ok(Default::default())	8ef914ab1cf5e584	t18
+crates/courier/src/gate.rs	hidden_finding	replace hidden_finding -> Finding with Default::default()	ffc859424233bfa6	t20
+crates/courier/src/git.rs	Git::bare	replace Git::bare -> Git with Default::default()	5aabe32312a473f8	t13
+crates/courier/src/git.rs	Git::command	replace Git::command -> Command with Default::default()	d7b304a25a9af5e3	t43
+crates/courier/src/git.rs	Git::none	replace Git::none -> Git with Default::default()	3c60d0cdd5281859	t15
+crates/courier/src/git.rs	Git::output	replace Git::output -> Result<Output, String> with Ok(Default::default())	dd93b081d9689d1a	t42
+crates/courier/src/github.rs	GhApi::command	replace GhApi::command -> Result<Command, String> with Ok(Default::default())	9d1cda6528842e7d	t36
+crates/courier/src/layout.rs	Layout::production	replace Layout::production -> Layout with Default::default()	503a8ddaf88691c7	t25
+crates/courier/src/layout.rs	Layout::under_home	replace Layout::under_home -> Layout with Default::default()	fea22c1c36e97337	t19
+crates/courier/src/lib.rs	Settings::production	replace Settings::production -> Settings with Default::default()	b8906e3004d1abff	t25
+crates/courier/src/log.rs	head_of	replace head_of -> Head with Default::default()	1437b203d7080170	t14
+crates/courier/src/pin.rs	current	replace current -> Result<Pin, String> with Ok(Default::default())	44c8814d331d12f0	t34
+crates/courier/src/request.rs	need	replace need -> Result<T, String> with Ok(Default::default())	645e0aabd0de8963	t32
+crates/courier/src/run.rs	Checked::stop	replace Checked::stop -> Checked with Default::default()	fd4ed51c151cdd2d	t16
+crates/courier/src/run.rs	blocked	replace blocked -> Outcome with Default::default()	6cbbe26123a257f3	t11
+crates/courier/src/run.rs	check_request	replace check_request -> Checked with Default::default()	cd17106a0281bc3a	t44
+crates/courier/src/run.rs	failed	replace failed -> Outcome with Default::default()	2d349c43d7aa804a	t11
+crates/courier/src/run.rs	get_ready	replace get_ready -> Result<Readiness, String> with Ok(Default::default())	cb19dddc43205c4a	t61
+crates/courier/src/run.rs	publish_request	replace publish_request -> Result<Outcome, String> with Ok(Default::default())	3ecfca7d3aba47df	t55
+crates/courier/src/run.rs	unlogged	replace unlogged -> Result<Outcome, String> with Ok(Default::default())	6286f92de10a5d50	t54
+crates/courier/src/watchdog.rs	check	replace check -> Result<Verdict, String> with Ok(Default::default())	422d4bf211708ff3	t45
+crates/flynn-lives/src/api.rs	<impl Api for Gh>::get	replace <impl Api for Gh>::get -> Result<Resp, String> with Ok(Default::default())	051c43f2b9052c7c	t20
+crates/flynn-lives/src/api.rs	<impl Api for Recorded>::get	replace <impl Api for Recorded>::get -> Result<Resp, String> with Ok(Default::default())	6d6a0f360321035a	t20
+crates/flynn-lives/src/api.rs	parse_include	replace parse_include -> Result<Resp, String> with Ok(Default::default())	bf02313481505eb4	t24
+crates/flynn-lives/src/main.rs	<impl From<String> for Fail>::from	replace <impl From<String> for Fail>::from -> Fail with Default::default()	9b3a8c1a84cfbb78	t11

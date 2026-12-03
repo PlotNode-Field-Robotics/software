@@ -216,3 +216,12 @@ crates/xtask/src/rustsrc.rs	scan_tokens	replace - with / in scan_tokens	b47521c1
 crates/xtask/src/rustsrc.rs	scan_tokens	replace match guard bang || pathed with true in scan_tokens	b47521c1b41cc24e
 crates/xtask/src/rustsrc.rs	scan_tokens	replace match guard bang || pathed with true in scan_tokens	b47521c1b41cc24e
 crates/xtask/src/rustsrc.rs	scan_tokens	replace match guard p.as_char() == '#' with true in scan_tokens	b47521c1b41cc24e
+crates/courier/src/git.rs	Git::new_object_ids	replace Git::new_object_ids -> Result<Vec<String>, String> with Ok(vec![])	4519a0cfd30ab5c1	t30
+crates/courier/src/git.rs	Git::sizes	replace Git::sizes -> Result<Vec<u64>, String> with Ok(vec![1])	711ada91266c9616	t32
+crates/courier/src/git.rs	Git::sizes	replace Git::sizes -> Result<Vec<u64>, String> with Ok(vec![])	711ada91266c9616	t32
+crates/courier/src/util.rs	retry_busy	replace += with *= in retry_busy	a290d7fddbbb2b73	t108
+crates/courier/src/util.rs	retry_busy	replace += with -= in retry_busy	a290d7fddbbb2b73	t108
+crates/courier/src/util.rs	retry_busy	replace match guard e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 with true in retry_busy	a290d7fddbbb2b73	t82
+crates/flynn-lives/src/api.rs	retry_busy	replace += with *= in retry_busy	1ef639df1ad6a696	t102
+crates/flynn-lives/src/api.rs	retry_busy	replace += with -= in retry_busy	1ef639df1ad6a696	t102
+crates/flynn-lives/src/api.rs	retry_busy	replace match guard e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 with true in retry_busy	1ef639df1ad6a696	t76
