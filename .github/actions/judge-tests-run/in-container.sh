@@ -9,6 +9,13 @@
 #          docs/sealed-test-room.md). Source and target sit at their host
 #          paths ($SEALED_SRC, $SEALED_TARGET), so compile-time paths hold in
 #          the room.
+#   product-fetch, product-build
+#          D-147: the same two for the product workspace (its own Cargo
+#          workspace under $SEALED_PRODUCT), run from the repository root
+#          with `--manifest-path`: cargo then reads no config, and rustup no
+#          toolchain file, below the product root. The container has the
+#          product's own cargo caches, target and metadata directory and none
+#          of the gate's (action.yml).
 #   (mutants: no phase here; the host runs cargo-mutants and starts one
 #    container per cargo call, `xtask mutants-run`, D-053.)
 #   zoo      rinzler-pr.yml only: build the target's judge (xtask,
@@ -17,7 +24,10 @@
 # Cargo's target dir lives in the container's own writable layer.
 set -uo pipefail
 export CARGO_TARGET_DIR=/work/target CARGO_TERM_COLOR=never CARGO_INCREMENTAL=0
-[ "${1:-}" = build ] || cd /src
+case "${1:-}" in
+  build | product-build) ;; # the tree is at its host path ($SEALED_SRC), not /src
+  *) cd /src ;;
+esac
 case "${1:-}" in
   fetch)
     cargo fetch --locked
@@ -35,6 +45,22 @@ case "${1:-}" in
       > "$SEALED_META/cargo-metadata.json"
     echo "cargo metadata exit: $?"
     ;;
+  product-fetch)
+    cargo fetch --locked --manifest-path "$SEALED_PRODUCT/Cargo.toml"
+    echo "cargo fetch (product) exit: $?"
+    ;;
+  product-build)
+    cd "$SEALED_SRC" || exit 2
+    export CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="$SEALED_TARGET"
+    # As build, for the product workspace's manifest; the lists are untrusted
+    # data that main's xtask checks (`sealed-run --product`).
+    cargo nextest list --manifest-path "$SEALED_PRODUCT/Cargo.toml" --workspace --locked \
+      --list-type binaries-only --message-format json > "$SEALED_META/binaries.json"
+    echo "nextest build (product) exit: $?"
+    cargo metadata --manifest-path "$SEALED_PRODUCT/Cargo.toml" --format-version 1 \
+      --all-features --no-deps --locked --offline > "$SEALED_META/cargo-metadata.json"
+    echo "cargo metadata (product) exit: $?"
+    ;;
   zoo)
     # The PR's judge is PR code: it is built and run only here (no network,
     # no token). Main's rinzler and main's zoo are read-only mounts; what
@@ -50,7 +76,7 @@ case "${1:-}" in
     echo "rinzler exit: $?"
     ;;
   *)
-    echo "usage: in-container.sh fetch|build|zoo" >&2
+    echo "usage: in-container.sh fetch|build|product-fetch|product-build|zoo" >&2
     exit 2
     ;;
 esac

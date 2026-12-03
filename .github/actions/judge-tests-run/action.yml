@@ -24,6 +24,28 @@
 #          each exit status. list.json and junit.xml are written by the reader
 #          into a host directory no container mounts, so the code under test
 #          cannot write its own report card.
+#
+# Two workspaces (D-147): the tree may hold a product workspace (its own
+# Cargo workspace under the product root) beside the gate's. It is fetched,
+# built and tested like the gate's, by the same phases, but apart from it:
+#   product-fetch  as fetch, into the product's own registry and git cache;
+#   product-build  as build, started only after the gate's build container
+#                  is gone, from the repository root with `--manifest-path`
+#                  (so no cargo config or toolchain file below the product
+#                  root is read) and main's toolchain pinned;
+#   a second room  and a second reader run (`sealed-run --product`).
+# A product build script or proc macro runs without the owner's card
+# (D-149), so no product container mounts anything the gate's build or test
+# run reads: not its registry, git cache, target or metadata directory. A
+# container's CARGO_HOME is its own writable layer, discarded with it; the
+# only parts that outlive a container are the registry and git cache mounts,
+# and the product has its own pair. Each workspace has its own reader
+# scratch and output directory on the host. The product's reports go under
+# `product/` in the artifact. No product root in the tree: these phases are
+# skipped. A product root without a lock file: nothing of it is fetched,
+# built or run, and tests-check refuses the tree (rule product-lock-missing).
+# Self-test: judge-selftest.yml, jobs tests-run-product and
+# tests-run-product-unlocked.
 # Limits on all: memory (12 GiB, no extra swap), CPUs (the runner's), pids,
 # open files, a size-capped /tmp tmpfs, `--init`, a fixed `--name`, and a
 # hard kill: `timeout` stops the docker client (TERM, then KILL) and
@@ -87,6 +109,9 @@ runs:
         W="$RUNNER_TEMP/judge-tests"; rm -rf "$W"
         mkdir -p "$W/src" "$W/fetch-src" "$W/result" "$W/registry" "$W/git" \
           "$W/build" "$W/meta" "$W/target" "$W/reader" "$W/sealed-out"
+        # D-147: the product workspace's own caches, build output and metadata.
+        mkdir -p "$W/product/registry" "$W/product/git" "$W/product/build" \
+          "$W/product/meta" "$W/product/target"
         export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
         git -C "$W/src" init -q
         git -C "$W/src" -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" \
@@ -124,8 +149,10 @@ runs:
         # container does not reject it as "dubious ownership"; it is still
         # mounted read-only. The container user writes only to the build
         # output (build/, meta/) and the cargo download caches (registry/,
-        # git/), which nothing trusted runs.
+        # git/), which nothing trusted runs. The product's four (D-147) are
+        # separate directories: no container mounts both sets.
         sudo chown -R 10001:10001 "$W/src" "$W/fetch-src" "$W/registry" "$W/git" "$W/build" "$W/meta"
+        sudo chown -R 10001:10001 "$W/product/registry" "$W/product/git" "$W/product/build" "$W/product/meta"
 
     - id: sandbox
       uses: ./.github/actions/judge-sandbox
@@ -157,9 +184,28 @@ runs:
           --pids-limit 4096 --ulimit nofile=8192:8192
           --memory 12g --memory-swap 12g --cpus "$(nproc)"
           --tmpfs /tmp:rw,nosuid,nodev,size=2g
-          --mount "type=bind,src=$ACTION_DIR/in-container.sh,dst=/judge/in-container.sh,readonly"
+          --mount "type=bind,src=$ACTION_DIR/in-container.sh,dst=/judge/in-container.sh,readonly")
+        # The cargo download caches, one pair per workspace (D-147, review
+        # B1). Every phase names its pair: a gate phase the gate's, a product
+        # phase the product's, never both and never the other's.
+        gate_caches=(
           --mount "type=bind,src=$W/registry,dst=/home/toolbox/.cargo/registry"
           --mount "type=bind,src=$W/git,dst=/home/toolbox/.cargo/git")
+        product_caches=(
+          --mount "type=bind,src=$W/product/registry,dst=/home/toolbox/.cargo/registry"
+          --mount "type=bind,src=$W/product/git,dst=/home/toolbox/.cargo/git")
+        # D-147: the product workspace is its own Cargo workspace under this
+        # top-level directory. The word is joined to paths at run time only.
+        product=flynnos
+        have_product=no
+        if [ -d "$W/src/$product" ] && [ ! -L "$W/src/$product" ]; then
+          if [ -f "$W/src/$product/Cargo.lock" ] && [ ! -L "$W/src/$product/Cargo.lock" ]; then
+            have_product=yes
+            : > "$W/product-run" # for the copy-out step; no container mounts $W itself
+          else
+            echo "::error::the product workspace ($product/) has no Cargo.lock: it is fetched and built --locked, so nothing of it runs here and tests-check refuses the tree (product-lock-missing)"
+          fi
+        fi
         # phase, time limit, docker network, extra docker args...
         # Review-final F4: PR code (build scripts, proc macros) prints into
         # this log, so workflow commands are off while a phase runs, under
@@ -181,24 +227,58 @@ runs:
           echo "$p container exit: $rc"
         }
         # fetch: sanitized copy, main's toolchain, no rustc wrapper of any kind.
-        phase fetch 10m "$NETWORK" "${dns[@]}" \
+        phase fetch 10m "$NETWORK" "${gate_caches[@]}" "${dns[@]}" \
           --mount "type=bind,src=$W/fetch-src,dst=/src,readonly" \
           -e "RUSTUP_TOOLCHAIN=$toolchain" -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= \
           -e CARGO_BUILD_RUSTC_WRAPPER= -e CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER= \
           -e CARGO_BUILD_RUSTC=rustc
+        # product-fetch (D-147): the same, for the product workspace's lock
+        # file, into the product's own caches. Both fetches end before any
+        # PR code runs, so the network is never up after it.
+        if [ "$have_product" = yes ]; then
+          phase product-fetch 10m "$NETWORK" "${product_caches[@]}" "${dns[@]}" \
+            --mount "type=bind,src=$W/fetch-src,dst=/src,readonly" \
+            -e "SEALED_PRODUCT=$product" \
+            -e "RUSTUP_TOOLCHAIN=$toolchain" -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= \
+            -e CARGO_BUILD_RUSTC_WRAPPER= -e CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER= \
+            -e CARGO_BUILD_RUSTC=rustc
+        fi
         # build: the PR's own tree (its build scripts and proc macros run
         # here), no network at all. Host paths inside, so compile-time paths
         # (CARGO_MANIFEST_DIR, CARGO_BIN_EXE_*) are the same in the room.
-        phase build 35m none --mount "type=bind,src=$W/src,dst=$W/src,readonly" \
+        phase build 35m none "${gate_caches[@]}" \
+          --mount "type=bind,src=$W/src,dst=$W/src,readonly" \
           --mount "type=bind,src=$W/build,dst=$W/target" \
           --mount "type=bind,src=$W/meta,dst=$W/meta" \
           -e "SEALED_SRC=$W/src" -e "SEALED_TARGET=$W/target" -e "SEALED_META=$W/meta"
+        # The gate's build container is gone (phase removes it by name), and
+        # nothing below mounts the gate's caches, build/ or meta/ writable
+        # again. The stamp lets the self-test show that no file of them
+        # changed afterwards (ctime, which a container cannot set).
+        : > "$W/gate-built"
+        # product-build (D-147, review B1 and S4): only now, in a container of
+        # its own, with the product's caches, target and metadata directory
+        # and none of the gate's. Product build scripts and proc macros run
+        # here without a card (D-149). From the repository root with
+        # --manifest-path, main's toolchain pinned.
+        if [ "$have_product" = yes ]; then
+          phase product-build 35m none "${product_caches[@]}" \
+            --mount "type=bind,src=$W/src,dst=$W/src,readonly" \
+            --mount "type=bind,src=$W/product/build,dst=$W/product/target" \
+            --mount "type=bind,src=$W/product/meta,dst=$W/product/meta" \
+            -e "SEALED_PRODUCT=$product" -e "RUSTUP_TOOLCHAIN=$toolchain" \
+            -e "SEALED_SRC=$W/src" -e "SEALED_TARGET=$W/product/target" -e "SEALED_META=$W/product/meta"
+        fi
         # The sealed room (D-053). Every build process is gone (the build
         # container was removed). The host sees the build output read-only
         # and noexec: the reader itself can never start a test binary, only
         # `room-exec` can, inside the room.
         sudo mount --bind "$W/build" "$W/target"
         sudo mount -o remount,bind,ro,noexec,nosuid,nodev "$W/target"
+        if [ "$have_product" = yes ]; then
+          sudo mount --bind "$W/product/build" "$W/product/target"
+          sudo mount -o remount,bind,ro,noexec,nosuid,nodev "$W/product/target"
+        fi
         # Review-final F4: the PR tree is noexec on the host too (each
         # test's working directory is in it; a library there cannot be
         # mapped into the host-side runner).
@@ -222,6 +302,17 @@ runs:
           --meta "$W/meta" --work "$W/reader" --out "$W/sealed-out" "${pass[@]}"
         echo "sealed-run exit: $?"
         docker rm -f "$name-room" > /dev/null 2>&1 || true
+        # D-147: the product workspace's tests, in a room of their own (the
+        # tree and the product's build output, read-only; nothing of the
+        # gate's), read by a second run with its own scratch and output.
+        if [ "$have_product" = yes ]; then
+          timeout --signal TERM --kill-after 20s 35m \
+            "$J/xtask" sealed-run --product --nextest "$W/reader-bin/cargo-nextest" --image "$IMAGE" \
+            --room "$name-product-room" --src "$W/src" --target "$W/product/target" --target-src "$W/product/build" \
+            --meta "$W/product/meta" --work "$W/product/reader" --out "$W/product/sealed-out" "${pass[@]}"
+          echo "sealed-run (product) exit: $?"
+          docker rm -f "$name-product-room" > /dev/null 2>&1 || true
+        fi
         exit 0
 
     - name: Copy out regular files only
@@ -230,16 +321,25 @@ runs:
         set -euo pipefail
         W="$RUNNER_TEMP/judge-tests"
         # Written by the host-side reader (sealed-run), never by a container.
-        for f in list.json junit.xml; do
-          p="$W/sealed-out/$f"
-          # No symlinks or special files: the container could point them at host files.
-          if [ -f "$p" ] && [ ! -L "$p" ] && [ "$(stat -c %s "$p")" -le 67108864 ]; then
-            cp --no-dereference -- "$p" "$W/result/$f"
-          else
-            echo "::warning::$f missing or not a regular file; tests-check will fail closed"
-          fi
-        done
-        ls -l "$W/result"
+        copy_out() { # the reader's output directory, where to, the name shown
+          local from=$1 to=$2 shown=$3 f p
+          for f in list.json junit.xml; do
+            p="$from/$f"
+            # No symlinks or special files: the container could point them at host files.
+            if [ -f "$p" ] && [ ! -L "$p" ] && [ "$(stat -c %s "$p")" -le 67108864 ]; then
+              mkdir -p "$to"
+              cp --no-dereference -- "$p" "$to/$f"
+            else
+              echo "::warning::$shown$f missing or not a regular file; tests-check will fail closed"
+            fi
+          done
+        }
+        copy_out "$W/sealed-out" "$W/result" ""
+        # D-147: the product workspace's report, when the tree has one to run.
+        if [ -e "$W/product-run" ]; then
+          copy_out "$W/product/sealed-out" "$W/result/product" "product/"
+        fi
+        ls -lR "$W/result"
 
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
