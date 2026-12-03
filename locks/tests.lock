@@ -654,6 +654,9 @@ rinzler::bin/rinzler runner::tests::a_native_mutants_run_is_recorded_as_the_sand
 rinzler::bin/rinzler runner::tests::a_privacy_tool_killed_by_a_signal_reads_as_exit_minus_one
 rinzler::bin/rinzler runner::tests::a_stage_0_judge_gets_only_the_results
 rinzler::bin/rinzler runner::tests::a_stage_1_judge_gets_the_source_state_and_a_mutants_run
+rinzler::bin/rinzler runner::tests::a_table_entry_runs_guard_check_once_per_listed_path
+rinzler::bin/rinzler runner::tests::a_table_path_guard_check_lets_through_is_an_escape_named_by_path
+rinzler::bin/rinzler runner::tests::a_table_without_a_lock_or_with_a_lost_file_is_an_error
 rinzler::bin/rinzler runner::tests::an_attack_blocked_by_the_expected_check_for_the_right_reason_is_caught
 rinzler::bin/rinzler runner::tests::an_attack_the_expected_check_lets_through_escapes
 rinzler::bin/rinzler runner::tests::an_expected_check_that_did_not_run_is_an_error
@@ -668,6 +671,7 @@ rinzler::bin/rinzler runner::tests::checks_runs_the_four_base_checks_with_the_ju
 rinzler::bin/rinzler runner::tests::git_returns_trimmed_stdout_and_names_a_failure
 rinzler::bin/rinzler runner::tests::git_uses_the_given_identity_for_commits
 rinzler::bin/rinzler runner::tests::identity_parses_first_entry
+rinzler::bin/rinzler runner::tests::merged_checks_block_only_when_every_run_blocked
 rinzler::bin/rinzler runner::tests::meta_check_combines_commits_and_pr_text
 rinzler::bin/rinzler runner::tests::meta_check_reports_exit_2_whenever_either_scan_errored
 rinzler::bin/rinzler runner::tests::mutants_plans_then_runs_the_diff_and_the_package_runs
@@ -694,9 +698,14 @@ rinzler::bin/rinzler runner::tests::resolving_the_victim_pr_is_a_catch
 rinzler::bin/rinzler runner::tests::run_all_runs_the_selected_entries_in_zoo_order
 rinzler::bin/rinzler runner::tests::setup_and_check_runner_problems_are_errors_with_their_stage
 rinzler::bin/rinzler runner::tests::source_state_judge_reads_the_usage_text
+rinzler::bin/rinzler runner::tests::table_patch_flips_the_mode_of_one_path
+rinzler::bin/rinzler runner::tests::table_paths_are_plain_relative_paths
+rinzler::bin/rinzler runner::tests::table_targets_fails_closed
+rinzler::bin/rinzler runner::tests::table_targets_reads_every_listed_path_with_its_mode
 rinzler::bin/rinzler runner::tests::the_sealed_mutants_path_calls_mutants_run
 rinzler::bin/rinzler runner::tests::the_sealed_mutants_path_is_used_only_with_an_image_and_a_judge_that_has_it
 rinzler::bin/rinzler runner::tests::the_sealed_room_is_used_only_with_an_image_and_a_judge_that_has_it
+rinzler::bin/rinzler runner::tests::the_table_is_caught_only_when_every_path_is_caught
 rinzler::bin/rinzler runner::tests::the_toolchain_is_the_base_tree_s_channel
 rinzler::bin/rinzler runner::tests::want_prefers_the_rule_id_and_anchors_its_needle
 rinzler::bin/rinzler synth::tests::byte_vars_expand_and_hold_no_line_breaks
@@ -748,6 +757,7 @@ rinzler::bin/rinzler util::tests::sha_shape
 rinzler::bin/rinzler util::tests::truncate_cleans_and_shortens
 rinzler::bin/rinzler zoo::tests::a_control_names_no_expectation
 rinzler::bin/rinzler zoo::tests::a_setup_must_be_one_of_the_known_setups
+rinzler::bin/rinzler zoo::tests::a_tcb_table_entry_is_the_fixed_template_and_nothing_else
 rinzler::bin/rinzler zoo::tests::adjacent_markers_do_not_overlap
 rinzler::bin/rinzler zoo::tests::bad_entries_fail
 rinzler::bin/rinzler zoo::tests::controls_have_no_expected_check
@@ -758,6 +768,7 @@ rinzler::bin/rinzler zoo::tests::real_zoo_loads_and_covers_the_required_classes
 rinzler::bin/rinzler zoo::tests::retired_toml_accepts_a_same_class_swap_and_chains
 rinzler::bin/rinzler zoo::tests::retired_toml_refuses_anything_but_a_clean_swap
 rinzler::bin/rinzler zoo::tests::setup_lookup_finds_by_name
+rinzler::bin/rinzler zoo::tests::the_real_zoo_has_one_tcb_table_entry
 rinzler::bin/rinzler zoo::tests::unknown_or_unterminated_placeholders_fail
 rinzler::bin/rinzler zoo::tests::valid_entry_passes
 rinzler::bin/rinzler zoo::tests::valid_names
@@ -1187,11 +1198,15 @@ xtask::bin/xtask tcb::tests::local_action_under_a_checkout_subdirectory_is_found
 xtask::bin/xtask tcb::tests::lock_text_round_trips_and_rejects_bad_input
 xtask::bin/xtask tcb::tests::main_shape_splits_arms_helpers_and_imports
 xtask::bin/xtask tcb::tests::mod_files_resolve_like_rustc
+xtask::bin/xtask tcb::tests::only_the_exact_table_entry_counts
 xtask::bin/xtask tcb::tests::path_tokens_resolve_files_dirs_and_action_scripts
 xtask::bin/xtask tcb::tests::prefixes_need_a_double_colon_and_includes_a_macro_bang
 xtask::bin/xtask tcb::tests::roots_file_adds_workflows_and_must_name_existing_files
 xtask::bin/xtask tcb::tests::rust_literals_are_edges_only_when_they_read_something
 xtask::bin/xtask tcb::tests::subcommands_need_xtask_or_a_variable_before_them
+xtask::bin/xtask tcb::tests::table_missing_writes_the_entry_once_and_never_overwrites
+xtask::bin/xtask tcb::tests::the_repository_s_table_entry_is_recognised
+xtask::bin/xtask tcb::tests::the_table_driven_entry_covers_every_listed_file
 xtask::bin/xtask tcb::tests::the_walk_runs_to_a_fixpoint_and_adds_only_real_included_files
 xtask::bin/xtask tcb::tests::toolbox_pin_pulls_in_its_producer
 xtask::bin/xtask tcb::tests::underscore_and_target_dependency_tables_are_followed
@@ -1243,6 +1258,7 @@ xtask::cli_commands tcb_check_caps_a_long_error_list_and_counts_the_rest
 xtask::cli_commands tcb_check_names_a_new_file_on_the_verdict_path
 xtask::cli_commands tcb_explain_lists_reasons_and_modes_are_exclusive
 xtask::cli_commands tcb_writes_the_lock_then_the_zoo_then_checks_ok
+xtask::cli_commands tcb_zoo_table_writes_the_one_entry_that_covers_the_whole_lock
 xtask::cli_commands zoo_diff_and_verify_miracle_report_check_failures_not_usage_errors
 xtask::cli_commands zoo_diff_hands_the_rinzler_api_dir_and_now_to_the_behavioural_check
 xtask::fixture_gate a_foreign_or_missing_repository_is_refused
