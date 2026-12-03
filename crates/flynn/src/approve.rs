@@ -30,7 +30,8 @@ pub fn parse_target(s: &str) -> Result<Target, String> {
     }
     let digits = !s.is_empty() && s.len() <= 9 && s.bytes().all(|b| b.is_ascii_digit());
     match s.parse::<u64>() {
-        Ok(n) if digits && n > 0 && !s.starts_with('0') => Ok(Target::Pr(n)),
+        // No leading zero: that also refuses 0 itself, in every spelling.
+        Ok(n) if digits && !s.starts_with('0') => Ok(Target::Pr(n)),
         _ => Err(format!(
             "{:?}: want a PR number or a full 40-hex head commit",
             escape(s)
