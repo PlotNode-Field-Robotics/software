@@ -1038,8 +1038,8 @@ mod tests {
     const PKG: &str = "[package]\nname = \"p\"\n";
     const PM: &str = "[package]\nname = \"pm\"\n[lib]\nproc-macro = true\n";
 
-    /// D-147, D-149: a product crate with a build script, a proc macro, a
-    /// `[lib]` table and its Cargo files needs no card (PR 2 of D-147).
+    /// D-147, D-149: a product crate with a build script, a build
+    /// dependency, a proc macro and its Cargo files needs no card.
     #[test]
     fn product_workspace_needs_no_card() {
         let (out, _) = judge(&[
@@ -1051,7 +1051,7 @@ mod tests {
             ("flynnos/supply-chain/exemptions.toml", "\n"),
             (
                 "flynnos/crates/p/Cargo.toml",
-                "[package]\nname = \"p\"\nbuild = \"build.rs\"\n[lib]\nname = \"p\"\n[build-dependencies]\npm = { path = \"../pm\" }\n",
+                "[package]\nname = \"p\"\nbuild = \"build.rs\"\n[build-dependencies]\npm = { path = \"../pm\" }\n",
             ),
             ("flynnos/crates/p/build.rs", "fn main() {}\n"),
             ("flynnos/crates/p/src/lib.rs", "#[test]\nfn t() {}\n"),
@@ -1125,10 +1125,19 @@ mod tests {
         }
     }
 
-    /// Review B2, D-153: a custom test harness and a link argument in a
-    /// build script keep their card under the product root.
+    /// Review B2, S3, D-153: a custom test harness, any other target table
+    /// and a link argument in a build script keep their card under the
+    /// product root.
     #[test]
     fn product_custom_harness_and_link_arg_need_a_card() {
+        let (out, head) = judge(&[
+            (
+                "flynnos/crates/p/Cargo.toml",
+                "[package]\nname = \"p\"\n[lib]\npath = \"../../../crates/xtask/src/main.rs\"\n",
+            ),
+            ("flynnos/crates/p/src/lib.rs", "// p\n"),
+        ]);
+        assert_eq!(out, Err(no_card(&head, &["flynnos/crates/p/Cargo.toml"])));
         let (out, head) = judge(&[
             (
                 "flynnos/crates/p/Cargo.toml",
