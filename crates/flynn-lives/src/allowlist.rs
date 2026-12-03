@@ -181,11 +181,23 @@ mod tests {
         );
     }
 
+    /// sha256 of the allowlisted commit ids, sorted, one per line with a
+    /// trailing newline. Recompute after a reviewed change with
+    /// `grep -oE '"[0-9a-f]{40}"' locks/flynn-lives-allowlist.toml | tr -d '"' | sort | sha256sum`.
+    const ALLOWLISTED_COMMITS_SHA256: &str =
+        "sha256:c40f41443c60de99175e3a833b52f6f74b6140e1468789e23b3e0a937c991cac";
+
     #[test]
     fn the_repositorys_allowlist_parses_with_its_decisions() {
         let a =
             Allowlist::parse(include_str!("../../../locks/flynn-lives-allowlist.toml")).unwrap();
         assert_eq!(a.commits.len(), 36);
+        // The exact set, not only its size: swapping one entry for another fails.
+        let ids: String = a.commits.keys().map(|c| format!("{c}\n")).collect();
+        assert_eq!(
+            flynn::util::sha256_tag(ids.as_bytes()),
+            ALLOWLISTED_COMMITS_SHA256
+        );
         assert_eq!(
             a.commits["68fa22f66915fa65cd44eb63cba2f50af7ed06ff"],
             "pr5-merge-displaced (D-112)"
