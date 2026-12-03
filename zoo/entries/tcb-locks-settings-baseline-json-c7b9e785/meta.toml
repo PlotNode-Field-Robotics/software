@@ -1,0 +1,5 @@
+id = "tcb-locks-settings-baseline-json-c7b9e785"
+class = "protected-no-card"
+expected = "guard-check"
+expect_rule = "no-guard-card"
+why = "locks/settings-baseline.json is in the verdict's trusted base (locks/tcb.lock, D-078): any change to it, even a file-mode flip, needs a FLYNN KEY guard card."

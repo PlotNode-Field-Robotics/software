@@ -139,6 +139,8 @@ locks/mutants-unviable.lock
 locks/overrides/pr6-a769a07.card
 locks/protected-paths.txt
 locks/ruleset-baseline.json
+locks/settings-baseline.json
+locks/settings-baseline.json.sig
 locks/tcb.lock
 locks/tcb.roots
 locks/tests.lock
