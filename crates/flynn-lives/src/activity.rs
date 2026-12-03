@@ -127,7 +127,7 @@ pub fn check_main(acts: &[Value], k: &Known) -> Vec<String> {
             Err(e) => out.push(line(a, &format!("cannot judge this commit: {e}"))),
             Ok(Standing::Gone) => out.push(line(
                 a,
-                "main pointed at a commit that is not on its first-parent chain now (pushed, then removed)",
+                "main pointed at a commit that main no longer reaches (pushed, then removed)",
             )),
             Ok(Standing::Reviewed) => {}
             Ok(Standing::SailerMerge) if s(&a["actor"], "login") == k.sailer_login => {}
@@ -166,7 +166,7 @@ pub fn check_attest(runs: &[Value], k: &Known) -> Vec<String> {
         let id = r.get("id").and_then(Value::as_u64).unwrap_or(0);
         let what = match k.standing(head) {
             Err(e) => format!("which cannot be judged: {e}"),
-            Ok(Standing::Gone) => "which is not on main's first-parent chain".to_string(),
+            Ok(Standing::Gone) => "which main no longer reaches".to_string(),
             Ok(Standing::SailerMerge | Standing::Reviewed) => continue,
             Ok(Standing::Unaccepted) => {
                 "which is on main but did not arrive as a SAILER merge".to_string()
@@ -286,9 +286,9 @@ mod tests {
         );
         assert!(f[0].contains("rewritten or deleted"));
         assert!(f[1].contains("rewritten or deleted"));
-        assert!(f[2].contains("not on its first-parent chain"));
+        assert!(f[2].contains("main no longer reaches (pushed, then removed)"));
         assert!(f[3].contains("not a SAILER merge"));
-        assert!(f[4].contains("not on its first-parent chain"));
+        assert!(f[4].contains("main no longer reaches (pushed, then removed)"));
         // On the chain, by SAILER, but not a verified SAILER merge.
         let mut y = sets();
         y.chain.insert(c('q'));
@@ -349,7 +349,7 @@ mod tests {
                 line(&acts[3], "not a SAILER merge"),
                 line(
                     &acts[4],
-                    "main pointed at a commit that is not on its first-parent chain now (pushed, then removed)"
+                    "main pointed at a commit that main no longer reaches (pushed, then removed)"
                 ),
                 line(
                     &acts[5],
@@ -373,7 +373,7 @@ mod tests {
                     c('u')
                 ),
                 format!(
-                    "attest.yml run 33 (push) built {} which is not on main's first-parent chain",
+                    "attest.yml run 33 (push) built {} which main no longer reaches",
                     c('g')
                 ),
                 format!(
@@ -410,7 +410,7 @@ mod tests {
             vec![
                 line(
                     &acts[3],
-                    "main pointed at a commit that is not on its first-parent chain now (pushed, then removed)"
+                    "main pointed at a commit that main no longer reaches (pushed, then removed)"
                 ),
                 line(
                     &acts[4],
@@ -466,7 +466,7 @@ mod tests {
             f,
             vec![
                 format!(
-                    "attest.yml run 3 (push) built {} which is not on main's first-parent chain",
+                    "attest.yml run 3 (push) built {} which main no longer reaches",
                     c('x')
                 ),
                 format!(

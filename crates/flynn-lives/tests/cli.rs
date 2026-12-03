@@ -674,7 +674,8 @@ fn seal_then_history_end_to_end_with_a_fake_gh() {
     assert_eq!(flagged.status.code(), Some(1), "{}", text(&flagged));
     let t = text(&flagged);
     assert!(
-        t.contains("activity 4 (push") && t.contains("not on its first-parent chain"),
+        t.contains("activity 4 (push")
+            && t.contains("main no longer reaches (pushed, then removed)"),
         "{t}"
     );
     assert!(

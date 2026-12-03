@@ -916,11 +916,9 @@ fn a_force_pushed_away_commit_fails_whatever_the_allowlist_says() {
             activity_findings(inp, &[pr_merge(1, &g)], &[attest_run(2, &g)]),
             vec![
                 format!(
-                    "activity 1 (pr_merge on refs/heads/main by \"{SAILER}\" at {T_MERGE}, after {g}): main pointed at a commit that is not on its first-parent chain now (pushed, then removed)"
+                    "activity 1 (pr_merge on refs/heads/main by \"{SAILER}\" at {T_MERGE}, after {g}): main pointed at a commit that main no longer reaches (pushed, then removed)"
                 ),
-                format!(
-                    "attest.yml run 2 (push) built {g} which is not on main's first-parent chain"
-                ),
+                format!("attest.yml run 2 (push) built {g} which main no longer reaches"),
             ]
         );
         // Its allowlist entry is stale; the reached one (h) is not.
