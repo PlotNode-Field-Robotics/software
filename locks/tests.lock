@@ -194,6 +194,12 @@ flynn rinzler::tests::marker_must_belong_to_its_run
 flynn rinzler::tests::marker_retention_matches_the_anchor_age
 flynn rinzler::tests::mutants_marker_check_fails_closed
 flynn rinzler::tests::mutants_nightly_marker_fails_closed
+flynn rinzler::tests::night_dead_man_after_exactly_seven_days
+flynn rinzler::tests::night_green_passes_however_old_and_names_the_run
+flynn rinzler::tests::night_marker_checks_still_apply
+flynn rinzler::tests::night_no_marker_is_unknown_only_after_the_retention
+flynn rinzler::tests::night_red_mutation_blocks_on_the_third_distinct_date
+flynn rinzler::tests::night_red_rinzler_blocks_at_once
 flynn rinzler::tests::nightly_marker_fails_closed
 flynn rinzler::tests::pr_marker_must_match_the_head
 flynn rinzler::tests::read_capped_bounds
@@ -728,6 +734,7 @@ rinzler::bin/rinzler runner::tests::mutants_fresh_runs_the_judge_over_the_entry_
 rinzler::bin/rinzler runner::tests::mutants_plans_then_runs_the_diff_and_the_package_runs
 rinzler::bin/rinzler runner::tests::mutants_reports_a_failing_plan
 rinzler::bin/rinzler runner::tests::mutants_skips_a_run_with_nothing_planned
+rinzler::bin/rinzler runner::tests::mutants_vars_place_runs_on_whole_days
 rinzler::bin/rinzler runner::tests::no_card_fingerprint_is_well_formed
 rinzler::bin/rinzler runner::tests::note_prefers_the_expected_line
 rinzler::bin/rinzler runner::tests::out_text_is_stdout_then_stderr
@@ -1027,6 +1034,7 @@ xtask::bin/xtask lint::tests::mutants_shape_pins_the_needs
 xtask::bin/xtask lint::tests::mutants_shape_pins_the_nightly_without_mutants_run
 xtask::bin/xtask lint::tests::mutants_shard_count_has_one_source
 xtask::bin/xtask lint::tests::mutation_runs_cap_lints_and_bound_builds
+xtask::bin/xtask lint::tests::night_shift_workflow_shapes
 xtask::bin/xtask lint::tests::nightly_shard_count_matrix_and_name_agree
 xtask::bin/xtask lint::tests::non_empty_top_level_permissions_fails
 xtask::bin/xtask lint::tests::pin_not_in_lock_fails
