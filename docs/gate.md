@@ -447,7 +447,10 @@ real gate.
    pull request into `main` (`pull_request`, never `pull_request_target`; a
    fork's PR runs here with a read-only token and no secrets, and the checkout
    is the PR's merge ref, so the actions under test are what `main` would hold
-   after the merge). It runs the same five
+   after the merge). The self-test's result on a pull request is advisory: it
+   must never be a required check and never feed `ci-ok`, because there the
+   PR's own code decides that verdict (`ci-ok` and the `main-tower` ruleset
+   do not read it). It runs the same five
    jobs (tests-run, tests-check, guard, canaries, rectifier), with the same
    steps, against fixed known-good commits on `main`, so
    a judge change is proven on a branch before it lands. Its `guard` job runs
