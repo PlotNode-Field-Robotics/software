@@ -1,0 +1,51 @@
+# The test-attribute allowlist for product code (D-153). Under the product
+# root a test function or test module may carry only `#[test]` and the
+# attributes named here; anything else is refused (rule
+# product-test-attribute, crates/xtask/src/rustsrc/testattr.rs). Using a
+# listed attribute needs no card. Adding a line does: this file is under
+# locks/ (protected), because a listed name is trusted to leave the test it
+# sits on intact.
+#
+# One `<kind> <path>` per line:
+#   test     makes one test, named like its fn
+#   cases    makes one test per case, named like the fn or under a module
+#            named like the fn
+#   with     an attribute a crate supplies that may sit beside them
+#   builtin  a compiler built-in attribute (a single name)
+#   macro    a function-like macro that may be handed test functions
+# `cfg_attr(..)` and `unsafe(..)` are read through and need no line.
+
+# Async tests on the tokio runtime; expands to a plain `#[test]` fn that
+# blocks on the body.
+test tokio::test
+
+# Table tests. Each case becomes its own test under a module named like
+# the fn. `case` is rstest's per-case attribute on the fn (rstest reads it;
+# it is not a macro of its own); `fixture` marks the helper fns that build
+# the arguments.
+cases rstest::rstest
+with rstest::fixture
+with case
+cases test_case::test_case
+
+# Formatting only: keeps a test table as written.
+with rustfmt::skip
+
+# Built into the compiler: they change no test body. `ignore` is also an
+# escape hatch (locks/escape-hatches.lock, a card); a `cfg` that removes a
+# test is refused as test-not-run.
+builtin ignore
+builtin should_panic
+builtin cfg
+builtin doc
+builtin allow
+builtin expect
+builtin warn
+builtin deny
+builtin forbid
+builtin derive
+builtin inline
+builtin must_use
+builtin track_caller
+builtin path
+builtin macro_use

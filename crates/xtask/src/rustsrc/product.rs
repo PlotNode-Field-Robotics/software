@@ -1,0 +1,976 @@
+//! D-147: the manifest rules that keep the FlynnOS product workspace (under
+//! `flynn::protected::PRODUCT_ROOT`) and the gate workspace apart. Every
+//! `Cargo.toml` the scan reads is checked as data:
+//!
+//! - `product-escapes-root`: a product manifest names a path outside the
+//!   product root (a path dependency, `[patch]`, `[replace]`,
+//!   `[workspace.dependencies]`, `package.workspace`, or a workspace
+//!   `members` / `default-members` / `exclude` entry that is absolute or
+//!   holds `..`);
+//! - `gate-depends-on-product`: a gate manifest (the root `Cargo.toml` or
+//!   one under `crates/`) reaches into the product root the same way;
+//! - `product-name-collision`: a product package and a gate package share a
+//!   name (test ids are `pkg::..`, one format for both);
+//! - `product-profile` (S7): a `[profile.*]` key in a product manifest that
+//!   the gate's root manifest does not set to the same value;
+//! - `out-of-package-source`: a product target or build script that is not
+//!   a `.rs` file (the scan reads `.rs` files only).
+
+use super::{OUT_OF_PACKAGE, dirname, resolve, table};
+use crate::util::truncate;
+use flynn::protected::{PRODUCT_ROOT, in_product};
+use std::collections::BTreeMap;
+
+pub const ESCAPES: &str = "product-escapes-root";
+pub const GATE_DEPENDS: &str = "gate-depends-on-product";
+pub const NAME_COLLISION: &str = "product-name-collision";
+pub const PROFILE: &str = "product-profile";
+
+/// The root manifest of the gate workspace.
+pub const ROOT_MANIFEST: &str = "Cargo.toml";
+
+/// The product root itself or anything inside it.
+pub fn in_root(path: &str) -> bool {
+    path == PRODUCT_ROOT || in_product(path)
+}
+
+/// As [`in_root`], with the first component compared without letter case:
+/// a gate manifest that names `Flynnos/..` lands in the product root on a
+/// file system that folds case.
+fn names_root(path: &str) -> bool {
+    path.split('/')
+        .next()
+        .is_some_and(|c| c.eq_ignore_ascii_case(PRODUCT_ROOT))
+}
+
+/// A package name as cargo compares crate names: ASCII lower case, `_` for `-`.
+pub fn fold_name(n: &str) -> String {
+    n.to_ascii_lowercase().replace('-', "_")
+}
+
+const DEP_TABLES: [&str; 5] = [
+    "dependencies",
+    "dev-dependencies",
+    "dev_dependencies",
+    "build-dependencies",
+    "build_dependencies",
+];
+
+/// Every dependency entry of a manifest: (where, key, value), from the
+/// dependency tables (also under `[target.*]`), `[workspace.dependencies]`,
+/// `[patch.*]` and `[replace]`.
+pub fn dep_entries(m: &toml::Table) -> Vec<(String, String, &toml::Value)> {
+    fn take<'a>(
+        out: &mut Vec<(String, String, &'a toml::Value)>,
+        what: String,
+        t: Option<&'a toml::Table>,
+    ) {
+        for (k, v) in t.into_iter().flatten() {
+            out.push((what.clone(), k.clone(), v));
+        }
+    }
+    let mut out = vec![];
+    for k in DEP_TABLES {
+        take(&mut out, format!("[{k}]"), table(m, k));
+    }
+    for (cfg, t) in table(m, "target").into_iter().flatten() {
+        for k in DEP_TABLES {
+            take(
+                &mut out,
+                format!("[target.{cfg}.{k}]"),
+                t.as_table().and_then(|t| table(t, k)),
+            );
+        }
+    }
+    take(
+        &mut out,
+        "[workspace.dependencies]".into(),
+        table(m, "workspace").and_then(|w| table(w, "dependencies")),
+    );
+    for (src, t) in table(m, "patch").into_iter().flatten() {
+        take(&mut out, format!("[patch.{src}]"), t.as_table());
+    }
+    take(&mut out, "[replace]".into(), table(m, "replace"));
+    out
+}
+
+/// The `path` values a manifest names: (what, value).
+fn dep_paths(m: &toml::Table) -> Vec<(String, &toml::Value)> {
+    dep_entries(m)
+        .into_iter()
+        .filter_map(|(what, k, v)| {
+            v.get("path")
+                .map(|p| (format!("{what} `{}`", truncate(&k, 80)), p))
+        })
+        .collect()
+}
+
+/// The workspace member lists of a manifest: (key, entry).
+fn member_entries(m: &toml::Table, keys: &[&str]) -> Vec<(String, toml::Value)> {
+    let mut out = vec![];
+    let Some(ws) = table(m, "workspace") else {
+        return out;
+    };
+    for k in keys {
+        match ws.get(*k) {
+            None => {}
+            Some(toml::Value::Array(a)) => out.extend(a.iter().map(|v| (k.to_string(), v.clone()))),
+            Some(other) => out.push((k.to_string(), other.clone())),
+        }
+    }
+    out
+}
+
+fn shown(v: &toml::Value) -> String {
+    truncate(&v.to_string(), 120)
+}
+
+/// A workspace member pattern that cannot leave the directory of its
+/// manifest: relative, `/`-separated, no `..` component. (A glob never
+/// matches `..`, but `**` may match nothing, so `a/**/../../x` cannot be
+/// resolved as text: `..` is refused outright.)
+fn plain_member(s: &str) -> bool {
+    !(s.is_empty()
+        || s.starts_with('/')
+        || s.contains('\\')
+        || s.contains(':')
+        || s.split('/').any(|c| c == ".."))
+}
+
+/// Rule `product-escapes-root` and `product-profile` for one product manifest.
+fn check_product(path: &str, m: &toml::Table, root: Option<&toml::Table>) -> Result<(), String> {
+    let dir = dirname(path);
+    let escapes = |what: &str, why: String| {
+        Err(format!(
+            "{ESCAPES}: {}: {what} {why}; a product manifest may name paths under {PRODUCT_ROOT}/ only; refused",
+            truncate(path, 160)
+        ))
+    };
+    let mut paths = dep_paths(m);
+    if let Some(w) = table(m, "package").and_then(|p| p.get("workspace")) {
+        paths.push(("`package.workspace`".into(), w));
+    }
+    for (what, v) in paths {
+        let Some(s) = v.as_str() else {
+            return escapes(
+                &what,
+                format!("has a path that is not a string ({})", shown(v)),
+            );
+        };
+        match resolve(dir, s) {
+            Ok(p) if in_root(&p) => {}
+            Ok(p) => {
+                return escapes(
+                    &what,
+                    format!(
+                        "has path {s:?} -> {}, outside the product root",
+                        truncate(&p, 160)
+                    ),
+                );
+            }
+            Err(e) => return escapes(&what, format!("has path {}", truncate(&e, 160))),
+        }
+    }
+    for (key, v) in member_entries(m, &["members", "default-members", "exclude"]) {
+        if !v.as_str().is_some_and(plain_member) {
+            return escapes(
+                &format!("`workspace.{key}`"),
+                format!(
+                    "entry {} is not a plain relative pattern without `..`",
+                    shown(&v)
+                ),
+            );
+        }
+    }
+    check_profile(path, m, root)?;
+    check_targets(path, m)
+}
+
+/// `[profile]` flattened to (dotted key path, value).
+fn flat_profile(v: &toml::Value, at: &str, out: &mut BTreeMap<String, toml::Value>) {
+    match v {
+        toml::Value::Table(t) => {
+            for (k, v) in t {
+                let key = if at.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{at}.{k}")
+                };
+                flat_profile(v, &key, out);
+            }
+        }
+        other => {
+            out.insert(at.to_string(), other.clone());
+        }
+    }
+}
+
+/// S7: every `[profile.*]` key of a product manifest must be pinned to the
+/// gate's value: the root manifest sets the same key to the same value.
+/// (`debug-assertions` and `overflow-checks` change what a test checks.)
+fn check_profile(path: &str, m: &toml::Table, root: Option<&toml::Table>) -> Result<(), String> {
+    let Some(p) = m.get("profile") else {
+        return Ok(());
+    };
+    let (mut ours, mut gate) = (BTreeMap::new(), BTreeMap::new());
+    flat_profile(p, "profile", &mut ours);
+    if let Some(g) = root.and_then(|r| r.get("profile")) {
+        flat_profile(g, "profile", &mut gate);
+    }
+    for (k, v) in &ours {
+        if gate.get(k) != Some(v) {
+            return Err(format!(
+                "{PROFILE}: {}: `{} = {}` is not pinned to the gate's value ({}); a product manifest may set a `[profile]` key only to the value the root {ROOT_MANIFEST} sets; refused",
+                truncate(path, 160),
+                truncate(k, 120),
+                shown(v),
+                match gate.get(k) {
+                    Some(g) => format!("the gate sets {}", shown(g)),
+                    None => "the gate does not set it".to_string(),
+                }
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A product target or build script the manifest names must be a `.rs`
+/// file: cargo builds any file as Rust, the scan reads `.rs` files only.
+fn check_targets(path: &str, m: &toml::Table) -> Result<(), String> {
+    let refuse = |what: String, v: &toml::Value| {
+        Err(format!(
+            "{OUT_OF_PACKAGE}: {}: {what} is {}, not a `.rs` file path (the source scans read `.rs` files only); refused",
+            truncate(path, 160),
+            shown(v)
+        ))
+    };
+    let rs = |v: &toml::Value| v.as_str().is_some_and(|s| s.ends_with(".rs"));
+    if let Some(b) = table(m, "package").and_then(|p| p.get("build"))
+        && !(b.is_bool() || rs(b))
+    {
+        return refuse("`package.build`".into(), b);
+    }
+    if let Some(p) = table(m, "lib").and_then(|l| l.get("path"))
+        && !rs(p)
+    {
+        return refuse("`lib.path`".into(), p);
+    }
+    for key in ["bin", "test", "example", "bench"] {
+        let Some(v) = m.get(key) else { continue };
+        let Some(a) = v.as_array() else {
+            return refuse(format!("`{key}`"), v);
+        };
+        for p in a.iter().filter_map(|t| t.get("path")) {
+            if !rs(p) {
+                return refuse(format!("`{key}.path`"), p);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Rule `gate-depends-on-product` for one gate manifest.
+fn check_gate(path: &str, m: &toml::Table) -> Result<(), String> {
+    let dir = dirname(path);
+    let depends = |what: &str, why: String| {
+        Err(format!(
+            "{GATE_DEPENDS}: {}: {what} {why}; gate code never builds product code ({PRODUCT_ROOT}/); refused",
+            truncate(path, 160)
+        ))
+    };
+    for (what, v) in dep_paths(m) {
+        let Some(s) = v.as_str() else {
+            return depends(
+                &what,
+                format!("has a path that is not a string ({})", shown(v)),
+            );
+        };
+        match resolve(dir, s) {
+            Ok(p) if names_root(&p) => {
+                return depends(
+                    &what,
+                    format!(
+                        "has path {s:?} -> {}, inside the product root",
+                        truncate(&p, 160)
+                    ),
+                );
+            }
+            Ok(_) => {}
+            Err(e) => {
+                return depends(
+                    &what,
+                    format!("has path {}, which cannot be checked", truncate(&e, 160)),
+                );
+            }
+        }
+    }
+    if path != ROOT_MANIFEST {
+        return Ok(());
+    }
+    // The root workspace: a member pattern whose first component is the
+    // product root, or a glob that could match it.
+    for (key, v) in member_entries(m, &["members", "default-members"]) {
+        let first = v
+            .as_str()
+            .filter(|s| plain_member(s))
+            .and_then(|s| s.split('/').find(|c| !c.is_empty() && *c != "."));
+        let ok = first.is_some_and(|c| {
+            !c.contains(['*', '?', '[', '{']) && !c.eq_ignore_ascii_case(PRODUCT_ROOT)
+        });
+        if !ok {
+            return depends(
+                &format!("`workspace.{key}`"),
+                format!(
+                    "entry {} could match the product root (want a plain relative pattern whose first component is a literal directory other than {PRODUCT_ROOT})",
+                    shown(&v)
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Rule `product-name-collision`: (name, package directory) of every
+/// package; a product and a gate package may not share a name (compared as
+/// [`fold_name`]). It is a check on the tree, so it holds both ways: a
+/// product package named like a gate package, and a gate package named
+/// like a product package.
+pub fn check_names(packages: &[(String, String)]) -> Result<(), String> {
+    for (pn, pd) in packages.iter().filter(|(_, d)| in_root(d)) {
+        if let Some((gn, gd)) = packages
+            .iter()
+            .find(|(n, d)| !in_root(d) && fold_name(n) == fold_name(pn))
+        {
+            return Err(format!(
+                "{NAME_COLLISION}: product package `{}` ({}) and gate package `{}` ({}) share a name; test ids are `<package>::..` for both workspaces; refused",
+                truncate(pn, 80),
+                truncate(pd, 160),
+                truncate(gn, 80),
+                truncate(gd, 160)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Every manifest rule, over every parsed `Cargo.toml` of the tree.
+pub fn check_manifests(manifests: &BTreeMap<String, toml::Table>) -> Result<(), String> {
+    let root = manifests.get(ROOT_MANIFEST);
+    for (path, m) in manifests {
+        if in_product(path) {
+            check_product(path, m, root)?;
+        } else {
+            check_gate(path, m)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rustsrc::{scan, tests::tree};
+
+    const GATE: (&str, &str) = (
+        "crates/demo/Cargo.toml",
+        "[package]\nname = \"demo\"\nversion = \"0.0.0\"\n",
+    );
+    const GATE_LIB: (&str, &str) = ("crates/demo/src/lib.rs", "pub fn g() {}\n");
+    const WS: (&str, &str) = (
+        "flynnos/Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"2\"\n",
+    );
+    const LIST: (&str, &str) = (
+        crate::rustsrc::testattr::LIST,
+        include_str!("../../../../locks/product/test-attributes"),
+    );
+    const NAV: &str = "flynnos/crates/nav/Cargo.toml";
+    const NAV_LIB: (&str, &str) = ("flynnos/crates/nav/src/lib.rs", "pub fn n() {}\n");
+
+    fn pkg(name: &str, more: &str) -> String {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\n{more}")
+    }
+
+    /// A gate crate, the product workspace with crate `nav` (manifest tail
+    /// `nav_more`), and `more` files (a later entry replaces an earlier one).
+    fn err_with(nav_more: &str, more: &[(&str, &str)]) -> Result<crate::rustsrc::Scan, String> {
+        let nav = pkg("nav", nav_more);
+        let mut files = vec![GATE, GATE_LIB, WS, LIST, (NAV, nav.as_str()), NAV_LIB];
+        for f in more {
+            files.retain(|(p, _)| *p != f.0);
+            files.push(*f);
+        }
+        scan(&tree(&files))
+    }
+
+    fn err(nav_more: &str, more: &[(&str, &str)]) -> String {
+        err_with(nav_more, more).unwrap_err()
+    }
+
+    #[test]
+    fn an_ordinary_product_workspace_passes_beside_the_gate() {
+        let maths = pkg("maths", "");
+        let s = err_with(
+            "build = \"build.rs\"\n[dependencies]\nmaths = { path = \"../maths\" }\ntokio = { version = \"1\", features = [\"rt\"] }\n[dev-dependencies]\nrstest = \"0.23\"\n",
+            &[
+                ("flynnos/crates/maths/Cargo.toml", &maths),
+                (
+                    "flynnos/crates/maths/src/lib.rs",
+                    "pub fn half(a: u32) -> u32 {\n    a / 2\n}\n",
+                ),
+                (
+                    "flynnos/crates/maths/build.rs",
+                    "fn main() {\n    println!(\"cargo::rerun-if-changed=build.rs\");\n}\n",
+                ),
+                (
+                    "flynnos/crates/nav/build.rs",
+                    "mod gen;\nfn main() {\n    gen::run();\n}\n",
+                ),
+                ("flynnos/crates/nav/gen.rs", "pub fn run() {}\n"),
+                (
+                    "flynnos/crates/nav/src/lib.rs",
+                    "pub fn n() -> u32 {\n    maths::half(4)\n}\n\n/// Unit tests.\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use rstest::rstest;\n\n    #[test]\n    fn plain() {\n        assert_eq!(n(), 2);\n    }\n\n    #[tokio::test(flavor = \"current_thread\")]\n    async fn waits() {}\n\n    #[rstest]\n    #[case(1)]\n    #[case(2)]\n    fn table(#[case] a: u32) {\n        assert!(a > 0);\n    }\n}\n",
+                ),
+                (
+                    "flynnos/crates/nav/tests/it.rs",
+                    "#![allow(dead_code)]\n#[test]\n#[should_panic]\nfn boom() {\n    panic!()\n}\n",
+                ),
+            ],
+        )
+        .unwrap();
+        let pkgs: Vec<(&str, &str, bool)> = s
+            .packages
+            .iter()
+            .map(|p| (p.name.as_str(), p.dir.as_str(), p.is_product()))
+            .collect();
+        assert_eq!(
+            pkgs,
+            vec![
+                ("demo", "crates/demo", false),
+                ("maths", "flynnos/crates/maths", true),
+                ("nav", "flynnos/crates/nav", true),
+            ]
+        );
+        let tests: Vec<(String, bool)> = s
+            .tests
+            .iter()
+            .map(|t| (format!("{} {}", t.binary, t.name), t.cases))
+            .collect();
+        assert_eq!(
+            tests,
+            vec![
+                ("nav tests::plain".to_string(), false),
+                ("nav tests::table".to_string(), true),
+                ("nav tests::waits".to_string(), false),
+                ("nav::it boom".to_string(), false),
+            ]
+        );
+        assert!(s.hatches.is_empty(), "{:?}", s.hatches);
+        // Build scripts are walked (their modules too), never inventoried.
+        for f in [
+            "flynnos/crates/maths/build.rs",
+            "flynnos/crates/nav/build.rs",
+            "flynnos/crates/nav/gen.rs",
+        ] {
+            assert!(s.reached.contains(f) && s.shipped.contains(f), "{f}");
+        }
+        // The gate's view (the mutation plan) holds no product code.
+        let g = s.gate();
+        assert_eq!(g.packages.len(), 1);
+        assert_eq!(g.packages[0].name, "demo");
+        assert!(g.tests.is_empty());
+        assert_eq!(
+            g.units.iter().map(|u| u.file.as_str()).collect::<Vec<_>>(),
+            vec!["crates/demo/src/lib.rs"]
+        );
+        assert_eq!(
+            g.reached.iter().collect::<Vec<_>>(),
+            vec!["crates/demo/src/lib.rs"]
+        );
+        assert_eq!(g.shipped, g.reached);
+        assert!(g.test_code.is_empty() && !s.test_code.is_empty());
+        assert!(
+            s.units
+                .iter()
+                .any(|u| u.file == "flynnos/crates/nav/src/lib.rs")
+        );
+    }
+
+    #[test]
+    fn a_tree_without_product_code_needs_no_list() {
+        assert!(scan(&tree(&[GATE, GATE_LIB])).is_ok());
+        // With product code the list must be there.
+        let nav = pkg("nav", "");
+        let e = scan(&tree(&[GATE, GATE_LIB, WS, (NAV, &nav), NAV_LIB])).unwrap_err();
+        assert_eq!(
+            e,
+            "product-test-attribute: locks/product/test-attributes is missing: product code needs the test-attribute list (a protected file); refused"
+        );
+    }
+
+    #[test]
+    fn a_product_path_dependency_outside_the_root_is_refused() {
+        assert_eq!(
+            err(
+                "[dependencies]\nflynn = { path = \"../../../crates/flynn\" }\n",
+                &[]
+            ),
+            "product-escapes-root: flynnos/crates/nav/Cargo.toml: [dependencies] `flynn` has path \"../../../crates/flynn\" -> crates/flynn, outside the product root; a product manifest may name paths under flynnos/ only; refused"
+        );
+        // Every dependency table, and the look-alike directory.
+        for (table, what) in [
+            ("[dev-dependencies]", "[dev-dependencies]"),
+            ("[build-dependencies]", "[build-dependencies]"),
+            ("[build_dependencies]", "[build_dependencies]"),
+            ("[dev_dependencies]", "[dev_dependencies]"),
+            (
+                "[target.'cfg(unix)'.dependencies]",
+                "[target.cfg(unix).dependencies]",
+            ),
+            ("[patch.crates-io]", "[patch.crates-io]"),
+            ("[replace]", "[replace]"),
+            ("[workspace.dependencies]", "[workspace.dependencies]"),
+        ] {
+            let e = err(
+                &format!("{table}\nx = {{ path = \"../../../flynnos-x/y\" }}\n"),
+                &[],
+            );
+            assert_eq!(
+                e,
+                format!(
+                    "product-escapes-root: flynnos/crates/nav/Cargo.toml: {what} `x` has path \"../../../flynnos-x/y\" -> flynnos-x/y, outside the product root; a product manifest may name paths under flynnos/ only; refused"
+                )
+            );
+        }
+        // Inside the root: a sibling, the root itself, and out and back in.
+        for ok in ["../maths", "../..", "../../../flynnos/crates/maths"] {
+            let r = err_with(&format!("[dependencies]\nm = {{ path = \"{ok}\" }}\n"), &[]);
+            assert!(r.is_ok(), "{ok}: {r:?}");
+        }
+    }
+
+    #[test]
+    fn product_paths_that_cannot_be_resolved_are_refused() {
+        assert_eq!(
+            err(
+                "[dependencies]\nx = { path = \"/src/crates/flynn\" }\n",
+                &[]
+            ),
+            "product-escapes-root: flynnos/crates/nav/Cargo.toml: [dependencies] `x` has path \"/src/crates/flynn\" (absolute or not a plain relative path); a product manifest may name paths under flynnos/ only; refused"
+        );
+        assert_eq!(
+            err("[dependencies]\nx = { path = 7 }\n", &[]),
+            "product-escapes-root: flynnos/crates/nav/Cargo.toml: [dependencies] `x` has a path that is not a string (7); a product manifest may name paths under flynnos/ only; refused"
+        );
+        assert!(
+            err("[dependencies]\nx = { path = \"../../../..\" }\n", &[])
+                .contains("(absolute or not a plain relative path)")
+        );
+        assert_eq!(
+            err("workspace = \"../../..\"\n", &[]),
+            "product-escapes-root: flynnos/crates/nav/Cargo.toml: `package.workspace` has path \"../../..\" -> , outside the product root; a product manifest may name paths under flynnos/ only; refused"
+        );
+        assert!(err_with("workspace = \"../..\"\n", &[]).is_ok());
+    }
+
+    #[test]
+    fn product_workspace_members_may_not_leave_the_root() {
+        let ws = |body: &str| err("", &[("flynnos/Cargo.toml", body)]);
+        assert_eq!(
+            ws("[workspace]\nmembers = [\"crates/*\", \"../crates/xtask\"]\n"),
+            "product-escapes-root: flynnos/Cargo.toml: `workspace.members` entry \"../crates/xtask\" is not a plain relative pattern without `..`; a product manifest may name paths under flynnos/ only; refused"
+        );
+        for (key, bad) in [
+            ("default-members", "\"crates/**/../../x\""),
+            ("exclude", "\"/abs\""),
+            ("members", "\"a\\\\b\""),
+            ("members", "\"c:x\""),
+            ("members", "\"\""),
+            ("members", "3"),
+        ] {
+            let e = ws(&format!("[workspace]\n{key} = [{bad}]\n"));
+            assert!(
+                e.starts_with(&format!(
+                    "product-escapes-root: flynnos/Cargo.toml: `workspace.{key}` entry "
+                )),
+                "{key} {bad}: {e}"
+            );
+        }
+        // Not a list at all.
+        assert!(
+            ws("[workspace]\nmembers = \"..\"\n")
+                .contains("`workspace.members` entry \"..\" is not a plain relative pattern")
+        );
+        // Plain patterns pass, `exclude` too.
+        let ok = err_with(
+            "",
+            &[(
+                "flynnos/Cargo.toml",
+                "[workspace]\nmembers = [\"crates/*\", \"tools/gen\"]\nexclude = [\"crates/old\"]\ndefault-members = [\"crates/nav\"]\n",
+            )],
+        );
+        assert!(ok.is_ok(), "{ok:?}");
+    }
+
+    #[test]
+    fn a_gate_manifest_may_not_reach_into_the_product() {
+        let gate = |more: &str| {
+            let m = pkg("demo", more);
+            err("", &[("crates/demo/Cargo.toml", &m)])
+        };
+        assert_eq!(
+            gate("[dependencies]\nnav = { path = \"../../flynnos/crates/nav\" }\n"),
+            "gate-depends-on-product: crates/demo/Cargo.toml: [dependencies] `nav` has path \"../../flynnos/crates/nav\" -> flynnos/crates/nav, inside the product root; gate code never builds product code (flynnos/); refused"
+        );
+        // The root itself, and a spelling a case-folding file system maps to it.
+        assert!(
+            gate("[dev-dependencies]\nn = { path = \"../../flynnos\" }\n")
+                .contains("-> flynnos, inside the product root")
+        );
+        assert!(
+            gate("[build-dependencies]\nn = { path = \"../../FlynnOS/crates/nav\" }\n")
+                .contains("-> FlynnOS/crates/nav, inside the product root")
+        );
+        assert_eq!(
+            gate("[dependencies]\nn = { path = \"/src/flynnos/crates/nav\" }\n"),
+            "gate-depends-on-product: crates/demo/Cargo.toml: [dependencies] `n` has path \"/src/flynnos/crates/nav\" (absolute or not a plain relative path), which cannot be checked; gate code never builds product code (flynnos/); refused"
+        );
+        assert_eq!(
+            gate("[dependencies]\nn = { path = true }\n"),
+            "gate-depends-on-product: crates/demo/Cargo.toml: [dependencies] `n` has a path that is not a string (true); gate code never builds product code (flynnos/); refused"
+        );
+        // A gate sibling and a look-alike directory are fine.
+        for ok in ["../other", "../../flynnos-tools/x", "../flynnos"] {
+            let m = pkg(
+                "demo",
+                &format!("[dependencies]\nn = {{ path = \"{ok}\" }}\n"),
+            );
+            let r = err_with("", &[("crates/demo/Cargo.toml", &m)]);
+            assert!(r.is_ok(), "{ok}: {r:?}");
+        }
+        // A nested gate manifest's own workspace table is not the root's.
+        let m = pkg("demo", "[workspace]\nmembers = [\"*\"]\n");
+        assert!(err_with("", &[("crates/demo/Cargo.toml", &m)]).is_ok());
+    }
+
+    #[test]
+    fn the_root_manifest_may_not_take_the_product_in() {
+        let root = |body: &str| err_with("", &[("Cargo.toml", body)]);
+        assert_eq!(
+            root("[workspace]\nmembers = [\"crates/*\", \"flynnos/crates/*\"]\n").unwrap_err(),
+            "gate-depends-on-product: Cargo.toml: `workspace.members` entry \"flynnos/crates/*\" could match the product root (want a plain relative pattern whose first component is a literal directory other than flynnos); gate code never builds product code (flynnos/); refused"
+        );
+        for bad in [
+            "\"*\"",
+            "\"./Flynnos/x\"",
+            "\"fl?nnos/x\"",
+            "\"[f]lynnos\"",
+            "\"{flynnos,crates}/*\"",
+            "\"crates/../flynnos\"",
+            "\"/abs\"",
+            "\".\"",
+            "1",
+        ] {
+            let e = root(&format!("[workspace]\nmembers = [{bad}]\n")).unwrap_err();
+            assert!(
+                e.starts_with("gate-depends-on-product: Cargo.toml: `workspace.members` entry "),
+                "{bad}: {e}"
+            );
+        }
+        assert!(
+            root("[workspace]\nmembers = [\"crates/*\"]\ndefault-members = [\"flynnos\"]\n")
+                .unwrap_err()
+                .contains("`workspace.default-members` entry \"flynnos\"")
+        );
+        assert_eq!(
+            root("[workspace]\nmembers = [\"crates/*\"]\n[workspace.dependencies]\nnav = { path = \"flynnos/crates/nav\" }\n").unwrap_err(),
+            "gate-depends-on-product: Cargo.toml: [workspace.dependencies] `nav` has path \"flynnos/crates/nav\" -> flynnos/crates/nav, inside the product root; gate code never builds product code (flynnos/); refused"
+        );
+        assert!(
+            root("[workspace]\nmembers = [\"crates/*\"]\n[patch.crates-io]\nnav = { path = \"flynnos/crates/nav\" }\n")
+                .unwrap_err()
+                .starts_with("gate-depends-on-product: Cargo.toml: [patch.crates-io] `nav` has path")
+        );
+        // The root as it is meant to be: the product is excluded, never a member.
+        let ok = root(
+            "[workspace]\nresolver = \"2\"\nmembers = [\"crates/*\", \"./tools/x\"]\nexclude = [\"flynnos\"]\n",
+        );
+        assert!(ok.is_ok(), "{ok:?}");
+        assert!(
+            root("not toml =")
+                .unwrap_err()
+                .starts_with("Cargo.toml: bad TOML (")
+        );
+    }
+
+    #[test]
+    fn a_product_and_a_gate_package_may_not_share_a_name_either_way() {
+        // A product package named like a gate package...
+        let m = pkg("demo", "");
+        assert_eq!(
+            err("", &[(NAV, &m)]),
+            "product-name-collision: product package `demo` (flynnos/crates/nav) and gate package `demo` (crates/demo) share a name; test ids are `<package>::..` for both workspaces; refused"
+        );
+        // ...and a gate package named like a product package (the same
+        // tree shape, reached from the other side), also under cargo's
+        // folding of case and of `-` and `_`.
+        let g = pkg("Nav", "");
+        assert_eq!(
+            err("", &[("crates/demo/Cargo.toml", &g)]),
+            "product-name-collision: product package `nav` (flynnos/crates/nav) and gate package `Nav` (crates/demo) share a name; test ids are `<package>::..` for both workspaces; refused"
+        );
+        let names = |a: &str, b: &str| {
+            check_names(&[
+                (a.to_string(), "crates/a".to_string()),
+                (b.to_string(), "flynnos/crates/b".to_string()),
+            ])
+        };
+        assert!(names("flynn-lives", "flynn_lives").is_err());
+        assert!(names("xtask", "xtask2").is_ok());
+        // Two gate packages, or two product packages, are cargo's business.
+        let same = |d1: &str, d2: &str| {
+            check_names(&[
+                ("x".to_string(), d1.to_string()),
+                ("x".to_string(), d2.to_string()),
+            ])
+        };
+        assert!(same("crates/a", "crates/b").is_ok());
+        assert!(same("flynnos/crates/a", "flynnos/crates/b").is_ok());
+        assert!(
+            same("flynnos", "crates/b").is_err(),
+            "a package at the root itself"
+        );
+        assert_eq!(fold_name("Flynn-Lives_x"), "flynn_lives_x");
+    }
+
+    #[test]
+    fn product_profiles_must_be_pinned_to_the_gate_s() {
+        let root = "[workspace]\nmembers = [\"crates/*\"]\n[profile.dev]\noverflow-checks = true\n[profile.release.package.nav]\nopt-level = 3\n";
+        let ws = |profile: &str, with_root: bool| {
+            let body = format!("[workspace]\nmembers = [\"crates/*\"]\n{profile}");
+            let mut more = vec![("flynnos/Cargo.toml", body.as_str())];
+            if with_root {
+                more.push(("Cargo.toml", root));
+            }
+            err_with("", &more)
+        };
+        assert_eq!(
+            ws("[profile.test]\ndebug-assertions = false\n", false).unwrap_err(),
+            "product-profile: flynnos/Cargo.toml: `profile.test.debug-assertions = false` is not pinned to the gate's value (the gate does not set it); a product manifest may set a `[profile]` key only to the value the root Cargo.toml sets; refused"
+        );
+        assert_eq!(
+            ws("[profile.dev]\noverflow-checks = false\n", true).unwrap_err(),
+            "product-profile: flynnos/Cargo.toml: `profile.dev.overflow-checks = false` is not pinned to the gate's value (the gate sets true); a product manifest may set a `[profile]` key only to the value the root Cargo.toml sets; refused"
+        );
+        // Equal to the gate's: allowed, nested tables too; one key more is not.
+        assert!(ws("[profile.dev]\noverflow-checks = true\n", true).is_ok());
+        assert!(ws("[profile.release.package.nav]\nopt-level = 3\n", true).is_ok());
+        assert!(
+            ws(
+                "[profile.release.package.nav]\nopt-level = 3\nlto = true\n",
+                true
+            )
+            .unwrap_err()
+            .contains("`profile.release.package.nav.lto = true`")
+        );
+        assert!(ws("[profile.dev]\noverflow-checks = true\n", false).is_err());
+        // In a member manifest too, and a `profile` that is no table.
+        assert!(err("[profile.dev]\nopt-level = 1\n", &[]).starts_with(
+            "product-profile: flynnos/crates/nav/Cargo.toml: `profile.dev.opt-level = 1`"
+        ));
+        assert!(
+            err_with("", &[("flynnos/Cargo.toml", "profile = 1\n[workspace]\n")])
+                .unwrap_err()
+                .contains("`profile = 1` is not pinned")
+        );
+        // Lint tables are not restricted, and the gate's own profiles are free.
+        assert!(err_with("[lints.rust]\nunsafe_code = \"forbid\"\n", &[]).is_ok());
+        let m = pkg("demo", "[profile.dev]\nopt-level = 1\n");
+        assert!(err_with("", &[("crates/demo/Cargo.toml", &m)]).is_ok());
+    }
+
+    #[test]
+    fn product_targets_and_build_scripts_must_be_rust_files_in_the_package() {
+        assert_eq!(
+            err("build = \"build.txt\"\n", &[]),
+            "out-of-package-source: flynnos/crates/nav/Cargo.toml: `package.build` is \"build.txt\", not a `.rs` file path (the source scans read `.rs` files only); refused"
+        );
+        assert!(err("build = [\"a.rs\"]\n", &[]).contains("`package.build` is [\"a.rs\"]"));
+        assert_eq!(
+            err("[lib]\npath = \"src/lib.txt\"\n", &[]),
+            "out-of-package-source: flynnos/crates/nav/Cargo.toml: `lib.path` is \"src/lib.txt\", not a `.rs` file path (the source scans read `.rs` files only); refused"
+        );
+        for key in ["bin", "test", "example", "bench"] {
+            assert_eq!(
+                err(&format!("[[{key}]]\nname = \"x\"\npath = \"x.txt\"\n"), &[]),
+                format!(
+                    "out-of-package-source: flynnos/crates/nav/Cargo.toml: `{key}.path` is \"x.txt\", not a `.rs` file path (the source scans read `.rs` files only); refused"
+                )
+            );
+            let top = format!("{key} = 1\n{}", pkg("nav", ""));
+            assert!(err("", &[(NAV, &top)]).contains(&format!("`{key}` is 1")));
+        }
+        assert!(err("[lib]\npath = 2\n", &[]).contains("`lib.path` is 2"));
+        // A build script outside its package is refused like any target.
+        assert_eq!(
+            err(
+                "build = \"../maths/build.rs\"\n",
+                &[("flynnos/crates/maths/build.rs", "fn main() {}\n")]
+            ),
+            "out-of-package-source: flynnos/crates/nav: target build-script is flynnos/crates/maths/build.rs, outside the package; refused"
+        );
+        // `build = false` switches the script off: a build.rs left behind
+        // is then a file no target reaches.
+        let off = err(
+            "build = false\n",
+            &[("flynnos/crates/nav/build.rs", "fn main() {}\n")],
+        );
+        assert!(
+            off.starts_with("unreached-source: 1 Rust file(s) no target reaches")
+                && off.contains(
+                    "flynnos/crates/nav/build.rs (in flynnos/crates/nav, reached by no target)"
+                ),
+            "{off}"
+        );
+        for on in ["", "build = true\n", "build = \"build.rs\"\n"] {
+            let r = err_with(on, &[("flynnos/crates/nav/build.rs", "fn main() {}\n")]);
+            assert!(r.is_ok(), "{on}: {r:?}");
+        }
+        // The gate keeps its rule: a build script under crates/ is no target.
+        let g = scan(&tree(&[
+            GATE,
+            GATE_LIB,
+            ("crates/demo/build.rs", "fn main() {}\n"),
+        ]));
+        assert!(g.unwrap_err().starts_with("unreached-source: "));
+        // Gate manifests are not held to the `.rs` rule (unchanged).
+        let m = pkg("demo", "[lib]\npath = \"src/lib.txt\"\n");
+        assert!(scan(&tree(&[("crates/demo/Cargo.toml", &m)])).is_ok());
+    }
+
+    #[test]
+    fn product_code_may_not_read_gate_files_into_its_build() {
+        let lib = |src: &str| err("", &[("flynnos/crates/nav/src/lib.rs", src)]);
+        assert_eq!(
+            lib("pub const L: &str = include_str!(\"../../../../locks/tests.lock\");\n"),
+            "out-of-package-source: flynnos/crates/nav/src/lib.rs: include_str! of locks/tests.lock resolves outside package flynnos/crates/nav; refused"
+        );
+        assert_eq!(
+            lib("pub const L: &[u8] = include_bytes!(\"../../../../privacy/allow.toml\");\n"),
+            "out-of-package-source: flynnos/crates/nav/src/lib.rs: include_bytes! of privacy/allow.toml resolves outside package flynnos/crates/nav; refused"
+        );
+        assert_eq!(
+            lib("#[path = \"../../../../crates/xtask/src/util.rs\"]\nmod util;\n"),
+            "out-of-package-source: flynnos/crates/nav/src/lib.rs: attribute `path = \"../../../../crates/xtask/src/util.rs\" -> crates/xtask/src/util.rs, outside package flynnos/crates/nav`; refused"
+        );
+        // In a product build script and a product test too.
+        let e = err(
+            "",
+            &[(
+                "flynnos/crates/nav/build.rs",
+                "fn main() {\n    let _ = include_str!(\"../../../locks/tcb.lock\");\n}\n",
+            )],
+        );
+        assert_eq!(
+            e,
+            "out-of-package-source: flynnos/crates/nav/build.rs: include_str! of locks/tcb.lock resolves outside package flynnos/crates/nav; refused"
+        );
+        // Data inside the package is fine; a gate test may still read locks/.
+        assert!(
+            err_with(
+                "",
+                &[(
+                    "flynnos/crates/nav/src/lib.rs",
+                    "pub const D: &str = include_str!(\"data.txt\");\n"
+                )]
+            )
+            .is_ok()
+        );
+        let g = err_with(
+            "",
+            &[(
+                "crates/demo/src/lib.rs",
+                "pub const L: &str = include_str!(\"../../../locks/tests.lock\");\n",
+            )],
+        );
+        assert!(g.is_ok(), "{g:?}");
+        // And gate code may not pull product source in.
+        let g = err(
+            "",
+            &[(
+                "crates/demo/src/lib.rs",
+                "pub const L: &str = include_str!(\"../../../flynnos/crates/nav/src/lib.rs\");\n",
+            )],
+        );
+        assert_eq!(
+            g,
+            "out-of-package-source: crates/demo/src/lib.rs: include_str! of flynnos/crates/nav/src/lib.rs resolves outside package crates/demo; refused"
+        );
+    }
+
+    #[test]
+    fn a_stray_rust_file_under_the_product_root_is_refused() {
+        let e = err("", &[("flynnos/stray.rs", "fn x() {}\n")]);
+        assert_eq!(
+            e,
+            "unreached-source: 1 Rust file(s) no target reaches (a hidden mod or include could build them; move test data under tests/fixtures/): flynnos/stray.rs (outside every package)"
+        );
+        let e = err("", &[("flynnos/crates/nav/src/extra.rs", "fn x() {}\n")]);
+        assert!(
+            e.ends_with(
+                "flynnos/crates/nav/src/extra.rs (in flynnos/crates/nav, reached by no target)"
+            ),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn in_root_and_names_root_are_exact() {
+        assert!(in_root("flynnos") && in_root("flynnos/crates/a"));
+        for no in ["", "flynnosx", "flynnos-x/a", "crates/flynnos", "Flynnos/a"] {
+            assert!(!in_root(no), "{no}");
+        }
+        assert!(names_root("flynnos") && names_root("FLYNNOS/x") && names_root("flynnos/a"));
+        for no in ["", "flynnosx/a", "crates/flynnos", "x/flynnos"] {
+            assert!(!names_root(no), "{no}");
+        }
+        assert!(plain_member("crates/*") && plain_member("a/./b"));
+        for no in ["", "/a", "a/../b", "..", "a\\b", "c:a"] {
+            assert!(!plain_member(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn dep_entries_reads_every_table_once() {
+        let m: toml::Table = toml::from_str(
+            "[dependencies]\na = \"1\"\n[dev-dependencies]\nb = { path = \"b\" }\n[target.x.build-dependencies]\nc = { path = \"c\" }\n[workspace.dependencies]\nd = { path = \"d\" }\n[patch.crates-io]\ne = { git = \"u\" }\n[replace]\n\"f:1.0.0\" = { path = \"f\" }\n",
+        )
+        .unwrap();
+        let got: Vec<(String, String)> = dep_entries(&m)
+            .into_iter()
+            .map(|(w, k, _)| (w, k))
+            .collect();
+        let want = [
+            ("[dependencies]", "a"),
+            ("[dev-dependencies]", "b"),
+            ("[target.x.build-dependencies]", "c"),
+            ("[workspace.dependencies]", "d"),
+            ("[patch.crates-io]", "e"),
+            ("[replace]", "f:1.0.0"),
+        ];
+        assert_eq!(
+            got,
+            want.map(|(w, k)| (w.to_string(), k.to_string())).to_vec()
+        );
+        let paths: Vec<String> = dep_paths(&m).into_iter().map(|(w, _)| w).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "[dev-dependencies] `b`",
+                "[target.x.build-dependencies] `c`",
+                "[workspace.dependencies] `d`",
+                "[replace] `f:1.0.0`",
+            ]
+        );
+    }
+}
