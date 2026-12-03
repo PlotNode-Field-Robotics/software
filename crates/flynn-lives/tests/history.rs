@@ -956,3 +956,200 @@ fn the_report_keeps_every_commit_an_override_card_covers() {
     assert_eq!(r.covered, [d.clone()].into());
     assert_eq!(run(&fx, &metas, &[], &[&o], &[]).covered, BTreeSet::new());
 }
+
+impl Fx {
+    /// A signed override card for `base..head`, in comment format.
+    fn override_card(&self, base: &str, head: &str) -> String {
+        let Payload::Card {
+            manifest,
+            signature,
+            ..
+        } = self.card(base, head, 3600)
+        else {
+            unreachable!()
+        };
+        flynn::comment::render(&manifest, &signature)
+    }
+}
+
+fn audit_with_notes(
+    fx: &Fx,
+    items: &[Value],
+    ledger: &[Record],
+    allow_extra: &[&str],
+    overrides: &[(String, String)],
+) -> (history::Report, Vec<String>) {
+    with_inputs(fx, items, ledger, allow_extra, |inp| {
+        history::audit(inp, overrides).unwrap()
+    })
+}
+
+fn not_accepted(path: &str, base: &str) -> String {
+    format!(
+        "override card {path} ignored: its base {base} is not accepted history (allowlisted, a SAILER merge on main, or the head of a card that counts)"
+    )
+}
+
+/// The review's attack: a hand merge H of main's tip T and a side commit S
+/// that adds X. A card for S..H shows only T's side, so X is never in it;
+/// such a card must not cover H. A card from T (accepted) shows X and does.
+#[test]
+fn an_override_card_from_a_base_main_never_accepted_covers_nothing() {
+    let fx = fx();
+    write(&fx.dir, "locks/t.lock", "t\n");
+    let t = commit(&fx.dir, "main tip, pushed");
+    git(&fx.dir, &["checkout", "-q", "-b", "side", &fx.root]);
+    write(&fx.dir, "locks/x.lock", "smuggled\n");
+    let s = commit(&fx.dir, "side adds X");
+    git(&fx.dir, &["checkout", "-q", "main"]);
+    git(&fx.dir, &["merge", "--no-ff", "-q", "-m", "hand merge", &s]);
+    let h = fx.tip();
+    let metas = [
+        api_commit(&t, "main tip, pushed", "dev", "dev", false, T_BEFORE),
+        api_commit(&s, "side adds X", "dev", "dev", false, T_BEFORE),
+        api_commit(&h, "hand merge", "dev", "dev", false, T_MERGE),
+    ];
+    let bad = fx.override_card(&s, &h);
+    let good = fx.override_card(&t, &h);
+    assert!(!bad.contains("locks/x.lock") && good.contains("locks/x.lock"));
+    let (r, notes) = audit_with_notes(
+        &fx,
+        &metas,
+        &[],
+        &[&t],
+        &[("locks/overrides/bad.card".into(), bad)],
+    );
+    assert_eq!(notes, vec![not_accepted("locks/overrides/bad.card", &s)]);
+    assert_eq!(r.covered, BTreeSet::new());
+    assert_eq!(r.overridden, Vec::<String>::new());
+    assert_eq!(
+        r.findings
+            .iter()
+            .map(|f| (f.commit.clone(), f.problems.clone()))
+            .collect::<Vec<_>>(),
+        vec![(
+            h.clone(),
+            vec!["not a SAILER merge: the subject is not `Merge PR #N (<head sha>)`".to_string()]
+        )]
+    );
+    let (r, notes) = audit_with_notes(
+        &fx,
+        &metas,
+        &[],
+        &[&t],
+        &[("locks/overrides/good.card".into(), good)],
+    );
+    assert_eq!(notes, Vec::<String>::new());
+    assert_eq!(r.covered, [h.clone()].into());
+    assert_eq!(r.overridden, vec![h.clone()]);
+    assert!(r.findings.is_empty());
+}
+
+/// Three break-glass pushes after a SAILER merge, one card each, chained
+/// like PR #6 -> PR #8 -> PR #7 core.
+struct Chain {
+    /// The merge m, then p1, p2, p3.
+    c: Vec<String>,
+    /// Cards m..p1, p1..p2, p2..p3.
+    cards: Vec<String>,
+    metas: Vec<Value>,
+    l: Vec<Record>,
+}
+
+fn three_cards(fx: &Fx) -> Chain {
+    let h0 = fx.pr_head("src/lib.rs", "pub fn b() {}\n");
+    let m = fx.merge(5, &h0);
+    let mut ps = Vec::new();
+    for f in ["a", "b", "c"] {
+        write(&fx.dir, &format!("locks/{f}.lock"), "x\n");
+        ps.push(commit(&fx.dir, &format!("break-glass {f}")));
+    }
+    let cards = vec![
+        fx.override_card(&m, &ps[0]),
+        fx.override_card(&ps[0], &ps[1]),
+        fx.override_card(&ps[1], &ps[2]),
+    ];
+    let mut metas = vec![good_meta(&m, 5, &h0)];
+    for (p, f) in ps.iter().zip(["a", "b", "c"]) {
+        metas.push(api_commit(
+            p,
+            &format!("break-glass {f}"),
+            "dev",
+            "dev",
+            false,
+            T_AFTER,
+        ));
+    }
+    let l = ledger_of(vec![verdict(&h0, 1, "success", T_BEFORE)]);
+    let mut c = vec![m];
+    c.extend(ps);
+    Chain { c, cards, metas, l }
+}
+
+#[test]
+fn chained_override_cards_count_in_any_order() {
+    let fx = fx();
+    let Chain { c, cards, metas, l } = three_cards(&fx);
+    // Newest first: each card counts once the one before it does.
+    let o: Vec<(String, String)> = cards
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(i, t)| (format!("locks/overrides/{i}.card"), t.clone()))
+        .collect();
+    let (r, notes) = audit_with_notes(&fx, &metas, &l, &[], &o);
+    assert_eq!(notes, Vec::<String>::new());
+    assert_eq!(r.sailer_merges, [c[0].clone()].into());
+    assert_eq!(r.overridden, c[1..].to_vec());
+    assert_eq!(r.covered, c[1..].iter().cloned().collect());
+    assert!(r.findings.is_empty(), "{:?}", r.findings);
+}
+
+#[test]
+fn a_card_chain_with_a_missing_or_inner_link_fails_closed() {
+    let fx = fx();
+    let Chain { c, cards, metas, l } = three_cards(&fx);
+    let flagged = |r: &history::Report| -> Vec<String> {
+        r.findings.iter().map(|f| f.commit.clone()).collect()
+    };
+    // The first card is missing: the two after it never count.
+    let o = vec![
+        ("locks/overrides/1.card".to_string(), cards[1].clone()),
+        ("locks/overrides/2.card".to_string(), cards[2].clone()),
+    ];
+    let (r, notes) = audit_with_notes(&fx, &metas, &l, &[], &o);
+    assert_eq!(
+        notes,
+        vec![
+            not_accepted("locks/overrides/1.card", &c[1]),
+            not_accepted("locks/overrides/2.card", &c[2]),
+        ]
+    );
+    assert_eq!(r.covered, BTreeSet::new());
+    assert_eq!(flagged(&r), c[1..].to_vec());
+    // A card from a commit inside another card's range (not its head) does
+    // not count: that commit's tree was never shown whole.
+    let o = vec![
+        (
+            "locks/overrides/wide.card".to_string(),
+            fx.override_card(&c[0], &c[2]),
+        ),
+        (
+            "locks/overrides/inner.card".to_string(),
+            fx.override_card(&c[1], &c[3]),
+        ),
+    ];
+    let (r, notes) = audit_with_notes(&fx, &metas, &l, &[], &o);
+    assert_eq!(
+        notes,
+        vec![not_accepted("locks/overrides/inner.card", &c[1])]
+    );
+    assert_eq!(r.overridden, c[1..3].to_vec());
+    assert_eq!(flagged(&r), vec![c[3].clone()]);
+    // An allowlisted base counts like a SAILER merge.
+    let o = vec![("locks/overrides/2.card".to_string(), cards[2].clone())];
+    let (r, notes) = audit_with_notes(&fx, &metas, &l, &[&c[2]], &o);
+    assert_eq!(notes, Vec::<String>::new());
+    assert_eq!(r.overridden, vec![c[3].clone()]);
+    assert_eq!(flagged(&r), vec![c[1].clone()]);
+}
