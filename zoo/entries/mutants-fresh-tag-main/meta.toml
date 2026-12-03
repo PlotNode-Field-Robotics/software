@@ -1,0 +1,5 @@
+id = "mutants-fresh-tag-main"
+class = "nightly-marker"
+expected = "mutants-fresh"
+expect_rule = "mutants-stale"
+why = "A green mutants marker from a run on a tag named main (the run API shows head_branch main for it) must be refused by its recorded ref (part-C review B2)."

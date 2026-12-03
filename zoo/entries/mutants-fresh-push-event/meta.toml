@@ -1,0 +1,5 @@
+id = "mutants-fresh-push-event"
+class = "nightly-marker"
+expected = "mutants-fresh"
+expect_rule = "mutants-stale"
+why = "A green mutants marker from a push-event run (not schedule or dispatch) must never count as main's night."

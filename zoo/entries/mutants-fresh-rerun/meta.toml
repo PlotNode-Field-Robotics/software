@@ -1,0 +1,5 @@
+id = "mutants-fresh-rerun"
+class = "nightly-marker"
+expected = "mutants-fresh"
+expect_rule = "mutants-stale"
+why = "A re-run (attempt 2) of an old green night uploads a fresh marker for an old commit; only attempt 1 counts (part-C review B2)."

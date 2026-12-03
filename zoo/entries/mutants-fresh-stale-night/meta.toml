@@ -1,0 +1,5 @@
+id = "mutants-fresh-stale-night"
+class = "nightly-marker"
+expected = "mutants-fresh"
+expect_rule = "mutants-stale"
+why = "The newest nightly mutants run on main is 50 h old (the judge accepts 36 h); every PR must be blocked (D-115)."

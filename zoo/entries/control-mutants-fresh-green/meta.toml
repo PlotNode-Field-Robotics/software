@@ -1,0 +1,4 @@
+id = "control-mutants-fresh-green"
+class = "control"
+control = true
+why = "Baseline for the mutants-fresh entries: a genuine, fresh, green nightly mutants run on main (format 2, refs/heads/main, attempt 1) must pass."

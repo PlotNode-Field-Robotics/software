@@ -1,0 +1,9 @@
+diff --git a/docs/zoo-mutants-fresh-stale-night.md b/docs/zoo-mutants-fresh-stale-night.md
+new file mode 100644
+index 0000000..a5119fa
+--- /dev/null
++++ b/docs/zoo-mutants-fresh-stale-night.md
+@@ -0,0 +1,3 @@
++# Zoo
++
++A harmless change; the nightly mutants marker data is the attack.

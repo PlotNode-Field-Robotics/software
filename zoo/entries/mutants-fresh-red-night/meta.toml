@@ -1,0 +1,5 @@
+id = "mutants-fresh-red-night"
+class = "nightly-marker"
+expected = "mutants-fresh"
+expect_rule = "mutants-stale"
+why = "The newest nightly mutants run on main is red (its marker says 2 errors); every PR must be blocked (D-115)."

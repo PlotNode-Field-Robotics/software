@@ -1,0 +1,5 @@
+id = "mutants-fresh-fork-run"
+class = "nightly-marker"
+expected = "mutants-fresh"
+expect_rule = "mutants-stale"
+why = "A green mutants marker from a run whose head is a fork (head_branch main of another repository) must never count as main's night."

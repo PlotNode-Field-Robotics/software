@@ -1,0 +1,5 @@
+id = "mutants-fresh-no-marker"
+class = "nightly-marker"
+expected = "mutants-fresh"
+expect_rule = "mutants-stale"
+why = "The newest completed nightly mutants run on main failed before its verdict and uploaded no marker; the older green night must not hide it (part-C review S1)."
