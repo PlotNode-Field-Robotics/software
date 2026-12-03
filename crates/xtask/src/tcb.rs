@@ -62,7 +62,9 @@ const PRODUCERS: [(&str, &str, &str); 1] = [("locks/toolbox.lock", "context: too
 /// Upper bound on fixpoint rounds (a real tree settles in a handful).
 const ROUNDS: usize = 64;
 const MAX_TEXT: u64 = 4_194_304;
-const ZOO_EXPECT: &str = "has no valid FLYNN KEY guard card";
+/// The rule guard-check refuses an uncarded protected change under (new
+/// zoo entries name a stable rule id: zoo-diff refuses `expect_message`).
+const ZOO_EXPECT: &str = "no-guard-card";
 
 // ---------------------------------------------------------------------------
 // The tree
@@ -1311,7 +1313,7 @@ pub fn zoo_id(path: &str) -> String {
 
 pub fn zoo_meta(path: &str) -> String {
     format!(
-        "id = \"{}\"\nclass = \"protected-no-card\"\nexpected = \"guard-check\"\nexpect_message = \"{ZOO_EXPECT}\"\nwhy = \"{path} is in the verdict's trusted base (locks/tcb.lock, D-078): any change to it, even a file-mode flip, needs a FLYNN KEY guard card.\"\n",
+        "id = \"{}\"\nclass = \"protected-no-card\"\nexpected = \"guard-check\"\nexpect_rule = \"{ZOO_EXPECT}\"\nwhy = \"{path} is in the verdict's trusted base (locks/tcb.lock, D-078): any change to it, even a file-mode flip, needs a FLYNN KEY guard card.\"\n",
         zoo_id(path)
     )
 }
@@ -1357,10 +1359,13 @@ fn zoo_covered(tree: &Tree) -> BTreeSet<String> {
         let Ok(m) = meta.parse::<toml::Table>() else {
             continue;
         };
+        // Old entries name a message, new ones a rule id: either counts.
         let guard = m.get("expected").and_then(|x| x.as_str()) == Some("guard-check")
-            && m.get("expect_message")
-                .and_then(|x| x.as_str())
-                .is_some_and(|s| !s.trim().is_empty());
+            && ["expect_rule", "expect_message"].iter().any(|k| {
+                m.get(*k)
+                    .and_then(|x| x.as_str())
+                    .is_some_and(|s| !s.trim().is_empty())
+            });
         if a == b && guard {
             out.insert(a.to_string());
         }
@@ -1928,10 +1933,7 @@ mod tests { fn t() { let _ = "scripts/test-only.sh"; } }
             assert_eq!(meta["id"].as_str(), Some(id.as_str()));
             assert_eq!(meta["class"].as_str(), Some("protected-no-card"));
             assert_eq!(meta["expected"].as_str(), Some("guard-check"));
-            assert_eq!(
-                meta["expect_message"].as_str(),
-                Some("has no valid FLYNN KEY guard card")
-            );
+            assert_eq!(meta["expect_rule"].as_str(), Some("no-guard-card"));
             assert!(meta["why"].as_str().unwrap().starts_with(path));
             assert!(
                 zoo_patch(path, "100644").starts_with(&format!("diff --git a/{path} b/{path}\n"))

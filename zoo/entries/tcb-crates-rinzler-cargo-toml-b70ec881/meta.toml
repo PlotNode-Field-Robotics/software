@@ -1,5 +1,5 @@
 id = "tcb-crates-rinzler-cargo-toml-b70ec881"
 class = "protected-no-card"
 expected = "guard-check"
-expect_message = "has no valid FLYNN KEY guard card"
+expect_rule = "no-guard-card"
 why = "crates/rinzler/Cargo.toml is in the verdict's trusted base (locks/tcb.lock, D-078): any change to it, even a file-mode flip, needs a FLYNN KEY guard card."

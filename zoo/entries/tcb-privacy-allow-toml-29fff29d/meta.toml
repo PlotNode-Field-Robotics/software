@@ -1,5 +1,5 @@
 id = "tcb-privacy-allow-toml-29fff29d"
 class = "protected-no-card"
 expected = "guard-check"
-expect_message = "has no valid FLYNN KEY guard card"
+expect_rule = "no-guard-card"
 why = "privacy/allow.toml is in the verdict's trusted base (locks/tcb.lock, D-078): any change to it, even a file-mode flip, needs a FLYNN KEY guard card."
