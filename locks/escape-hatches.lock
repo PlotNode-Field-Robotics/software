@@ -9,6 +9,3 @@
 # (rule escape-hatch; early-exit-needs-card for early-exit, linker-hook and
 # asm; test-reads-own-source for own-source). Any change to this file is a protected change (locks/):
 # it needs a FLYNN KEY card.
-early-exit	crates/flynn/tests/tty.rs	confirmation_comes_only_from_the_terminal	7650f8d6773f2c6e
-early-exit	crates/privacy-gate/src/main.rs	main	efce3e374b626624
-early-exit	crates/xtask/src/sealed.rs	sealed::room_exec	0cdf4e6e48c5a6d8
