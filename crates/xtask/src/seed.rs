@@ -300,4 +300,22 @@ mod tests {
         assert!(from_git(&g, "nope", &c).is_err());
         assert!(from_git(&g, &c, "-x").is_err());
     }
+
+    #[test]
+    fn a_seed_file_of_up_to_256_bytes_is_read_then_checked() {
+        let d = tempdir("seed-size");
+        let f = d.join("seed");
+        std::fs::write(&f, format!("{}\n", "a".repeat(64))).unwrap();
+        assert_eq!(read_seed_file(&f).unwrap(), "a".repeat(64));
+        for (len, why) in [
+            (255, "64 lowercase hex"),
+            (256, "64 lowercase hex"),
+            (257, "small regular file"),
+            (300, "small regular file"),
+        ] {
+            std::fs::write(&f, "a".repeat(len)).unwrap();
+            let e = read_seed_file(&f).unwrap_err();
+            assert!(e.contains(why), "{len}: {e}");
+        }
+    }
 }

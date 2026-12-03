@@ -1748,6 +1748,103 @@ pub mod tests {
     /// R7 (review-2 P4, item 9): a lock key with an unknown position never
     /// matches.
     #[test]
+    fn a_key_position_counts_the_tokens_strictly_before_the_mutant() {
+        let t = tree(&[("crates/v/src/lib.rs", SRC)]);
+        // `pub fn add ( a : u32 , b : u32 ) - > u32 {` then the mutated `a`.
+        assert_eq!(missed_key(&located("m"), &t).pos, "t16");
+        let mut m = located("m");
+        m["span"]["start"] = json!({"line": 2, "column": 7});
+        assert_eq!(missed_key(&m, &t).pos, "t17");
+        m["span"]["start"] = json!({"line": 3, "column": 1});
+        assert_eq!(missed_key(&m, &t).pos, "t19");
+        m["span"]["start"] = json!({"line": 1, "column": 1});
+        assert_eq!(missed_key(&m, &t).pos, "t0");
+        // A start before the function, or column 0, has no position.
+        m["span"]["start"] = json!({"line": 0, "column": 5});
+        assert_eq!(missed_key(&m, &t).pos, "?");
+        m["span"]["start"] = json!({"line": 2, "column": 0});
+        assert_eq!(missed_key(&m, &t).pos, "?");
+        let mut late = located("m");
+        late["function"]["span"]["start"]["line"] = json!(2);
+        late["span"]["start"] = json!({"line": 1, "column": 5});
+        assert_eq!(missed_key(&late, &t).pos, "?");
+    }
+
+    #[test]
+    fn a_lock_position_is_t_and_digits() {
+        let k = missed_key(
+            &located("replace + with * in add"),
+            &tree(&[("crates/v/src/lib.rs", SRC)]),
+        );
+        let text = format_missed_lock(std::slice::from_ref(&k));
+        assert!(parse_key_lock(MISSED_LOCK, &text).is_ok());
+        let line = text.lines().last().unwrap();
+        let base = line.rsplit_once('\t').unwrap().0;
+        for bad in ["t", "t1x", "tx1", "", "1"] {
+            let e = parse_key_lock(MISSED_LOCK, &format!("{base}\t{bad}\n")).unwrap_err();
+            assert!(e.contains("token position"), "{bad}: {e}");
+        }
+        for good in ["?", "t0", "t123"] {
+            assert!(parse_key_lock(MISSED_LOCK, &format!("{base}\t{good}\n")).is_ok());
+        }
+    }
+
+    fn unit(start: usize, end: usize, start_col: usize, end_col: usize, label: &str) -> Unit {
+        Unit {
+            file: "crates/v/src/lib.rs".into(),
+            kind: "fn",
+            label: label.into(),
+            start,
+            end,
+            start_col,
+            end_col,
+            hash: String::new(),
+            exempt: false,
+        }
+    }
+
+    #[test]
+    fn a_mutant_belongs_to_its_innermost_unit() {
+        let at = |line: u64, col: u64| json!({"file": "crates/v/src/lib.rs", "span": {"start": {"line": line, "column": col}}});
+        // Fewest lines wins.
+        let us = [unit(1, 10, 1, 2, "outer"), unit(5, 8, 1, 2, "inner")];
+        assert_eq!(unit_of(&us, &at(6, 3)).unwrap().label, "inner");
+        assert_eq!(unit_of(&us, &at(2, 3)).unwrap().label, "outer");
+        assert!(unit_of(&us, &at(11, 1)).is_none());
+        // Same lines: the narrower column span wins.
+        let us = [unit(4, 9, 1, 2, "outer"), unit(4, 8, 20, 6, "inner")];
+        assert_eq!(unit_of(&us, &at(5, 10)).unwrap().label, "inner");
+        let us = [unit(4, 8, 1, 30, "wide"), unit(4, 8, 2, 5, "narrow")];
+        assert_eq!(unit_of(&us, &at(5, 10)).unwrap().label, "narrow");
+    }
+
+    #[test]
+    fn an_unviable_mutant_in_both_runs_is_judged_once() {
+        let d = unit_dir("unviable-twice");
+        let p = Plan {
+            diff_files: vec!["crates/v/src/lib.rs".into()],
+            packages: ["v".to_string()].into(),
+            ..Plan::default()
+        };
+        let head = tree(&[("crates/v/src/lib.rs", SRC)]);
+        let m = located("replace + with * in add");
+        for run in ["diff", "packages"] {
+            write_shard(
+                &d.join("shard-0"),
+                run,
+                evidence_of(&[(m.clone(), "Unviable")]),
+            );
+        }
+        let e = judge(&p, Some(&d), 1, &head).unwrap();
+        let unviable: Vec<_> = e
+            .iter()
+            .filter(|x| x.starts_with(MUTANT_UNVIABLE))
+            .collect();
+        assert_eq!(unviable.len(), 1, "{e:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn unknown_positions_never_match() {
         let d = unit_dir("qpos");
         let p = Plan {

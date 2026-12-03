@@ -1181,7 +1181,9 @@ impl Walker<'_> {
             };
             let mut s = arm.clone();
             let mut taken: BTreeSet<String> = BTreeSet::new();
-            loop {
+            // Each round takes at least one new helper, so this many rounds
+            // reach the fixed point (and a broken filter cannot spin forever).
+            for _ in 0..self.shape.helpers.len() {
                 let more: Vec<(String, Scan)> = self
                     .shape
                     .helpers
@@ -1655,6 +1657,8 @@ mod tests { fn t() { let _ = "scripts/test-only.sh"; } }
         assert!(d.files.contains_key("crates/xtask/src/c.rs"));
         assert!(d.files.contains_key("scripts/from-c.sh"));
         assert!(!d.files.contains_key("crates/xtask/src/a.rs"));
+        // `helper` (module b) is only called from arm `one`.
+        assert!(!d.files.contains_key("crates/xtask/src/b.rs"));
         assert_eq!(d.subcommands.iter().collect::<Vec<_>>(), ["three"]);
         assert_eq!(d.unreached, ["one", "two"]);
         assert!(explain(&d).contains("subcommands not called by any verdict workflow: one two"));

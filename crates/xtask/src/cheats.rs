@@ -848,6 +848,12 @@ mod tests {
         // Line numbers survive multi-line strings and block comments.
         let src = "let s = \"a\nb\";\n/* x\n */\n// assert!(z)\n";
         assert_eq!(rust_facts(src).commented[0].0, 5);
+        // Its owner is the scope around its own line.
+        let src = "fn a() {\n    // assert!(x)\n}\nfn b() {\n}\n";
+        let c = &rust_facts(src).commented;
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].0, 2);
+        assert!(c[0].1.contains("a::") && !c[0].1.contains("b::"), "{c:?}");
     }
 
     #[test]

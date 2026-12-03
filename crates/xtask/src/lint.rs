@@ -1945,6 +1945,58 @@ mod hardening_tests {
     }
 
     #[test]
+    fn timeout_must_be_a_positive_number_or_an_expression() {
+        let t = |v: &str| {
+            let w = job("").replace("timeout-minutes: 5", &format!("timeout-minutes: {v}"));
+            has(
+                &lint_workflow("x.yml", &w, None),
+                "`timeout-minutes` is required",
+            )
+        };
+        for (v, refused) in [
+            ("1", false),
+            ("'7'", false),
+            ("${{ inputs.minutes }}", false),
+            ("0", true),
+            ("-3", true),
+            ("abc", true),
+            ("'soon'", true),
+        ] {
+            assert_eq!(t(v), refused, "{v}");
+        }
+    }
+
+    #[test]
+    fn continue_on_error_false_is_allowed_at_the_top() {
+        let w = |v: &str| {
+            job("").replace(
+                "defaults:\n",
+                &format!("continue-on-error: {v}\ndefaults:\n"),
+            )
+        };
+        assert!(!has(
+            &lint_workflow("x.yml", &w("false"), None),
+            "continue-on-error"
+        ));
+        assert!(has(
+            &lint_workflow("x.yml", &w("true"), None),
+            "top-level `continue-on-error` is refused"
+        ));
+    }
+
+    #[test]
+    fn a_self_hosted_matrix_counts_only_when_runs_on_reads_the_matrix() {
+        let strategy = "    strategy:\n      matrix:\n        r: [self-hosted]\n";
+        let plain = job(strategy);
+        assert!(!has(&lint_workflow("x.yml", &plain, None), "self-hosted"));
+        let via = plain.replace("runs-on: ubuntu-24.04", "runs-on: ${{ matrix.r }}");
+        assert!(has(
+            &lint_workflow("x.yml", &via, None),
+            "self-hosted runners are refused"
+        ));
+    }
+
+    #[test]
     fn missing_timeout_refused_but_reusable_call_exempt() {
         let t = job("").replace("    timeout-minutes: 5\n", "");
         assert!(has(
