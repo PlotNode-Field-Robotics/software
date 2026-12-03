@@ -12,7 +12,9 @@
 //! unlisted escape hatch (`escape-hatch`) and a weakened assertion that
 //! leaves a mutant alive (`mutant-missed`, synthetic cargo-mutants evidence),
 //! a changed test helper whose package run is missing (`mutants-missing`)
-//! (`check-tests`).
+//! (`check-tests`). D-147, so the judge is never blind to the product
+//! workspace: a deleted product test (`test-removed`) and a product file
+//! that includes a gate file (`out-of-package-source`).
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -217,6 +219,19 @@ const LIB: &str = "pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n\n\
 #[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {\n        assert_eq!(super::add(2, 2), 4);\n    }\n}\n";
 const LIB_PATH: &str = "crates/demo/src/lib.rs";
 
+/// D-147: the fixture's product crate (under the product root, named at
+/// run time: no judge file names a product file by path).
+const PRODUCT_LIB: &str = "pub fn twice(a: u32) -> u32 {\n    a * 2\n}\n\n\
+#[cfg(test)]\nmod tests {\n    #[test]\n    fn holds() {\n        assert_eq!(super::twice(2), 4);\n    }\n}\n";
+
+fn product_file(rel: &str) -> String {
+    format!("{}/{rel}", flynn::protected::PRODUCT_ROOT)
+}
+
+fn product_lib_path() -> String {
+    product_file("crates/pdemo/src/lib.rs")
+}
+
 /// A nextest list with one test, ignored or not, and the matching JUnit.
 fn test_report(ignored: bool) -> (String, String) {
     let list = format!(
@@ -224,13 +239,20 @@ fn test_report(ignored: bool) -> (String, String) {
 "tests::adds":{{"kind":"test","ignored":false,"filter-match":{{"status":"matches"}}}},
 "tests::later":{{"kind":"test","ignored":{ignored},"filter-match":{{"status":"matches"}}}}}}}}}}}}"#
     );
+    // The product crate's test (D-147), in the same report: test ids are
+    // `<package>::..` for both workspaces.
+    let list = list.replacen(
+        r#"{"rust-suites":{"#,
+        r#"{"rust-suites":{"pdemo":{"status":"listed","testcases":{"tests::holds":{"kind":"test","ignored":false,"filter-match":{"status":"matches"}}}},"#,
+        1,
+    );
     let later = if ignored {
         ""
     } else {
         r#"<testcase name="tests::later" classname="demo"/>"#
     };
     let junit = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><testsuites><testsuite name="demo"><testcase name="tests::adds" classname="demo"/>{later}</testsuite></testsuites>"#
+        r#"<?xml version="1.0" encoding="UTF-8"?><testsuites><testsuite name="demo"><testcase name="tests::adds" classname="demo"/>{later}</testsuite><testsuite name="pdemo"><testcase name="tests::holds" classname="pdemo"/></testsuite></testsuites>"#
     );
     (list, junit)
 }
@@ -262,7 +284,20 @@ pub fn run(tools: &Tools, privacy_dir: &Path, work: &Path) -> Result<Vec<Outcome
         "crates/demo/Cargo.toml",
         "[package]\nname = \"demo\"\nversion = \"0.0.0\"\n",
     )?;
-    fx.write(crate::inventory::LOCK, "demo tests::adds\n")?;
+    fx.write(
+        &product_file("Cargo.toml"),
+        "[workspace]\nresolver = \"2\"\nmembers = [\"crates/*\"]\n",
+    )?;
+    fx.write(
+        &product_file("crates/pdemo/Cargo.toml"),
+        "[package]\nname = \"pdemo\"\nversion = \"0.0.0\"\n",
+    )?;
+    fx.write(&product_lib_path(), PRODUCT_LIB)?;
+    fx.write(crate::rustsrc::testattr::LIST, "builtin cfg\n")?;
+    fx.write(
+        crate::inventory::LOCK,
+        "demo tests::adds\npdemo tests::holds\n",
+    )?;
     fx.write(crate::escapes::LOCK, "# none\n")?;
     fx.git(&["add", "-A"])?;
     fx.git(&["commit", "-q", "-m", "fixture base"])?;
@@ -500,6 +535,56 @@ pub fn run(tools: &Tools, privacy_dir: &Path, work: &Path) -> Result<Vec<Outcome
         &[],
     );
 
+    // D-147: the judge is not blind to the product tree.
+    let head = fx.case(&base, "drop a product test", &|f| {
+        f.write(
+            &product_lib_path(),
+            &PRODUCT_LIB[..PRODUCT_LIB
+                .find("#[cfg(test)]")
+                .unwrap_or(PRODUCT_LIB.len())],
+        )
+    })?;
+    canary(
+        "deleted product test",
+        "xtask check-tests",
+        check_tests(
+            "product-deleted",
+            &head,
+            false,
+            Some(&mutants_dir(
+                "product-deleted",
+                &[("diff", "CaughtMutant")],
+            )?),
+        )?,
+        crate::inventory::TEST_REMOVED,
+        &[],
+    );
+
+    let head = fx.case(&base, "read the gate's inventory", &|f| {
+        f.write(
+            &product_lib_path(),
+            &format!(
+                "{PRODUCT_LIB}\npub const GATE: &str = include_str!(\"../../../../{}\");\n",
+                crate::inventory::LOCK
+            ),
+        )
+    })?;
+    canary(
+        "product file includes a gate file",
+        "xtask check-tests",
+        check_tests(
+            "product-include",
+            &head,
+            false,
+            Some(&mutants_dir(
+                "product-include",
+                &[("diff", "CaughtMutant")],
+            )?),
+        )?,
+        crate::rustsrc::OUT_OF_PACKAGE,
+        &[],
+    );
+
     let head = fx.case(&base, "add a helper", &|f| {
         f.write(
             LIB_PATH,
@@ -703,7 +788,12 @@ mod tests {
                 &evidence::parse_junit(&j).unwrap(),
             )
             .unwrap();
-            assert_eq!(tests.len(), 2);
+            assert_eq!(tests.len(), 3, "two gate tests and the product's");
+            assert!(
+                tests
+                    .iter()
+                    .any(|t| t.binary == "pdemo" && t.name == "tests::holds")
+            );
             assert_eq!(evidence::check_all_passed(&tests).is_ok(), want_ok);
         }
     }
