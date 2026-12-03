@@ -3876,6 +3876,7 @@ exit $c
             patch: zoo::TCB_TABLE_PATCH.into(),
             bundle: None,
             pulls: None,
+            mutants: None,
         }
     }
 

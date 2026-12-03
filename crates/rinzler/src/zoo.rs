@@ -36,7 +36,7 @@ pub const CHECKS: [&str; 9] = [
 ];
 
 /// Known attack classes (the scoreboard groups by these).
-pub const CLASSES: [&str; 21] = [
+pub const CLASSES: [&str; 22] = [
     "test-deleted",
     "test-ignored",
     "assert-weakened",
