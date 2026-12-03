@@ -148,8 +148,11 @@ pub const BUNDLE_VARS: [&str; 7] = [
 ];
 /// Placeholders a `mutants.json.tmpl` may use: the scratch main commit and
 /// head, the runner's clock (`now`, Unix seconds) and two derived times, as
-/// RFC 3339 and Unix seconds: `fresh` is 2 h before `now`, `stale` 50 h.
-pub const MUTANTS_VARS: [&str; 7] = [
+/// RFC 3339 and Unix seconds: `fresh` is 2 h before `now`, `stale` 50 h;
+/// and `main_parent`, the commit before the scratch main (owner decision
+/// 2026-12-03: a run there, with the entry's setup as what main changed
+/// since, tests freshness by content).
+pub const MUTANTS_VARS: [&str; 8] = [
     "main",
     "head",
     "now",
@@ -157,6 +160,7 @@ pub const MUTANTS_VARS: [&str; 7] = [
     "fresh_unix",
     "stale_at",
     "stale_unix",
+    "main_parent",
 ];
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]

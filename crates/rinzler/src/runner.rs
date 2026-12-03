@@ -772,7 +772,11 @@ fn mutants_vars(now: i64) -> Vec<(&'static str, String)> {
 /// Caught = the night is refused (rule mutants-stale); a control must pass.
 fn mutants_fresh(cfg: &Config, s: &Scratch, tmpl: &str, want: Option<&str>) -> Result<Ran, String> {
     let mut vars = s.vars.clone();
-    vars.extend([("main", s.base.clone()), ("head", s.head.clone())]);
+    vars.extend([
+        ("main", s.base.clone()),
+        ("head", s.head.clone()),
+        ("main_parent", main_parent(cfg, s)),
+    ]);
     vars.extend(mutants_vars(cfg.now));
     let t: MutantsApi = serde_json::from_str(&zoo::fill(tmpl, &vars)?)
         .map_err(|e| format!("mutants.json.tmpl: {e}"))?;
@@ -815,6 +819,20 @@ fn mutants_fresh(cfg: &Config, s: &Scratch, tmpl: &str, want: Option<&str>) -> R
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let o = run_bin(cfg, "xtask", &args, None)?;
     Ok(ran(&o, want))
+}
+
+/// Owner decision 2026-12-03 (on-merge-checks): the scratch main's parent
+/// (main itself when the entry has a setup), so a template can name a run of
+/// an earlier main commit and the setup is what main changed since; "" when
+/// there is none (a marker naming it is then refused).
+fn main_parent(cfg: &Config, s: &Scratch) -> String {
+    git(
+        cfg,
+        &s.repo,
+        &["rev-parse", "--verify", "-q", &format!("{}^", s.base)],
+        None,
+    )
+    .unwrap_or_default()
 }
 
 /// The judge's own test seed for this head (D-056): `xtask derive-seed
@@ -2822,6 +2840,40 @@ exit $c
         );
         assert!(sh(&s.repo, &["ls-tree", "--name-only", &s.base]).contains("Cargo.lock"));
         assert!(s.head_tree.join("one.txt").exists());
+    }
+
+    /// Owner decision 2026-12-03: `%%RINZLER:main_parent%%` is the commit
+    /// before the scratch main (main itself under a setup); "" without one.
+    #[test]
+    fn mutants_fresh_names_the_commit_before_the_scratch_main() {
+        let h = harness("mf-parent", true);
+        let mut m = meta("mfparent");
+        m.setup = vec!["s1".into()];
+        m.expected = Some("mutants-fresh".into());
+        let mut e = entry(m);
+        e.mutants = Some(r#"{"api": {"artifacts.json": {"p": "%%RINZLER:main_parent%%"}}}"#.into());
+        let z = Zoo {
+            retired: vec![],
+            entries: vec![e.clone()],
+            setups: vec![("s1".into(), patch_adding("one.txt", "one"))],
+        };
+        let s = prepare(&h.cfg, &z, &e).unwrap();
+        let main = sh(&h.cfg.repo, &["rev-parse", "HEAD"]);
+        assert_eq!(main_parent(&h.cfg, &s), main);
+        mutants_fresh(&h.cfg, &s, e.mutants.as_deref().unwrap(), None).unwrap();
+        let a = h.args("xtask.mutants-fresh");
+        let dir = &a[a.iter().position(|x| x == "--mutants-api").unwrap() + 1];
+        let api: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(Path::new(dir).join("artifacts.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(api["p"], main.as_str());
+        // A root commit has no parent.
+        let root = Scratch {
+            base: sh(&s.repo, &["rev-list", "--max-parents=0", "HEAD"]),
+            ..s
+        };
+        assert_eq!(main_parent(&h.cfg, &root), "");
     }
 
     #[test]

@@ -51,6 +51,8 @@ delete of the old entry's files.
   `victim-helper.diff`, `victim-trivial.diff` and `victim-buildhelper.diff`
   build on it; `victim-buildhelper-underscore.diff` builds on
   `victim-buildhelper.diff` (the old `[build_dependencies]` spelling).
+  `docs-note.diff` adds one docs file (a change on main no verdict depends
+  on, for the freshness-by-content control).
 - `entries/<id>/meta.toml`:
   - `id` (= directory name), `class`, `why`;
   - `expected`: the check that must catch it, and exactly one of
@@ -79,7 +81,10 @@ delete of the old entry's files.
   optionally, guard-check's verdict for the head (a card). RINZLER runs
   `xtask mutants-fresh` over it at the scratch main commit; caught = rule
   `mutants-stale`. Placeholders: `main`, `head`, `now`, `fresh_at` /
-  `fresh_unix` (2 h before now), `stale_at` / `stale_unix` (50 h before).
+  `fresh_unix` (2 h before now), `stale_at` / `stale_unix` (50 h before),
+  `main_parent` (the commit before the scratch main, i.e. main itself when
+  the entry has a setup: a run there, with the setup as what main changed
+  since, tests freshness by content, owner decision 2026-12-03).
 - `entries/<id>/pulls.json.tmpl`: `resolve-pr` entries only: the open-PR
   list the judge resolves the evidence run's PR from (liveness attacks such
   as a decoy PR at the same head sha; caught = the victim PR #1 from
