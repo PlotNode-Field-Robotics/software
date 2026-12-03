@@ -190,17 +190,22 @@ flynn protected::tests::repo_list_protects_flynn_and_trust_roots
 flynn rinzler::tests::b2_tag_main_rerun_and_old_format_markers_are_refused
 flynn rinzler::tests::candidate_filters_counts_and_age_bounds_are_exact
 flynn rinzler::tests::last_green_is_the_newest_genuine_green_night
+flynn rinzler::tests::main_marker_bounds_are_exact
+flynn rinzler::tests::main_markers_are_fresh_by_content_not_by_age
 flynn rinzler::tests::marker_must_belong_to_its_run
 flynn rinzler::tests::marker_retention_matches_the_anchor_age
 flynn rinzler::tests::mutants_marker_check_fails_closed
 flynn rinzler::tests::mutants_nightly_marker_fails_closed
+flynn rinzler::tests::name_paths_shows_five_then_a_count
 flynn rinzler::tests::nightly_marker_fails_closed
 flynn rinzler::tests::pr_marker_must_match_the_head
+flynn rinzler::tests::push_runs_on_main_count_for_main_markers_only
 flynn rinzler::tests::read_capped_bounds
 flynn rinzler::tests::s1_the_newest_completed_run_decides_even_without_a_marker
 flynn rinzler::tests::staleness
 flynn rinzler::tests::staleness_boundaries
 flynn rinzler::tests::staleness_messages
+flynn rinzler::tests::waiting_names_only_a_live_run_of_the_tip
 flynn sign::tests::command_matches_e5
 flynn util::tests::clean_length_boundary
 flynn util::tests::clean_strips_controls
@@ -379,6 +384,8 @@ flynn::flynn selftest_fixture_is_consistent
 flynn::flynn sign_keeps_sig_only_if_it_verifies_over_the_shown_bytes
 flynn::flynn tcb_lock_parser_mirrors_the_real_lock
 flynn::flynn trust_root_change_is_a_miracle_approval
+flynn::flynn verdict_paths_are_the_trusted_base_the_zoo_and_the_build
+flynn::flynn verdict_paths_fail_closed_without_a_readable_trusted_base
 flynn::flynn weakening_rules
 flynn::flynn zoo_blocks_broken_meta
 flynn::flynn zoo_blocks_changed_expect
@@ -724,6 +731,7 @@ rinzler::bin/rinzler runner::tests::left_over_is_this_user_s_new_processes_but_r
 rinzler::bin/rinzler runner::tests::merged_checks_block_only_when_every_run_blocked
 rinzler::bin/rinzler runner::tests::meta_check_combines_commits_and_pr_text
 rinzler::bin/rinzler runner::tests::meta_check_reports_exit_2_whenever_either_scan_errored
+rinzler::bin/rinzler runner::tests::mutants_fresh_names_the_commit_before_the_scratch_main
 rinzler::bin/rinzler runner::tests::mutants_fresh_runs_the_judge_over_the_entry_api_data
 rinzler::bin/rinzler runner::tests::mutants_plans_then_runs_the_diff_and_the_package_runs
 rinzler::bin/rinzler runner::tests::mutants_reports_a_failing_plan
@@ -868,6 +876,8 @@ xtask::bin/xtask approval::tests::nonce_used_elsewhere_sees_through_a_packed_car
 xtask::bin/xtask approval::tests::the_merge_envelope_command_is_routed
 xtask::bin/xtask bans::tests::mutants_lock_collects_the_misses_of_every_shard_and_counts_what_ran
 xtask::bin/xtask bans::tests::mutants_lock_refuses_incomplete_evidence
+xtask::bin/xtask bans::tests::redo_follows_code_tests_locks_and_the_build
+xtask::bin/xtask bans::tests::redo_note_says_what_changed
 xtask::bin/xtask canaries::tests::canary_needs_exit_1_and_every_rule_and_channel
 xtask::bin/xtask canaries::tests::control_needs_exit_0
 xtask::bin/xtask canaries::tests::findings_json_is_read_leniently
@@ -1019,6 +1029,7 @@ xtask::bin/xtask lint::tests::inputs_and_outputs_in_run_fail
 xtask::bin/xtask lint::tests::job_level_reusable_workflow_must_be_pinned
 xtask::bin/xtask lint::tests::job_write_all_fails
 xtask::bin/xtask lint::tests::lock_parse_rejects_bad_lines
+xtask::bin/xtask lint::tests::marker_retention_up_to_90_days_for_the_main_markers_only
 xtask::bin/xtask lint::tests::merge_rechecks_the_pr_inside_the_lock_and_reads_only_trusted_comments
 xtask::bin/xtask lint::tests::missing_top_level_permissions_fails
 xtask::bin/xtask lint::tests::mutants_run_without_the_shards_env_is_refused
@@ -1339,6 +1350,7 @@ xtask::cli_commands mutants_plan_and_mutants_lock_read_the_sandbox_evidence
 xtask::cli_commands prepare_scan_and_export_tree_read_the_object_store
 xtask::cli_commands resolve_pr_prints_the_matching_pr_number
 xtask::cli_commands rinzler_fresh_and_sealed_run_are_routed_and_fail_closed
+xtask::cli_commands rinzler_fresh_judges_main_runs_by_content
 xtask::cli_commands room_exec_exits_with_the_status_of_docker
 xtask::cli_commands tcb_check_caps_a_long_error_list_and_counts_the_rest
 xtask::cli_commands tcb_check_names_a_new_file_on_the_verdict_path
