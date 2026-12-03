@@ -556,32 +556,32 @@ fn seal_then_history_end_to_end_with_a_fake_gh() {
         r.join("locks/allowed_signers"),
     );
     std::fs::write(&allow, format!("format = \"flynn-lives-allowlist/1\"\n[[window]]\nid = \"w\"\ndecision = \"D\"\nreason = \"r\"\ncommits = [\"{root}\"]\n")).unwrap();
-    let seal = |ledger: &Path, out: &Path| {
-        bin_gh(
-            &d,
-            &[
-                "seal",
-                "--trust-root",
-                s(&miracle),
-                "--repo",
-                "o/r",
-                "--git-dir",
-                s(&r),
-                "--tip",
-                &tip,
-                "--sailer-app-id",
-                "4242",
-                "--allowed-signers",
-                s(&signers),
-                "--flynn-key-fp",
-                &fp,
-                "--ledger",
-                s(ledger),
-                "--out",
-                s(out),
-            ],
-        )
+    let seal_with = |ledger: &Path, out: &Path, extra: &[&str]| {
+        let mut args = vec![
+            "seal",
+            "--trust-root",
+            s(&miracle),
+            "--repo",
+            "o/r",
+            "--git-dir",
+            s(&r),
+            "--tip",
+            &tip,
+            "--sailer-app-id",
+            "4242",
+            "--allowed-signers",
+            s(&signers),
+            "--flynn-key-fp",
+            &fp,
+            "--ledger",
+            s(ledger),
+            "--out",
+            s(out),
+        ];
+        args.extend_from_slice(extra);
+        bin_gh(&d, &args)
     };
+    let seal = |ledger: &Path, out: &Path| seal_with(ledger, out, &[]);
     let history = |ledger: &Path| {
         bin_gh(
             &d,
@@ -693,6 +693,29 @@ fn seal_then_history_end_to_end_with_a_fake_gh() {
     assert!(seal(&out, &again).status.success());
     assert_eq!(std::fs::read(&out).unwrap(), std::fs::read(&again).unwrap());
     assert_eq!(seal(&d, &again).status.code(), Some(1));
+    // main's settings baseline counts only when both the baseline and its
+    // signature are there (the workflow passes empty files when main has
+    // none): one empty half is no baseline, not a broken one.
+    let (bl, bs, empty) = (d.join("bl.json"), d.join("bl.json.sig"), d.join("empty"));
+    std::fs::write(&bl, "{\"not\": \"a signed baseline\"}\n").unwrap();
+    std::fs::write(&bs, "not a signature\n").unwrap();
+    std::fs::write(&empty, "").unwrap();
+    for (b, g, used) in [
+        (&empty, &bs, false),
+        (&bl, &empty, false),
+        (&empty, &empty, false),
+        (&bl, &bs, true),
+    ] {
+        let o = seal_with(&out, &again, &["--baseline", s(b), "--baseline-sig", s(g)]);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(
+            text(&o).contains("note: main's settings baseline is not sealed"),
+            used,
+            "{b:?} {g:?}: {}",
+            text(&o)
+        );
+        assert_eq!(std::fs::read(&out).unwrap(), std::fs::read(&again).unwrap());
+    }
     // GitHub no longer shows the sealed verdict: refused.
     std::fs::remove_file(d.join("answers").join(
         format!("repos/o/r/commits/{head}/check-runs?check_name=ci-ok&app_id=4242&filter=all&per_page=100&page=1")

@@ -394,20 +394,38 @@ fn pub_path(key: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
+/// The Mac's Secure Enclave signer: `ssh-keygen` and its provider library
+/// must both be there (paths passed in, so both answers are testable on any
+/// machine).
+fn mac_signer(keygen: &std::path::Path, provider: &std::path::Path) -> Result<(), String> {
+    if keygen.exists() && provider.exists() {
+        Ok(())
+    } else {
+        Err(
+            "needs macOS with the Secure Enclave ssh-keygen provider (see tools/flynn/README.md)"
+                .into(),
+        )
+    }
+}
+
+/// The signature `ssh-keygen -Y sign` printed, if it succeeded.
+fn signature(o: std::process::Output) -> Result<String, String> {
+    if !o.status.success() {
+        return Err("ssh-keygen -Y sign failed".into());
+    }
+    String::from_utf8(o.stdout).map_err(|_| "ssh-keygen output is not text".to_string())
+}
+
 /// Mac side: sign the exact baseline bytes with the FLYNN KEY (Touch ID).
 fn sign_baseline(baseline: &str, key: &str) -> Result<(), String> {
     use flynn::signers::AllowedSigners;
     use std::io::Write;
     let text = read(baseline)?;
     settings::parse_baseline(&text)?;
-    if !std::path::Path::new(flynn::sign::SSH_KEYGEN).exists()
-        || !std::path::Path::new(flynn::sign::PROVIDER).exists()
-    {
-        return Err(
-            "needs macOS with the Secure Enclave ssh-keygen provider (see tools/flynn/README.md)"
-                .into(),
-        );
-    }
+    mac_signer(
+        std::path::Path::new(flynn::sign::SSH_KEYGEN),
+        std::path::Path::new(flynn::sign::PROVIDER),
+    )?;
     let key = std::path::Path::new(key);
     let pubf = pub_path(key);
     let one = AllowedSigners::parse(&format!(
@@ -433,11 +451,7 @@ fn sign_baseline(baseline: &str, key: &str) -> Result<(), String> {
     let o = child
         .wait_with_output()
         .map_err(|e| format!("ssh-keygen: {e}"))?;
-    if !o.status.success() {
-        return Err("ssh-keygen -Y sign failed".into());
-    }
-    let sig =
-        String::from_utf8(o.stdout).map_err(|_| "ssh-keygen output is not text".to_string())?;
+    let sig = signature(o)?;
     let out = flynn::sign::sig_path(std::path::Path::new(baseline));
     let v =
         flynn::sign::keep_if_verified(text.as_bytes(), &sig, &out, |b, s| one.verify(b, s, ns))?;
@@ -486,5 +500,39 @@ mod tests {
         assert_eq!(pub_path(Path::new("k.pub")), Path::new("k.pub"));
         assert_eq!(pub_path(Path::new("dir/k")), Path::new("dir/k.pub"));
         assert_eq!(pub_path(Path::new("k.pub2")), Path::new("k.pub2.pub"));
+    }
+
+    #[test]
+    fn the_mac_signer_needs_both_ssh_keygen_and_the_provider() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let gone = Path::new(env!("CARGO_MANIFEST_DIR")).join("no-such-file");
+        assert_eq!(mac_signer(&here, &here), Ok(()));
+        for (k, p) in [(&here, &gone), (&gone, &here), (&gone, &gone)] {
+            assert!(
+                mac_signer(k, p).unwrap_err().contains("needs macOS"),
+                "{k:?} {p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_signature_is_ssh_keygen_stdout_only_when_it_succeeded() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::{ExitStatus, Output};
+        let out = |code: i32, stdout: &[u8]| Output {
+            status: ExitStatus::from_raw(code << 8),
+            stdout: stdout.to_vec(),
+            stderr: Vec::new(),
+        };
+        let sig = "-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n";
+        assert_eq!(signature(out(0, sig.as_bytes())).as_deref(), Ok(sig));
+        assert_eq!(
+            signature(out(1, sig.as_bytes())).unwrap_err(),
+            "ssh-keygen -Y sign failed"
+        );
+        assert_eq!(
+            signature(out(0, b"\xff\xfe")).unwrap_err(),
+            "ssh-keygen output is not text"
+        );
     }
 }

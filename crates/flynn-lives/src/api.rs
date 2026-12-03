@@ -291,6 +291,14 @@ mod tests {
                 .unwrap_err()
                 .contains("unusable next link")
         );
+        // GitHub's last page still carries a Link header, without a next
+        // link (prev and first only): that is the end, not an error.
+        let mut last = Recorded::default().with("f?per_page=100", 200, json!([{ "i": 9 }]));
+        last.map.get_mut("f?per_page=100").unwrap().link = Some(
+            "<https://api.github.com/f?before=c1>; rel=\"prev\", <https://api.github.com/f>; rel=\"first\""
+                .into(),
+        );
+        assert_eq!(get_all_cursor(&last, "f").unwrap(), vec![json!({ "i": 9 })]);
         let mut lp = Recorded::default();
         lp = lp.with_next("e?per_page=100", json!([]), "e?per_page=100");
         assert!(
