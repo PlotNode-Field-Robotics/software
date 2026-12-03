@@ -2,12 +2,9 @@
 #
 # Nightly, on demand, and on pushes to its own branch. Job `zoo` applies
 # every zoo/ entry (known-bad PR fixtures) to a scratch copy of a tree and
-# runs the gate's real check entry points on it (crates/rinzler), three times:
+# runs the gate's real check entry points on it (crates/rinzler), twice:
 #   - side `main`: main's tree, main's xtask + privacy-gate;
-#   - side `head`: this commit's tree and binaries (the candidate judge);
-#   - side `head`, native: the same, but tests and cargo-mutants run on the
-#     runner itself, not in the sealed room: the path rinzler-pr.yml takes
-#     (its PR side cannot start containers). Information only (see verdict).
+#   - side `head`: this commit's tree and binaries (the candidate judge).
 # Job `verdict` then:
 #   - zoo-diff: fails if this commit's judge catches any entry that main's
 #     judge catches but it does not (a judge change that weakens the gate),
@@ -16,9 +13,6 @@
 #     judge's `xtask zoo-diff` (zoo/ is append-only there);
 #   - scoreboard: any entry its expected check lets through is a GRID BUG
 #     and fails the run with an R7 message;
-#   - native scoreboard: the same for the native run, as a warning only:
-#     entries that need the sealed room (D-053) to be caught escape there
-#     by design, so it cannot be a verdict until those are marked;
 #   - last-run marker `rinzler-last-run` (last-run.json: sha, run id,
 #     event, finished_at, score, ok), kept 3 days, written even when the
 #     steps above fail (the run then fails too).
@@ -33,6 +27,10 @@
 # PR runs (a PR's judge) are `rinzler-pr.yml`, never this file: here only
 # this repository's own commit runs. The judge accepts a `rinzler-last-run`
 # only from this file, on main, from a schedule or dispatch event.
+#
+# The unsealed path (tests and cargo-mutants on the runner, as rinzler-pr.yml
+# runs them) is `rinzler-native.yml`, a separate workflow on purpose: nothing
+# reads its result, so it can never change this run's conclusion or marker.
 #
 # Only this repository's code runs here (main's or this commit's); zoo
 # patches touch scratch copies, and tests run only for the zoo's own victim
@@ -61,14 +59,11 @@ concurrency:
 
 jobs:
   zoo:
-    name: zoo (${{ matrix.tag }} judge)
+    name: zoo (${{ matrix.side }} judge)
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { side: main, room: sealed, tag: main }
-          - { side: head, room: sealed, tag: head }
-          - { side: head, room: native, tag: head-native }
+        side: [main, head]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -80,8 +75,6 @@ jobs:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
       SIDE: ${{ matrix.side }}
-      ROOM: ${{ matrix.room }}
-      TAG: ${{ matrix.tag }}
     steps:
       # This commit: rinzler, the zoo and the candidate judge.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -133,23 +126,19 @@ jobs:
           O="$RUNNER_TEMP/out"; mkdir -p "$O"
           # The sealed test room (D-053): with a judge that has `xtask
           # sealed-run`, run_tests entries run each test in a container of
-          # the pinned toolbox image, as the judge's tests-run does. The
-          # native run has no image: tests and cargo-mutants run here.
-          unset RINZLER_ROOM_IMAGE
-          if [ "$ROOM" = sealed ]; then
-            RINZLER_ROOM_IMAGE=$(grep -v '^#' head/locks/toolbox.lock | head -1)
-            [[ "$RINZLER_ROOM_IMAGE" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad toolbox.lock"; exit 1; }
-            docker pull -q "$RINZLER_ROOM_IMAGE"
-            export RINZLER_ROOM_IMAGE
-          fi
+          # the pinned toolbox image, as the judge's tests-run does.
+          RINZLER_ROOM_IMAGE=$(grep -v '^#' head/locks/toolbox.lock | head -1)
+          [[ "$RINZLER_ROOM_IMAGE" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad toolbox.lock"; exit 1; }
+          docker pull -q "$RINZLER_ROOM_IMAGE"
+          export RINZLER_ROOM_IMAGE
           "$RUNNER_TEMP/bin/rinzler" run --repo "$SIDE" --zoo head/zoo --bin-dir "$RUNNER_TEMP/bin" \
-            --work "$RUNNER_TEMP/zoo-work" --out "$O/results-$TAG.jsonl" \
-            --scoreboard "$O/scoreboard-$TAG.md" --inapplicable-ok "$([ "$SIDE" = main ] && echo true || echo false)" > /dev/null
-          cat "$O/scoreboard-$TAG.md" >> "$GITHUB_STEP_SUMMARY"
+            --work "$RUNNER_TEMP/zoo-work" --out "$O/results-$SIDE.jsonl" \
+            --scoreboard "$O/scoreboard-$SIDE.md" --inapplicable-ok "$([ "$SIDE" = main ] && echo true || echo false)" > /dev/null
+          cat "$O/scoreboard-$SIDE.md" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rinzler-results-${{ matrix.tag }}
+          name: rinzler-results-${{ matrix.side }}
           path: ${{ runner.temp }}/out/
           if-no-files-found: error
           retention-days: 3
@@ -186,11 +175,6 @@ jobs:
           name: rinzler-results-head
           path: ${{ runner.temp }}/res/head
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rinzler-results-head-native
-          path: ${{ runner.temp }}/res/head-native
-
       - name: zoo-diff (main's judge vs this commit's judge)
         id: diff
         run: |
@@ -206,20 +190,6 @@ jobs:
           target/release/rinzler scoreboard --results "$RES/head/results-head.jsonl" --zoo zoo \
             | tee "$RUNNER_TEMP/board.txt"
           grep -F '::error' "$RUNNER_TEMP/board.txt" >> "$GITHUB_STEP_SUMMARY" || true
-
-      # Information only: this step never fails the run (see the header).
-      - name: Native scoreboard (rinzler-pr.yml's path; a warning, not the verdict)
-        if: always()
-        run: |
-          RES="$RUNNER_TEMP/res"
-          rc=0
-          target/release/rinzler scoreboard --results "$RES/head-native/results-head-native.jsonl" --zoo zoo \
-            > "$RUNNER_TEMP/native.txt" || rc=$?
-          # As plain text: these are not this run's errors.
-          sed 's/^::error[^:]*::/native: /' "$RUNNER_TEMP/native.txt" | tee -a "$GITHUB_STEP_SUMMARY"
-          if [ "$rc" -ne 0 ]; then
-            echo "::warning title=RINZLER native path::zoo entries escape or error when tests and cargo-mutants run outside the sealed room, as in rinzler-pr.yml (rinzler scoreboard exit $rc). Not this run's verdict."
-          fi
 
       - name: Last-run marker (written whatever happened above)
         if: always()

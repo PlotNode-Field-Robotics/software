@@ -118,17 +118,66 @@ fn exec(mut c: Command, what: &str) -> Result<Out, String> {
 
 /// Wait for a command started by `command` (the leader of its own process
 /// group), then kill what is left of its group: a helper it started in the
-/// background must not outlive the step.
-fn finish(child: Child, what: &str) -> Result<Out, String> {
+/// background must not outlive the step. The group is killed while the
+/// leader is a zombie (exited, not yet reaped), so its pid, the group id,
+/// cannot have been reused by then. Output is read meanwhile, and a helper
+/// of the group that holds the pipes dies with it.
+fn finish(mut child: Child, what: &str) -> Result<Out, String> {
+    use std::io::Read;
     let group = child.id();
-    let o = child.wait_with_output();
+    let drain = |p: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut b = vec![];
+            if let Some(mut r) = p {
+                let _ = r.read_to_end(&mut b);
+            }
+            b
+        })
+    };
+    let out = drain(
+        child
+            .stdout
+            .take()
+            .map(|r| Box::new(r) as Box<dyn Read + Send>),
+    );
+    let err = drain(
+        child
+            .stderr
+            .take()
+            .map(|r| Box::new(r) as Box<dyn Read + Send>),
+    );
+    let stat = PathBuf::from(format!("/proc/{group}/stat"));
+    // Without a readable /proc: reap first, then kill (the group id may
+    // then be reused, a narrow race this path cannot avoid).
+    let reaped = loop {
+        match exited(&stat) {
+            Some(true) => break None,
+            Some(false) => std::thread::sleep(std::time::Duration::from_millis(2)),
+            None => break Some(child.wait()),
+        }
+    };
     kill(&[format!("-{group}")]);
-    let o = o.map_err(|e| format!("cannot run {what}: {e}"))?;
+    let status = match reaped {
+        Some(r) => r,
+        None => child.wait(),
+    }
+    .map_err(|e| format!("cannot run {what}: {e}"))?;
+    let (stdout, stderr) = (
+        out.join().unwrap_or_default(),
+        err.join().unwrap_or_default(),
+    );
     Ok(Out {
-        code: o.status.code(),
-        stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+        code: status.code(),
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
     })
+}
+
+/// Has the process whose `/proc/<pid>/stat` is `stat` exited (a zombie)?
+/// None when the file cannot be read or parsed.
+fn exited(stat: &Path) -> Option<bool> {
+    let t = std::fs::read_to_string(stat).ok()?;
+    stat_fields(&t).map(|(s, _)| s == 'Z' || s == 'X')
 }
 
 /// SIGKILL to each target (a pid, or `-<pgid>` for a whole process group)
@@ -3228,6 +3277,54 @@ exit $c
         let pid = o.stdout.trim().to_string();
         assert!(pid.parse::<u32>().is_ok(), "{pid:?}");
         assert!(ends(&pid), "pid {pid} survived its command");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn exited_reads_the_state_from_a_stat_file() {
+        let root = iso_root("exited");
+        let u = my_uid();
+        for (pid, st) in [("1", 'Z'), ("2", 'X'), ("3", 'S'), ("4", 'R')] {
+            fake_proc(&root, pid, st, 9, u, b"");
+        }
+        let at = |pid: &str| exited(&root.join(pid).join("stat"));
+        assert_eq!(
+            [at("1"), at("2"), at("3"), at("4"), at("5")],
+            [Some(true), Some(true), Some(false), Some(false), None]
+        );
+        std::fs::write(root.join("3/stat"), "3 (x) S\n").unwrap();
+        assert_eq!(at("3"), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_helper_holding_the_output_pipe_neither_blocks_nor_survives_its_command() {
+        let root = iso_root("pipe-helper");
+        let mut c = command(Path::new("sh"), None, &plain_cfg(&root));
+        c.args(["-c", "sleep 60 & echo $!; echo err >&2"]);
+        let t = std::time::Instant::now();
+        let o = exec(c, "sh").unwrap();
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(20),
+            "{:?}",
+            t.elapsed()
+        );
+        assert_eq!(o.code, Some(0));
+        assert_eq!(o.stderr, "err\n");
+        let pid = o.stdout.trim().to_string();
+        assert!(ends(&pid), "pid {pid} survived its command");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn exec_reads_output_larger_than_a_pipe() {
+        let root = iso_root("big-out");
+        let mut c = command(Path::new("sh"), None, &plain_cfg(&root));
+        c.args(["-c", "head -c 300000 /dev/zero | tr '\\0' a; head -c 200000 /dev/zero | tr '\\0' b >&2; exit 3"]);
+        let o = exec(c, "sh").unwrap();
+        assert_eq!(o.code, Some(3));
+        assert_eq!(o.stdout, "a".repeat(300_000));
+        assert_eq!(o.stderr, "b".repeat(200_000));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

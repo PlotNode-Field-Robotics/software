@@ -781,6 +781,21 @@ escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge'
   card, and the nightly run of the merged judge on main re-checks every
   entry within 36 h.
 
+  Residual (entry isolation): every entry of one RINZLER run shares one
+  runner (or, for the PR side, one sandbox container). rinzler kills each
+  command's process group when it returns, kills every newer process of
+  its own user between entries (an entry whose predecessor's process
+  survives is an Error), and gives each entry a new TMPDIR; it refuses an
+  entry when a cargo config file it would read changed. It does not reach
+  processes started through sudo or docker, nor other shared files (the
+  judge binaries, PATH, the cargo registry, the shared target dir of the
+  sealed legs' build step). So the sealed legs are only as isolated as
+  that: "main's judge has no holes on the sealed path" holds for entries
+  that do not attack the harness itself. The unsealed path (tests and
+  cargo-mutants on the runner, as rinzler-pr.yml's PR side runs them) is
+  shown by `rinzler-native.yml`, information only; entries that attack
+  cargo-mutants from inside its own run escape there by design.
+
   Break-glass: "a red or stale nightly blocks every unsigned PR" also
   blocks everything until the first nightly runs after the stage-1 bundle
   lands: dispatch `rinzler.yml` on main (`gh workflow run rinzler.yml --ref
