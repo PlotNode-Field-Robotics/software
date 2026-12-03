@@ -939,6 +939,10 @@ xtask::bin/xtask lint::tests::job_write_all_fails
 xtask::bin/xtask lint::tests::lock_parse_rejects_bad_lines
 xtask::bin/xtask lint::tests::merge_rechecks_the_pr_inside_the_lock_and_reads_only_trusted_comments
 xtask::bin/xtask lint::tests::missing_top_level_permissions_fails
+xtask::bin/xtask lint::tests::mutants_run_without_the_shards_env_is_refused
+xtask::bin/xtask lint::tests::mutants_shape_couples_the_tests_check_action
+xtask::bin/xtask lint::tests::mutants_shape_pins_the_needs
+xtask::bin/xtask lint::tests::mutants_shape_pins_the_nightly_without_mutants_run
 xtask::bin/xtask lint::tests::mutants_shard_count_has_one_source
 xtask::bin/xtask lint::tests::mutation_runs_cap_lints_and_bound_builds
 xtask::bin/xtask lint::tests::non_empty_top_level_permissions_fails
@@ -1234,6 +1238,7 @@ xtask::cli_commands inventory_writes_both_locks
 xtask::cli_commands lint_workflows_checks_the_locks_it_is_given
 xtask::cli_commands lint_workflows_counts_workflows_and_composite_actions
 xtask::cli_commands lint_workflows_fails_on_a_violation_a_bad_action_dir_and_an_empty_dir
+xtask::cli_commands lint_workflows_reads_the_tests_check_action_and_the_nightly
 xtask::cli_commands lint_workflows_requires_a_selftest_next_to_judge_yml
 xtask::cli_commands make_and_verify_evidence_round_trip
 xtask::cli_commands mutants_plan_and_mutants_lock_read_the_sandbox_evidence
