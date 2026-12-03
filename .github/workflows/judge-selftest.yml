@@ -1,5 +1,12 @@
 # Self-test for DUMONT's test and guard jobs, runnable on a branch before a
 # judge change lands (judge.yml itself only runs from main via workflow_run).
+# It runs on `wip/**` pushes, by hand, and on pull requests into main (also
+# from forks: robot PRs come from a fork with Actions disabled, and a
+# `pull_request` run happens in THIS repository anyway). On a PR the token is
+# read-only and there are no secrets; every job here needs only read scopes.
+# The checkout is the PR's merge ref (the result of merging into main), which
+# is what the composite actions will be once the PR lands; `github.sha` is that
+# merge commit and equals the checkout's HEAD. Never `pull_request_target`.
 #
 # Runs the exact same steps as judge.yml's tests-run, tests-check, guard,
 # canaries and rectifier (the shared composite actions under
@@ -29,6 +36,8 @@ name: judge selftest
 on:
   push:
     branches: ["wip/**"]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions: {}
@@ -244,7 +253,7 @@ jobs:
           bash "$V" "$T/xtask" "$sha"
           printf '\0' >> "$T/xtask"
           if bash "$V" "$T/xtask" "$sha"; then echo "::error::tampered binary accepted"; exit 1; fi
-          other=$(git rev-parse HEAD) # this branch's commit: never attested
+          other=$(git rev-parse HEAD) # this checkout's commit (branch or PR merge): never attested
           if bash "$V" "$J/xtask" "$other"; then echo "::error::binary accepted for another commit"; exit 1; fi
           echo "attested-tools: verified for $sha; tampered binary and wrong commit rejected" | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -268,7 +277,7 @@ jobs:
       - name: Lint a commit's workflows read as data
         env:
           J: ${{ steps.build.outputs.dir }}
-          TARGET: ${{ github.sha }} # this branch's commit, read back as data
+          TARGET: ${{ github.sha }} # this checkout's commit (a PR: the merge commit), read back as data
         run: |
           P="$RUNNER_TEMP/pr-tree"
           "$J/xtask" export-tree --git-dir .git --rev "$TARGET" --paths ".github locks" --out "$P"
