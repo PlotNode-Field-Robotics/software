@@ -1439,13 +1439,12 @@ fn run_table(cfg: &Config, zoo: &Zoo, e: &Entry) -> EntryResult {
         Ok(t) => t,
         Err(err) => return table_verdict(e, Err(err)),
     };
+    // The per-path runs share this entry's isolation window and TMPDIR: they
+    // are guard-check runs of one entry, not entries of their own.
     let sub = Config {
-        repo: cfg.repo.clone(),
-        bin_dir: cfg.bin_dir.clone(),
         work: cfg.work.join(&e.meta.id),
-        target_dir: cfg.target_dir.clone(),
-        now: cfg.now,
         inapplicable_ok: false,
+        ..cfg.clone()
     };
     let mut runs = Vec::new();
     for (i, (path, mode)) in targets.iter().enumerate() {
