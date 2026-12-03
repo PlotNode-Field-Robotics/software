@@ -1592,6 +1592,41 @@ fn tcb_writes_the_lock_then_the_zoo_then_checks_ok() {
 }
 
 #[test]
+fn tcb_zoo_table_writes_the_one_entry_that_covers_the_whole_lock() {
+    let d = tcb_repo();
+    let r = p(&d, "");
+    let o = xtask(&["tcb", "--table", "--repo", &r]);
+    assert_eq!(o.code, Some(2), "{}", o.stderr);
+    assert!(o.stderr.contains("--table goes with --zoo"), "{}", o.stderr);
+    assert_eq!(xtask(&["tcb", "--repo", &r]).code, Some(0));
+    let o = xtask(&["tcb", "--zoo", "--table", "--repo", &r]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert_eq!(o.stdout.trim(), "tcb: wrote 1 zoo entr(ies)");
+    let entries: Vec<String> = std::fs::read_dir(d.join("zoo/entries"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, ["tcb-every-listed-file"]);
+    let o = xtask(&["tcb", "--zoo", "--table", "--repo", &r]);
+    assert_eq!(o.stdout.trim(), "tcb: wrote 0 zoo entr(ies)");
+    // No per-file entry anywhere, and the check passes.
+    let o = xtask(&["tcb", "--check", "--repo", &r]);
+    assert_eq!(o.code, Some(0), "{}", o.stdout);
+    assert!(
+        o.stdout.contains(
+            "::notice title=xtask tcb::every file in locks/tcb.lock is covered by the table-driven zoo entry tcb-every-listed-file"
+        ),
+        "{}",
+        o.stdout
+    );
+    assert!(
+        o.stdout.ends_with("tcb: ok (8 files in locks/tcb.lock)\n"),
+        "{}",
+        o.stdout
+    );
+}
+
+#[test]
 fn tcb_check_names_a_new_file_on_the_verdict_path() {
     let d = tcb_repo();
     let r = p(&d, "");

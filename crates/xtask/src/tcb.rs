@@ -37,8 +37,10 @@
 //! `xtask tcb` rewrites the lock. `xtask tcb --check` fails when a reached
 //! file is missing from the lock, the lock names a file that no longer exists,
 //! a lock file is not in `locks/protected-paths.txt`, or a lock file has no
-//! zoo entry. `xtask tcb --zoo` writes the missing entries (one per file,
-//! append-only, never overwrites). `xtask tcb --explain` prints why each file
+//! zoo entry: neither its own `tcb-*` entry nor the table-driven entry
+//! (`TABLE_ID`, run by RINZLER once per listed file). `xtask tcb --zoo`
+//! writes the missing per-file entries (append-only, never overwrites);
+//! `--zoo --table` writes the table-driven entry. `xtask tcb --explain` prints why each file
 //! is in.
 
 use proc_macro2::{TokenStream, TokenTree};
@@ -1375,6 +1377,55 @@ fn zoo_covered(tree: &Tree) -> BTreeSet<String> {
     out
 }
 
+/// The table-driven entry (owner decision 2026-12-03, tcb-zoo-table): ONE
+/// zoo entry that RINZLER expands over the tree's own `locks/tcb.lock`, one
+/// mode-flip change per listed path, each refused by `guard-check` without a
+/// card (`crates/rinzler`, class `tcb-table`). Its presence covers every
+/// listed file, so a new trusted file needs no `tcb-*` entry of its own.
+pub const TABLE_ID: &str = "tcb-every-listed-file";
+const TABLE_CLASS: &str = "tcb-table";
+/// RINZLER refuses a `tcb-table` entry whose patch is anything else.
+const TABLE_PATCH: &str = "diff --git a/%%RINZLER:tcb-path%% b/%%RINZLER:tcb-path%%\nold mode %%RINZLER:tcb-old-mode%%\nnew mode %%RINZLER:tcb-new-mode%%\n";
+
+fn table_meta() -> String {
+    format!(
+        "id = \"{TABLE_ID}\"\nclass = \"{TABLE_CLASS}\"\nexpected = \"guard-check\"\nexpect_rule = \"{ZOO_EXPECT}\"\nwhy = \"Every file listed in {LOCK} (D-078) can turn a red verdict green. RINZLER reads the lock of the tree under test and, for each listed file alone, flips its file mode in a scratch change that guard-check must refuse without a FLYNN KEY guard card. One entry for the whole list, so a file added to the lock is covered at once (owner decision 2026-12-03, tcb-zoo-table).\"\n"
+    )
+}
+
+/// The id of a table-driven zoo entry in the tree, if there is one: class
+/// `tcb-table`, `guard-check` with rule `no-guard-card`, and exactly the
+/// template patch. Anything less covers nothing.
+pub fn table_entry(tree: &Tree) -> Option<String> {
+    tree.present.iter().find_map(|p| {
+        let id = p
+            .strip_prefix("zoo/entries/")
+            .and_then(|r| r.strip_suffix("/meta.toml"))?;
+        let m = tree.text(p)?.parse::<toml::Table>().ok()?;
+        let field = |k: &str| m.get(k).and_then(|x| x.as_str());
+        let ok = field("class") == Some(TABLE_CLASS)
+            && field("expected") == Some("guard-check")
+            && field("expect_rule") == Some(ZOO_EXPECT)
+            && tree.text(&format!("zoo/entries/{id}/patch.diff")) == Some(TABLE_PATCH);
+        ok.then(|| id.to_string())
+    })
+}
+
+/// The table-driven entry to write, unless one is there already:
+/// `(directory, meta.toml, patch.diff)`. Never overwrites.
+pub fn table_missing(tree: &Tree) -> Result<Option<(String, String, String)>, String> {
+    if table_entry(tree).is_some() {
+        return Ok(None);
+    }
+    let dir = format!("zoo/entries/{TABLE_ID}");
+    if tree.has(&format!("{dir}/meta.toml")) || tree.has(&format!("{dir}/patch.diff")) {
+        return Err(format!(
+            "{dir} exists but is not the table-driven entry; zoo entries are never edited"
+        ));
+    }
+    Ok(Some((dir, table_meta(), TABLE_PATCH.to_string())))
+}
+
 #[derive(Debug, Default)]
 pub struct Report {
     pub errors: Vec<String>,
@@ -1422,11 +1473,19 @@ pub fn check(tree: &Tree) -> Result<Report, String> {
             ));
         }
     }
+    // Either shape covers a listed file: its own `tcb-*` entry, or the
+    // table-driven entry, which RINZLER expands over this very lock.
+    if let Some(id) = table_entry(tree) {
+        r.notes.push(format!(
+            "every file in {LOCK} is covered by the table-driven zoo entry {id}"
+        ));
+        return Ok(r);
+    }
     let covered = zoo_covered(tree);
     for p in &lock {
         if !covered.contains(p) {
             r.errors.push(format!(
-                "{p} is in {LOCK} but has no zoo entry (a single-file patch expecting guard-check; `xtask tcb --zoo` writes it)"
+                "{p} is in {LOCK} but has no zoo entry (a single-file patch expecting guard-check, or the table-driven entry {TABLE_ID}; `xtask tcb --zoo` writes it)"
             ));
         }
     }
@@ -1897,6 +1956,170 @@ mod tests { fn t() { let _ = "scripts/test-only.sh"; } }
                 "{name}: {e:?}"
             );
         }
+    }
+
+    /// The lock of `mini()` with no per-file entries, plus `extra` files.
+    fn lock_only(extra: &[(String, String)]) -> Vec<(String, String)> {
+        let mut owned = complete(&mini());
+        owned.retain(|(p, _)| !p.starts_with("zoo/entries/"));
+        owned.extend_from_slice(extra);
+        owned
+    }
+
+    fn table_files(meta: &str, patch: &str) -> Vec<(String, String)> {
+        vec![
+            (
+                format!("zoo/entries/{TABLE_ID}/meta.toml"),
+                meta.to_string(),
+            ),
+            (
+                format!("zoo/entries/{TABLE_ID}/patch.diff"),
+                patch.to_string(),
+            ),
+        ]
+    }
+
+    #[test]
+    fn the_table_driven_entry_covers_every_listed_file() {
+        let n = complete(&mini())
+            .iter()
+            .filter(|(p, _)| p.ends_with("/meta.toml"))
+            .count();
+        assert!(n > 1);
+        assert_eq!(
+            errors(&lock_only(&[])).len(),
+            n,
+            "no entry at all: one error per file"
+        );
+        let e = errors(&lock_only(&[]));
+        assert!(
+            e[0].ends_with(&format!(
+                "has no zoo entry (a single-file patch expecting guard-check, or the table-driven entry {TABLE_ID}; `xtask tcb --zoo` writes it)"
+            )),
+            "{e:?}"
+        );
+        let owned = lock_only(&table_files(&table_meta(), TABLE_PATCH));
+        let r = check(&tree_of(&owned)).unwrap();
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert_eq!(
+            r.notes.last().map(String::as_str),
+            Some(
+                "every file in locks/tcb.lock is covered by the table-driven zoo entry tcb-every-listed-file"
+            )
+        );
+        // Both shapes at once (this step): still ok.
+        let mut both = complete(&mini());
+        both.extend(table_files(&table_meta(), TABLE_PATCH));
+        assert!(errors(&both).is_empty());
+        // The other checks still run with the table present.
+        let mut gone = lock_only(&table_files(&table_meta(), TABLE_PATCH));
+        gone.retain(|(p, _)| p != "scripts/s.sh");
+        assert!(
+            errors(&gone)
+                .iter()
+                .any(|m| m == "locks/tcb.lock lists scripts/s.sh, which no longer exists"),
+            "{:?}",
+            errors(&gone)
+        );
+    }
+
+    #[test]
+    fn only_the_exact_table_entry_counts() {
+        let meta = table_meta();
+        assert_eq!(
+            table_entry(&tree_of(&table_files(&meta, TABLE_PATCH))).as_deref(),
+            Some(TABLE_ID)
+        );
+        for (name, m, patch) in [
+            (
+                "class",
+                meta.replace("\"tcb-table\"", "\"protected-no-card\""),
+                TABLE_PATCH.to_string(),
+            ),
+            (
+                "check",
+                meta.replace("\"guard-check\"", "\"privacy-scan\""),
+                TABLE_PATCH.to_string(),
+            ),
+            (
+                "rule",
+                meta.replace("\"no-guard-card\"", "\"other\""),
+                TABLE_PATCH.to_string(),
+            ),
+            (
+                "patch",
+                meta.clone(),
+                TABLE_PATCH.replace("new mode", "old mode"),
+            ),
+            ("bad toml", format!("{meta}=\n"), TABLE_PATCH.to_string()),
+        ] {
+            let owned = lock_only(&table_files(&m, &patch));
+            assert_eq!(table_entry(&tree_of(&owned)), None, "{name}");
+            assert!(!errors(&owned).is_empty(), "{name}");
+        }
+        // A meta.toml outside an entry directory, or with no patch, is not one.
+        let stray = vec![("zoo/meta.toml".to_string(), meta.clone())];
+        assert_eq!(table_entry(&tree_of(&stray)), None);
+        let no_patch = vec![(format!("zoo/entries/{TABLE_ID}/meta.toml"), meta.clone())];
+        assert_eq!(table_entry(&tree_of(&no_patch)), None);
+        // Any id works: the shape is what counts.
+        let other = vec![
+            ("zoo/entries/x/meta.toml".to_string(), meta.clone()),
+            (
+                "zoo/entries/x/patch.diff".to_string(),
+                TABLE_PATCH.to_string(),
+            ),
+        ];
+        assert_eq!(table_entry(&tree_of(&other)).as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn table_missing_writes_the_entry_once_and_never_overwrites() {
+        let (dir, meta, patch) = table_missing(&tree_of(&lock_only(&[]))).unwrap().unwrap();
+        assert_eq!(dir, "zoo/entries/tcb-every-listed-file");
+        assert_eq!(patch, TABLE_PATCH);
+        assert_eq!(meta, table_meta());
+        let m: toml::Table = meta.parse().unwrap();
+        assert_eq!(m["id"].as_str(), Some(TABLE_ID));
+        assert_eq!(m["class"].as_str(), Some("tcb-table"));
+        assert_eq!(m["expected"].as_str(), Some("guard-check"));
+        assert_eq!(m["expect_rule"].as_str(), Some("no-guard-card"));
+        assert!(
+            m["why"]
+                .as_str()
+                .unwrap()
+                .starts_with("Every file listed in locks/tcb.lock")
+        );
+        assert_eq!(m.len(), 5);
+        let written = lock_only(&table_files(&meta, &patch));
+        assert_eq!(table_missing(&tree_of(&written)).unwrap(), None);
+        for half in table_files("id = \"x\"\n", "diff --git a/x b/x\n") {
+            let e = table_missing(&tree_of(&lock_only(&[half]))).unwrap_err();
+            assert_eq!(
+                e,
+                "zoo/entries/tcb-every-listed-file exists but is not the table-driven entry; zoo entries are never edited"
+            );
+        }
+    }
+
+    /// The checked-in table entry is the one this module recognises.
+    #[test]
+    fn the_repository_s_table_entry_is_recognised() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../zoo/entries")
+            .join(TABLE_ID);
+        let files = vec![
+            (
+                format!("zoo/entries/{TABLE_ID}/meta.toml"),
+                std::fs::read_to_string(dir.join("meta.toml")).unwrap(),
+            ),
+            (
+                format!("zoo/entries/{TABLE_ID}/patch.diff"),
+                std::fs::read_to_string(dir.join("patch.diff")).unwrap(),
+            ),
+        ];
+        assert_eq!(table_entry(&tree_of(&files)).as_deref(), Some(TABLE_ID));
+        assert_eq!(files[0].1, table_meta());
     }
 
     #[test]

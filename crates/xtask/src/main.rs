@@ -92,11 +92,12 @@ const USAGE: &str = "usage: xtask <command> [options]
                 (P3 anti-cheat and secrets over the diff: secret, todo, assert-commented, assert-trivial)
   canaries --xtask BIN --privacy-gate BIN --privacy-dir DIR --work DIR
                 (gate self-check: planted known-bad items must be caught, clean controls must pass)
-  tcb [--repo .] [--check | --explain | --zoo]
+  tcb [--repo .] [--check | --explain | --zoo [--table]]
                 (D-078: locks/tcb.lock, every file that can turn a red verdict green. No flag:
                  rewrite the lock from the tree. --check: the lock is complete, current, protected
-                 and has a zoo entry per file. --zoo: write the missing zoo entries. --explain:
-                 print why each file is in)
+                 and every file has a zoo entry of its own or the table-driven entry covers it.
+                 --zoo: write the missing per-file zoo entries; --zoo --table: write the
+                 table-driven entry instead, if missing. --explain: print why each file is in)
   check-ignored [--repo .]   (R7: no tracked file may be gitignored)
   derezz-plan --graphql REFS.json --now YYYY-MM-DDTHH:MM:SSZ --max-age-days N --delete-out F --stale-out F
   sealed-run --nextest BIN --image IMG@sha256:.. --room NAME --src DIR --target DIR [--target-src DIR]
@@ -231,7 +232,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
     let flags: &[&str] = match cmd {
         "make-evidence" => &["privacy-unavailable"],
         "derive-seed" => &["judge"],
-        "tcb" => &["check", "explain", "zoo"],
+        "tcb" => &["check", "explain", "zoo", "table"],
         _ => &[],
     };
     let a = Args::parse(raw, flags).map_err(Fail::Usage)?;
@@ -785,6 +786,10 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     "--check, --explain and --zoo are exclusive".into(),
                 ));
             }
+            let table = a.flags.iter().any(|f| f == "table");
+            if table && !a.flags.iter().any(|f| f == "zoo") {
+                return Err(Fail::Usage("--table goes with --zoo".into()));
+            }
             let tree = tcb::Tree::load(repo)?;
             if a.flags.iter().any(|f| f == "check") {
                 let r = tcb::check(&tree)?;
@@ -804,7 +809,11 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             } else if a.flags.iter().any(|f| f == "explain") {
                 print!("{}", tcb::explain(&tcb::derive(&tree)?));
             } else if a.flags.iter().any(|f| f == "zoo") {
-                let missing = tcb::zoo_missing(&tree)?;
+                let missing = if table {
+                    tcb::table_missing(&tree)?.into_iter().collect()
+                } else {
+                    tcb::zoo_missing(&tree)?
+                };
                 for (dir, meta, patch) in &missing {
                     let d = repo.join(dir);
                     std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
