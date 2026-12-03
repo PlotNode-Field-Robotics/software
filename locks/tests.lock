@@ -218,6 +218,7 @@ flynn-lives allowlist::tests::parses_windows
 flynn-lives allowlist::tests::rejects_bad_files
 flynn-lives allowlist::tests::reviewed_activities
 flynn-lives allowlist::tests::the_repositorys_allowlist_parses_with_its_decisions
+flynn-lives api::tests::a_capped_or_cut_off_list_fails_closed
 flynn-lives api::tests::busy_spawns_are_retried_and_other_errors_are_not
 flynn-lives api::tests::cursor_pages_follow_next_links_and_fail_closed
 flynn-lives api::tests::get_all_follows_pages_and_fails_closed
