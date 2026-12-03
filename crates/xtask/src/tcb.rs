@@ -36,7 +36,8 @@
 //!
 //! `xtask tcb` rewrites the lock. `xtask tcb --check` fails when a reached
 //! file is missing from the lock, the lock names a file that no longer exists,
-//! a lock file is not in `locks/protected-paths.txt`, or a lock file has no
+//! a lock file is not in `locks/protected-paths.txt`, a reached or listed
+//! file is under the product root (rule `product-in-tcb`, D-147), or a lock file has no
 //! zoo entry: neither its own `tcb-*` entry nor the table-driven entry
 //! (`TABLE_ID`, run by RINZLER once per listed file). `xtask tcb --zoo`
 //! writes the missing per-file entries (append-only, never overwrites);
@@ -1433,6 +1434,16 @@ pub struct Report {
     pub files: usize,
 }
 
+/// Rule id (D-147): a path under the product root is derived for, or
+/// listed in, the trusted base. Product code is cardless, so it may never
+/// be a file that can turn a verdict.
+pub const PRODUCT_IN_TCB: &str = "product-in-tcb";
+
+/// The product root itself or anything under it.
+fn in_product_root(p: &str) -> bool {
+    p == flynn::protected::PRODUCT_ROOT || flynn::protected::in_product(p)
+}
+
 pub fn check(tree: &Tree) -> Result<Report, String> {
     let d = derive(tree)?;
     let lock_text = tree
@@ -1445,11 +1456,20 @@ pub fn check(tree: &Tree) -> Result<Report, String> {
         ..Report::default()
     };
     for (p, why) in &d.files {
-        if !lockset.contains(p) {
+        if in_product_root(p) {
+            r.errors.push(format!(
+                "{PRODUCT_IN_TCB}: {p} is under the product root and reachable from the verdict path ({why}); judge code may not name a product file by path (hold the root as one word and join paths at run time); refused"
+            ));
+        } else if !lockset.contains(p) {
             r.errors.push(format!(
                 "{p} is reachable from the verdict path ({why}) but missing from {LOCK}"
             ));
         }
+    }
+    for p in lock.iter().filter(|p| in_product_root(p)) {
+        r.errors.push(format!(
+            "{PRODUCT_IN_TCB}: {LOCK} lists {p}, which is under the product root; no product file is ever part of the trusted base; refused"
+        ));
     }
     for p in &lock {
         if !tree.has(p) {
@@ -1834,6 +1854,132 @@ mod tests { fn t() { let _ = "scripts/test-only.sh"; } }
         assert_eq!(e.len(), 1, "{e:?}");
         assert!(e[0].starts_with("scripts/s.sh is reachable from the verdict path"));
         assert!(e[0].contains("missing from locks/tcb.lock"));
+    }
+
+    const PRODUCT: [(&str, &str); 5] = [
+        (
+            "flynnos/Cargo.toml",
+            "[workspace]\nmembers = [\"crates/*\"]\n",
+        ),
+        ("flynnos/Cargo.lock", ""),
+        ("flynnos/supply-chain/exemptions.toml", "[[exemptions.a]]\n"),
+        (
+            "flynnos/crates/nav/Cargo.toml",
+            "[package]\nname = \"nav\"\n",
+        ),
+        ("flynnos/crates/nav/src/lib.rs", "pub fn n() {}\n"),
+    ];
+
+    /// N1 (D-147): a product workspace in the tree changes nothing: no
+    /// product file is derived, and the check passes.
+    #[test]
+    fn a_product_workspace_is_never_derived_into_the_trusted_base() {
+        let plain = files_of(&Tree::from_files(&mini()));
+        let t = with_extra(&mini(), &PRODUCT);
+        assert_eq!(files_of(&t), plain);
+        let mut all = mini();
+        all.extend(PRODUCT);
+        let files = complete(&all);
+        let lock = &files.iter().find(|(p, _)| p == LOCK).unwrap().1;
+        assert!(!lock.contains("flynnos"), "{lock}");
+        assert!(
+            !files
+                .iter()
+                .any(|(p, _)| p.starts_with("zoo/") && p.contains("flynnos"))
+        );
+        assert_eq!(errors(&files), Vec::<String>::new());
+        // A product crate named like a judge crate is still not the judge's.
+        let t = with_extra(
+            &mini(),
+            &[
+                (
+                    "flynnos/crates/lib/Cargo.toml",
+                    "[package]\nname = \"lib\"\n",
+                ),
+                ("flynnos/crates/lib/src/lib.rs", "pub fn n() {}\n"),
+            ],
+        );
+        assert_eq!(files_of(&t), plain);
+    }
+
+    #[test]
+    fn a_product_path_in_the_trusted_base_is_refused_by_name() {
+        // A judge script that names a product file by path pulls it in.
+        let mut all = mini();
+        all.retain(|(p, _)| *p != "scripts/s.sh");
+        all.push(("scripts/s.sh", "cat flynnos/supply-chain/exemptions.toml\n"));
+        all.extend(PRODUCT);
+        let t = Tree::from_files(&all);
+        assert!(files_of(&t).contains(&"flynnos/supply-chain/exemptions.toml".to_string()));
+        let e = errors(&complete(&all));
+        assert_eq!(
+            e,
+            vec![
+                "product-in-tcb: flynnos/supply-chain/exemptions.toml is under the product root and reachable from the verdict path (path `flynnos/supply-chain/exemptions.toml` named in scripts/s.sh); judge code may not name a product file by path (hold the root as one word and join paths at run time); refused".to_string(),
+                "product-in-tcb: locks/tcb.lock lists flynnos/supply-chain/exemptions.toml, which is under the product root; no product file is ever part of the trusted base; refused".to_string(),
+                "flynnos/supply-chain/exemptions.toml is in locks/tcb.lock but not in locks/protected-paths.txt".to_string(),
+            ]
+        );
+        // Reached but left out of the lock: refused by the rule, and not
+        // with the advice to list it.
+        let mut clean = mini();
+        clean.extend(PRODUCT);
+        let mut files = complete(&clean);
+        files.retain(|(p, _)| p != "scripts/s.sh");
+        files.push(("scripts/s.sh".into(), "cat flynnos/Cargo.lock\n".into()));
+        let e = errors(&files);
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(
+            e[0].starts_with(
+                "product-in-tcb: flynnos/Cargo.lock is under the product root and reachable"
+            ),
+            "{e:?}"
+        );
+        // The root as one word is not a path: nothing is pulled in.
+        let mut word = mini();
+        word.retain(|(p, _)| *p != "scripts/s.sh");
+        word.push(("scripts/s.sh", "P=flynnos\ncat \"$P/Cargo.toml\"\n"));
+        word.extend(PRODUCT);
+        assert_eq!(errors(&complete(&word)), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_product_path_listed_in_the_lock_is_refused_even_when_protected() {
+        let mut all = mini();
+        all.extend(PRODUCT);
+        all.retain(|(p, _)| *p != "locks/protected-paths.txt");
+        let prot = format!("{PROTECTED_LIST}flynnos/\nflynnosx/\n");
+        all.push(("locks/protected-paths.txt", &prot));
+        all.push(("flynnosx/a.txt", "a\n"));
+        let mut files = complete(&all);
+        let lock = files.iter().find(|(p, _)| p == LOCK).unwrap().1.clone();
+        let add = |lock: &str, path: &str| {
+            let mut lines: Vec<&str> = lock.lines().filter(|l| !l.starts_with('#')).collect();
+            lines.push(path);
+            lines.sort();
+            format!("{}\n", lines.join("\n"))
+        };
+        let with = |files: &mut Vec<(String, String)>, path: &str| {
+            files.retain(|(p, _)| p != LOCK);
+            files.push((LOCK.to_string(), add(&lock, path)));
+            let t = tree_of(files);
+            let mut all = files.clone();
+            for (dir, meta, patch) in zoo_missing(&t).unwrap() {
+                all.push((format!("{dir}/meta.toml"), meta));
+                all.push((format!("{dir}/patch.diff"), patch));
+            }
+            check(&tree_of(&all)).unwrap()
+        };
+        let r = with(&mut files, "flynnos/Cargo.toml");
+        assert_eq!(
+            r.errors,
+            vec!["product-in-tcb: locks/tcb.lock lists flynnos/Cargo.toml, which is under the product root; no product file is ever part of the trusted base; refused".to_string()]
+        );
+        // A look-alike directory is not the product root (only a note: unreached).
+        let r = with(&mut files, "flynnosx/a.txt");
+        assert_eq!(r.errors, Vec::<String>::new());
+        assert!(in_product_root("flynnos") && in_product_root("flynnos/a"));
+        assert!(!in_product_root("flynnosx/a") && !in_product_root("crates/flynnos/a"));
     }
 
     #[test]
