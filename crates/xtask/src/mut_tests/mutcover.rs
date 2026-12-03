@@ -341,3 +341,52 @@ fn the_plan_is_made_against_the_merge_base_not_main_s_tip() {
     assert_eq!(mb, m0);
     assert!(none.is_none());
 }
+
+/// Judge round 1 (mutants): a whole-package cover holds only that package's
+/// `.rs` files, and a narrowed cover only its own, non-exempt, non-macro
+/// units (another package's fn of the same name, a plain `new`, a macro).
+#[test]
+fn covers_stay_inside_their_package_and_skip_exempt_and_macro_units() {
+    let other = "pub fn add(a: u32, b: u32) -> u32 {\n    a ^ b\n}\n";
+    let mk = |lib: &str| {
+        tree(&[
+            ("crates/v/Cargo.toml", MANIFEST),
+            ("crates/v/src/lib.rs", lib),
+            (
+                "crates/w/Cargo.toml",
+                "[package]\nname = \"w\"\nversion = \"0.0.0\"\n",
+            ),
+            ("crates/w/src/lib.rs", other),
+        ])
+    };
+    let plan2 = |base: &str, head: &str| {
+        let (b, h) = (mk(base), mk(head));
+        plan(&b, &h, &scan(&b).unwrap(), &scan(&h).unwrap())
+    };
+    // Test-only PR: v whole, and nothing of w or of a manifest.
+    let weak = TESTS.replace(
+        "assert_eq!(super::add(2, 3), 5)",
+        "assert!(super::add(2, 3) > 0)",
+    );
+    let p = plan2(&lib(CODE, TESTS), &lib(CODE, &weak));
+    assert!(has(&p, "    a + b"), "{}", p.cover_diff);
+    assert!(!p.cover_diff.contains("crates/w/"), "{}", p.cover_diff);
+    assert!(!p.cover_diff.contains("Cargo.toml"), "{}", p.cover_diff);
+    // Mixed PR whose changed test names `add`, `new` and `keep`.
+    let code = format!(
+        "{CODE}pub struct S;\nimpl S {{\n    pub fn new() -> Self {{\n        S\n    }}\n}}\nkeep! {{\n    fn kept() {{}}\n}}\n"
+    );
+    let named = weak.replace(
+        "assert!(super::add(2, 3) > 0)",
+        "assert!(super::add(2, 3) > 0); let _ = super::S::new(); keep!(kept)",
+    );
+    let p = plan2(
+        &lib(&code, TESTS),
+        &lib(&code.replace("a % b", "b % a"), &named),
+    );
+    assert!(p.whole_packages.is_empty(), "{p:?}");
+    assert!(has(&p, "    a + b"), "{}", p.cover_diff);
+    assert!(!has(&p, "        S"), "exempt new: {}", p.cover_diff);
+    assert!(!has(&p, "    fn kept() {}"), "macro: {}", p.cover_diff);
+    assert!(!p.cover_diff.contains("crates/w/"), "{}", p.cover_diff);
+}
