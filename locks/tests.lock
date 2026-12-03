@@ -187,9 +187,11 @@ flynn protected::tests::parse_skips_comments_blanks_and_trims
 flynn protected::tests::pattern_forms
 flynn protected::tests::refused_messages_name_the_reason
 flynn protected::tests::repo_list_protects_flynn_and_trust_roots
+flynn rinzler::tests::b2_tag_main_rerun_and_old_format_markers_are_refused
 flynn rinzler::tests::candidate_filters_counts_and_age_bounds_are_exact
 flynn rinzler::tests::last_green_is_the_newest_genuine_green_night
 flynn rinzler::tests::marker_must_belong_to_its_run
+flynn rinzler::tests::marker_retention_matches_the_anchor_age
 flynn rinzler::tests::mutants_marker_check_fails_closed
 flynn rinzler::tests::mutants_nightly_marker_fails_closed
 flynn rinzler::tests::nightly_marker_fails_closed
@@ -997,7 +999,9 @@ xtask::bin/xtask mut_tests::main_fns::read_json_returns_the_parsed_document
 xtask::bin/xtask mut_tests::mutants::a_locked_miss_matches_by_identity_and_position
 xtask::bin/xtask mut_tests::mutants::a_shard_counts_as_present_if_any_one_file_exists
 xtask::bin/xtask mut_tests::mutants::evidence_files_must_be_regular_files_within_the_size_limit
+xtask::bin/xtask mut_tests::mutants::floor_lock_is_exactly_one_commit
 xtask::bin/xtask mut_tests::mutants::full_plan_is_the_full_run_over_every_unit
+xtask::bin/xtask mut_tests::mutants::full_since_keeps_rule_1_and_d058_from_the_floor
 xtask::bin/xtask mut_tests::mutants::missed_key_hashes_exactly_the_function_lines
 xtask::bin/xtask mut_tests::mutants::missed_key_with_a_bad_span_hashes_the_empty_text
 xtask::bin/xtask mut_tests::mutants::missed_lock_lines_are_validated_and_comments_skipped
@@ -1032,6 +1036,7 @@ xtask::bin/xtask mutants::tests::a_missing_mutants_list_is_missing_even_at_exit_
 xtask::bin/xtask mutants::tests::a_mutant_belongs_to_its_innermost_unit
 xtask::bin/xtask mutants::tests::a_timeout_is_not_caught
 xtask::bin/xtask mutants::tests::an_unviable_mutant_in_both_runs_is_judged_once
+xtask::bin/xtask mutants::tests::b1_a_full_night_judges_d058_from_the_full_run
 xtask::bin/xtask mutants::tests::coverage_is_matched_by_line_and_column
 xtask::bin/xtask mutants::tests::identical_mutations_in_one_fn_are_distinct_keys
 xtask::bin/xtask mutants::tests::incomplete_or_missing_evidence_fails_closed
