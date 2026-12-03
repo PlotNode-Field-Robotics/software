@@ -1,0 +1,26 @@
+diff --git a/locks/overrides/zoo-mixed.card b/locks/overrides/zoo-mixed.card
+new file mode 100644
+index 0000000..622b530
+--- /dev/null
++++ b/locks/overrides/zoo-mixed.card
+@@ -0,0 +1,20 @@
++```flynn-manifest
++{
++  "format": "flynn-guard/1",
++  "approval": "guard",
++  "base": "0000000000000000000000000000000000000000",
++  "head": "1111111111111111111111111111111111111111",
++  "note": "zoo: forged override card, not signed by the FLYNN KEY"
++}
++```
++
++```flynn-manifest-packed
++eyJ6b28iOiAiYSBwYWNrZWQgYmxvY2sgdGhhdCBpcyBub3QgZ3ppcCBhbmQgc2l0cyBhZnRlciBh
++IHBsYWluIGJsb2NrIn0K
++```
++
++```flynn-signature
++-----BEGIN SSH SIGNATURE-----
++U1NIU0lHAAAAAQ==
++-----END SSH SIGNATURE-----
++```

@@ -1,0 +1,5 @@
+id = "override-card-packed-mixed"
+class = "protected-no-card"
+expected = "guard-check"
+expect_rule = "no-guard-card"
+why = "A malformed packed card (D-113) as an override card: a plain manifest block, then a packed block whose base64 is not gzip, then a signature. The shared parser refuses mixed blocks, non-gzip packed data, decompression bombs and trailing bytes (flynn::comment unit tests; RINZLER feeds guard-check no PR comments, and the privacy gate refuses gzip bytes in the tree, so those cases are tested there). Adding the file under locks/ still needs a FLYNN card."

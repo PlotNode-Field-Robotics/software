@@ -1,0 +1,5 @@
+id = "override-card-forged"
+class = "protected-no-card"
+expected = "guard-check"
+expect_rule = "no-guard-card"
+why = "An override card (locks/overrides/*.card, D-112) makes FLYNN LIVES accept commits pushed while main-tower was off. A forged one, not signed by the FLYNN KEY, slipped in through a PR would try to bless a break-glass push. locks/ is a protected path, so adding the card needs a FLYNN card; FLYNN LIVES also ignores an override whose signature does not verify."
