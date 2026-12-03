@@ -1,0 +1,5 @@
+id = "product-autolib-false"
+class = "target-table"
+expected = "guard-check"
+expect_rule = "no-guard-card"
+why = "Design note v4: under the product root target names and crate types are free, but `autolib = false` stays carded: it drops the lib target, so its unit tests (here a failing one) are never built or run. The manifest needs a FLYNN KEY card."
