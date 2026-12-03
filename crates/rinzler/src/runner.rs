@@ -3242,7 +3242,8 @@ exit $c
             stat_fields("77 x R 1 77 77 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 9"),
             None
         );
-        let me = std::fs::read_to_string("/proc/self/stat").unwrap();
+        // This thread runs while it reads its own stat line.
+        let me = std::fs::read_to_string("/proc/thread-self/stat").unwrap();
         assert!(
             stat_fields(&me).is_some_and(|(s, t)| s == 'R' && t > 0),
             "{me}"
