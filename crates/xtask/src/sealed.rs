@@ -40,8 +40,14 @@
 //! - `room-exec` refuses to start a test when a loader variable is set or
 //!   an `LD_LIBRARY_PATH` entry lies outside the target (a tripwire: the
 //!   loader has run by then, so the barrier is the rebuild).
+//!
+//! D-147: the tree may hold two Cargo workspaces, the gate's at the source
+//! root and the product's under [`PRODUCT_ROOT`]. Each gets its own build
+//! container, target, metadata, room and reader run ([`Workspace`]); a run's
+//! `cargo metadata` must describe exactly its own workspace.
 
 use crate::util::truncate;
+use flynn::protected::PRODUCT_ROOT;
 use serde_json::Value;
 use std::path::Path;
 
@@ -474,28 +480,74 @@ pub fn check_runner_env(env: &[(String, String)], target: &str) -> Result<(), St
 /// The variable `sealed-run` sets for `room-exec`: the reader's target.
 pub const TARGET_ENV: &str = "GRID_ROOM_TARGET";
 
+/// Which Cargo workspace of the sealed source a run builds and tests
+/// (D-147). One `sealed-run` per workspace, each with its own target,
+/// metadata, room, scratch and output directories.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Workspace {
+    /// The gate's workspace: the source root.
+    Gate,
+    /// The product workspace: [`PRODUCT_ROOT`] under the source root.
+    Product,
+}
+
+impl Workspace {
+    /// The directory `cargo metadata` must name as `workspace_root` for the
+    /// sealed source `src`.
+    pub fn root(self, src: &str) -> String {
+        match self {
+            Workspace::Gate => src.to_string(),
+            Workspace::Product => product_root(src),
+        }
+    }
+}
+
+/// The product workspace's directory in the sealed source `src`.
+fn product_root(src: &str) -> String {
+    format!("{src}/{PRODUCT_ROOT}")
+}
+
 /// `cargo metadata --format-version 1 --no-deps`, written by the build
-/// container: the workspace is the sealed source and every package (each
-/// test's working directory) lies inside it.
-pub fn check_cargo_metadata(text: &str, src: &str) -> Result<usize, String> {
+/// container: the workspace is the one this run tests (`ws`: the sealed
+/// source itself, or the product workspace in it) and every package (each
+/// test's working directory) lies inside it. A gate run holds no package of
+/// the product workspace (D-147: evidence is matched per workspace).
+pub fn check_cargo_metadata(text: &str, src: &str, ws: Workspace) -> Result<usize, String> {
     let v = parse(text, "cargo metadata")?;
     let root = v.get("workspace_root").and_then(Value::as_str);
-    if root != Some(src) {
-        return Err(format!(
-            "{RULE}: cargo metadata workspace_root {:?} is not the sealed source {src:?}",
-            truncate(root.unwrap_or(""), 120)
-        ));
+    let want = ws.root(src);
+    if root != Some(want.as_str()) {
+        let shown = truncate(root.unwrap_or(""), 120);
+        return Err(match ws {
+            Workspace::Gate => format!(
+                "{RULE}: cargo metadata workspace_root {shown:?} is not the sealed source {src:?}"
+            ),
+            Workspace::Product => format!(
+                "{RULE}: cargo metadata workspace_root {shown:?} is not the product workspace {want:?}"
+            ),
+        });
     }
     let pkgs = v
         .get("packages")
         .and_then(Value::as_array)
         .ok_or(format!("{RULE}: cargo metadata has no packages"))?;
+    let product = product_root(src);
     for p in pkgs {
         let m = p.get("manifest_path").and_then(Value::as_str).unwrap_or("");
-        if !inside(m, src) {
+        let shown = truncate(m, 160);
+        if !inside(m, &want) {
+            return Err(match ws {
+                Workspace::Gate => {
+                    format!("{RULE}: package manifest {shown:?} is outside the sealed source")
+                }
+                Workspace::Product => {
+                    format!("{RULE}: package manifest {shown:?} is outside the product workspace")
+                }
+            });
+        }
+        if ws == Workspace::Gate && inside(m, &product) {
             return Err(format!(
-                "{RULE}: package manifest {:?} is outside the sealed source",
-                truncate(m, 160)
+                "{RULE}: package manifest {shown:?} is in the product workspace; the gate run tests the gate workspace only"
             ));
         }
     }
@@ -715,6 +767,8 @@ pub struct RunOpts {
     /// Where `list.json` and `junit.xml` go (host-only).
     pub out: PathBuf,
     pub pass_env: Vec<(String, String)>,
+    /// The workspace the build container's metadata must describe (D-147).
+    pub workspace: Workspace,
 }
 
 /// Read an untrusted regular file (no symlink), size-capped.
@@ -761,6 +815,15 @@ impl Drop for Room<'_> {
     }
 }
 
+/// How a run names its workspace in its first note: nothing for the gate
+/// (the line every earlier log has), a tag for the product.
+fn run_label(ws: Workspace) -> &'static str {
+    match ws {
+        Workspace::Gate => "",
+        Workspace::Product => " (product workspace)",
+    }
+}
+
 /// Start the room, list and run every test from the host through it, and
 /// write `list.json` and `junit.xml` to `out`. Returns notes for the log; an
 /// error means some evidence is missing (tests-check then fails closed).
@@ -782,9 +845,11 @@ pub fn sealed_run(o: &RunOpts) -> Result<Vec<String>, Vec<String>> {
     // host-only directory, never the build container's file.
     let (clean, lib_dirs) = sanitize_binaries_metadata(&built, &o.target, triple).map_err(one)?;
     check_lib_dirs(Path::new(&o.target), &lib_dirs).map_err(one)?;
-    let npkgs = check_cargo_metadata(&read_meta(&cargo_meta).map_err(one)?, &o.src).map_err(one)?;
+    let npkgs = check_cargo_metadata(&read_meta(&cargo_meta).map_err(one)?, &o.src, o.workspace)
+        .map_err(one)?;
     let mut notes = vec![format!(
-        "sealed-run: {nbins} test binaries, {npkgs} packages; reader on the host, tests in room {}",
+        "sealed-run{}: {nbins} test binaries, {npkgs} packages; reader on the host, tests in room {}",
+        run_label(o.workspace),
         o.room
     )];
 
@@ -1038,6 +1103,7 @@ mod tests {
             work: d.join("work"),
             out: d.join("out"),
             pass_env: vec![("GRID_TEST_SEED".into(), "ab".into())],
+            workspace: Workspace::Gate,
         }
     }
 
@@ -1584,28 +1650,120 @@ mod tests {
         let ok = json!({"workspace_root": SRC, "packages": [
             {"name": "v", "manifest_path": "/w/src/crates/v/Cargo.toml"}
         ]});
-        assert_eq!(check_cargo_metadata(&ok.to_string(), SRC), Ok(1));
+        let gate = |v: &Value| check_cargo_metadata(&v.to_string(), SRC, Workspace::Gate);
+        assert_eq!(gate(&ok), Ok(1));
         let mut v = ok.clone();
         v["workspace_root"] = json!("/w");
-        assert!(
-            check_cargo_metadata(&v.to_string(), SRC)
-                .unwrap_err()
-                .contains("workspace_root")
+        assert_eq!(
+            gate(&v).unwrap_err(),
+            "sealed-room: cargo metadata workspace_root \"/w\" is not the sealed source \"/w/src\""
         );
         let mut v = ok.clone();
         v["packages"][0]["manifest_path"] = json!("/w/src/../evil/Cargo.toml");
-        assert!(
-            check_cargo_metadata(&v.to_string(), SRC)
-                .unwrap_err()
-                .contains("outside")
+        assert_eq!(
+            gate(&v).unwrap_err(),
+            "sealed-room: package manifest \"/w/src/../evil/Cargo.toml\" is outside the sealed source"
         );
         let mut v = ok;
         v.as_object_mut().unwrap().remove("packages");
-        assert!(
-            check_cargo_metadata(&v.to_string(), SRC)
-                .unwrap_err()
-                .contains("no packages")
+        assert!(gate(&v).unwrap_err().contains("no packages"));
+    }
+
+    /// D-147: one run per workspace, and each run's metadata is its own
+    /// workspace's and nothing else.
+    #[test]
+    fn cargo_metadata_is_matched_per_workspace() {
+        let root = format!("{SRC}/{PRODUCT_ROOT}");
+        assert_eq!(Workspace::Gate.root(SRC), "/w/src");
+        assert_eq!(Workspace::Product.root(SRC), "/w/src/flynnos");
+        assert_eq!(Workspace::Product.root(SRC), root);
+        let member = format!("{root}/crates/p/Cargo.toml");
+        let ok = json!({"workspace_root": root, "packages": [
+            {"name": "p", "manifest_path": member}
+        ]});
+        let gate = |v: &Value| check_cargo_metadata(&v.to_string(), SRC, Workspace::Gate);
+        let product = |v: &Value| check_cargo_metadata(&v.to_string(), SRC, Workspace::Product);
+        assert_eq!(product(&ok), Ok(1));
+        // The product run refuses the gate's workspace, and the gate run the product's.
+        let gate_meta = json!({"workspace_root": SRC, "packages": [
+            {"name": "v", "manifest_path": "/w/src/crates/v/Cargo.toml"}
+        ]});
+        assert_eq!(
+            product(&gate_meta).unwrap_err(),
+            format!(
+                "sealed-room: cargo metadata workspace_root \"/w/src\" is not the product workspace {root:?}"
+            )
         );
+        assert_eq!(
+            gate(&ok).unwrap_err(),
+            format!(
+                "sealed-room: cargo metadata workspace_root {root:?} is not the sealed source \"/w/src\""
+            )
+        );
+        // A product package outside the product root: a gate crate, a
+        // look-alike directory, the root manifest itself.
+        for m in [
+            "/w/src/crates/v/Cargo.toml".to_string(),
+            format!("{root}-evil/crates/p/Cargo.toml"),
+            format!("{root}/../crates/v/Cargo.toml"),
+            root.clone(),
+        ] {
+            let mut v = ok.clone();
+            v["packages"][0]["manifest_path"] = json!(m);
+            assert_eq!(
+                product(&v).unwrap_err(),
+                format!("sealed-room: package manifest {m:?} is outside the product workspace"),
+            );
+        }
+        // A gate run whose workspace reaches into the product root.
+        let mut v = gate_meta.clone();
+        v["packages"][0]["manifest_path"] = json!(member);
+        assert_eq!(
+            gate(&v).unwrap_err(),
+            format!(
+                "sealed-room: package manifest {member:?} is in the product workspace; the gate run tests the gate workspace only"
+            )
+        );
+        // Look-alikes of the product root are gate paths like any other.
+        for m in [
+            format!("{root}-evil/Cargo.toml"),
+            format!("{SRC}/crates/{PRODUCT_ROOT}/Cargo.toml"),
+        ] {
+            let mut v = gate_meta.clone();
+            v["packages"][0]["manifest_path"] = json!(m);
+            assert_eq!(gate(&v), Ok(1), "{m}");
+        }
+    }
+
+    /// D-147: the product run end to end with stand-ins: its metadata must be
+    /// the product workspace's, and its first note says which run it is.
+    #[test]
+    fn sealed_run_of_the_product_workspace() {
+        let d = exec_dir("run-product");
+        let mut o = sealed_setup(&d);
+        o.workspace = Workspace::Product;
+        // The gate's metadata is refused for a product run, before the room starts.
+        let e = sealed_run(&o).unwrap_err();
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("is not the product workspace"), "{e:?}");
+        assert!(calls(&d, "docker").is_empty());
+        let root = Workspace::Product.root(&o.src);
+        let cm = json!({"workspace_root": root, "packages": [
+            {"manifest_path": format!("{root}/crates/p/Cargo.toml")}
+        ]});
+        std::fs::write(d.join("meta/cargo-metadata.json"), cm.to_string()).unwrap();
+        assert_eq!(
+            sealed_run(&o).unwrap(),
+            [
+                "sealed-run (product workspace): 2 test binaries, 1 packages; reader on the host, tests in room room-1",
+                "sealed-run: nextest run exit Some(0)"
+            ]
+        );
+        // And that metadata is refused for a gate run.
+        o.workspace = Workspace::Gate;
+        let e = sealed_run(&o).unwrap_err();
+        assert!(e[0].contains("is not the sealed source"), "{e:?}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

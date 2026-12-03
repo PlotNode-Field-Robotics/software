@@ -122,9 +122,11 @@ const USAGE: &str = "usage: xtask <command> [options]
   check-ignored [--repo .]   (R7: no tracked file may be gitignored)
   derezz-plan --graphql REFS.json --now YYYY-MM-DDTHH:MM:SSZ --max-age-days N --delete-out F --stale-out F
   sealed-run --nextest BIN --image IMG@sha256:.. --room NAME --src DIR --target DIR [--target-src DIR]
-             --meta DIR --work DIR --out DIR [--pass-env NAME,NAME]
+             --meta DIR --work DIR --out DIR [--pass-env NAME,NAME] [--product]
                 (sealed test room, D-053: the reader on the host lists and runs every test
-                 through room-exec; writes list.json and junit.xml to --out)
+                 through room-exec; writes list.json and junit.xml to --out. D-147: one run
+                 per workspace; --product = the metadata in --meta must be the product
+                 workspace's, without it the gate's)
   room-exec ROOM PROGRAM [ARGS...]
                 (nextest's target runner for sealed-run: one test process in the room)
   mutants-run --cargo-mutants BIN --image IMG@sha256:.. --src DIR --scratch DIR --state DIR
@@ -257,6 +259,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
         "derive-seed" => &["judge"],
         "tcb" => &["check", "explain", "zoo", "table"],
         "check-tests" => &["no-mutants"],
+        "sealed-run" => &["product"],
         "mutants-anchor" | "mutants-nightly" => &["full"],
         _ => &[],
     };
@@ -1345,6 +1348,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 work: a.get("work")?.into(),
                 out: a.get("out")?.into(),
                 pass_env,
+                workspace: sealed_workspace(&a.flags),
             };
             match sealed::sealed_run(&o) {
                 Ok(notes) => notes.iter().for_each(|n| println!("{n}")),
@@ -1485,6 +1489,16 @@ fn main() -> ExitCode {
     }
 }
 
+/// D-147: which workspace a `sealed-run` tests: the product's with
+/// `--product`, else the gate's.
+fn sealed_workspace(flags: &[String]) -> sealed::Workspace {
+    if flags.iter().any(|f| f == "product") {
+        sealed::Workspace::Product
+    } else {
+        sealed::Workspace::Gate
+    }
+}
+
 /// A stable rule id: lowercase kebab-case, at most 40 bytes.
 fn is_rule_id(s: &str) -> bool {
     !s.is_empty()
@@ -1568,6 +1582,21 @@ mod tests {
         );
         assert!(!is_rule_id("Mutants") && !is_rule_id("-x") && !is_rule_id(""));
         assert!(is_rule_id("include-own-source"));
+    }
+
+    /// D-147: `sealed-run --product` tests the product workspace, and
+    /// nothing else does.
+    #[test]
+    fn sealed_run_picks_its_workspace_from_the_product_flag() {
+        assert_eq!(sealed_workspace(&v(&[])), sealed::Workspace::Gate);
+        assert_eq!(
+            sealed_workspace(&v(&["no-mutants", "products"])),
+            sealed::Workspace::Gate
+        );
+        assert_eq!(
+            sealed_workspace(&v(&["x", "product"])),
+            sealed::Workspace::Product
+        );
     }
 
     #[test]
