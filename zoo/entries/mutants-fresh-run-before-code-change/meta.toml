@@ -1,0 +1,6 @@
+id = "mutants-fresh-run-before-code-change"
+class = "nightly-marker"
+expected = "mutants-fresh"
+expect_rule = "mutants-stale"
+setup = ["victim"]
+why = "Owner decision 2026-12-03 (on-merge-checks): a genuine green mutation run, 50 h old, at the commit before main's setup that adds a crate (Rust code and manifests); main changed what the run's verdict depends on since, so it no longer speaks for main's tip."

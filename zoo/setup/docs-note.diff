@@ -1,0 +1,9 @@
+diff --git a/docs/zoo-setup-note.md b/docs/zoo-setup-note.md
+new file mode 100644
+index 0000000..2c0a1f4
+--- /dev/null
++++ b/docs/zoo-setup-note.md
+@@ -0,0 +1,3 @@
++# Setup note
++
++A docs-only change made on main after a run: no verdict depends on it.
