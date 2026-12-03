@@ -393,6 +393,54 @@ pub fn last_green(
     )
 }
 
+/// A run of `workflow` on the branch main of this repository (not a fork),
+/// by one of `events`, completed, for a commit on main. (A tag named
+/// `main` passes here; its marker's `ref` is refused, see [`provenance`].)
+fn genuine_run(
+    run: &Value,
+    workflow: &str,
+    events: &[&str],
+    on_main: &dyn Fn(&str) -> Result<bool, String>,
+) -> Result<bool, String> {
+    let head = s(run, &["head_sha"]).unwrap_or("");
+    Ok(s(run, &["path"]) == Some(workflow)
+        && events.contains(&s(run, &["event"]).unwrap_or(""))
+        && s(run, &["head_branch"]) == Some("main")
+        && is_commit(head)
+        && n(run, &["repository", "id"]).is_some()
+        && n(run, &["repository", "id"]) == n(run, &["head_repository", "id"])
+        && s(run, &["status"]) == Some("completed")
+        && on_main(head)?)
+}
+
+/// S1: the id of the newest genuine completed run in `runs.json` (the
+/// workflow's runs list), None if it lists none. Err: no or a bad list.
+fn newest_completed_run(
+    dir: &Path,
+    workflow: &str,
+    events: &[&str],
+    on_main: &dyn Fn(&str) -> Result<bool, String>,
+) -> Result<Option<u64>, String> {
+    let text = read_capped(&dir.join("runs.json"), 8 << 20)?.ok_or(format!(
+        "{workflow}: no run list (runs.json); failing closed"
+    ))?;
+    let list: Value =
+        serde_json::from_str(&text).map_err(|_| format!("{workflow}: bad run list"))?;
+    let runs = list
+        .get("workflow_runs")
+        .and_then(Value::as_array)
+        .ok_or(format!("{workflow}: bad run list"))?;
+    let mut ids = vec![];
+    for r in runs {
+        if let Some(id) = n(r, &["id"])
+            && genuine_run(r, workflow, events, on_main)?
+        {
+            ids.push(id);
+        }
+    }
+    Ok(ids.into_iter().max())
+}
+
 /// B2: a marker counts only from a first attempt on the branch `main`: the
 /// marker's own `ref` and `run_attempt` (written by the run's workflow file,
 /// at a commit on main) and the run API's `run_attempt` must say so. A tag
@@ -455,6 +503,20 @@ fn scan<M: RunMarker>(
                     == n(a, &["workflow_run", "head_repository_id"])
         })
         .collect();
+    // S1 (part-C review): for main's nightlies the newest completed RUN
+    // decides, not the newest artifact: a night that uploaded no marker is
+    // not invisible. `runs.json` is the workflow's completed runs on main
+    // (fetch-markers.sh); missing means the data was not fetched (fail
+    // closed). A PR marker is per head, so not for those.
+    let newest_run = match (want, pick) {
+        (Want::PrHead(_), _) | (_, Pick::NewestGreen) => None,
+        _ => newest_completed_run(dir, workflow, events, on_main)?,
+    };
+    let no_marker = |rid: u64| {
+        format!(
+            "{what}: the newest completed run {rid} of main's {workflow} left no {name} marker (it failed or was cancelled before its verdict); failing closed"
+        )
+    };
     // Newest RUN first, by run id (B2: run ids grow with the time a run is
     // triggered, and a run on `refs/heads/main`, attempt 1, judged main's
     // tip at that time; main only moves forward). An artifact's created_at
@@ -477,18 +539,18 @@ fn scan<M: RunMarker>(
         let head = s(&run, &["head_sha"]).unwrap_or("");
         let event = s(&run, &["event"]).unwrap_or("");
         let genuine = n(&run, &["id"]) == Some(rid)
-            && s(&run, &["path"]) == Some(workflow)
-            && events.contains(&event)
-            && s(&run, &["head_branch"]) == Some("main")
-            && is_commit(head)
             && s(a, &["workflow_run", "head_sha"]) == Some(head)
-            && n(&run, &["repository", "id"]).is_some()
-            && n(&run, &["repository", "id"]) == n(&run, &["head_repository", "id"])
-            && s(&run, &["status"]) == Some("completed")
-            && on_main(head)?;
+            && genuine_run(&run, workflow, events, on_main)?;
         if !genuine {
             skipped += 1;
             continue;
+        }
+        // S1: a newer completed run than this one left no marker (a red or
+        // cancelled night that died before its verdict): it decides.
+        if let Some(newest) = newest_run
+            && rid < newest
+        {
+            return Ok(Err(no_marker(newest)));
         }
         let marker: Option<M> = read_capped(&dir.join(format!("marker-{aid}.json")), MAX_MARKER)?
             .and_then(|t| serde_json::from_str(&t).ok());
@@ -562,6 +624,9 @@ fn scan<M: RunMarker>(
             }
             (Err(_), Pick::NewestGreen) => red += 1,
         }
+    }
+    if let Some(newest) = newest_run {
+        return Ok(Err(no_marker(newest)));
     }
     if pick == Pick::NewestGreen && red > 0 {
         return Ok(Err(format!(
@@ -1030,6 +1095,107 @@ mod tests {
         assert!(api.check(Want::Mutants).unwrap().contains("run 1005"));
     }
 
+    /// S1 (part-C review): the newest completed RUN of the workflow on main
+    /// decides, even when it uploaded no marker (a red or cancelled night
+    /// that died before its verdict); runs that are not main's genuine runs
+    /// (a fork, a push, another file, another event, not completed, a commit
+    /// off main) never do; no run list is a hard failure. Not for PR heads,
+    /// not for the anchor.
+    #[test]
+    fn s1_the_newest_completed_run_decides_even_without_a_marker() {
+        for (name, want, wf) in [
+            (NIGHTLY_ARTIFACT, Want::Nightly, WORKFLOW),
+            (MUTANTS_ARTIFACT, Want::Mutants, MUTANTS_WORKFLOW),
+        ] {
+            let mut api = Api::new(&format!("s1-{name}"));
+            api.add(art(1, name, FRESH, Some((MAIN, NOW - 4800, true))));
+            assert!(api.check(want).is_ok());
+            let run = |id: u64, conclusion: &str| {
+                json!({"id": id, "path": wf, "event": "schedule", "head_branch": "main",
+                    "head_sha": MAIN, "status": "completed", "conclusion": conclusion,
+                    "run_attempt": 1, "repository": {"id": 5}, "head_repository": {"id": 5}})
+            };
+            // Look-alike newer runs without artifacts do not decide.
+            let mut runs = api.runs.clone();
+            for edit in [
+                &(|r: &mut Value| r["head_repository"]["id"] = json!(99)) as &dyn Fn(&mut Value),
+                &|r: &mut Value| r["event"] = json!("push"),
+                &|r: &mut Value| r["path"] = json!(PR_WORKFLOW),
+                &|r: &mut Value| r["head_branch"] = json!("wip/x"),
+                &|r: &mut Value| r["status"] = json!("in_progress"),
+                &|r: &mut Value| r["head_sha"] = json!(PR),
+                &|r: &mut Value| r["repository"] = json!({}),
+            ] {
+                let mut r = run(1500, "failure");
+                edit(&mut r);
+                runs.push(r);
+                api.write("runs.json", &json!({"workflow_runs": runs}));
+                assert!(api.check(want).is_ok(), "{name}: {runs:?}");
+                runs.pop();
+            }
+            // A newer genuine run that left no marker blocks, whatever its
+            // conclusion (red, cancelled, even success).
+            for conclusion in ["failure", "cancelled", "success"] {
+                runs.push(run(1500, conclusion));
+                api.write("runs.json", &json!({"workflow_runs": runs}));
+                assert_eq!(
+                    api.check(want).unwrap_err(),
+                    format!(
+                        "{}: the newest completed run 1500 of main's {wf} left no {name} marker (it failed or was cancelled before its verdict); failing closed",
+                        if name == MUTANTS_ARTIFACT {
+                            "the nightly mutants run on main"
+                        } else {
+                            "the nightly RINZLER run on main"
+                        }
+                    )
+                );
+                runs.pop();
+            }
+            // An older run in the list changes nothing; neither does a run
+            // without an id.
+            runs.push(run(900, "failure"));
+            let mut noid = run(1600, "failure");
+            noid.as_object_mut().unwrap().remove("id");
+            runs.push(noid);
+            api.write("runs.json", &json!({"workflow_runs": runs}));
+            assert!(api.check(want).is_ok());
+            // No artifacts at all but a genuine run: blocked by name.
+            let mut empty = Api::new(&format!("s1-empty-{name}"));
+            empty.write("artifacts.json", &json!({"artifacts": []}));
+            empty.runs.push(run(1500, "failure"));
+            empty.write("runs.json", &json!({"workflow_runs": empty.runs}));
+            assert!(
+                empty
+                    .check(want)
+                    .unwrap_err()
+                    .contains("newest completed run 1500")
+            );
+            // The run list is required (fail closed) and must parse.
+            std::fs::remove_file(api.dir.join("runs.json")).unwrap();
+            assert_eq!(
+                api.check(want).unwrap_err(),
+                format!("{wf}: no run list (runs.json); failing closed")
+            );
+            for bad in ["{", "{}", r#"{"workflow_runs": 1}"#] {
+                std::fs::write(api.dir.join("runs.json"), bad).unwrap();
+                assert_eq!(api.check(want).unwrap_err(), format!("{wf}: bad run list"));
+            }
+            // The anchor does not need it.
+            if want == Want::Mutants {
+                assert!(
+                    last_green(&api.dir, &|sha| Ok(sha == MAIN), NOW)
+                        .unwrap()
+                        .is_ok()
+                );
+            }
+        }
+        // A PR head does not read it either.
+        let mut api = Api::new("s1-pr");
+        api.add(art(1, PR_ARTIFACT, FRESH, Some((PR, NOW - 600, true))));
+        std::fs::remove_file(api.dir.join("runs.json")).unwrap();
+        assert!(api.check(Want::PrHead(PR)).is_ok());
+    }
+
     /// B1: the anchor never assumes a marker older than the workflows keep
     /// it: every marker artifact is kept exactly MARKER_RETENTION_DAYS.
     #[test]
@@ -1088,6 +1254,8 @@ mod tests {
     struct Api {
         dir: std::path::PathBuf,
         artifacts: Vec<Value>,
+        /// The workflow runs list (`runs.json`, S1): every added run.
+        runs: Vec<Value>,
     }
 
     /// One artifact and its run, as the API shows them.
@@ -1134,10 +1302,13 @@ mod tests {
                 std::env::temp_dir().join(format!("flynn-rinzler-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            Api {
+            let api = Api {
                 dir,
                 artifacts: vec![],
-            }
+                runs: vec![],
+            };
+            api.write("runs.json", &json!({"workflow_runs": []}));
+            api
         }
 
         fn write(&self, f: &str, v: &Value) {
@@ -1152,13 +1323,13 @@ mod tests {
                 "workflow_run": {"id": rid, "repository_id": 5, "head_repository_id": head_repo,
                     "head_branch": "main", "head_sha": MAIN}}),
             );
-            self.write(
-                &format!("run-{rid}.json"),
-                &json!({"id": rid, "path": x.path, "event": x.event, "head_branch": "main",
-                    "head_sha": MAIN, "status": "completed", "conclusion": x.conclusion,
-                    "run_attempt": 1,
-                    "repository": {"id": 5}, "head_repository": {"id": head_repo}}),
-            );
+            let run = json!({"id": rid, "path": x.path, "event": x.event, "head_branch": "main",
+                "head_sha": MAIN, "status": "completed", "conclusion": x.conclusion,
+                "run_attempt": 1,
+                "repository": {"id": 5}, "head_repository": {"id": head_repo}});
+            self.write(&format!("run-{rid}.json"), &run);
+            self.runs.push(run);
+            self.write("runs.json", &json!({"workflow_runs": self.runs}));
             self.write(
                 &format!("run-{rid}-artifacts.json"),
                 &json!({"artifacts": [{"name": x.name}, {"name": "other"}]}),
@@ -1366,13 +1537,18 @@ mod tests {
         let run: Value =
             serde_json::from_str(&std::fs::read_to_string(api.dir.join("run-1001.json")).unwrap())
                 .unwrap();
+        // (Run 1001 is still main's newest completed run in runs.json, so
+        // S1 names it as the run without a usable marker.)
+        let no_marker = "the newest completed run 1001 of main's .github/workflows/rinzler.yml left no rinzler-last-run marker";
         let mut other = run.clone();
         other["id"] = json!(55);
         api.write("run-1001.json", &other);
-        assert!(api.check(Want::Nightly).unwrap_err().contains("none found"));
+        assert!(api.check(Want::Nightly).unwrap_err().contains(no_marker));
         let mut running = run.clone();
         running["status"] = json!("in_progress");
         api.write("run-1001.json", &running);
+        assert!(api.check(Want::Nightly).unwrap_err().contains(no_marker));
+        api.write("runs.json", &json!({"workflow_runs": []}));
         assert!(api.check(Want::Nightly).unwrap_err().contains("none found"));
     }
 
@@ -1400,6 +1576,10 @@ mod tests {
             let a = api.artifacts.last_mut().unwrap();
             edit(a);
             api.write("artifacts.json", &json!({"artifacts": api.artifacts}));
+            // Only the artifact is a look-alike here: its run is not one of
+            // main's completed runs (else S1 would let it decide).
+            api.runs.pop();
+            api.write("runs.json", &json!({"workflow_runs": api.runs}));
         };
         for (tag, edit) in [
             (
@@ -1435,6 +1615,8 @@ mod tests {
         let mut x = art(3, NIGHTLY_ARTIFACT, FRESH, None);
         x.event = "push";
         api.add(x);
+        // (No genuine run listed: S1 has no newest run to name.)
+        api.write("runs.json", &json!({"workflow_runs": []}));
         let e = api.check(Want::Nightly).unwrap_err();
         assert!(e.contains("none found (3 artifact(s)"), "{e}");
         // A newer marker for another head is passed over, not judged.

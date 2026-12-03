@@ -9,7 +9,8 @@
 #   - Protected paths changed and no valid guard card for exactly this head:
 #     fail (closed).
 #   - RINZLER (D-035 B, review-2 J-12.a): the newest completed run of main's
-#     own rinzler.yml on main (schedule or dispatch) must have succeeded,
+#     own rinzler.yml on main (schedule or dispatch; by run id, from the
+#     workflow's run list, so a run without a marker blocks too) must have succeeded,
 #     hold exactly one `rinzler-last-run` artifact whose marker names that
 #     run and event, and be at most 36 h old and green (`xtask
 #     rinzler-fresh`), else fail closed. This step only downloads API data
@@ -157,10 +158,10 @@ runs:
           if [ -d "$F/rinzler-pr" ]; then cp "$F"/rinzler-pr/* "$RP/"; fi
           cp "$F"/mutants-nightly/* "$MN/"
         else
-          fetch_markers() { bash "$GITHUB_ACTION_PATH/fetch-markers.sh" "$1" "$2"; }
-          fetch_markers rinzler-last-run "$RN"
+          fetch_markers() { bash "$GITHUB_ACTION_PATH/fetch-markers.sh" "$@"; }
+          fetch_markers rinzler-last-run "$RN" rinzler.yml
           fetch_markers rinzler-pr-marker "$RP"
-          fetch_markers mutants-nightly-marker "$MN"
+          fetch_markers mutants-nightly-marker "$MN" mutants-nightly.yml
         fi
         # D-087: a valid FLYNN card for this exact head lets a red or stale
         # nightly pass (with a warning); unsigned PRs stay blocked.
