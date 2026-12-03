@@ -130,14 +130,17 @@ real gate.
    the shell only downloads API data, `.github/actions/judge-guard/fetch-markers.sh`):
    RINZLER's (`xtask rinzler-fresh`, rule `rinzler-stale`) and the nightly
    mutants run's (`xtask mutants-fresh`, rule `mutants-stale`, D-115). The
-   newest completed run of the right workflow on main (schedule or
+   newest completed run of the right workflow on main (push, schedule or
    dispatch, this repository, a commit on main; newest by run id, from the
    workflow's run list, so a run that died before its marker blocks too)
    must have succeeded, hold exactly one marker artifact whose run id and
    event are its own, be a first attempt (marker and run API) whose marker
    records the ref `refs/heads/main` (a tag named `main` looks like the
    branch to the run API; markers of format 1, without a ref, are
-   refused), and be at most 36 h old and green. A red or stale night blocks every PR; a
+   refused), be green, and speak for main's tip: it ran there, or nothing
+   its verdict depends on changed since its commit (freshness by content,
+   owner decision 2026-12-03 on-merge-checks; see "Freshness of the main
+   runs" below). A red or stale night blocks every PR; a
    valid FLYNN card for exactly the PR head lets it pass with a warning
    (D-087; D-115 applies the same rule to the mutants night). The same
    action runs in SAILER's merge, so a red night blocks merges too.
@@ -637,15 +640,21 @@ artifact is uploaded from another ref.
   - `mode=diff`: the judge's plan since the anchor (`xtask mutants-plan
     --base <anchor>`: the changed `.rs` files with `--in-diff`, and the
     packages whose tests changed with `cover.diff`, D-104);
-  - `mode=full`: no green night within 3 days, or `full=true`:
+  - `mode=full`: no green night within 3 days, `full=true`, or the
+    mutants locks or a build-steering file (root `.cargo/`, `.config/`, any
+    `Cargo.toml`, `Cargo.lock` or `build.rs`, `rust-toolchain*`) changed
+    since the anchor (owner decision 2026-12-03):
     `mutants-run --full`, the whole workspace, AND rule 1 (`mutants-missing`
     for changed units, macro-wrapped units, `static-logic`) and D-058 for
     every change since the floor. So there is no night without rule 1: a
     diff night judges since a green night, which judged since a green night
     or the floor. `full=true` can only find more than a diff night, so it
     needs no card;
-  - `mode=none`: the anchor is main's head, or the plan since it is empty:
-    no shards, a green marker with the anchor.
+  - `mode=none`: the anchor is main's head, or nothing above changed and
+    the plan since it is empty: no shards, a green marker with the anchor.
+  The judge's `mutants-fresh` asks the same question (`bans::redo`): the
+  newest green run still speaks for main exactly when this plan job would
+  answer `mode=none` from it.
 - **Shards** (job `shard`, action `.github/actions/mutants-shard`): 24
   runners, one `--shard k/24` each, through the sealed mutants path (`xtask
   mutants-run`, the pinned toolbox image), as `mutants-baseline.yml` does,
@@ -679,8 +688,9 @@ artifact is uploaded from another ref.
 
 The judge's guard blocks every PR unless the newest completed run of this
 workflow on main (by run id, from the workflow's run list, so a run that
-died before its marker counts too) is green, at most 36 h old, a first
-attempt, and from `refs/heads/main` (see job `guard`). A red night is
+died before its marker counts too) is green, a first attempt, from
+`refs/heads/main`, and speaks for main's tip (see job `guard` and
+"Freshness of the main runs"). A red night is
 cleared by a fix that lands (a carded PR: tests, or a lock line for an
 accepted miss) or by Joshua's card on the PR (D-115, D-087). Accepted
 trade-off (D-115): a weak test can sit on main for up to a day.
@@ -707,11 +717,13 @@ Then dispatch `mutants-nightly.yml` (it is `mode=full` anyway). One
 difference remains: the nightly passes the judge's test seed (D-056), the
 baseline does not, so a test that depends on the seed can differ.
 
-Retention follow-up: markers are kept 3 days because the workflow lint
-caps every artifact at 3 (`MAX_RETENTION_DAYS`). Allowing longer retention
-for the three marker artifacts only (a named exception in the lint, a
-carded change after this lands) would let the anchor live longer and make
-full nights rarer; the floor already keeps them safe.
+Retention (owner decision 2026-12-03, on-merge-checks): the workflow lint
+caps every artifact at 3 days (`MAX_RETENTION_DAYS`) except the two main
+markers, `rinzler.yml`'s `rinzler-last-run` and this workflow's
+`mutants-nightly-marker` (`LONG_RETENTION`), which may be kept up to 90
+days, GitHub's maximum for a public repository. The workflows use that once
+they run on every push to main (the following change); until then they keep
+3 days.
 
 ## FLYNN KEY guard cards
 
@@ -869,12 +881,12 @@ catches fewer (zoo-diff) or, in main's own run (`rinzler.yml`), any entry
 escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge's `guard` job (shared action,
 `crates/flynn/src/rinzler.rs`) makes it bite (D-035 B, review-2 J-12.a):
 - `xtask rinzler-fresh` (rule `rinzler-stale`): the newest completed run
-  of main's own `rinzler.yml` on main (event schedule or dispatch, this
-  repository, a commit on main; all from the API, never from the file) must
-  have succeeded, hold exactly one `rinzler-last-run` artifact, and carry a
-  marker that names that run id and event, is at most 36 h old and is
-  green. Otherwise every unsigned PR is blocked: a dead or red nightly
-  cannot age silently. D-087: a PR that carries a valid FLYNN KEY card for
+  of main's own `rinzler.yml` on main (event push, schedule or dispatch,
+  this repository, a commit on main; all from the API, never from the file)
+  must have succeeded, hold exactly one `rinzler-last-run` artifact, and
+  carry a marker that names that run id and event and is green, and it must
+  speak for main's tip (below). Otherwise every unsigned PR is blocked: a
+  dead or red run cannot age silently. D-087: a PR that carries a valid FLYNN KEY card for
   its exact head (guard-check's verdict in the same job) passes a red or
   stale nightly, with a warning on the summary, so the robot cannot lock
   itself shut. Lock keys and markers are never trusted on their own say-so.
@@ -944,8 +956,30 @@ escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge'
   sandbox, so a hostile judge change can still claim catches it would not
   make (a sandbox contains code, it cannot make it honest). The zoo-diff is
   therefore evidence, not proof, for judge changes; those also need a FLYNN
-  card, and the nightly run of the merged judge on main re-checks every
-  entry within 36 h.
+  card, and unsigned PRs stay blocked until a run of the merged judge on
+  main is green (freshness by content, below).
+
+  Freshness of the main runs (owner decision 2026-12-03, on-merge-checks):
+  a green run of `rinzler.yml` at commit M speaks for main's tip T while
+  nothing its verdict depends on changed from M to T: no file under `zoo/`
+  and no judge path in the zoo-diff trigger's sense (a file in
+  `locks/tcb.lock` at M or at T, either tcb lock, a build-steering file, a
+  workflow, an action, `supply-chain/`, `deny.toml`, `.gitattributes`,
+  `.gitmodules`; `flynn::zoo::verdict_paths_changed`; with an unreadable
+  lock, every protected path counts). A green run of `mutants-nightly.yml`
+  at M speaks for T while its own plan job would mutate nothing from M
+  (`bans::redo`: no Rust code, test or package file under `crates/`, no
+  mutants lock, no build-steering file). Age does not matter up to the time
+  a marker is kept; a run made before a judge change never vouches for the
+  changed judge. When the newest run no longer speaks for T, the refusal
+  names the run of T that is queued or running (`runs-live.json`,
+  information only) or says that none is. A dispatch at an old commit
+  yields a marker for that commit (a re-run is refused, B2): it counts only
+  if nothing relevant changed since, and then its verdict covers the same
+  content. Transition: until both workflows run on every push to main, a
+  marker at most 36 h old also passes when main changed since (the former
+  age rule). Zoo entries `mutants-fresh-run-before-code-change` and
+  `control-mutants-fresh-docs-since-run` hold both sides of the rule.
 
   Residual (entry isolation): every entry of one RINZLER run shares one
   runner (or, for the PR side, one sandbox container). rinzler kills each
@@ -962,10 +996,10 @@ escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge'
   shown by `rinzler-native.yml`, information only; entries that attack
   cargo-mutants from inside its own run escape there by design.
 
-  Break-glass: "a red or stale nightly blocks every unsigned PR" also
-  blocks everything until the first nightly runs after the stage-1 bundle
-  lands: dispatch `rinzler.yml` on main (`gh workflow run rinzler.yml --ref
-  main`); a green run unblocks within its 36 h window. The PR that fixes a
+  Break-glass: when no green run speaks for main's tip, every unsigned PR
+  is blocked: dispatch the workflow on main (`gh workflow run rinzler.yml
+  --ref main`, `gh workflow run mutants-nightly.yml --ref main`); its green
+  marker unblocks as soon as it is uploaded. The PR that fixes a
   broken nightly touches gate-protected paths, so it carries a FLYNN card
   and passes under D-087 (Joshua, 2026-12-02); no ruleset bypass is needed.
 
