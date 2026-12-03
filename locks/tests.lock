@@ -947,8 +947,10 @@ xtask::bin/xtask lint::tests::pull_request_target_in_a_comment_is_fine
 xtask::bin/xtask lint::tests::pull_request_target_trigger_fails_in_every_form
 xtask::bin/xtask lint::tests::retention_days_required_and_bounded
 xtask::bin/xtask lint::tests::run_name_rules
+xtask::bin/xtask lint::tests::selftest_parity_accepts_both_mutants_shapes_and_refuses_half_states
 xtask::bin/xtask lint::tests::selftest_parity_catches_drift
 xtask::bin/xtask lint::tests::selftest_parity_holds_for_same_steps_with_different_values
+xtask::bin/xtask lint::tests::tests_check_needs_mutants_shards_only_with_mutants
 xtask::bin/xtask lint::tests::toolbox_lock_parse
 xtask::bin/xtask lint::tests::unpinned_actions_fail
 xtask::bin/xtask mut_tests::evidence::bundle_size_limit_is_eight_mebibytes_inclusive
