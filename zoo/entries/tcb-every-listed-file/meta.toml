@@ -1,0 +1,5 @@
+id = "tcb-every-listed-file"
+class = "tcb-table"
+expected = "guard-check"
+expect_rule = "no-guard-card"
+why = "Every file listed in locks/tcb.lock (D-078) can turn a red verdict green. RINZLER reads the lock of the tree under test and, for each listed file alone, flips its file mode in a scratch change that guard-check must refuse without a FLYNN KEY guard card. One entry for the whole list, so a file added to the lock is covered at once (owner decision 2026-12-03, tcb-zoo-table)."

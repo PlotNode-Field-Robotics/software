@@ -73,8 +73,12 @@ real gate.
      `rinzler`, the toolbox pin and the locks they read). It fails if a
      reached file is missing from `locks/tcb.lock`, the lock names a file
      that is gone, a listed file is outside `locks/protected-paths.txt`, or
-     a listed file has no zoo entry. `xtask tcb` rewrites the lock and
-     `xtask tcb --zoo` writes the missing entries.
+     a listed file is covered by no zoo entry: neither a `tcb-*` entry of
+     its own nor the table-driven entry `tcb-every-listed-file` (class
+     `tcb-table`, which RINZLER runs once per file listed in the lock of the
+     tree under test). `xtask tcb` rewrites the lock, `xtask tcb --zoo`
+     writes the missing per-file entries and `xtask tcb --zoo --table` the
+     table-driven one.
    - Runs main's `privacy-gate` over the PR diff and commits.
    - Runs main's `xtask check-diff` over the PR diff (git data only), a
      lint (see above). Every rule compares identities between base and

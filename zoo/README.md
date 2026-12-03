@@ -136,3 +136,18 @@ card. They are generated, never hand-written: `xtask tcb --zoo` writes the
 missing ones (it never overwrites), and the judge's `xtask tcb --check` fails a
 PR whose lock names a file without an entry. A file whose mode later changes
 needs a new entry beside the old one (entries are append-only).
+
+
+## `tcb-table`: one entry for the whole trusted base
+
+`tcb-every-listed-file` (class `tcb-table`, owner decision 2026-12-03) stands
+for every file listed in the `locks/tcb.lock` of the tree under test, read
+at run time, so a file a change adds to the lock is covered at once. RINZLER
+runs it as one scratch change per listed file, each the per-file mode flip
+above (`%%RINZLER:tcb-path%%`, `%%RINZLER:tcb-old-mode%%`,
+`%%RINZLER:tcb-new-mode%%`, filled per file), each judged alone like a
+`tcb-*` entry. It is caught only if every file is; one escape is a GRID BUG
+naming the file. A missing, empty or unreadable lock, or a listed file that
+is not a plain file of the tree, is a runner error (fail closed). Its patch
+must be exactly that template. `xtask tcb --check` accepts this entry in
+place of the per-file ones; `xtask tcb --zoo --table` writes it.
