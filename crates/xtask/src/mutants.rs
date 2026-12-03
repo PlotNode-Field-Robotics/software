@@ -85,15 +85,33 @@ pub struct Plan {
     pub cover_diff: String,
     /// Planned packages the packages run mutates whole.
     pub whole_packages: BTreeSet<String>,
+    /// D-115: the nightly's full run over the whole workspace (run `full`,
+    /// `mutants-run --full`) instead of the diff and packages runs; used
+    /// when no green night exists to mutate from.
+    pub full: bool,
 }
 
 impl Plan {
     pub fn is_empty(&self) -> bool {
-        self.diff_files.is_empty() && self.packages.is_empty()
+        !self.full && self.diff_files.is_empty() && self.packages.is_empty()
+    }
+
+    /// The nightly's full run (D-115): every unit of the head tree may hold
+    /// an unviable mutant's caught neighbour; nothing counts as changed
+    /// (rule 1 applies to code changed since a green night).
+    pub fn full(head: &Scan) -> Plan {
+        Plan {
+            head_units: head.units.clone(),
+            full: true,
+            ..Plan::default()
+        }
     }
 
     /// The runs the evidence must hold.
     pub fn runs(&self) -> Vec<&'static str> {
+        if self.full {
+            return vec!["full"];
+        }
         let mut v = vec![];
         if !self.diff_files.is_empty() {
             v.push("diff");
@@ -199,6 +217,7 @@ pub fn plan(base_tree: &Tree, head_tree: &Tree, base: &Scan, head: &Scan) -> Pla
         package_dirs,
         cover_diff: cover.diff,
         whole_packages: cover.whole,
+        full: false,
     }
 }
 
@@ -731,6 +750,24 @@ pub fn judge(
     shards: usize,
     head: &Tree,
 ) -> Result<Vec<String>, String> {
+    judge_counted(plan, dir, shards, head).map(|(errs, _)| errs)
+}
+
+/// Totals of a judged evidence set (the nightly's marker, D-115).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Counts {
+    /// Mutants with an outcome other than unviable.
+    pub tested: usize,
+    pub caught: usize,
+}
+
+/// [`judge`], with the totals.
+pub fn judge_counted(
+    plan: &Plan,
+    dir: Option<&Path>,
+    shards: usize,
+    head: &Tree,
+) -> Result<(Vec<String>, Counts), String> {
     let mut errs = vec![];
     if shards == 0 {
         return Err("--mutants-shards must be at least 1".into());
@@ -882,7 +919,11 @@ pub fn judge(
             )
         },
     );
-    Ok(errs)
+    let counts = Counts {
+        tested: tested.len(),
+        caught: caught.len(),
+    };
+    Ok((errs, counts))
 }
 
 #[cfg(test)]

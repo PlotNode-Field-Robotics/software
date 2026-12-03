@@ -41,6 +41,37 @@ fn plan_emptiness_needs_both_lists_empty() {
     assert_eq!(pkgs.runs(), vec!["packages"]);
 }
 
+/// D-115: the nightly's full run is one run, `full`, never empty, with
+/// every unit of the head tree and nothing counted as changed.
+#[test]
+fn full_plan_is_the_full_run_over_every_unit() {
+    let t = tree(&[
+        ("crates/v/Cargo.toml", MANIFEST),
+        ("crates/v/src/lib.rs", LIB),
+    ]);
+    let sc = scan(&t).unwrap();
+    let p = Plan::full(&sc);
+    assert!(p.full && !p.is_empty());
+    assert_eq!(p.runs(), vec!["full"]);
+    assert_eq!(p.head_units, sc.units);
+    assert!(!p.head_units.is_empty());
+    assert!(p.changed_units.is_empty() && p.diff_files.is_empty() && p.packages.is_empty());
+    // Full wins over any other list.
+    let both = Plan {
+        diff_files: vec!["crates/v/src/lib.rs".into()],
+        full: true,
+        ..Plan::default()
+    };
+    assert_eq!(both.runs(), vec!["full"]);
+    // Full evidence lives under run name `full`: none at all is missing.
+    let errs = judge(&p, Some(&tmp("full-none")), 2, &t).unwrap();
+    assert_eq!(errs.len(), 2, "{errs:?}");
+    assert!(
+        errs.iter()
+            .all(|e| e.starts_with("mutants-missing: planned mutants run `full shard "))
+    );
+}
+
 #[test]
 fn plan_diffs_only_changed_rust_files_under_crates() {
     let base = tree(&[

@@ -13,9 +13,18 @@
 //!   judge (`zoo-diff`; the PR's judge only inside the sandbox). A PR that changes judge paths needs a green one for
 //!   exactly its head, at most 36 h old.
 //!
+//! - `mutants-nightly-marker` (D-115): the nightly mutation run on main
+//!   (`.github/workflows/mutants-nightly.yml`, schedule or dispatch). The
+//!   judge requires the newest one to be at most 36 h old and green, else
+//!   every PR is blocked (a valid FLYNN card for exactly the PR head lets
+//!   it pass with a warning, as D-087 does for RINZLER). The nightly itself
+//!   mutates from the newest green one ([`last_green`]); with none it runs
+//!   the full workspace.
+//!
 //! The judge's shell only downloads data (`artifacts.json`, `run-<id>.json`,
 //! `marker-<artifact id>.json` into one directory); everything is decided
-//! here. Provenance comes from the API, never from the file: see
+//! here, by one provenance check for every marker kind ([`RunMarker`]).
+//! Provenance comes from the API, never from the file: see
 //! [`verify_api_dir`].
 
 use crate::util::{clean, is_commit, parse_utc};
@@ -33,8 +42,17 @@ pub const PR_WORKFLOW: &str = ".github/workflows/rinzler-pr.yml";
 pub const NIGHTLY_ARTIFACT: &str = "rinzler-last-run";
 /// Artifact of a run of main's workflow over a PR head (`pr_sha` input).
 pub const PR_ARTIFACT: &str = "rinzler-pr-marker";
+/// The nightly mutation run on main (D-115): schedule or dispatch, main's
+/// code only.
+pub const MUTANTS_WORKFLOW: &str = ".github/workflows/mutants-nightly.yml";
+/// Artifact of a nightly mutation run (its `last-run.json`).
+pub const MUTANTS_ARTIFACT: &str = "mutants-nightly-marker";
+pub const MUTANTS_FORMAT: &str = "mutants-nightly/1";
 /// Oldest marker the judge accepts.
 pub const MAX_AGE_SECS: i64 = 36 * 3600;
+/// Oldest green night the nightly mutates from ([`last_green`]); older
+/// (artifacts expire after 3 days anyway) means a full run.
+pub const ANCHOR_MAX_AGE_SECS: i64 = 7 * 24 * 3600;
 /// Largest marker file read.
 pub const MAX_MARKER: u64 = 64 * 1024;
 
@@ -109,6 +127,123 @@ pub fn check_stale(
     ))
 }
 
+/// `last-run.json` of a nightly mutation run (D-115).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MutantsMarker {
+    pub format: String,
+    /// Main's commit the run mutated.
+    pub sha: String,
+    pub run_id: u64,
+    pub event: String,
+    /// Unix seconds (UTC) when the verdict was written.
+    pub finished_at: i64,
+    /// The last green night's commit the run mutated from (the code changed
+    /// since it); None: a full run over the whole workspace.
+    pub anchor: Option<String>,
+    pub shards: u32,
+    /// Mutants with an outcome other than unviable, and how many were caught.
+    pub tested: u64,
+    pub caught: u64,
+    /// Errors of the lock comparison (`xtask mutants-nightly`).
+    pub errors: u64,
+    pub ok: bool,
+}
+
+/// Fail-closed check of a nightly mutation marker: format, clock, age, the
+/// commit it names, its anchor and its verdict.
+pub fn check_mutants(
+    m: &MutantsMarker,
+    now: i64,
+    max_age_secs: i64,
+    want_sha: Option<&str>,
+) -> Result<String, String> {
+    if m.format != MUTANTS_FORMAT {
+        return Err(format!(
+            "marker format {:?}, want {MUTANTS_FORMAT}",
+            clean(&m.format, 40)
+        ));
+    }
+    if m.finished_at > now + 300 {
+        return Err("marker is from the future".into());
+    }
+    let age = now - m.finished_at;
+    if age > max_age_secs {
+        return Err(format!(
+            "last nightly mutants run is stale: {}h old (max {}h)",
+            age / 3600,
+            max_age_secs / 3600
+        ));
+    }
+    if let Some(s) = want_sha
+        && m.sha != s
+    {
+        return Err(format!(
+            "last nightly mutants run was for {}, not {s}",
+            clean(&m.sha, 40)
+        ));
+    }
+    if m.anchor.as_deref().is_some_and(|a| !is_commit(a)) {
+        return Err("marker names a malformed anchor".into());
+    }
+    if !m.ok {
+        return Err(format!(
+            "last nightly mutants run did not pass ({} error(s))",
+            m.errors
+        ));
+    }
+    Ok(format!(
+        "last nightly mutants run {}h old, {}, {} mutants tested, {} caught",
+        age / 3600,
+        match &m.anchor {
+            Some(a) => format!("code changed since {}", clean(a, 40)),
+            None => "full run".to_string(),
+        },
+        m.tested,
+        m.caught
+    ))
+}
+
+/// What the provenance check needs from a marker: one verifier
+/// ([`verify_api_dir`]) for every kind.
+pub trait RunMarker: serde::de::DeserializeOwned {
+    fn sha(&self) -> &str;
+    fn run_id(&self) -> u64;
+    fn event(&self) -> &str;
+    /// The marker's own fail-closed check (format, age, commit, verdict).
+    fn check(&self, now: i64, max_age_secs: i64, want_sha: Option<&str>) -> Result<String, String>;
+}
+
+impl RunMarker for Marker {
+    fn sha(&self) -> &str {
+        &self.sha
+    }
+    fn run_id(&self) -> u64 {
+        self.run_id
+    }
+    fn event(&self) -> &str {
+        &self.event
+    }
+    fn check(&self, now: i64, max_age_secs: i64, want_sha: Option<&str>) -> Result<String, String> {
+        check_stale(self, now, max_age_secs, want_sha)
+    }
+}
+
+impl RunMarker for MutantsMarker {
+    fn sha(&self) -> &str {
+        &self.sha
+    }
+    fn run_id(&self) -> u64 {
+        self.run_id
+    }
+    fn event(&self) -> &str {
+        &self.event
+    }
+    fn check(&self, now: i64, max_age_secs: i64, want_sha: Option<&str>) -> Result<String, String> {
+        check_mutants(self, now, max_age_secs, want_sha)
+    }
+}
+
 /// Which marker the judge needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Want<'a> {
@@ -116,6 +251,35 @@ pub enum Want<'a> {
     Nightly,
     /// A run of main's workflow over exactly this PR head.
     PrHead(&'a str),
+    /// The newest nightly mutation run on main (D-115).
+    Mutants,
+}
+
+/// Where a wanted marker comes from: artifact name, workflow file, events.
+fn source(want: Want) -> (&'static str, &'static str, &'static [&'static str]) {
+    match want {
+        Want::Nightly => (
+            NIGHTLY_ARTIFACT,
+            WORKFLOW,
+            &["schedule", "workflow_dispatch"],
+        ),
+        Want::PrHead(_) => (PR_ARTIFACT, PR_WORKFLOW, &["workflow_dispatch"]),
+        Want::Mutants => (
+            MUTANTS_ARTIFACT,
+            MUTANTS_WORKFLOW,
+            &["schedule", "workflow_dispatch"],
+        ),
+    }
+}
+
+/// Which genuine candidate decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pick {
+    /// The newest (for a PR head: the newest for that head); its verdict is
+    /// the answer.
+    Newest,
+    /// The newest that passes every check (the nightly's anchor).
+    NewestGreen,
 }
 
 fn s<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
@@ -139,7 +303,7 @@ fn read_capped(p: &Path, cap: u64) -> Result<Option<String>, String> {
         .map_err(|e| format!("{}: {e}", p.display()))
 }
 
-/// Check the RINZLER marker the judge needs from the API data in `dir`:
+/// Check the marker the judge needs from the API data in `dir`:
 /// `artifacts.json` (the artifact list for the marker's name),
 /// `run-<id>.json` and `run-<id>-artifacts.json` (each candidate run and its
 /// artifact list) and `marker-<artifact id>.json`. `on_main(sha)` says
@@ -162,17 +326,52 @@ pub fn verify_api_dir(
     same_zoo: &dyn Fn(&str) -> Result<bool, String>,
     now: i64,
 ) -> Result<String, String> {
-    let (name, workflow, events): (&str, &str, &[&str]) = match want {
-        Want::Nightly => (
-            NIGHTLY_ARTIFACT,
-            WORKFLOW,
-            &["schedule", "workflow_dispatch"],
-        ),
-        Want::PrHead(_) => (PR_ARTIFACT, PR_WORKFLOW, &["workflow_dispatch"]),
+    let r = match want {
+        Want::Mutants => scan::<MutantsMarker>(dir, want, on_main, same_zoo, now, Pick::Newest),
+        _ => scan::<Marker>(dir, want, on_main, same_zoo, now, Pick::Newest),
     };
+    r.map(|(summary, _)| summary)
+}
+
+/// The nightly mutation run's anchor (D-115): main's commit of the newest
+/// green night, by exactly [`verify_api_dir`]'s provenance and marker
+/// checks (a red, failed, forged or foreign run is passed over), at most
+/// [`ANCHOR_MAX_AGE_SECS`] old. Ok((summary, commit)); Err(why) when there
+/// is none (or the data cannot be read): the nightly then runs in full.
+pub fn last_green(
+    dir: &Path,
+    on_main: &dyn Fn(&str) -> Result<bool, String>,
+    now: i64,
+) -> Result<(String, String), String> {
+    scan::<MutantsMarker>(
+        dir,
+        Want::Mutants,
+        on_main,
+        &|_| Ok(true),
+        now,
+        Pick::NewestGreen,
+    )
+}
+
+/// The one provenance check behind [`verify_api_dir`] and [`last_green`].
+/// Ok((summary, the marker's commit)).
+fn scan<M: RunMarker>(
+    dir: &Path,
+    want: Want,
+    on_main: &dyn Fn(&str) -> Result<bool, String>,
+    same_zoo: &dyn Fn(&str) -> Result<bool, String>,
+    now: i64,
+    pick: Pick,
+) -> Result<(String, String), String> {
+    let (name, workflow, events) = source(want);
     let what = match want {
         Want::Nightly => "the nightly RINZLER run on main".to_string(),
         Want::PrHead(sha) => format!("a RINZLER run for this PR head {sha}"),
+        Want::Mutants => "the nightly mutants run on main".to_string(),
+    };
+    let max_age = match pick {
+        Pick::Newest => MAX_AGE_SECS,
+        Pick::NewestGreen => ANCHOR_MAX_AGE_SECS,
     };
     let text = read_capped(&dir.join("artifacts.json"), 8 << 20)?
         .ok_or(format!("{what}: no artifact list; failing closed"))?;
@@ -195,6 +394,7 @@ pub fn verify_api_dir(
     // Newest first (RFC 3339 UTC strings sort by time).
     cands.sort_by(|a, b| s(b, &["created_at"]).cmp(&s(a, &["created_at"])));
     let mut skipped = 0;
+    let mut red = 0;
     for a in cands {
         let (Some(aid), Some(rid)) = (n(a, &["id"]), n(a, &["workflow_run", "id"])) else {
             skipped += 1;
@@ -222,63 +422,75 @@ pub fn verify_api_dir(
             skipped += 1;
             continue;
         }
-        let marker: Option<Marker> =
-            read_capped(&dir.join(format!("marker-{aid}.json")), MAX_MARKER)?
-                .and_then(|t| serde_json::from_str(&t).ok());
+        let marker: Option<M> = read_capped(&dir.join(format!("marker-{aid}.json")), MAX_MARKER)?
+            .and_then(|t| serde_json::from_str(&t).ok());
         let want_sha = match want {
-            Want::Nightly => head,
+            Want::Nightly | Want::Mutants => head,
             Want::PrHead(sha) => {
                 // Many PRs share the artifact name: the newest for this head.
                 match &marker {
-                    Some(m) if m.sha == sha => sha,
+                    Some(m) if m.sha() == sha => sha,
                     _ => continue,
                 }
             }
         };
-        let fail = |why: String| Err(format!("{what}: run {rid}: {why}; failing closed"));
-        if matches!(want, Want::PrHead(_)) && !same_zoo(head)? {
-            return fail(format!(
-                "it ran main's zoo at {head}, which differs from main's zoo/ now; dispatch rinzler-pr.yml again"
-            ));
+        // Outer Err: a hard error (I/O, git), propagated as it is; inner
+        // Err: this run's verdict.
+        let verdict = (|| -> Result<Result<String, String>, String> {
+            if matches!(want, Want::PrHead(_)) && !same_zoo(head)? {
+                return Ok(Err(format!(
+                    "it ran main's zoo at {head}, which differs from main's zoo/ now; dispatch rinzler-pr.yml again"
+                )));
+            }
+            if s(&run, &["conclusion"]) != Some("success") {
+                return Ok(Err(format!(
+                    "concluded {:?}, not success",
+                    clean(s(&run, &["conclusion"]).unwrap_or("none"), 40)
+                )));
+            }
+            let same_name = read_capped(&dir.join(format!("run-{rid}-artifacts.json")), 1 << 20)?
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                .and_then(|v| v.get("artifacts").and_then(Value::as_array).cloned())
+                .map(|v| v.iter().filter(|x| s(x, &["name"]) == Some(name)).count());
+            if same_name != Some(1) {
+                return Ok(Err(format!(
+                    "the run must hold exactly one {name} artifact (found {same_name:?})"
+                )));
+            }
+            let Some(m) = &marker else {
+                return Ok(Err("no readable marker".into()));
+            };
+            if m.run_id() != rid || m.event() != event {
+                return Ok(Err(format!(
+                    "marker names run {} ({}), not this run ({event})",
+                    m.run_id(),
+                    clean(m.event(), 40)
+                )));
+            }
+            let created = s(a, &["created_at"])
+                .ok_or(format!("{what}: artifact without created_at"))
+                .and_then(parse_utc)?;
+            if now - created > max_age || created > now + 300 {
+                return Ok(Err(format!(
+                    "{}h old (max {}h)",
+                    (now - created) / 3600,
+                    max_age / 3600
+                )));
+            }
+            Ok(m.check(now, max_age, Some(want_sha)))
+        })()?;
+        match (verdict, pick) {
+            (Ok(ok), _) => return Ok((format!("{what}: run {rid}: {ok}"), want_sha.to_string())),
+            (Err(why), Pick::Newest) => {
+                return Err(format!("{what}: run {rid}: {why}; failing closed"));
+            }
+            (Err(_), Pick::NewestGreen) => red += 1,
         }
-        if s(&run, &["conclusion"]) != Some("success") {
-            return fail(format!(
-                "concluded {:?}, not success",
-                clean(s(&run, &["conclusion"]).unwrap_or("none"), 40)
-            ));
-        }
-        let same_name = read_capped(&dir.join(format!("run-{rid}-artifacts.json")), 1 << 20)?
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .and_then(|v| v.get("artifacts").and_then(Value::as_array).cloned())
-            .map(|v| v.iter().filter(|x| s(x, &["name"]) == Some(name)).count());
-        if same_name != Some(1) {
-            return fail(format!(
-                "the run must hold exactly one {name} artifact (found {same_name:?})"
-            ));
-        }
-        let Some(m) = marker else {
-            return fail("no readable marker".into());
-        };
-        if m.run_id != rid || m.event != event {
-            return fail(format!(
-                "marker names run {} ({}), not this run ({event})",
-                m.run_id,
-                clean(&m.event, 40)
-            ));
-        }
-        let created = s(a, &["created_at"])
-            .ok_or(format!("{what}: artifact without created_at"))
-            .and_then(parse_utc)?;
-        if now - created > MAX_AGE_SECS || created > now + 300 {
-            return fail(format!(
-                "{}h old (max {}h)",
-                (now - created) / 3600,
-                MAX_AGE_SECS / 3600
-            ));
-        }
-        return check_stale(&m, now, MAX_AGE_SECS, Some(want_sha))
-            .map(|ok| format!("{what}: run {rid}: {ok}"))
-            .or_else(fail);
+    }
+    if pick == Pick::NewestGreen && red > 0 {
+        return Err(format!(
+            "{what}: no green run ({red} red or unusable, {skipped} not from a completed run of main's {workflow})"
+        ));
     }
     Err(format!(
         "{what}: none found ({skipped} artifact(s) not from a completed run of main's {workflow}); failing closed"
@@ -305,6 +517,273 @@ mod tests {
             zoo_diff_ok: ok,
             ok,
         }
+    }
+
+    fn mutants_marker(sha: &str, at: i64, ok: bool) -> MutantsMarker {
+        MutantsMarker {
+            format: MUTANTS_FORMAT.into(),
+            sha: sha.into(),
+            run_id: 7,
+            event: "schedule".into(),
+            finished_at: at,
+            anchor: Some(PR.into()),
+            shards: 24,
+            tested: 40,
+            caught: 38,
+            errors: if ok { 0 } else { 2 },
+            ok,
+        }
+    }
+
+    /// D-115: the nightly mutants marker's own check, with exact messages.
+    #[test]
+    fn mutants_marker_check_fails_closed() {
+        let max = MAX_AGE_SECS;
+        let m = mutants_marker(MAIN, NOW - 7200, true);
+        assert_eq!(
+            check_mutants(&m, NOW, max, Some(MAIN)).unwrap(),
+            format!(
+                "last nightly mutants run 2h old, code changed since {PR}, 40 mutants tested, 38 caught"
+            )
+        );
+        let mut full = m.clone();
+        full.anchor = None;
+        assert_eq!(
+            check_mutants(&full, NOW, max, None).unwrap(),
+            "last nightly mutants run 2h old, full run, 40 mutants tested, 38 caught"
+        );
+        // Exactly 36 h is fresh, one second more is stale; 300 s of skew.
+        assert!(check_mutants(&mutants_marker(MAIN, NOW - max, true), NOW, max, None).is_ok());
+        let e =
+            check_mutants(&mutants_marker(MAIN, NOW - max - 1, true), NOW, max, None).unwrap_err();
+        assert_eq!(e, "last nightly mutants run is stale: 36h old (max 36h)");
+        assert!(check_mutants(&mutants_marker(MAIN, NOW + 300, true), NOW, max, None).is_ok());
+        let e = check_mutants(&mutants_marker(MAIN, NOW + 301, true), NOW, max, None).unwrap_err();
+        assert_eq!(e, "marker is from the future");
+        let e = check_mutants(&m, NOW, max, Some(PR)).unwrap_err();
+        assert_eq!(
+            e,
+            format!("last nightly mutants run was for {MAIN}, not {PR}")
+        );
+        let e = check_mutants(&mutants_marker(MAIN, NOW - 60, false), NOW, max, None).unwrap_err();
+        assert_eq!(e, "last nightly mutants run did not pass (2 error(s))");
+        let mut bad = m.clone();
+        bad.anchor = Some("main".into());
+        assert_eq!(
+            check_mutants(&bad, NOW, max, None).unwrap_err(),
+            "marker names a malformed anchor"
+        );
+        // A RINZLER marker's format is not a mutants marker's.
+        let mut other = m.clone();
+        other.format = MARKER_FORMAT.into();
+        assert!(
+            check_mutants(&other, NOW, max, None)
+                .unwrap_err()
+                .starts_with("marker format \"rinzler-last-run/1\"")
+        );
+        // A RINZLER marker does not even parse as a mutants marker.
+        let r = serde_json::to_string(&marker(MAIN, NOW, true)).unwrap();
+        assert!(serde_json::from_str::<MutantsMarker>(&r).is_err());
+    }
+
+    /// D-115 (and D-087's pattern): the newest nightly mutants run on main
+    /// must exist, be genuine, fresh and green; red, stale and forged
+    /// markers block.
+    #[test]
+    fn mutants_nightly_marker_fails_closed() {
+        let mut api = Api::new("mutants");
+        api.write("artifacts.json", &json!({"artifacts": []}));
+        let e = api.check(Want::Mutants).unwrap_err();
+        assert!(
+            e.starts_with("the nightly mutants run on main: none found"),
+            "{e}"
+        );
+        // Stale.
+        api.add(art(
+            1,
+            MUTANTS_ARTIFACT,
+            OLD,
+            Some((MAIN, NOW - 49 * 3600, true)),
+        ));
+        assert!(
+            api.check(Want::Mutants)
+                .unwrap_err()
+                .contains("old (max 36h)")
+        );
+        // Fresh and green.
+        api.add(art(
+            2,
+            MUTANTS_ARTIFACT,
+            FRESH,
+            Some((MAIN, NOW - 4800, true)),
+        ));
+        assert!(api.check(Want::Mutants).unwrap().starts_with(
+            "the nightly mutants run on main: run 1002: last nightly mutants run 1h old"
+        ));
+        // Forged look-alikes are not candidates: a push or pull_request run,
+        // RINZLER's workflow, the PR RINZLER workflow, a fork.
+        for (id, event, path, fork) in [
+            (3, "push", MUTANTS_WORKFLOW, false),
+            (4, "pull_request", MUTANTS_WORKFLOW, false),
+            (5, "schedule", WORKFLOW, false),
+            (6, "workflow_dispatch", PR_WORKFLOW, false),
+            (7, "schedule", MUTANTS_WORKFLOW, true),
+        ] {
+            let mut x = art(
+                id,
+                MUTANTS_ARTIFACT,
+                "2026-12-01T09:00:00Z",
+                Some((MAIN, NOW - 600, false)),
+            );
+            (x.event, x.path, x.fork) = (event, path, fork);
+            api.add(x);
+        }
+        assert!(api.check(Want::Mutants).is_ok());
+        // A RINZLER artifact never counts as a mutants one, and back.
+        api.add(art(
+            8,
+            NIGHTLY_ARTIFACT,
+            "2026-12-01T09:01:00Z",
+            Some((MAIN, NOW - 500, false)),
+        ));
+        assert!(api.check(Want::Mutants).is_ok());
+        // A newer genuine red night blocks.
+        api.add(art(
+            9,
+            MUTANTS_ARTIFACT,
+            "2026-12-01T09:05:00Z",
+            Some((MAIN, NOW - 400, false)),
+        ));
+        assert_eq!(
+            api.check(Want::Mutants).unwrap_err(),
+            "the nightly mutants run on main: run 1009: last nightly mutants run did not pass (2 error(s)); failing closed"
+        );
+        // A newer genuine run that failed blocks, whatever its marker says.
+        let mut x = art(
+            10,
+            MUTANTS_ARTIFACT,
+            "2026-12-01T09:06:00Z",
+            Some((MAIN, NOW - 300, true)),
+        );
+        x.conclusion = "failure";
+        api.add(x);
+        assert!(
+            api.check(Want::Mutants)
+                .unwrap_err()
+                .contains("not success")
+        );
+        // A forged marker in a genuine run: another run's id, or the RINZLER format.
+        api.add(art(
+            11,
+            MUTANTS_ARTIFACT,
+            "2026-12-01T09:07:00Z",
+            Some((MAIN, NOW - 200, true)),
+        ));
+        assert!(api.check(Want::Mutants).is_ok());
+        let mut m = mutants_marker(MAIN, NOW - 200, true);
+        m.run_id = 77;
+        api.write("marker-11.json", &serde_json::to_value(&m).unwrap());
+        assert!(
+            api.check(Want::Mutants)
+                .unwrap_err()
+                .contains("marker names run 77")
+        );
+        api.write(
+            "marker-11.json",
+            &serde_json::to_value(marker(MAIN, NOW - 200, true)).unwrap(),
+        );
+        assert!(
+            api.check(Want::Mutants)
+                .unwrap_err()
+                .contains("no readable marker")
+        );
+    }
+
+    /// D-115: the nightly's anchor is the newest green night, by the same
+    /// checks; red, failed and forged nights are passed over, and with none
+    /// the nightly runs in full.
+    #[test]
+    fn last_green_is_the_newest_genuine_green_night() {
+        let on_main = |sha: &str| Ok(sha == MAIN);
+        let mut api = Api::new("anchor");
+        api.write("artifacts.json", &json!({"artifacts": []}));
+        assert!(
+            last_green(&api.dir, &on_main, NOW)
+                .unwrap_err()
+                .contains("none found")
+        );
+        // A two-day-old green night is still an anchor (7 days max).
+        api.add(art(
+            1,
+            MUTANTS_ARTIFACT,
+            OLD,
+            Some((MAIN, NOW - 49 * 3600, true)),
+        ));
+        let (summary, sha) = last_green(&api.dir, &on_main, NOW).unwrap();
+        assert_eq!(sha, MAIN);
+        assert!(summary.contains("run 1001"), "{summary}");
+        // A newer red night is passed over, so is a newer failed one.
+        api.add(art(
+            2,
+            MUTANTS_ARTIFACT,
+            FRESH,
+            Some((MAIN, NOW - 4800, false)),
+        ));
+        let mut x = art(
+            3,
+            MUTANTS_ARTIFACT,
+            "2026-12-01T08:10:00Z",
+            Some((MAIN, NOW - 4000, true)),
+        );
+        x.conclusion = "failure";
+        api.add(x);
+        // A newer forged green one (a push run) is not a candidate.
+        let mut x = art(
+            4,
+            MUTANTS_ARTIFACT,
+            "2026-12-01T08:20:00Z",
+            Some((MAIN, NOW - 3000, true)),
+        );
+        x.event = "push";
+        api.add(x);
+        assert!(
+            last_green(&api.dir, &on_main, NOW)
+                .unwrap()
+                .0
+                .contains("run 1001")
+        );
+        // A newer genuine green night wins.
+        api.add(art(
+            5,
+            MUTANTS_ARTIFACT,
+            "2026-12-01T08:30:00Z",
+            Some((MAIN, NOW - 2000, true)),
+        ));
+        assert!(
+            last_green(&api.dir, &on_main, NOW)
+                .unwrap()
+                .0
+                .contains("run 1005")
+        );
+        // Older than 7 days: no anchor (a full run).
+        let mut api = Api::new("anchor-old");
+        api.add(art(
+            1,
+            MUTANTS_ARTIFACT,
+            "2026-11-20T08:00:00Z",
+            Some((MAIN, NOW - 8 * 86400, true)),
+        ));
+        let e = last_green(&api.dir, &on_main, NOW).unwrap_err();
+        assert!(e.contains("no green run (1 red or unusable"), "{e}");
+        // A commit not on main is never an anchor.
+        let mut api = Api::new("anchor-off-main");
+        api.add(art(
+            1,
+            MUTANTS_ARTIFACT,
+            FRESH,
+            Some((MAIN, NOW - 600, true)),
+        ));
+        assert!(last_green(&api.dir, &|_| Ok(false), NOW).is_err());
     }
 
     #[test]
@@ -362,6 +841,8 @@ mod tests {
     ) -> Art<'a> {
         let (event, path) = if name == PR_ARTIFACT {
             ("workflow_dispatch", PR_WORKFLOW)
+        } else if name == MUTANTS_ARTIFACT {
+            ("schedule", MUTANTS_WORKFLOW)
         } else {
             ("schedule", WORKFLOW)
         };
@@ -412,13 +893,18 @@ mod tests {
                 &json!({"artifacts": [{"name": x.name}, {"name": "other"}]}),
             );
             if let Some((sha, at, ok)) = x.marker {
-                let mut m = marker(sha, at, ok);
-                m.run_id = rid;
-                m.event = x.event.into();
-                self.write(
-                    &format!("marker-{}.json", x.id),
-                    &serde_json::to_value(&m).unwrap(),
-                );
+                let v = if x.name == MUTANTS_ARTIFACT {
+                    let mut m = mutants_marker(sha, at, ok);
+                    m.run_id = rid;
+                    m.event = x.event.into();
+                    serde_json::to_value(&m).unwrap()
+                } else {
+                    let mut m = marker(sha, at, ok);
+                    m.run_id = rid;
+                    m.event = x.event.into();
+                    serde_json::to_value(&m).unwrap()
+                };
+                self.write(&format!("marker-{}.json", x.id), &v);
             }
             self.write("artifacts.json", &json!({"artifacts": self.artifacts}));
         }
