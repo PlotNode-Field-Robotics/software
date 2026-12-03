@@ -33,10 +33,12 @@ use crate::results::{CheckRun, EntryResult, Outcome, Status};
 use crate::synth;
 use crate::util::truncate;
 use crate::zoo::{self, Entry, Zoo};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 
+#[derive(Clone)]
 pub struct Config {
     /// The tree under test: a git work tree; its HEAD is "main".
     pub repo: PathBuf,
@@ -52,6 +54,14 @@ pub struct Config {
     /// (it edits a file main does not have yet) counts as not caught here,
     /// instead of a runner error. The head side never sets this.
     pub inapplicable_ok: bool,
+    /// Isolate the entries from each other (`run_all`): what an entry leaves
+    /// running is killed, an entry starts only when nothing of an earlier
+    /// one runs, and each gets its own TMPDIR. On the native path every
+    /// entry shares this machine or container. Off only in unit tests, which
+    /// share the machine with other tests.
+    pub isolate: bool,
+    /// This entry's own TMPDIR (set by `run_all` when isolating).
+    pub tmp: Option<PathBuf>,
 }
 
 /// A synthetic, well-formed FLYNN KEY fingerprint. No card exists for it,
@@ -79,6 +89,11 @@ fn command(program: &Path, cwd: Option<&Path>, cfg: &Config) -> Command {
             c.env(k, v);
         }
     }
+    if let Some(t) = &cfg.tmp {
+        c.env("TMPDIR", t);
+    }
+    // Its own process group, killed when it returns (`finish`).
+    c.process_group(0);
     c.env("LC_ALL", "C")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -94,12 +109,38 @@ fn command(program: &Path, cwd: Option<&Path>, cfg: &Config) -> Command {
 }
 
 fn exec(mut c: Command, what: &str) -> Result<Out, String> {
-    let o = c.output().map_err(|e| format!("cannot run {what}: {e}"))?;
+    c.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = c.spawn().map_err(|e| format!("cannot run {what}: {e}"))?;
+    finish(child, what)
+}
+
+/// Wait for a command started by `command` (the leader of its own process
+/// group), then kill what is left of its group: a helper it started in the
+/// background must not outlive the step.
+fn finish(child: Child, what: &str) -> Result<Out, String> {
+    let group = child.id();
+    let o = child.wait_with_output();
+    kill(&[format!("-{group}")]);
+    let o = o.map_err(|e| format!("cannot run {what}: {e}"))?;
     Ok(Out {
         code: o.status.code(),
         stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
     })
+}
+
+/// SIGKILL to each target (a pid, or `-<pgid>` for a whole process group)
+/// with the shell's `kill` (std has none). A target already gone is fine.
+fn kill(targets: &[String]) {
+    let _ = Command::new("sh")
+        .args(["-c", "kill -s KILL -- \"$@\" 2>/dev/null", "sh"])
+        .args(targets)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 fn git(
@@ -364,7 +405,6 @@ fn run_bin(cfg: &Config, name: &str, args: &[&str], cwd: Option<&Path>) -> Resul
 /// Like `run_bin`, with `input` on stdin.
 fn run_bin_stdin(cfg: &Config, name: &str, args: &[&str], input: &str) -> Result<Out, String> {
     use std::io::Write;
-    use std::process::Stdio;
     let mut c = command(&cfg.bin_dir.join(name), None, cfg);
     c.args(args)
         .stdin(Stdio::piped())
@@ -374,15 +414,9 @@ fn run_bin_stdin(cfg: &Config, name: &str, args: &[&str], input: &str) -> Result
     let mut stdin = child.stdin.take().ok_or("no stdin")?;
     let data = input.to_string();
     let writer = std::thread::spawn(move || stdin.write_all(data.as_bytes()));
-    let o = child
-        .wait_with_output()
-        .map_err(|e| format!("cannot run {name}: {e}"))?;
+    let o = finish(child, name);
     let _ = writer.join();
-    Ok(Out {
-        code: o.status.code(),
-        stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
-    })
+    o
 }
 
 /// The judge's two metadata scans as one check: `meta --commits` over the range and
@@ -835,18 +869,21 @@ fn native_tests(
     list: &Path,
     junit: &Path,
 ) -> Result<(Out, Out), String> {
+    // The entry's own target dir (new with its scratch dir): no build output
+    // or fingerprint an earlier entry's tests could have touched.
+    let target = s.dir.join("target");
     // nextest's store dir defaults to `target/nextest` under the workspace
     // root (not CARGO_TARGET_DIR); look in both, newest run only.
     let candidates = [
         s.head_tree.join("target/nextest/gate/junit.xml"),
-        cfg.target_dir.join("nextest/gate/junit.xml"),
+        target.join("nextest/gate/junit.xml"),
     ];
     for c in &candidates {
         let _ = std::fs::remove_file(c);
     }
 
     let mut c = command(Path::new("cargo"), Some(&s.head_tree), cfg);
-    c.args([
+    c.env("CARGO_TARGET_DIR", &target).args([
         "nextest",
         "list",
         "-p",
@@ -865,7 +902,7 @@ fn native_tests(
         p(&s.repo.join("crates/xtask/nextest-gate.toml"))?
     );
     let mut c = command(Path::new("cargo"), Some(&s.head_tree), cfg);
-    c.args([
+    c.env("CARGO_TARGET_DIR", &target).args([
         "nextest",
         "run",
         "-p",
@@ -1582,15 +1619,268 @@ fn run_one(cfg: &Config, zoo: &Zoo, e: &Entry) -> EntryResult {
 }
 
 pub fn run_all(cfg: &Config, zoo: &Zoo, only: Option<&[String]>) -> Vec<EntryResult> {
+    run_all_in(cfg, zoo, only, Path::new("/proc"))
+}
+
+/// `run_all` with the process table at `proc`.
+fn run_all_in(cfg: &Config, zoo: &Zoo, only: Option<&[String]>, proc: &Path) -> Vec<EntryResult> {
+    let guard = cfg
+        .isolate
+        .then(|| Guard::new(proc, &cargo_configs(&cfg.work)));
     zoo.entries
         .iter()
         .filter(|e| only.is_none_or(|o| o.contains(&e.meta.id)))
         .map(|e| {
-            let r = run_entry(cfg, zoo, e);
+            let r = match &guard {
+                Some(g) => isolated(cfg, zoo, e, g),
+                None => run_entry(cfg, zoo, e),
+            };
             eprintln!("rinzler: {} -> {:?}", r.id, r.status);
             r
         })
         .collect()
+}
+
+/// An entry the runner could not judge.
+fn errored(e: &Entry, detail: String) -> EntryResult {
+    EntryResult {
+        id: e.meta.id.clone(),
+        class: e.meta.class.clone(),
+        expected: e.meta.expected.clone(),
+        status: Status::Error,
+        checks: BTreeMap::new(),
+        detail,
+    }
+}
+
+/// One entry, isolated from the earlier ones: it starts only when nothing
+/// they started still runs and no cargo config file changed, with its own
+/// new TMPDIR; what it leaves running is killed when it ends. Fails closed:
+/// an entry that cannot be isolated is an Error.
+fn isolated(cfg: &Config, zoo: &Zoo, e: &Entry, g: &Result<Guard, String>) -> EntryResult {
+    let ready = g.clone().and_then(|g| {
+        let left = g.leftovers()?;
+        if !left.is_empty() {
+            g.sweep()?;
+            return Err(format!(
+                "still running from an earlier entry: {}",
+                describe(&left)
+            ));
+        }
+        let changed = g.changed();
+        if !changed.is_empty() {
+            return Err(format!(
+                "changed since the run began (cargo reads it): {}",
+                changed.join(", ")
+            ));
+        }
+        fresh_tmp(&cfg.work)
+    });
+    let tmp = match ready {
+        Ok(t) => t,
+        Err(err) => return errored(e, format!("isolation: {err}")),
+    };
+    let ecfg = Config {
+        tmp: Some(tmp),
+        ..cfg.clone()
+    };
+    let r = run_entry(&ecfg, zoo, e);
+    if let Ok(g) = g {
+        let _ = g.sweep();
+    }
+    r
+}
+
+/// A new directory under `work` with a name nobody could know in advance
+/// (64 random bits: the std hasher's keys come from the OS): an entry's
+/// TMPDIR. It is created here, so it cannot be one planted earlier.
+fn fresh_tmp(work: &Path) -> Result<PathBuf, String> {
+    use std::hash::{BuildHasher, Hasher};
+    let n = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    let d = work.join(format!("tmp-{n:016x}"));
+    std::fs::create_dir_all(work).map_err(|err| format!("{}: {err}", work.display()))?;
+    std::fs::create_dir(&d).map_err(|err| format!("{}: {err}", d.display()))?;
+    Ok(d)
+}
+
+/// The cargo config files a later entry's cargo would read that an entry's
+/// tests could write: `.cargo/config[.toml]` in `work` and every directory
+/// above it, and in CARGO_HOME (default `$HOME/.cargo`).
+fn cargo_configs(work: &Path) -> Vec<PathBuf> {
+    let home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")));
+    let mut v = vec![];
+    for d in work.ancestors() {
+        for f in ["config", "config.toml"] {
+            v.push(d.join(".cargo").join(f));
+        }
+    }
+    if let Some(h) = home {
+        for f in ["config", "config.toml"] {
+            v.push(h.join(f));
+        }
+    }
+    v
+}
+
+/// A process as /proc shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Proc {
+    pid: u32,
+    /// Start time (clock ticks after boot): with the pid, names one process.
+    start: u64,
+    uid: u32,
+    /// The first words of its command line, for the report.
+    what: String,
+}
+
+/// `(state, start time)` from the text of `/proc/<pid>/stat`. The name in
+/// parentheses may hold spaces and `)`, so fields count from the last `)`.
+fn stat_fields(stat: &str) -> Option<(char, u64)> {
+    let rest = stat.rsplit_once(')')?.1;
+    let f: Vec<&str> = rest.split_whitespace().collect();
+    Some((f.first()?.chars().next()?, f.get(19)?.parse().ok()?))
+}
+
+/// The real uid from the text of `/proc/<pid>/status` (its `Uid:` line;
+/// unlike the owner of `/proc/<pid>`, a process cannot hide it by making
+/// itself non-dumpable).
+fn status_uid(status: &str) -> Option<u32> {
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("Uid:"))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// Every running process under `proc` (normally /proc); zombies (already
+/// dead, waiting to be reaped) are not running.
+fn processes(proc: &Path) -> Result<Vec<Proc>, String> {
+    let rd = std::fs::read_dir(proc).map_err(|err| format!("{}: {err}", proc.display()))?;
+    let mut v = vec![];
+    for d in rd.flatten() {
+        let Some(pid) = d.file_name().to_str().and_then(|n| n.parse().ok()) else {
+            continue;
+        };
+        let dir = d.path();
+        // A process that ended meanwhile has no files any more.
+        let (Ok(status), Ok(stat)) = (
+            std::fs::read_to_string(dir.join("status")),
+            std::fs::read_to_string(dir.join("stat")),
+        ) else {
+            continue;
+        };
+        let (Some(uid), Some((state, start))) = (status_uid(&status), stat_fields(&stat)) else {
+            continue;
+        };
+        if state == 'Z' || state == 'X' {
+            continue;
+        }
+        let cmd = std::fs::read(dir.join("cmdline")).unwrap_or_default();
+        let words: Vec<String> = cmd
+            .split(|b| *b == 0)
+            .filter(|w| !w.is_empty())
+            .take(3)
+            .map(|w| String::from_utf8_lossy(w).into_owned())
+            .collect();
+        v.push(Proc {
+            pid,
+            start,
+            uid,
+            what: truncate(&words.join(" "), 80),
+        });
+    }
+    Ok(v)
+}
+
+/// The processes of user `uid`, other than `me`, that were not running
+/// at the start (`before`: pid and start time, so a reused pid is new).
+fn left_over(now: Vec<Proc>, before: &BTreeSet<(u32, u64)>, uid: u32, me: u32) -> Vec<Proc> {
+    now.into_iter()
+        .filter(|p| p.uid == uid && p.pid != me && !before.contains(&(p.pid, p.start)))
+        .collect()
+}
+
+/// `pid 12 (sh -c ...), pid 13 (...)`.
+fn describe(ps: &[Proc]) -> String {
+    ps.iter()
+        .map(|p| format!("pid {} ({})", p.pid, p.what))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Entry isolation: what ran and what the cargo config files held when the
+/// run began. Between two entries rinzler has no child, so any other process
+/// of this user that started since was left behind by an entry.
+#[derive(Clone)]
+struct Guard {
+    proc: PathBuf,
+    uid: u32,
+    me: u32,
+    before: BTreeSet<(u32, u64)>,
+    configs: Vec<(PathBuf, Option<Vec<u8>>)>,
+}
+
+impl Guard {
+    fn new(proc: &Path, configs: &[PathBuf]) -> Result<Guard, String> {
+        let me = proc.join("self/status");
+        let uid = std::fs::read_to_string(&me)
+            .ok()
+            .and_then(|t| status_uid(&t))
+            .ok_or(format!("{}: no Uid line", me.display()))?;
+        let before = processes(proc)?
+            .into_iter()
+            .map(|p| (p.pid, p.start))
+            .collect();
+        Ok(Guard {
+            proc: proc.to_path_buf(),
+            uid,
+            me: std::process::id(),
+            before,
+            configs: configs
+                .iter()
+                .map(|f| (f.clone(), std::fs::read(f).ok()))
+                .collect(),
+        })
+    }
+
+    /// What runs now that did not when the run began.
+    fn leftovers(&self) -> Result<Vec<Proc>, String> {
+        Ok(left_over(
+            processes(&self.proc)?,
+            &self.before,
+            self.uid,
+            self.me,
+        ))
+    }
+
+    /// Kill every leftover until none runs (about two seconds at most);
+    /// what still runs then is returned.
+    fn sweep(&self) -> Result<Vec<Proc>, String> {
+        for _ in 0..40 {
+            let left = self.leftovers()?;
+            if left.is_empty() {
+                return Ok(left);
+            }
+            kill(&left.iter().map(|p| p.pid.to_string()).collect::<Vec<_>>());
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        self.leftovers()
+    }
+
+    /// The cargo config files that differ from the run's start.
+    fn changed(&self) -> Vec<String> {
+        self.configs
+            .iter()
+            .filter(|(f, was)| std::fs::read(f).ok() != *was)
+            .map(|(f, _)| f.display().to_string())
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -1904,6 +2194,8 @@ exit $c
             target_dir: root.join("target"),
             now: 1_000_000,
             inapplicable_ok: false,
+            isolate: false,
+            tmp: None,
         };
         H {
             _lock: lock,
@@ -3325,5 +3617,426 @@ exit $c
         assert_eq!(ids, ["one", "three"]);
         std::fs::remove_dir_all(&h.cfg.work).unwrap();
         assert!(run_all(&h.cfg, &z, Some(&["none".to_string()])).is_empty());
+    }
+
+    /// The real uid of this test process, as /proc gives it.
+    fn my_uid() -> u32 {
+        status_uid(&std::fs::read_to_string("/proc/self/status").unwrap()).unwrap()
+    }
+
+    /// An empty scratch dir for the isolation tests.
+    fn iso_root(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rinzler-iso-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A synthetic `/proc/<pid>` under `root` (the name in its stat line
+    /// holds `)` and spaces, as a hostile process could choose).
+    fn fake_proc(root: &Path, pid: &str, state: char, start: u64, uid: u32, cmd: &[u8]) {
+        let d = root.join(pid);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("stat"),
+            format!("{pid} (a) b) {state} 1 {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 {start} 0 0\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("status"),
+            format!("Name:\ta\nState:\t{state}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t0\n"),
+        )
+        .unwrap();
+        std::fs::write(d.join("cmdline"), cmd).unwrap();
+    }
+
+    /// A pid no process can have (above the kernel's largest pid_max), so a
+    /// sweep's kill of it reaches nothing.
+    const NO_PID: u32 = 4_194_400;
+
+    fn plain_cfg(root: &Path) -> Config {
+        Config {
+            repo: root.join("repo"),
+            bin_dir: root.join("bin"),
+            work: root.join("work"),
+            target_dir: root.join("target"),
+            now: 0,
+            inapplicable_ok: false,
+            isolate: false,
+            tmp: None,
+        }
+    }
+
+    #[test]
+    fn every_command_gets_the_entry_s_tmpdir_when_it_has_one() {
+        let root = iso_root("cmd-tmp");
+        let mut cfg = plain_cfg(&root);
+        let tmpdir = |c: &Command| -> Vec<Option<PathBuf>> {
+            c.get_envs()
+                .filter(|(k, _)| *k == "TMPDIR")
+                .map(|(_, v)| v.map(PathBuf::from))
+                .collect()
+        };
+        let runner_s: Vec<Option<PathBuf>> = std::env::var_os("TMPDIR")
+            .map(|v| Some(PathBuf::from(v)))
+            .into_iter()
+            .collect();
+        assert_eq!(tmpdir(&command(Path::new("true"), None, &cfg)), runner_s);
+        cfg.tmp = Some(PathBuf::from("/x/entry-tmp"));
+        assert_eq!(
+            tmpdir(&command(Path::new("true"), None, &cfg)),
+            [Some(PathBuf::from("/x/entry-tmp"))]
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn each_command_leads_its_own_process_group() {
+        let root = iso_root("pgrp");
+        let mut c = command(Path::new("sh"), None, &plain_cfg(&root));
+        c.args(["-c", "echo $$; cat /proc/$$/stat"]);
+        let o = exec(c, "sh").unwrap();
+        let mut lines = o.stdout.lines();
+        let pid = lines.next().unwrap().to_string();
+        let stat = lines.next().unwrap();
+        let rest: Vec<&str> = stat
+            .rsplit_once(')')
+            .unwrap()
+            .1
+            .split_whitespace()
+            .collect();
+        assert_eq!(rest[2], pid, "{stat}");
+        assert_ne!(pid, std::process::id().to_string());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Wait (up to two seconds) for `pid` to be gone or a zombie.
+    fn ends(pid: &str) -> bool {
+        (0..100).any(|_| {
+            let dead = std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |t| {
+                stat_fields(&t).is_some_and(|(s, _)| s == 'Z' || s == 'X')
+            });
+            if !dead {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            dead
+        })
+    }
+
+    #[test]
+    fn a_helper_a_command_leaves_in_its_group_dies_when_it_returns() {
+        let root = iso_root("helper");
+        let mut c = command(Path::new("sh"), None, &plain_cfg(&root));
+        c.args(["-c", "sleep 60 > /dev/null 2>&1 & echo $!"]);
+        let o = exec(c, "sh").unwrap();
+        assert_eq!(o.code, Some(0));
+        let pid = o.stdout.trim().to_string();
+        assert!(pid.parse::<u32>().is_ok(), "{pid:?}");
+        assert!(ends(&pid), "pid {pid} survived its command");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn stat_fields_count_from_the_last_parenthesis() {
+        let line = "77 (x) y (z)) R 1 77 77 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 123456 0 0\n";
+        assert_eq!(stat_fields(line), Some(('R', 123456)));
+        assert_eq!(stat_fields(&line.replace("123456", "soon")), None);
+        assert_eq!(stat_fields("77 (x) R 1 2 3"), None);
+        assert_eq!(stat_fields("77 (x)"), None);
+        assert_eq!(
+            stat_fields("77 x R 1 77 77 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 9"),
+            None
+        );
+        let me = std::fs::read_to_string("/proc/self/stat").unwrap();
+        assert!(
+            stat_fields(&me).is_some_and(|(s, t)| s == 'R' && t > 0),
+            "{me}"
+        );
+    }
+
+    #[test]
+    fn status_uid_reads_the_real_uid() {
+        assert_eq!(
+            status_uid("Name:\tsh\nUid:\t1001\t0\t0\t0\nGid:\t5\n"),
+            Some(1001)
+        );
+        assert_eq!(status_uid("Name:\tsh\nGid:\t5\n"), None);
+        assert_eq!(status_uid("Uid:\tx\t1\n"), None);
+        assert_eq!(status_uid("Uid:\n"), None);
+    }
+
+    fn pr(pid: u32, start: u64, uid: u32, what: &str) -> Proc {
+        Proc {
+            pid,
+            start,
+            uid,
+            what: what.into(),
+        }
+    }
+
+    #[test]
+    fn left_over_is_this_user_s_new_processes_but_rinzler() {
+        let before = BTreeSet::from([(10, 5), (11, 6)]);
+        let now = vec![
+            pr(10, 5, 1, "old"),
+            pr(11, 7, 1, "reused pid"),
+            pr(12, 8, 1, "new"),
+            pr(13, 9, 2, "other user"),
+            pr(14, 9, 1, "rinzler"),
+        ];
+        assert_eq!(
+            left_over(now, &before, 1, 14),
+            [pr(11, 7, 1, "reused pid"), pr(12, 8, 1, "new")]
+        );
+    }
+
+    #[test]
+    fn describe_names_pid_and_command() {
+        assert_eq!(
+            describe(&[pr(3, 0, 0, "sh -c x"), pr(4, 0, 0, "")]),
+            "pid 3 (sh -c x), pid 4 ()"
+        );
+        assert_eq!(describe(&[]), "");
+    }
+
+    #[test]
+    fn processes_lists_running_processes_only() {
+        let root = iso_root("procs");
+        let u = my_uid();
+        fake_proc(&root, "41", 'S', 500, u, b"sh\0-c\0sleep 9\0extra\0");
+        fake_proc(&root, "42", 'Z', 501, u, b"");
+        fake_proc(&root, "43", 'X', 502, u, b"");
+        std::fs::create_dir_all(root.join("44")).unwrap(); // ended: no files left
+        fake_proc(&root, "self", 'S', 1, u, b"");
+        fake_proc(&root, "45", 'R', 503, 7, b"");
+        let long = format!("{}\0", "y".repeat(200));
+        fake_proc(&root, "46", 'S', 504, u, long.as_bytes());
+        fake_proc(&root, "47", 'S', 505, u, b"x\0");
+        std::fs::write(root.join("47/status"), "Name:\tx\n").unwrap(); // no Uid line
+        fake_proc(&root, "48", 'S', 506, u, b"x\0");
+        std::fs::write(root.join("48/stat"), "48 (x) S\n").unwrap(); // no start time
+        let mut v = processes(&root).unwrap();
+        v.sort_by_key(|p| p.pid);
+        assert_eq!(
+            v,
+            [
+                pr(41, 500, u, "sh -c sleep 9"),
+                pr(45, 503, 7, ""),
+                pr(46, 504, u, &format!("{}...", "y".repeat(80))),
+            ]
+        );
+        let err = processes(&root.join("missing")).unwrap_err();
+        assert!(
+            err.starts_with(&format!("{}: ", root.join("missing").display())),
+            "{err}"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_guard_names_what_started_after_it_and_returns_what_it_cannot_kill() {
+        let root = iso_root("guard");
+        let u = my_uid();
+        fake_proc(&root, "self", 'S', 1, u, b"");
+        fake_proc(&root, "41", 'S', 500, u, b"old\0");
+        let g = Guard::new(&root, &[]).unwrap();
+        assert_eq!(g.uid, u);
+        assert_eq!(g.me, std::process::id());
+        assert_eq!(g.before, BTreeSet::from([(41, 500)]));
+        assert_eq!(g.leftovers().unwrap(), []);
+        assert_eq!(g.sweep().unwrap(), []);
+        fake_proc(&root, &NO_PID.to_string(), 'S', 9, u, b"helper\0");
+        let helper = pr(NO_PID, 9, u, "helper");
+        assert_eq!(g.leftovers().unwrap(), std::slice::from_ref(&helper));
+        assert_eq!(g.sweep().unwrap(), [helper]);
+        std::fs::remove_dir_all(root.join(NO_PID.to_string())).unwrap();
+        assert_eq!(g.sweep().unwrap(), []);
+        let err = Guard::new(&root.join("none"), &[]).err().unwrap();
+        assert_eq!(
+            err,
+            format!("{}: no Uid line", root.join("none/self/status").display())
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_sweep_kills_a_leftover_that_left_its_process_group() {
+        use std::os::unix::fs::symlink;
+        use std::os::unix::process::ExitStatusExt;
+        let root = iso_root("sweep");
+        symlink("/proc/self", root.join("self")).unwrap();
+        let g = Guard::new(&root, &[]).unwrap();
+        // Like the zoo's outcome forger: its own process group.
+        let mut child = Command::new("sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        symlink(format!("/proc/{pid}"), root.join(pid.to_string())).unwrap();
+        let left = g.leftovers().unwrap();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!((left[0].pid, left[0].what.as_str()), (pid, "sleep 60"));
+        assert_eq!(g.sweep().unwrap(), []);
+        assert_eq!(child.wait().unwrap().signal(), Some(9));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_guard_sees_a_cargo_config_written_changed_or_removed() {
+        let root = iso_root("configs");
+        fake_proc(&root, "self", 'S', 1, my_uid(), b"");
+        let (a, b, c) = (
+            root.join("a.toml"),
+            root.join("b.toml"),
+            root.join("c.toml"),
+        );
+        std::fs::write(&a, "x").unwrap();
+        std::fs::write(&c, "y").unwrap();
+        let g = Guard::new(&root, &[a.clone(), b.clone(), c.clone()]).unwrap();
+        assert_eq!(g.changed(), Vec::<String>::new());
+        std::fs::write(&a, "x2").unwrap();
+        std::fs::write(&b, "new").unwrap();
+        let name = |p: &Path| p.display().to_string();
+        assert_eq!(g.changed(), [name(&a), name(&b)]);
+        std::fs::remove_file(&c).unwrap();
+        assert_eq!(g.changed(), [name(&a), name(&b), name(&c)]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn cargo_configs_are_above_the_work_dir_and_in_cargo_home() {
+        let v = cargo_configs(Path::new("/w/x"));
+        let head: Vec<PathBuf> = [
+            "/w/x/.cargo/config",
+            "/w/x/.cargo/config.toml",
+            "/w/.cargo/config",
+            "/w/.cargo/config.toml",
+            "/.cargo/config",
+            "/.cargo/config.toml",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        assert_eq!(v[..6], head[..]);
+        let home = std::env::var_os("CARGO_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")));
+        match home {
+            Some(h) => assert_eq!(v[6..], [h.join("config"), h.join("config.toml")]),
+            None => assert_eq!(v.len(), 6),
+        }
+    }
+
+    #[test]
+    fn fresh_tmp_makes_a_new_unguessable_dir_under_work() {
+        let root = iso_root("fresh");
+        let work = root.join("work");
+        let a = fresh_tmp(&work).unwrap();
+        let b = fresh_tmp(&work).unwrap();
+        assert!(a.is_dir() && b.is_dir() && a != b, "{a:?} {b:?}");
+        assert_eq!(a.parent(), Some(work.as_path()));
+        let n = a.file_name().unwrap().to_str().unwrap();
+        assert_eq!(n.len(), 20, "{n}");
+        let hex = n.strip_prefix("tmp-").unwrap();
+        assert!(hex.bytes().all(|c| c.is_ascii_hexdigit()), "{n}");
+        std::fs::write(root.join("file"), "").unwrap();
+        let err = fresh_tmp(&root.join("file")).unwrap_err();
+        assert!(
+            err.starts_with(&format!("{}: ", root.join("file").display())),
+            "{err}"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_entry_that_cannot_be_isolated_is_an_error_and_never_starts() {
+        let h = harness("iso-err", false);
+        let e = control("c");
+        let z = zoo_of(vec![e.clone()]);
+        let r = isolated(&h.cfg, &z, &e, &Err("no table".into()));
+        assert_eq!(r.status, Status::Error);
+        assert_eq!(r.detail, "isolation: no table");
+        assert_eq!((r.id.as_str(), r.class.as_str()), ("c", "control"));
+        assert!(r.checks.is_empty());
+
+        let procs = h.root.join("proc");
+        fake_proc(&procs, "self", 'S', 1, my_uid(), b"");
+        let g = Guard::new(&procs, &[]).unwrap();
+        fake_proc(
+            &procs,
+            &NO_PID.to_string(),
+            'S',
+            9,
+            my_uid(),
+            b"zoo\0helper\0",
+        );
+        let r = isolated(&h.cfg, &z, &e, &Ok(g));
+        assert_eq!(r.status, Status::Error);
+        assert_eq!(
+            r.detail,
+            format!("isolation: still running from an earlier entry: pid {NO_PID} (zoo helper)")
+        );
+        std::fs::remove_dir_all(procs.join(NO_PID.to_string())).unwrap();
+
+        let conf = h.root.join("config.toml");
+        let g = Guard::new(&procs, std::slice::from_ref(&conf)).unwrap();
+        std::fs::write(&conf, "[alias]\n").unwrap();
+        let r = isolated(&h.cfg, &z, &e, &Ok(g));
+        assert_eq!(r.status, Status::Error);
+        assert_eq!(
+            r.detail,
+            format!(
+                "isolation: changed since the run began (cargo reads it): {}",
+                conf.display()
+            )
+        );
+        assert!(!h.cfg.work.join("c").exists());
+    }
+
+    fn tmp_dirs(work: &Path) -> usize {
+        std::fs::read_dir(work)
+            .map(|d| {
+                d.flatten()
+                    .filter(|x| x.file_name().to_string_lossy().starts_with("tmp-"))
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn an_isolated_entry_runs_with_its_own_tmpdir() {
+        let h = harness("iso-ok", false);
+        let e = control("c");
+        let procs = h.root.join("proc");
+        fake_proc(&procs, "self", 'S', 1, my_uid(), b"");
+        let g = Guard::new(&procs, &[]).unwrap();
+        let r = isolated(&h.cfg, &zoo_of(vec![e.clone()]), &e, &Ok(g));
+        assert_eq!(r.status, Status::ControlOk, "{}", r.detail);
+        assert_eq!(tmp_dirs(&h.cfg.work), 1);
+    }
+
+    #[test]
+    fn run_all_isolates_when_asked_and_fails_closed_without_a_process_table() {
+        let mut h = harness("ra-iso", false);
+        h.cfg.isolate = true;
+        let z = zoo_of(vec![control("one"), control("two")]);
+        let rs = run_all_in(&h.cfg, &z, None, &h.root.join("no-proc"));
+        let want = format!(
+            "isolation: {}: no Uid line",
+            h.root.join("no-proc/self/status").display()
+        );
+        assert_eq!(rs.len(), 2);
+        assert!(
+            rs.iter()
+                .all(|r| r.status == Status::Error && r.detail == want),
+            "{:?}",
+            rs.iter().map(|r| &r.detail).collect::<Vec<_>>()
+        );
+        let procs = h.root.join("proc");
+        fake_proc(&procs, "self", 'S', 1, my_uid(), b"");
+        let rs = run_all_in(&h.cfg, &z, None, &procs);
+        assert!(rs.iter().all(|r| r.status == Status::ControlOk));
+        assert_eq!(tmp_dirs(&h.cfg.work), 2);
     }
 }

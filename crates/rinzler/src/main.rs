@@ -126,6 +126,8 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 work,
                 now: now(),
                 inapplicable_ok: o.contains_key("inapplicable-ok") && flag(&o, "inapplicable-ok")?,
+                isolate: true,
+                tmp: None,
             };
             for b in ["xtask", "privacy-gate"] {
                 if !cfg.bin_dir.join(b).is_file() {
