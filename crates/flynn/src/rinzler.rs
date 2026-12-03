@@ -617,7 +617,8 @@ fn marker_state<M: RunMarker>(
 /// The class of one genuine run (D-146), exhaustive and red by default:
 /// - attempt other than 1, in ANY status (a re-run, even queued or
 ///   cancelled while queued): red;
-/// - no status: red; any status other than completed: pending;
+/// - no status, or one not documented: red; queued, in_progress, waiting,
+///   requested or pending: pending;
 /// - a mutation dispatch (`mutation`, event not schedule): skipped unless
 ///   it completed with a valid marker that says it was a full run; then as
 ///   below;
@@ -645,7 +646,14 @@ fn classify<M: RunMarker>(
     match s(run, &["status"]) {
         None => return Night::Red("the run has no status".into()),
         Some("completed") => {}
-        Some(_) => return Night::Pending,
+        // Only the API's documented not-yet-completed states are pending;
+        // a status never seen is red (D-146 re-review).
+        Some("queued" | "in_progress" | "waiting" | "requested" | "pending") => {
+            return Night::Pending;
+        }
+        Some(other) => {
+            return Night::Red(format!("unknown run status {:?}", clean(other, 40)));
+        }
     }
     let conclusion = s(run, &["conclusion"]);
     if mutation && s(run, &["event"]) != Some("schedule") {
@@ -2903,7 +2911,8 @@ mod tests {
                 "decides: red (cancelled, and its jobs were not fetched; failing closed)"
             )
         );
-        // ... but an older one without data (a newer run completed) is skipped.
+        // ... an older one without data is red too, but a newer green run
+        // decides.
         nrun(
             &mut api,
             NIGHTLY_ARTIFACT,
@@ -2993,6 +3002,7 @@ mod tests {
             Some("waiting"),
             Some("requested"),
             Some("pending"),
+            Some("never-heard-of"),
             None,
         ];
         let conclusions = [
@@ -3052,21 +3062,41 @@ mod tests {
                                     };
                                     classify(&run, false, jb, &state, NOW)
                                 };
-                                // The oracle, written from the rule alone.
-                                let want = if at != Some(1) || st.is_none() {
-                                    "red"
-                                } else if st != Some("completed") {
-                                    "pending"
-                                } else if co == Some("success") {
-                                    match mk {
-                                        "ok" => "green",
-                                        "missing old" => "unknown",
-                                        _ => "red",
+                                // The oracle, from the rule alone: each non-red
+                                // class is an explicit allow-list of exact
+                                // states; every other cell must be red.
+                                type Cell<'a> = (
+                                    Option<&'a str>,
+                                    Option<&'a str>,
+                                    Option<u64>,
+                                    Option<bool>,
+                                    &'a str,
+                                );
+                                let cell: Cell = (st, co, at, jb, mk);
+                                let pending_states =
+                                    ["queued", "in_progress", "waiting", "requested", "pending"];
+                                let want = match cell {
+                                    (Some(s), _, Some(1), _, _) if pending_states.contains(&s) => {
+                                        "pending"
                                     }
-                                } else if co == Some("cancelled") {
-                                    if jb == Some(false) { "skip" } else { "red" }
-                                } else {
-                                    "red"
+                                    (Some("completed"), Some("success"), Some(1), _, "ok") => {
+                                        "green"
+                                    }
+                                    (
+                                        Some("completed"),
+                                        Some("success"),
+                                        Some(1),
+                                        _,
+                                        "missing old",
+                                    ) => "unknown",
+                                    (
+                                        Some("completed"),
+                                        Some("cancelled"),
+                                        Some(1),
+                                        Some(false),
+                                        _,
+                                    ) => "skip",
+                                    _ => "red",
                                 };
                                 assert_eq!(
                                     kind(&c),
@@ -3080,7 +3110,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(cells, 2 * 7 * 11 * 3 * 3 * 4);
+        assert_eq!(cells, 2 * 8 * 11 * 3 * 3 * 4);
         // An invalid marker on a success is red; a success without a
         // creation time and no marker is red.
         let run = json!({"id": 1, "status": "completed", "conclusion": "success", "run_attempt": 1, "event": "schedule"});

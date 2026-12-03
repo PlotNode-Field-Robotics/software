@@ -980,7 +980,8 @@ escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge'
     (`flynn::rinzler::classify`):
     - any attempt other than 1, in any state (a re-run, even one still
       queued or running, or cancelled while queued): red;
-    - not completed (queued, running, waiting) at attempt 1: ignored;
+    - queued, in_progress, waiting, requested or pending at attempt 1:
+      ignored; any other or missing status: red;
     - a mutation dispatch: not counted at all unless it completed with a
       valid marker that says `mode: full` (a diff, none or plan-failed
       dispatch, or one without a readable marker, neither decides, ends a
@@ -1008,7 +1009,14 @@ escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge'
     a documented filter value: it is asked for but may be refused, and is
     then seen only among the newest 100 completed runs. A run with a
     conclusion outside these lists is missed only once 100 newer completed
-    runs exist; it can then no longer be the newest run.
+    runs exist; it can then no longer be the newest run. The not-completed
+    states are fetched first, so a re-run that finishes during the fetch is
+    still seen (the later attempt of a run listed twice wins); if 30 or more
+    runs are in one such state the fetch fails closed (the guard stops),
+    since more may be hidden.
+  - Strict by design: a full mutation dispatch whose marker has expired
+    is no longer shown to be full, so it is not counted, and a red night
+    before it can count again in the streak.
   - Dead-man: if no counted run that completed (not cancelled) at attempt 1
     was created in the last 7 days (its `created_at`; never `updated_at`,
     which a re-run moves), PRs without a card stop. This is the only
@@ -1046,6 +1054,9 @@ escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge'
   replace (cancel) a pending scheduled run; a dispatch during the night run
   runs beside it. The night run takes at most 12 shards at once and a
   dispatch at most 6, so 18 jobs at worst of the organization's 20.
+  `mutants-baseline.yml` (12 at once) is a manual tool, run by dispatch to
+  regenerate the mutants locks; it is not counted here and should not be
+  dispatched during the night window.
 
   Break-glass: when the night shift blocks (red RINZLER, 3 red mutation
   dates, or the dead-man), dispatch the workflow on main (`gh workflow run

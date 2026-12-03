@@ -35,8 +35,21 @@ mkdir -p "$dir"
 if [ -n "$workflow" ]; then
   q="repos/$REPO/actions/workflows/$workflow/runs?branch=main&exclude_pull_requests=true"
   : > "$dir/runs-parts.jsonl"
+  # The not-yet-completed states FIRST: a re-run (attempt 2) that finishes
+  # while this script runs then shows up in a later completed list instead
+  # of falling between the two fetches; rinzler.rs keeps the later attempt
+  # of a run listed twice. A full list of them fails closed: 30 runs of one
+  # such state means more may be hidden.
+  for st in in_progress queued waiting requested pending; do
+    gh api "$q&status=$st&per_page=30" --jq '.workflow_runs[]' > "$dir/runs-$st.jsonl"
+    if [ "$(jq -s length "$dir/runs-$st.jsonl")" -ge 30 ]; then
+      echo "fetch-markers: 30 or more $workflow runs are $st; more may be hidden; failing closed" >&2
+      exit 1
+    fi
+    cat "$dir/runs-$st.jsonl" >> "$dir/runs-parts.jsonl"
+  done
   for st in completed:100 success:100 failure:100 cancelled:100 timed_out:30 action_required:30 \
-    neutral:30 skipped:30 stale:30 in_progress:30 queued:30 waiting:30 requested:30 pending:30; do
+    neutral:30 skipped:30 stale:30; do
     gh api "$q&status=${st%%:*}&per_page=${st##*:}" --jq '.workflow_runs[]' >> "$dir/runs-parts.jsonl"
   done
   { gh api "$q&status=startup_failure&per_page=30" --jq '.workflow_runs[]' || true; } >> "$dir/runs-parts.jsonl"
