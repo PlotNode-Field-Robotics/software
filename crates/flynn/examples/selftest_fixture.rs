@@ -3,7 +3,7 @@
 //! over the real protected change `BASE..HEAD` in this repository's history,
 //! plus a test-key MIRACLE over HEAD's tree. Deterministic (RFC 6979, fixed nonce and times).
 //!
-//! `cargo run -p flynn --example selftest_fixture -- <repo> <out-dir>`
+//! `cargo run -p flynn --features selftest-fixture --example selftest_fixture -- <repo> <out-dir>`
 //! The `fixture_*` tests check the committed files; the `guard` job in
 //! judge-selftest.yml checks them against git with the judge's own action.
 

@@ -437,7 +437,7 @@ real gate.
    in fixture mode (`selftest-fixture`): a card signed by a test key over the
    real weakening change `80f1b9a..37a99a2`, plus a test-key MIRACLE over
    that commit's tree and the zoo-diff hook (`crates/flynn/tests/fixtures/selftest`,
-   written by `cargo run -p flynn --example selftest_fixture`). Its
+   written by `cargo run -p flynn --features selftest-fixture --example selftest_fixture`). Its
    `rectifier` job runs in fixture mode too (`crates/xtask/tests/fixtures/rectifier`:
    a self-test policy and a real main commit that changed `Cargo.lock`). The
    lint fails if any workflow other than the self-test turns fixture mode on

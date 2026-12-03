@@ -14,6 +14,17 @@ name = "flynn"
 name = "flynn"
 path = "src/main.rs"
 
+# The judge-selftest fixture writer. Behind a feature so `cargo test` does not
+# build it: the mutants sandbox mounts target/ read-only after the build phase,
+# and cargo re-copies an example into target/<profile>/examples on every test
+# run, which fails with EROFS whenever flynn is mutated.
+[[example]]
+name = "selftest_fixture"
+required-features = ["selftest-fixture"]
+
+[features]
+selftest-fixture = []
+
 [dependencies]
 # base64 + miniz_oxide: the packed card comment (D-113), gzip + base64.
 # base64 is the version sshsig already uses; miniz_oxide is pure Rust.
