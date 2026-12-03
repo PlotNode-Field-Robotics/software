@@ -244,10 +244,12 @@ pub fn compute(git: &Git, base: &str, head: &str) -> Result<Computed, String> {
     let has_gitlink = all
         .iter()
         .any(|c| c.new_mode == "160000" || c.old_mode == "160000");
-    let build_hits = match crate::buildscript::hits(git, &base, &head, &names) {
-        Ok(h) => h,
-        Err(_) if has_gitlink => Default::default(),
-        Err(e) => return Err(e),
+    // Judge round 1: decided before the call, not on its error (the guard
+    // `Err(_) if has_gitlink` could not be told apart from always true).
+    let build_hits = if has_gitlink {
+        Default::default()
+    } else {
+        crate::buildscript::hits(git, &base, &head, &names)?
     };
     let mut changes: Vec<RawChange> = all
         .into_iter()

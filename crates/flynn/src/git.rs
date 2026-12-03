@@ -427,6 +427,38 @@ mod tests {
         assert!(parse_raw(b"").unwrap().is_empty());
     }
 
+    /// Judge round 1 (mutants): the tree id is the commit's own root tree,
+    /// and an id that is not one fails.
+    #[test]
+    fn tree_id_is_the_root_tree() {
+        let dir = std::env::temp_dir().join(format!("flynn-git-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| {
+            let o = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{args:?}");
+            String::from_utf8(o.stdout).unwrap().trim().to_string()
+        };
+        run(&["init", "-q"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "-m", "a"]);
+        let head = run(&["rev-parse", "HEAD"]);
+        let tree = run(&["rev-parse", "HEAD^{tree}"]);
+        let g = Git::work_tree(dir.to_str().unwrap());
+        assert_eq!(g.tree_id(&head), Ok(tree));
+        assert!(g.tree_id("no-such-rev").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn split_paths_rejects_newlines() {
         assert_eq!(split_paths(b"a\0b c\0").unwrap(), vec!["a", "b c"]);

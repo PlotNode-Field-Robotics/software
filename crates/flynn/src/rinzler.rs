@@ -619,6 +619,112 @@ mod tests {
         assert!(api.check(Want::Nightly).unwrap_err().contains("none found"));
     }
 
+    /// Judge round 1 (mutants): each candidate filter on its own, the
+    /// skipped count, the PR head match, and the artifact age bounds.
+    #[test]
+    fn candidate_filters_counts_and_age_bounds_are_exact() {
+        assert_eq!(MAX_MARKER, 65_536);
+        let green = |api: &mut Api| {
+            api.add(art(
+                1,
+                NIGHTLY_ARTIFACT,
+                FRESH,
+                Some((MAIN, NOW - 600, true)),
+            ))
+        };
+        // A newer red artifact that one filter alone must exclude.
+        let newer_red = |api: &mut Api, edit: &dyn Fn(&mut Value)| {
+            api.add(art(
+                2,
+                NIGHTLY_ARTIFACT,
+                "2026-12-01T09:00:00Z",
+                Some((MAIN, NOW - 300, false)),
+            ));
+            let a = api.artifacts.last_mut().unwrap();
+            edit(a);
+            api.write("artifacts.json", &json!({"artifacts": api.artifacts}));
+        };
+        for (tag, edit) in [
+            (
+                "expired",
+                &(|a: &mut Value| a["expired"] = json!(true)) as &dyn Fn(&mut Value),
+            ),
+            ("branch", &|a: &mut Value| {
+                a["workflow_run"]["head_branch"] = json!("dev")
+            }),
+            ("no-repo", &|a: &mut Value| {
+                let w = a["workflow_run"].as_object_mut().unwrap();
+                w.remove("repository_id");
+                w.remove("head_repository_id");
+            }),
+            ("fork", &|a: &mut Value| {
+                a["workflow_run"]["head_repository_id"] = json!(99)
+            }),
+        ] {
+            let mut api = Api::new(&format!("filter-{tag}"));
+            green(&mut api);
+            newer_red(&mut api, edit);
+            assert!(api.check(Want::Nightly).is_ok(), "{tag}");
+        }
+        // The count of skipped artifacts: no ids, no run file, not genuine.
+        let mut api = Api::new("skipped");
+        api.add(art(1, NIGHTLY_ARTIFACT, FRESH, None));
+        api.artifacts[0]["workflow_run"]
+            .as_object_mut()
+            .unwrap()
+            .remove("id");
+        api.add(art(2, NIGHTLY_ARTIFACT, FRESH, None));
+        std::fs::remove_file(api.dir.join("run-1002.json")).unwrap();
+        let mut x = art(3, NIGHTLY_ARTIFACT, FRESH, None);
+        x.event = "push";
+        api.add(x);
+        let e = api.check(Want::Nightly).unwrap_err();
+        assert!(e.contains("none found (3 artifact(s)"), "{e}");
+        // A newer marker for another head is passed over, not judged.
+        let mut api = Api::new("other-head");
+        api.add(art(1, PR_ARTIFACT, FRESH, Some((PR, NOW - 600, true))));
+        api.add(art(
+            2,
+            PR_ARTIFACT,
+            "2026-12-01T09:00:00Z",
+            Some((MAIN, NOW - 300, true)),
+        ));
+        assert!(api.check(Want::PrHead(PR)).is_ok());
+        // The artifact's age: exactly 36 h and 300 s ahead are accepted.
+        for (at, ok) in [
+            (NOW - MAX_AGE_SECS, true),
+            (NOW - MAX_AGE_SECS - 1, false),
+            (NOW, true),
+            (NOW + 300, true),
+            (NOW + 301, false),
+        ] {
+            let mut api = Api::new("age");
+            let created = crate::util::format_utc(at);
+            api.add(art(
+                1,
+                NIGHTLY_ARTIFACT,
+                &created,
+                Some((MAIN, NOW - 60, true)),
+            ));
+            assert_eq!(api.check(Want::Nightly).is_ok(), ok, "{at}");
+        }
+    }
+
+    /// Judge round 1 (mutants): read_capped refuses a link (even to a small
+    /// file) and anything over its cap, and reads exactly the cap.
+    #[test]
+    fn read_capped_bounds() {
+        let api = Api::new("capped");
+        let f = api.dir.join("f.json");
+        std::fs::write(&f, "12345").unwrap();
+        assert_eq!(read_capped(&f, 5), Ok(Some("12345".into())));
+        assert!(read_capped(&f, 4).is_err());
+        let l = api.dir.join("l.json");
+        std::os::unix::fs::symlink(&f, &l).unwrap();
+        assert!(read_capped(&l, 1 << 20).is_err());
+        assert_eq!(read_capped(&api.dir.join("none.json"), 5), Ok(None));
+    }
+
     /// R7 (review-2 J-12.a): a PR that changes the judge needs a green
     /// RINZLER run of main's rinzler-pr.yml over exactly its head.
     #[test]

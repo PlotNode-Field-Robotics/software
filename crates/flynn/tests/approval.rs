@@ -1222,6 +1222,15 @@ fn a_backdated_rotate_does_not_skip_the_hold() {
         Refusal::NotYetValid
     );
     assert!(run(&t, &s, &w, seen + ROTATE_HOLD).is_ok());
+    // Judge round 1 (mutants): `created` may lie up to MAX_SKEW after the
+    // first-seen time, not one second more.
+    let c = e.created_unix();
+    let late = c + ROTATE_HOLD + 3600;
+    assert_eq!(check_time(&e, late, Some(c - MAX_SKEW)), Ok(()));
+    assert_eq!(
+        check_time(&e, late, Some(c - MAX_SKEW - 1)),
+        Err(Refusal::NotCreatedWhenSeen)
+    );
     // Other kinds do not need a first-seen time.
     let e = Envelope::new(merge_draft(&fp(&builder())), T0, 3600, N1.into()).unwrap();
     let t = e.to_canonical();

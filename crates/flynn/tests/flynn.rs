@@ -106,6 +106,24 @@ fn weakening_rules() {
     assert_eq!((del.mode.as_str(), del.new.as_str()), ("000000", "deleted"));
 }
 
+/// Judge round 1 (mutants): a build script the protected list does not
+/// name (D-061: `build = "gen.rs"`) is on the card through the manifest-aware
+/// check, not dropped.
+#[test]
+fn a_build_script_outside_the_list_is_on_the_card() {
+    let (d, base) = base_repo();
+    write(
+        &d,
+        "Cargo.toml",
+        "[package]\nname = \"r\"\nbuild = \"gen.rs\"\n",
+    );
+    write(&d, "gen.rs", "fn main() {}\n");
+    let head = commit(&d, "build script");
+    let c = manifest::compute(&g(&d), &base, &head).unwrap();
+    let paths: Vec<&str> = c.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["Cargo.toml", "gen.rs"]);
+}
+
 #[test]
 fn trust_root_change_is_a_miracle_approval() {
     // Also: a MIRACLE approval is always weakening.

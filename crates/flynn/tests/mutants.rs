@@ -2416,10 +2416,41 @@ fn retired_file_needs_same_class_and_no_controls() {
     files[2] = ("zoo/entries/new/meta.toml", ctl.to_string());
     files.push(("zoo/retired.toml", pair("old", "new")));
     let e = layout_of(&files).unwrap_err();
+    // Judge round 1 (mutants): the control check comes first and stands on
+    // its own (one control side is enough).
+    assert!(e.contains("controls cannot be retired or replace"), "{e}");
+}
+
+/// Judge round 1 (mutants): `mutants_drop` with `run_tests` is a valid
+/// hostile-sandbox entry; without it, refused.
+#[test]
+fn mutants_drop_needs_run_tests_and_is_fine_with_it() {
+    let m = |run: bool| {
+        meta_with(
+            "x",
+            &format!(
+                "class = \"forged-evidence\"\nexpected = \"check-tests\"\nexpect_rule = \"mutant-missed\"\nmutants_drop = [\"mutants-diff-list.json\"]\n{}",
+                if run {
+                    "run_tests = true\ntest_package = \"zoo-victim\"\n"
+                } else {
+                    ""
+                }
+            ),
+        )
+    };
+    let files = |meta: String| {
+        vec![
+            ("zoo/entries/x/meta.toml", meta),
+            ("zoo/entries/x/patch.diff", PATCH.to_string()),
+        ]
+    };
     assert!(
-        e.contains("controls cannot be retired or replace") || e.contains("same attack class"),
-        "{e}"
+        layout_of(&files(m(true))).is_ok(),
+        "{:?}",
+        layout_of(&files(m(true)))
     );
+    let e = layout_of(&files(m(false))).unwrap_err();
+    assert!(e.contains("mutants_drop needs run_tests"), "{e}");
 }
 
 #[test]
