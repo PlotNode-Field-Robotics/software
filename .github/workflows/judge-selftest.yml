@@ -8,7 +8,9 @@
 # branch (no attest run exists for a branch commit), so a judge change is
 # tested with its own xtask. The guard job runs in fixture mode: a guard card signed by a test
 # key over the real protected change 80f1b9a..37a99a2 (a weakening change),
-# a test-key MIRACLE over that commit's tree, and the zoo-diff hook.
+# a test-key MIRACLE over that commit's tree, the nightly RINZLER and nightly
+# mutants markers (fixture API data, D-087, D-115) and the zoo-diff hook.
+# The judge runs no mutation testing (D-115), so neither does this file.
 #
 # Extra jobs (self-test only):
 #   attested-tools        the download-and-verify path on main's current
@@ -43,10 +45,6 @@ concurrency:
   group: judge-selftest-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  # Same as judge.yml (lint-checked against the matrices).
-  MUTANTS_SHARDS: "12"
-
 jobs:
   tests-run:
     runs-on: ubuntu-24.04
@@ -63,35 +61,11 @@ jobs:
           fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
           expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
           artifact-name: judge-selftest-results
-          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change, empty mutation plan
+          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change
           selftest-fixture: "" # the plain commit; tests-run-hostile overlays a fixture
-          shard: ""
-
-  mutants-run:
-    strategy:
-      fail-fast: false
-      matrix:
-        k: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      actions: read # the attested judge tools (mutants-plan)
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false # this branch: the shared action under test
-      - uses: ./.github/actions/judge-tests-run
-        with:
-          fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
-          expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
-          artifact-name: judge-selftest-mutants-${{ matrix.k }}
-          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: empty plan, each shard exits at once
-          selftest-fixture: ""
-          shard: ${{ matrix.k }}/${{ env.MUTANTS_SHARDS }}
 
   tests-check:
-    needs: [tests-run, mutants-run]
+    needs: [tests-run]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -106,9 +80,7 @@ jobs:
           fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
           expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
           artifact-name: judge-selftest-results
-          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change, empty mutation plan
-          mutants-artifact-prefix: judge-selftest-mutants
-          mutants-shards: ${{ env.MUTANTS_SHARDS }}
+          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change
 
   guard:
     runs-on: ubuntu-24.04
@@ -310,9 +282,8 @@ jobs:
           fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
           expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
           artifact-name: judge-selftest-hostile
-          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change, empty mutation plan
+          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change
           selftest-fixture: crates/xtask/tests/fixtures/rustc-wrapper
-          shard: ""
       - name: The PR's rustc wrapper never ran with network
         run: |
           R="$RUNNER_TEMP/judge-tests/registry"
@@ -320,90 +291,6 @@ jobs:
           [ ! -e "$R/wrapper-online" ] || { echo "::error::the PR's rustc wrapper ran with network access"; exit 1; }
           [ -e "$R/wrapper-offline" ] || { echo "::error::the fixture wrapper never ran, so this check proves nothing"; exit 1; }
           echo "tests-run-hostile: PR rustc wrapper ran only offline" | tee -a "$GITHUB_STEP_SUMMARY"
-
-  # Live mutation proof (base != head): commit cfa9ce7 weakens one assertion in
-  # crates/sshsig/tests/sshsig.rs (`cli_inspect_and_verify` only checks that
-  # a refused --require-uv run printed something, not that it names UV); the
-  # next commit (2a612cd) restores it. Both are in main's history (card #67),
-  # so DEREZZ can delete any wip branch. The same shared actions as the parity
-  # jobs, with base a8e62ce (its parent: the mutants-missed and -unviable
-  # locks and a tests.lock that matches the tree): a real
-  # cargo-mutants run must leave `delete match arm "--require-uv"` alive, and
-  # tests-check must refuse with `mutant-missed`.
-  tests-run-weakened:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 50
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/judge-tests-run
-        with:
-          fetch-ref: cfa9ce75de735ef97288cb84416ecedc1beab78d
-          expected-sha: cfa9ce75de735ef97288cb84416ecedc1beab78d
-          artifact-name: judge-selftest-weakened
-          base-sha: a8e62ce5e60804dd55d4bfbae929f1e43dd3b80f
-          selftest-fixture: ""
-          shard: ""
-
-  mutants-run-weakened:
-    strategy:
-      fail-fast: false
-      matrix:
-        k: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      actions: read # the attested judge tools (mutants-plan)
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/judge-tests-run
-        with:
-          fetch-ref: cfa9ce75de735ef97288cb84416ecedc1beab78d
-          expected-sha: cfa9ce75de735ef97288cb84416ecedc1beab78d
-          artifact-name: judge-selftest-weakened-mutants-${{ matrix.k }}
-          base-sha: a8e62ce5e60804dd55d4bfbae929f1e43dd3b80f
-          selftest-fixture: ""
-          shard: ${{ matrix.k }}/${{ env.MUTANTS_SHARDS }}
-
-  tests-check-weakened:
-    needs: [tests-run-weakened, mutants-run-weakened]
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      actions: read # the artifacts and the attested judge tools
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: judge
-        continue-on-error: true
-        uses: ./.github/actions/judge-tests-check
-        with:
-          fetch-ref: cfa9ce75de735ef97288cb84416ecedc1beab78d
-          expected-sha: cfa9ce75de735ef97288cb84416ecedc1beab78d
-          artifact-name: judge-selftest-weakened
-          base-sha: a8e62ce5e60804dd55d4bfbae929f1e43dd3b80f
-          mutants-artifact-prefix: judge-selftest-weakened-mutants
-          mutants-shards: ${{ env.MUTANTS_SHARDS }}
-      - name: The weakened assertion is refused by a live cargo-mutants run
-        env:
-          OUTCOME: ${{ steps.judge.outcome }}
-        run: |
-          set -euo pipefail
-          O="$RUNNER_TEMP/check-tests.out"
-          [ "$OUTCOME" = failure ] || { echo "::error::tests-check passed a weakened assertion"; exit 1; }
-          grep -F '::error title=xtask check-tests::mutant-missed: assertion weakened' "$O" | tee -a "$GITHUB_STEP_SUMMARY"
-          if grep -F '::error title=xtask check-tests::' "$O" | grep -vF 'mutant-missed: assertion weakened'; then
-            echo "::error::tests-check refused for another reason too (see above)"; exit 1
-          fi
 
   tests-run-forged:
     # D-053 (docs/sealed-test-room.md): the sealed test room. The same
@@ -425,9 +312,8 @@ jobs:
           fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
           expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
           artifact-name: judge-selftest-forged
-          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change, empty mutation plan
+          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change
           selftest-fixture: crates/xtask/tests/fixtures/forged-report
-          shard: ""
       - name: The forged report card was not believed
         run: |
           R="$RUNNER_TEMP/judge-tests/result/junit.xml"

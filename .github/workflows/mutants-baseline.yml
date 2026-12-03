@@ -3,7 +3,8 @@
 # (the mutants already missed on this tree) and `locks/mutants-unviable.lock`
 # (the mutants cargo-mutants cannot build on this tree: a PR's unviable
 # mutant passes only if it is listed there) as an artifact for a reviewed,
-# carded commit. Per-shard times size the judge's mutants-run matrix.
+# carded commit. Per-shard times size the nightly's matrix
+# (mutants-nightly.yml, D-115), which compares every night with these locks.
 #
 # Only this repository's own code runs here, never PR code: manual dispatch
 # and pushes that change this file on the stage-1 bundle branch (to refresh
