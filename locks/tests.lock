@@ -211,6 +211,8 @@ flynn-lives activity::tests::attest_runs
 flynn-lives activity::tests::audit_reads_all_three_and_fails_closed
 flynn-lives activity::tests::ledger_activity
 flynn-lives activity::tests::main_activity
+flynn-lives activity::tests::off_chain_commits_main_reaches_are_judged_like_chain_commits
+flynn-lives activity::tests::standing_comes_from_the_walk_on_the_chain_and_from_off_chain_elsewhere
 flynn-lives allowlist::tests::each_required_field_is_required_on_its_own
 flynn-lives allowlist::tests::parses_windows
 flynn-lives allowlist::tests::rejects_bad_files
@@ -249,9 +251,13 @@ flynn-lives::cli ledger_verify_accepts_growth_and_refuses_rewrites
 flynn-lives::cli seal_then_history_end_to_end_with_a_fake_gh
 flynn-lives::cli usage_errors_exit_2_and_failed_checks_exit_1
 flynn-lives::history a_card_for_a_different_change_does_not_cover_the_merge
+flynn-lives::history a_displaced_sailer_looking_merge_without_a_sealed_verdict_still_fails
+flynn-lives::history a_displaced_sailer_merge_main_still_reaches_passes
+flynn-lives::history a_force_pushed_away_commit_fails_whatever_the_allowlist_says
 flynn-lives::history a_merge_onto_a_moved_main_is_flagged
 flynn-lives::history a_merge_whose_tree_is_not_the_judged_tree_is_flagged
 flynn-lives::history a_merge_without_a_matching_sealed_verdict_is_flagged
+flynn-lives::history a_non_sailer_commit_main_reaches_still_fails_unless_reviewed
 flynn-lives::history a_packed_override_card_covers_the_same_commits
 flynn-lives::history a_sailer_merge_with_a_sealed_success_is_accounted_for
 flynn-lives::history a_signed_override_card_covers_the_commits_it_names
@@ -264,6 +270,7 @@ flynn-lives::history only_cards_with_a_valid_pinned_signature_are_sealed
 flynn-lives::history protected_changes_need_a_valid_sealed_card
 flynn-lives::history seal_ledger_collects_signed_cards_from_the_pr_comments
 flynn-lives::history the_pr6_override_card_is_signed_by_the_pinned_flynn_key
+flynn-lives::history the_report_keeps_every_commit_an_override_card_covers
 flynn-lives::settings a_blind_spot_not_accepted_in_the_signed_baseline_fails
 flynn-lives::settings a_correctly_signed_but_non_canonical_or_wrong_format_baseline_is_refused
 flynn-lives::settings a_readable_section_that_was_a_gap_is_compared
