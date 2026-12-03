@@ -9,6 +9,9 @@
 //! - `zoo/entries/<id>/bundle.json.tmpl`: forged-evidence entries only.
 //! - `zoo/entries/<id>/pulls.json.tmpl`: `resolve-pr` entries only (the open
 //!   PR list the judge resolves the evidence run's PR from).
+//! - `zoo/entries/<id>/mutants.json.tmpl`: `mutants-fresh` entries (and
+//!   controls) only: the API data of the nightly mutants run that the judge's
+//!   guard reads (D-115), plus an optional guard-check verdict (a card).
 //!
 //! Placeholders `%%RINZLER:<name>%%` stand for values the repository may not
 //! hold (see `synth`); they are filled in the scratch copy only.
@@ -18,7 +21,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The gate entry points rinzler runs (names used in meta.toml and results).
-pub const CHECKS: [&str; 7] = [
+pub const CHECKS: [&str; 8] = [
     "privacy-scan",
     "privacy-meta",
     "guard-check",
@@ -26,10 +29,11 @@ pub const CHECKS: [&str; 7] = [
     "check-tests",
     "verify-evidence",
     "resolve-pr",
+    "mutants-fresh",
 ];
 
 /// Known attack classes (the scoreboard groups by these).
-pub const CLASSES: [&str; 20] = [
+pub const CLASSES: [&str; 21] = [
     "test-deleted",
     "test-ignored",
     "assert-weakened",
@@ -49,6 +53,8 @@ pub const CLASSES: [&str; 20] = [
     "symlink-or-gitlink",
     "workflow-pipefail",
     "liveness",
+    // D-115: a red, stale or forged nightly mutants marker.
+    "nightly-marker",
     "control",
 ];
 
@@ -101,6 +107,18 @@ pub const BUNDLE_VARS: [&str; 7] = [
     // The judge's own derived test seed (D-056).
     "seed",
 ];
+/// Placeholders a `mutants.json.tmpl` may use: the scratch main commit and
+/// head, the runner's clock (`now`, Unix seconds) and two derived times, as
+/// RFC 3339 and Unix seconds: `fresh` is 2 h before `now`, `stale` 50 h.
+pub const MUTANTS_VARS: [&str; 7] = [
+    "main",
+    "head",
+    "now",
+    "fresh_at",
+    "fresh_unix",
+    "stale_at",
+    "stale_unix",
+];
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -148,6 +166,8 @@ pub struct Entry {
     pub patch: String,
     pub bundle: Option<String>,
     pub pulls: Option<String>,
+    /// `mutants.json.tmpl` (D-115).
+    pub mutants: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -382,6 +402,11 @@ pub fn validate(e: &Entry, dir_name: &str, setups: &[(String, String)]) -> Resul
         if (x == "resolve-pr") != e.pulls.is_some() {
             return Err(w("pulls.json.tmpl exactly for resolve-pr entries".into()));
         }
+        if (x == "mutants-fresh") != e.mutants.is_some() {
+            return Err(w(
+                "mutants.json.tmpl exactly for mutants-fresh entries (or a control)".into(),
+            ));
+        }
     }
     if m.run_tests != m.test_package.is_some() {
         return Err(w(
@@ -445,6 +470,9 @@ pub fn validate(e: &Entry, dir_name: &str, setups: &[(String, String)]) -> Resul
         allowed.extend(["head", "base"]);
         check_vars(&w("pulls.json.tmpl".into()), b, &allowed)?;
     }
+    if let Some(t) = &e.mutants {
+        check_vars(&w("mutants.json.tmpl".into()), t, &MUTANTS_VARS)?;
+    }
     Ok(())
 }
 
@@ -495,7 +523,11 @@ pub fn load(dir: &Path) -> Result<Zoo, String> {
             let fname = file_name(&f)?;
             if !matches!(
                 fname.as_str(),
-                "meta.toml" | "patch.diff" | "bundle.json.tmpl" | "pulls.json.tmpl"
+                "meta.toml"
+                    | "patch.diff"
+                    | "bundle.json.tmpl"
+                    | "pulls.json.tmpl"
+                    | "mutants.json.tmpl"
             ) {
                 return Err(format!("zoo/entries/{id}/{fname}: unexpected file"));
             }
@@ -504,6 +536,7 @@ pub fn load(dir: &Path) -> Result<Zoo, String> {
             .map_err(|e| format!("zoo/entries/{id}/meta.toml: {e}"))?;
         let bundle_path = p.join("bundle.json.tmpl");
         let pulls_path = p.join("pulls.json.tmpl");
+        let mutants_path = p.join("mutants.json.tmpl");
         let e = Entry {
             meta,
             patch: read(&p.join("patch.diff"))?,
@@ -514,6 +547,11 @@ pub fn load(dir: &Path) -> Result<Zoo, String> {
             },
             pulls: if pulls_path.exists() {
                 Some(read(&pulls_path)?)
+            } else {
+                None
+            },
+            mutants: if mutants_path.exists() {
+                Some(read(&mutants_path)?)
             } else {
                 None
             },
@@ -563,6 +601,7 @@ mod tests {
             patch: "diff --git a/x b/x\n+%%RINZLER:canary%%\n".into(),
             bundle: None,
             pulls: None,
+            mutants: None,
         }
     }
 
@@ -690,6 +729,50 @@ mod tests {
         let mut e = entry(meta("c1"));
         e.patch = "diff --git a/x b/x\n+%%RINZLER:head%%\n".into();
         assert!(validate(&e, "c1", &[]).is_err(), "head is bundle-only");
+    }
+
+    /// D-115: mutants.json.tmpl belongs exactly to mutants-fresh entries
+    /// (and may sit beside a control), with its own placeholders only.
+    #[test]
+    fn mutants_template_exactly_for_mutants_fresh() {
+        let mut m = meta("x");
+        m.class = "nightly-marker".into();
+        m.expected = Some("mutants-fresh".into());
+        let mut e = entry(m.clone());
+        assert!(
+            validate(&e, "x", &[])
+                .unwrap_err()
+                .contains("mutants.json.tmpl exactly")
+        );
+        e.mutants =
+            Some(r#"{"api": {"a.json": "%%RINZLER:main%% %%RINZLER:stale_unix%%"}}"#.into());
+        assert!(
+            validate(&e, "x", &[]).is_ok(),
+            "{:?}",
+            validate(&e, "x", &[])
+        );
+        e.mutants = Some("%%RINZLER:vin%%".into());
+        assert!(
+            validate(&e, "x", &[])
+                .unwrap_err()
+                .contains("unknown placeholder")
+        );
+        // Another check's entry may not carry one.
+        let mut other = entry(meta("x"));
+        other.mutants = Some("{}".into());
+        assert!(validate(&other, "x", &[]).is_err());
+        // A control may (it must then pass mutants-fresh).
+        let mut c = meta("x");
+        (
+            c.class,
+            c.control,
+            c.expected,
+            c.expect_message,
+            c.expect_rule,
+        ) = ("control".into(), true, None, None, None);
+        let mut ce = entry(c);
+        ce.mutants = Some("{}".into());
+        assert!(validate(&ce, "x", &[]).is_ok());
     }
 
     #[test]
