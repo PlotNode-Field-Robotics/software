@@ -28,14 +28,28 @@
 //!    in fn bodies, and the inner attributes of its modules and files.
 //! 3. Every module around a test function or test code, up to the file:
 //!    the attributes on its `mod` item.
-//! 4. Names: a `use` that binds a guarded name (`test`, and the first and
-//!    last segment of every non-builtin entry) to anything but the listed
-//!    path itself, `extern crate x as <guarded>`, a module named like a
-//!    listed crate, and in manifests a dependency renamed to a listed crate
-//!    or a product package or lib named like one.
-//! 5. Macros: a `macro_rules!` body that holds a test-making attribute is
+//! 4. Names (the list is checked by spelling, so a listed spelling may
+//!    not be given another meaning): a `use` or `extern crate` that binds
+//!    `test` at all, or binds another guarded name (the first and last
+//!    segment of every non-builtin entry) to anything but the listed path
+//!    itself; a module named like a listed crate; `#[macro_use] extern
+//!    crate`. In manifests the first segment of an entry is its crates.io
+//!    package: no dependency renamed to it, no `[patch]` / `[replace]` of
+//!    it (inside the product root too), no `path` / `git` / `registry`
+//!    source for it, no product package or lib target named like it.
+//! 5. Glob imports: a module that holds tests (test code, or a module
+//!    with a test function or `#[cfg(test)]` item of its own) may not
+//!    glob-import another crate (any path that does not start with
+//!    `crate`, `self` or `super`). `use super::*` and other globs of the
+//!    crate's own modules are allowed there only while no module of the
+//!    same package glob-imports another crate: the scan resolves no names,
+//!    so it cannot tell which module such a glob passes on.
+//! 6. Macros: a `macro_rules!` body that holds a test-making attribute is
 //!    checked like a test function; any other macro call whose arguments
 //!    hold one must be a `macro` entry.
+//!
+//! Also here: `#![no_main]` anywhere in product code (rule
+//! `product-no-main`).
 
 use super::{ident_name, is_punct, path_follows, split_commas, table};
 use crate::util::truncate;
@@ -43,6 +57,10 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
 
 pub const RULE: &str = "product-test-attribute";
+/// Rule id (B3 of the v2 review): `#![no_main]` in product code. With a
+/// dependency's `main` symbol it is a custom test harness without
+/// `harness = false`.
+pub const NO_MAIN: &str = "product-no-main";
 /// The carded list (`locks/` is protected: adding a name needs a card).
 pub const LIST: &str = "locks/product/test-attributes";
 
@@ -313,7 +331,7 @@ fn holds_test(allow: &Allow, ts: &TokenStream) -> bool {
 }
 
 /// The leaves of the `use` tree in `v` (the tokens after `use`, up to its
-/// `;`): (imported path, bound name). A glob or `as _` binds no name.
+/// `;`): (imported path, bound name). A glob binds `*`, `as _` no name.
 fn use_leaves(v: &[TokenTree], prefix: &[String], out: &mut Vec<(Vec<String>, Option<String>)>) {
     let mut path = prefix.to_vec();
     let mut i = 0;
@@ -324,7 +342,7 @@ fn use_leaves(v: &[TokenTree], prefix: &[String], out: &mut Vec<(Vec<String>, Op
         match &v[i] {
             TokenTree::Punct(p) if p.as_char() == ';' => break,
             TokenTree::Punct(p) if p.as_char() == '*' => {
-                out.push((path, None));
+                out.push((path, Some("*".to_string())));
                 return;
             }
             TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
@@ -390,7 +408,43 @@ pub fn check_file(allow: &Allow, file: &str, ts: &TokenStream) -> Result<(), Str
             _ => None,
         };
         match t {
-            TokenTree::Group(g) => check_file(allow, file, &g.stream())?,
+            TokenTree::Group(g) => {
+                let hash = |k: usize| i >= k && is_punct(v.get(i - k), '#');
+                let attr = g.delimiter() == Delimiter::Bracket
+                    && (hash(1) || (hash(2) && is_punct(v.get(i - 1), '!')));
+                let names = |n: &str| {
+                    attr && flatten(&g.stream()).is_ok_and(|ps| ps.iter().any(|p| p == &[n]))
+                };
+                if names("no_main") {
+                    return Err(format!(
+                        "{NO_MAIN}: {}: `#![no_main]` in product code: with a `main` symbol from elsewhere it is a test harness of its own, which needs a FLYNN KEY card (`harness = false`); refused",
+                        truncate(file, 160)
+                    ));
+                }
+                // `#[macro_use] extern crate x;` puts every macro of `x`,
+                // attribute macros too, in scope under no path.
+                if names("macro_use") {
+                    let mut k = i + 1;
+                    while is_punct(v.get(k), '#') || matches!(v.get(k), Some(TokenTree::Group(_))) {
+                        k += 1;
+                    }
+                    if word(k).as_deref() == Some("pub") {
+                        k += 1;
+                        if matches!(v.get(k), Some(TokenTree::Group(_))) {
+                            k += 1;
+                        }
+                    }
+                    if word(k).as_deref() == Some("extern")
+                        && word(k + 1).as_deref() == Some("crate")
+                    {
+                        return refuse(format!(
+                            "`#[macro_use] extern crate {}` brings every macro of that crate into scope under no name the scan can read (one of them could be `test` or a listed attribute); import macros by path",
+                            word(k + 2).unwrap_or_default()
+                        ));
+                    }
+                }
+                check_file(allow, file, &g.stream())?
+            }
             TokenTree::Ident(id) => match ident_name(id).as_str() {
                 // Not the `use<..>` of a precise-capturing bound.
                 "use" if !is_punct(v.get(i + 1), '<') => {
@@ -400,9 +454,11 @@ pub fn check_file(allow: &Allow, file: &str, ts: &TokenStream) -> Result<(), Str
                         let Some(name) = name.filter(|n| allow.guarded(n)) else {
                             continue;
                         };
+                        // `test` may not be bound at all: a plain `#[test]`
+                        // would then be the import.
                         let itself = path.len() == 1 && path[0] == name;
                         let listed = allow.listed(&path) && path.last() == Some(&name);
-                        if !(itself || listed) {
+                        if name == "test" || !(itself || listed) {
                             return refuse(format!(
                                 "`use {}` binds the name `{name}`, which {LIST} or `#[test]` gives a meaning (an attribute written `#[{name}]` would then be another macro); import a listed attribute by its own path and name only",
                                 truncate(&path.join("::"), 120)
@@ -410,16 +466,15 @@ pub fn check_file(allow: &Allow, file: &str, ts: &TokenStream) -> Result<(), Str
                         }
                     }
                 }
-                "extern"
-                    if word(i + 1).as_deref() == Some("crate")
-                        && word(i + 3).as_deref() == Some("as") =>
-                {
-                    if let (Some(from), Some(to)) = (word(i + 2), word(i + 4))
-                        && from != to
-                        && allow.guarded(&to)
-                    {
+                "extern" if word(i + 1).as_deref() == Some("crate") => {
+                    let Some(from) = word(i + 2) else { continue };
+                    let to = match word(i + 3).as_deref() {
+                        Some("as") => word(i + 4).unwrap_or_default(),
+                        _ => from.clone(),
+                    };
+                    if to == "test" || (from != to && allow.guarded(&to)) {
                         return refuse(format!(
-                            "`extern crate {from} as {to}` renames a crate to a name {LIST} gives a meaning"
+                            "`extern crate {from} as {to}` binds a crate to a name {LIST} or `#[test]` gives a meaning"
                         ));
                     }
                 }
@@ -474,6 +529,22 @@ pub fn check_manifest(allow: &Allow, path: &str, m: &toml::Table) -> Result<(), 
         ))
     };
     for (what, key, v) in super::product::dep_entries(m) {
+        // `[replace]` keys are `name:version`.
+        let name = key.split(':').next().unwrap_or(&key);
+        if !allow.names_crate(name) {
+            continue;
+        }
+        if what.starts_with("[patch.") || what == "[replace]" {
+            return refuse(format!("{what} `{key}` replaces a crate {LIST} names"));
+        }
+        if let Some(k) = ["path", "git", "registry", "registry-index"]
+            .into_iter()
+            .find(|k| v.get(k).is_some())
+        {
+            return refuse(format!(
+                "{what} `{key}` takes a crate {LIST} names from `{k}`, not from crates.io"
+            ));
+        }
         if allow.names_crate(&key)
             && let Some(p) = v.get("package")
             && !p
@@ -502,6 +573,45 @@ pub fn check_manifest(allow: &Allow, path: &str, m: &toml::Table) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// The glob imports of one `use` item: (written path, from another crate).
+/// Only `crate::`, `self::` and `super::` paths stay inside the crate.
+pub fn globs(u: &syn::ItemUse) -> Vec<(String, bool)> {
+    let v: Vec<TokenTree> = u.tree.to_token_stream().into_iter().collect();
+    let mut leaves = vec![];
+    use_leaves(&v, &[], &mut leaves);
+    leaves
+        .into_iter()
+        .filter(|(_, n)| n.as_deref() == Some("*"))
+        .map(|(p, _)| {
+            let own = matches!(
+                p.first().map(String::as_str),
+                Some("crate" | "self" | "super")
+            ) && u.leading_colon.is_none();
+            (p.join("::"), !own)
+        })
+        .collect()
+}
+
+/// A glob import from another crate in a module that holds tests.
+pub fn glob_refusal(file: &str, path: &str) -> String {
+    format!(
+        "{RULE}: {}: `use {}::*` is a glob import from another crate in a module that holds tests (it could bind `test` or a listed name to another macro); import by name; refused",
+        truncate(file, 160),
+        truncate(path, 120)
+    )
+}
+
+/// A glob import of the crate's own modules in a module that holds tests,
+/// in a package that also glob-imports another crate somewhere: the scan
+/// resolves no names, so the first could pass on what the second brings.
+pub fn glob_chain_refusal(test_glob: &str, ext_glob: &str) -> String {
+    format!(
+        "{RULE}: {} in a module that holds tests can pass on what {} brings in from another crate (it could bind `test` or a listed name to another macro); import by name on one side; refused",
+        truncate(test_glob, 200),
+        truncate(ext_glob, 200)
+    )
 }
 
 #[cfg(test)]
@@ -533,8 +643,16 @@ mod tests {
         scan(&tree(&all))
     }
 
+    /// The seed plus what a later carded change could add: table tests
+    /// and a few more attributes, to exercise every kind.
+    fn full() -> String {
+        format!(
+            "{SEED}cases rstest::rstest\nwith rstest::fixture\nwith case\ncases test_case::test_case\nwith rustfmt::skip\nbuiltin must_use\nbuiltin track_caller\n"
+        )
+    }
+
     fn lib(src: &str) -> Result<Scan, String> {
-        scan_with(SEED, &[(LIB, src)])
+        scan_with(&full(), &[(LIB, src)])
     }
 
     fn refused(what: &str, attr: &str) -> String {
@@ -604,9 +722,9 @@ mod tests {
                 .map(|(_, e)| e.join("::"))
                 .collect()
         };
+        // Only markers whose test names the scan computes (v2 review B1).
         assert_eq!(of(Kind::Test), ["tokio::test"]);
-        assert_eq!(of(Kind::Cases), ["rstest::rstest", "test_case::test_case"]);
-        assert_eq!(of(Kind::With), ["rstest::fixture", "case", "rustfmt::skip"]);
+        assert!(of(Kind::Cases).is_empty() && of(Kind::With).is_empty());
         assert_eq!(
             of(Kind::Builtin),
             [
@@ -619,12 +737,7 @@ mod tests {
                 "warn",
                 "deny",
                 "forbid",
-                "derive",
-                "inline",
-                "must_use",
-                "track_caller",
-                "path",
-                "macro_use"
+                "derive"
             ]
         );
         assert!(of(Kind::Macro).is_empty());
@@ -897,16 +1010,16 @@ mod tests {
         );
         let it = "flynnos/crates/nav/tests/it.rs";
         assert_eq!(
-            scan_with(SEED, &[(it, "#[evil]\nfn helper() {}\n")]).unwrap_err(),
+            scan_with(&full(), &[(it, "#[evil]\nfn helper() {}\n")]).unwrap_err(),
             refused("fn `helper`", "evil").replace(LIB, it)
         );
         assert_eq!(
-            scan_with(SEED, &[(it, "#![evil::all]\n#[test]\nfn t() {}\n")]).unwrap_err(),
+            scan_with(&full(), &[(it, "#![evil::all]\n#[test]\nfn t() {}\n")]).unwrap_err(),
             refused("test file (inner attribute)", "evil::all").replace(LIB, it)
         );
         let bench = "flynnos/crates/nav/benches/b.rs";
         assert_eq!(
-            scan_with(SEED, &[(bench, "#[evil]\nfn main() {}\n")]).unwrap_err(),
+            scan_with(&full(), &[(bench, "#[evil]\nfn main() {}\n")]).unwrap_err(),
             refused("fn `main`", "evil").replace(LIB, bench)
         );
         // Not test code: an example, a build script, the shipped lib's inner attributes.
@@ -914,7 +1027,7 @@ mod tests {
             "flynnos/crates/nav/examples/e.rs",
             "flynnos/crates/nav/build.rs",
         ] {
-            let r = scan_with(SEED, &[(free, "#![evil::all]\n#[evil]\nfn main() {}\n")]);
+            let r = scan_with(&full(), &[(free, "#![evil::all]\n#[evil]\nfn main() {}\n")]);
             assert!(r.is_ok(), "{free}: {r:?}");
         }
         assert!(lib("#![evil::all]\n#[test]\nfn t() {}\n").is_ok());
@@ -975,6 +1088,9 @@ mod tests {
         };
         bind("use evil::rewrite as test;", "evil::rewrite", "test");
         bind("use evil::test;", "evil::test", "test");
+        // `test` may not be bound at all, not even to a listed attribute.
+        bind("use ::tokio::test;", "tokio::test", "test");
+        bind("use test;", "test", "test");
         bind("pub(crate) use ::evil::x as rstest;", "evil::x", "rstest");
         bind("use evil::{a, deep::{b as case}};", "evil::deep::b", "case");
         bind("use evil::{self as tokio};", "evil", "tokio");
@@ -995,13 +1111,11 @@ mod tests {
         for ok in [
             "use rstest::rstest;",
             "use rstest::{fixture, rstest};",
-            "use ::tokio::test;",
             "use tokio;",
             "use tokio::{self, time::{self, Duration}};",
             "use evil::test as _;",
             "use evil::test as other;",
             "use super::*;",
-            "use evil::*;",
             "use std::path;",
             "use crate::doc;",
             "use a::test::b;",
@@ -1016,13 +1130,23 @@ mod tests {
             let r = lib(&format!("{ok}\n#[test]\nfn t() {{}}\n"));
             assert!(r.is_ok(), "{ok}: {r:?}");
         }
+        let ext = |from: &str, to: &str| {
+            format!(
+                "product-test-attribute: {LIB}: `extern crate {from} as {to}` binds a crate to a name locks/product/test-attributes or `#[test]` gives a meaning; refused"
+            )
+        };
         assert_eq!(
             lib("extern crate evil as tokio;\n").unwrap_err(),
-            format!(
-                "product-test-attribute: {LIB}: `extern crate evil as tokio` renames a crate to a name locks/product/test-attributes gives a meaning; refused"
-            )
+            ext("evil", "tokio")
         );
-        assert!(lib("extern crate evil as test;\n").is_err());
+        assert_eq!(
+            lib("extern crate evil as test;\n").unwrap_err(),
+            ext("evil", "test")
+        );
+        assert_eq!(
+            lib("extern crate test;\n").unwrap_err(),
+            ext("test", "test")
+        );
         assert_eq!(
             lib("mod rstest {\n    pub fn x() {}\n}\n").unwrap_err(),
             format!(
@@ -1045,6 +1169,191 @@ mod tests {
     }
 
     #[test]
+    fn macro_use_on_a_crate_and_no_main_are_refused() {
+        let mu = |name: &str| {
+            format!(
+                "product-test-attribute: {LIB}: `#[macro_use] extern crate {name}` brings every macro of that crate into scope under no name the scan can read (one of them could be `test` or a listed attribute); import macros by path; refused"
+            )
+        };
+        assert_eq!(
+            lib("#[macro_use]\nextern crate evil;\n").unwrap_err(),
+            mu("evil")
+        );
+        for src in [
+            "#[macro_use(a, b)]\n#[allow(unused)]\npub(crate) extern crate evil;\n",
+            "#[cfg_attr(test, macro_use)]\npub extern crate evil;\n",
+            "#[allow(unused)]\n#[macro_use]\n/// Doc.\nextern crate evil;\n",
+            "fn f() {\n    #[macro_use]\n    extern crate evil;\n}\n",
+        ] {
+            assert_eq!(lib(src).unwrap_err(), mu("evil"), "{src}");
+        }
+        // On a module it names local macro_rules only; without it a crate is a crate.
+        for ok in [
+            "#[macro_use]\nmod macros {}\n",
+            "extern crate evil;\n",
+            "#[allow(unused)]\nextern crate evil;\n",
+            "#[macro_use]\npub mod m {}\nextern crate evil;\n",
+        ] {
+            let r = lib(ok);
+            assert!(r.is_ok(), "{ok}: {r:?}");
+        }
+        // ...but a test module may not carry it (it is not on the list).
+        assert_eq!(
+            lib("#[cfg(test)]\n#[macro_use]\nmod tests {}\n").unwrap_err(),
+            refused("module `tests`", "macro_use")
+        );
+        let nm = |file: &str| {
+            format!(
+                "product-no-main: {file}: `#![no_main]` in product code: with a `main` symbol from elsewhere it is a test harness of its own, which needs a FLYNN KEY card (`harness = false`); refused"
+            )
+        };
+        assert_eq!(lib("#![no_main]\n").unwrap_err(), nm(LIB));
+        assert_eq!(
+            lib("#![cfg_attr(test, no_main)]\npub fn n() {}\n").unwrap_err(),
+            nm(LIB)
+        );
+        assert_eq!(
+            lib("mod m {\n    #![cfg_attr(all(), allow(unused), no_main)]\n}\n").unwrap_err(),
+            nm(LIB)
+        );
+        let it = "flynnos/crates/nav/tests/it.rs";
+        assert_eq!(
+            scan_with(SEED, &[(it, "#![no_main]\n")]).unwrap_err(),
+            nm(it)
+        );
+        let bin = "flynnos/crates/nav/src/main.rs";
+        assert_eq!(
+            scan_with(SEED, &[(bin, "#![no_main]\n")]).unwrap_err(),
+            nm(bin)
+        );
+        // Other inner attributes of shipped code, and the words elsewhere, are fine.
+        assert!(
+            lib("#![no_std]\npub fn no_main() {}\n#[doc = \"no_main\"]\npub fn d() {}\n").is_ok()
+        );
+        // Gate code keeps its own rules.
+        let gate = scan(&tree(&[
+            (
+                "crates/demo/Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.0.0\"\n",
+            ),
+            (
+                "crates/demo/src/lib.rs",
+                "#![no_main]\n#[macro_use]\nextern crate evil;\n",
+            ),
+        ]));
+        assert!(gate.is_ok(), "{gate:?}");
+    }
+
+    #[test]
+    fn glob_imports_may_not_reach_a_module_that_holds_tests() {
+        let glob = |path: &str| {
+            format!(
+                "product-test-attribute: {LIB}: `use {path}::*` is a glob import from another crate in a module that holds tests (it could bind `test` or a listed name to another macro); import by name; refused"
+            )
+        };
+        // In a test module, in a module with a test function, with test-only code.
+        assert_eq!(
+            lib("#[cfg(test)]\nmod tests {\n    use evil::prelude::*;\n    #[test]\n    fn t() {}\n}\n").unwrap_err(),
+            glob("evil::prelude")
+        );
+        assert_eq!(
+            lib("use evil::*;\n#[test]\nfn t() {}\n").unwrap_err(),
+            glob("evil")
+        );
+        assert_eq!(
+            lib("use a::{b, c::*};\n#[tokio::test]\nasync fn t() {}\n").unwrap_err(),
+            glob("a::c")
+        );
+        assert_eq!(
+            lib("use std::collections::*;\n#[cfg(test)]\nfn helper() {}\n").unwrap_err(),
+            glob("std::collections")
+        );
+        assert_eq!(
+            lib("pub use ::crate_x::*;\n#[test]\nfn t() {}\n").unwrap_err(),
+            glob("crate_x")
+        );
+        assert_eq!(
+            lib("use ::self::x::*;\n#[test]\nfn t() {}\n").unwrap_err(),
+            glob("self::x")
+        );
+        for item in [
+            "use x::y;",
+            "impl S {}",
+            "struct S;",
+            "const C: u8 = 1;",
+            "static C: u8 = 1;",
+            "m!();",
+        ] {
+            let e = lib(&format!("use evil::*;\n#[cfg(test)]\n{item}\n")).unwrap_err();
+            assert_eq!(e, glob("evil"), "{item}");
+        }
+        let it = "flynnos/crates/nav/tests/it.rs";
+        assert_eq!(
+            scan_with(SEED, &[(it, "use evil::*;\n")]).unwrap_err(),
+            glob("evil").replace(LIB, it)
+        );
+        // A glob of the crate's own modules is fine on its own...
+        let own = "pub fn n() {}\nmod a {\n    pub fn x() {}\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use crate::a::*;\n    use self::inner::*;\n    mod inner {}\n    #[test]\n    fn t() {}\n}\n";
+        assert!(lib(own).is_ok());
+        // ...and a glob of another crate is fine where no test is held and
+        // no test module globs the crate's own modules...
+        let ext = "use dep::prelude::*;\npub fn n() {}\n#[cfg(test)]\nmod tests {\n    use super::n;\n    #[test]\n    fn t() {}\n}\n";
+        assert!(lib(ext).is_ok());
+        // ...but both in one package are refused, in one file or two.
+        let both = lib(
+            "use dep::prelude::*;\npub fn n() {}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn t() {}\n}\n",
+        );
+        assert_eq!(
+            both.unwrap_err(),
+            format!(
+                "product-test-attribute: `use super::*` ({LIB}) in a module that holds tests can pass on what `use dep::prelude::*` ({LIB}) brings in from another crate (it could bind `test` or a listed name to another macro); import by name on one side; refused"
+            )
+        );
+        let two = scan_with(
+            SEED,
+            &[
+                (
+                    LIB,
+                    "mod a;\n#[cfg(test)]\nmod tests {\n    use crate::a::*;\n}\n",
+                ),
+                ("flynnos/crates/nav/src/a.rs", "use dep::*;\n"),
+            ],
+        );
+        assert!(
+            two.unwrap_err().starts_with(&format!("product-test-attribute: `use crate::a::*` ({LIB}) in a module that holds tests can pass on what `use dep::*` (flynnos/crates/nav/src/a.rs)")),
+        );
+        // Another product package's glob is not this package's.
+        let other = scan_with(
+            SEED,
+            &[
+                (LIB, "#[cfg(test)]\nmod tests {\n    use super::*;\n}\n"),
+                (
+                    "flynnos/crates/b/Cargo.toml",
+                    "[package]\nname = \"b\"\nversion = \"0.0.0\"\n",
+                ),
+                ("flynnos/crates/b/src/lib.rs", "use dep::*;\n"),
+            ],
+        );
+        assert!(other.is_ok(), "{other:?}");
+        // A parent module that only holds a test module is not itself a holder.
+        assert!(
+            lib("use dep::*;\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n").is_ok()
+        );
+        // Gate code: untouched.
+        let gate = scan(&tree(&[
+            (
+                "crates/demo/Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.0.0\"\n",
+            ),
+            (
+                "crates/demo/src/lib.rs",
+                "use evil::*;\n#[test]\nfn t() {}\n",
+            ),
+        ]));
+        assert!(gate.is_ok());
+    }
+
+    #[test]
     fn use_leaves_reads_every_shape() {
         let l = |s: &str| {
             let v: Vec<TokenTree> = toks(s).into_iter().collect();
@@ -1057,11 +1366,11 @@ mod tests {
         };
         assert_eq!(l("a::b; c::d"), "a::b=b");
         assert_eq!(l("::a::b as c;"), "a::b=c");
-        assert_eq!(l("a::*;"), "a=-");
+        assert_eq!(l("a::*;"), "a=*");
         assert_eq!(l("a::b as _;"), "a::b=-");
         assert_eq!(
             l("a::{self, b::{c, d as e, *}, f};"),
-            "a=a a::b::c=c a::b::d=e a::b=- a::f=f"
+            "a=a a::b::c=c a::b::d=e a::b=* a::f=f"
         );
         assert_eq!(l("self::x;"), "self::x=x");
         assert_eq!(l("{a, b};"), "a=a b=b");
@@ -1150,24 +1459,24 @@ mod tests {
             "include!(\"fixtures/x.rs\");\n",
         );
         assert_eq!(
-            scan_with(SEED, &[it, (fx, "#[evil]\n#[test]\nfn t() {}\n")]).unwrap_err(),
+            scan_with(&full(), &[it, (fx, "#[evil]\n#[test]\nfn t() {}\n")]).unwrap_err(),
             refused("a file test code includes", "evil").replace(LIB, fx)
         );
-        assert!(scan_with(SEED, &[it, (fx, "#[test]\n#[ignore]\nfn t() {}\n")]).is_ok());
+        assert!(scan_with(&full(), &[it, (fx, "#[test]\n#[ignore]\nfn t() {}\n")]).is_ok());
         // Built by nothing: names and macros are still read.
         assert!(
-            scan_with(SEED, &[(fx, "use evil::x as test;\n")])
+            scan_with(&full(), &[(fx, "use evil::x as test;\n")])
                 .unwrap_err()
                 .contains("binds the name `test`")
         );
-        assert!(scan_with(SEED, &[(fx, "#[evil]\nfn data() {}\n")]).is_ok());
+        assert!(scan_with(&full(), &[(fx, "#[evil]\nfn data() {}\n")]).is_ok());
     }
 
     #[test]
     fn a_manifest_may_not_rename_a_listed_crate() {
         let nav = |more: &str| {
             let m = format!("{NAV_TOML}{more}");
-            scan_with(SEED, &[(NAV, &m)])
+            scan_with(&full(), &[(NAV, &m)])
         };
         assert_eq!(
             nav("[dev-dependencies]\ntokio = { package = \"evil-rt\", version = \"1\" }\n")
@@ -1194,7 +1503,44 @@ mod tests {
         ] {
             assert!(nav(ok).is_ok(), "{ok}");
         }
-        let named = |manifest: &str| scan_with(SEED, &[(NAV, manifest)]).unwrap_err();
+        // A listed crate may not be patched, replaced or taken from
+        // anywhere but crates.io: inside the product root too.
+        let ws = |more: &str| {
+            let m = format!("[workspace]\nmembers = [\"crates/*\"]\n{more}");
+            scan_with(SEED, &[("flynnos/Cargo.toml", &m)])
+        };
+        assert_eq!(
+            ws("[patch.crates-io]\ntokio = { path = \"crates/mytokio\" }\n").unwrap_err(),
+            "product-test-attribute: flynnos/Cargo.toml: [patch.crates-io] `tokio` replaces a crate locks/product/test-attributes names (its attributes would then come from another crate); refused"
+        );
+        assert!(
+            ws("[patch.\"https://x\"]\ntokio = { version = \"1\" }\n")
+                .unwrap_err()
+                .contains("` replaces a crate")
+        );
+        assert_eq!(
+            ws("[replace]\n\"tokio:1.0.0\" = { path = \"crates/t\" }\n").unwrap_err(),
+            "product-test-attribute: flynnos/Cargo.toml: [replace] `tokio:1.0.0` replaces a crate locks/product/test-attributes names (its attributes would then come from another crate); refused"
+        );
+        assert!(ws("[patch.crates-io]\nserde = { path = \"crates/serde\" }\n").is_ok());
+        for (key, val) in [
+            ("path", "\"../t\""),
+            ("git", "\"https://x\""),
+            ("registry", "\"mine\""),
+            ("registry-index", "\"https://x\""),
+        ] {
+            assert_eq!(
+                nav(&format!("[dependencies]\ntokio = {{ {key} = {val} }}\n")).unwrap_err(),
+                format!(
+                    "product-test-attribute: flynnos/crates/nav/Cargo.toml: [dependencies] `tokio` takes a crate locks/product/test-attributes names from `{key}`, not from crates.io (its attributes would then come from another crate); refused"
+                ),
+            );
+            assert!(
+                nav(&format!("[dependencies]\nother = {{ {key} = {val} }}\n")).is_ok(),
+                "{key}"
+            );
+        }
+        let named = |manifest: &str| scan_with(&full(), &[(NAV, manifest)]).unwrap_err();
         assert_eq!(
             named("[package]\nname = \"test-case\"\nversion = \"0.0.0\"\n"),
             "product-test-attribute: flynnos/crates/nav/Cargo.toml: product package `test-case` is named like a crate locks/product/test-attributes names (its attributes would then come from another crate); refused"

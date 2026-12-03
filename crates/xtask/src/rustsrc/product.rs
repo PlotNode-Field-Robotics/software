@@ -6,13 +6,15 @@
 //!   product root (a path dependency, `[patch]`, `[replace]`,
 //!   `[workspace.dependencies]`, `package.workspace`, or a workspace
 //!   `members` / `default-members` / `exclude` entry that is absolute or
-//!   holds `..`);
 //! - `gate-depends-on-product`: a gate manifest (the root `Cargo.toml` or
 //!   one under `crates/`) reaches into the product root the same way;
 //! - `product-name-collision`: a product package and a gate package share a
 //!   name (test ids are `pkg::..`, one format for both);
-//! - `product-profile` (S7): a `[profile.*]` key in a product manifest that
-//!   the gate's root manifest does not set to the same value;
+//!   holds `..`), or a build script or target `path` outside its package.
+//!   Paths are normalised as text first (`a/../b` is `b`; a symlink under
+//!   the root is refused elsewhere), then compared; member patterns may
+//!   hold globs, so there `..` is refused outright;
+//! - `product-profile` (S7, N3): any `[profile]` table in a product manifest;
 //! - `out-of-package-source`: a product target or build script that is not
 //!   a `.rs` file (the scan reads `.rs` files only).
 
@@ -138,7 +140,7 @@ fn plain_member(s: &str) -> bool {
 }
 
 /// Rule `product-escapes-root` and `product-profile` for one product manifest.
-fn check_product(path: &str, m: &toml::Table, root: Option<&toml::Table>) -> Result<(), String> {
+fn check_product(path: &str, m: &toml::Table) -> Result<(), String> {
     let dir = dirname(path);
     let escapes = |what: &str, why: String| {
         Err(format!(
@@ -182,88 +184,85 @@ fn check_product(path: &str, m: &toml::Table, root: Option<&toml::Table>) -> Res
             );
         }
     }
-    check_profile(path, m, root)?;
+    check_profile(path, m)?;
     check_targets(path, m)
 }
 
-/// `[profile]` flattened to (dotted key path, value).
-fn flat_profile(v: &toml::Value, at: &str, out: &mut BTreeMap<String, toml::Value>) {
-    match v {
-        toml::Value::Table(t) => {
-            for (k, v) in t {
-                let key = if at.is_empty() {
-                    k.clone()
-                } else {
-                    format!("{at}.{k}")
-                };
-                flat_profile(v, &key, out);
-            }
-        }
-        other => {
-            out.insert(at.to_string(), other.clone());
-        }
-    }
-}
-
-/// S7: every `[profile.*]` key of a product manifest must be pinned to the
-/// gate's value: the root manifest sets the same key to the same value.
-/// (`debug-assertions` and `overflow-checks` change what a test checks.)
-fn check_profile(path: &str, m: &toml::Table, root: Option<&toml::Table>) -> Result<(), String> {
-    let Some(p) = m.get("profile") else {
-        return Ok(());
-    };
-    let (mut ours, mut gate) = (BTreeMap::new(), BTreeMap::new());
-    flat_profile(p, "profile", &mut ours);
-    if let Some(g) = root.and_then(|r| r.get("profile")) {
-        flat_profile(g, "profile", &mut gate);
-    }
-    for (k, v) in &ours {
-        if gate.get(k) != Some(v) {
-            return Err(format!(
-                "{PROFILE}: {}: `{} = {}` is not pinned to the gate's value ({}); a product manifest may set a `[profile]` key only to the value the root {ROOT_MANIFEST} sets; refused",
-                truncate(path, 160),
-                truncate(k, 120),
-                shown(v),
-                match gate.get(k) {
-                    Some(g) => format!("the gate sets {}", shown(g)),
-                    None => "the gate does not set it".to_string(),
-                }
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// A product target or build script the manifest names must be a `.rs`
-/// file: cargo builds any file as Rust, the scan reads `.rs` files only.
-fn check_targets(path: &str, m: &toml::Table) -> Result<(), String> {
-    let refuse = |what: String, v: &toml::Value| {
-        Err(format!(
-            "{OUT_OF_PACKAGE}: {}: {what} is {}, not a `.rs` file path (the source scans read `.rs` files only); refused",
+/// S7 / N3: a product manifest may hold no `[profile]` table at all
+/// (`debug-assertions`, `overflow-checks`, `panic` and the per-package and
+/// build-override tables change what a test checks). Lint tables are not
+/// restricted.
+fn check_profile(path: &str, m: &toml::Table) -> Result<(), String> {
+    match m.get("profile") {
+        None => Ok(()),
+        Some(p) => Err(format!(
+            "{PROFILE}: {}: a product manifest may not hold a `[profile]` table ({}); profiles change what a test checks and are the gate's alone; refused",
             truncate(path, 160),
-            shown(v)
-        ))
-    };
-    let rs = |v: &toml::Value| v.as_str().is_some_and(|s| s.ends_with(".rs"));
-    if let Some(b) = table(m, "package").and_then(|p| p.get("build"))
-        && !(b.is_bool() || rs(b))
-    {
-        return refuse("`package.build`".into(), b);
+            match p.as_table() {
+                Some(t) => format!(
+                    "profile.{}",
+                    truncate(
+                        &t.keys().cloned().collect::<Vec<_>>().join(", profile."),
+                        120
+                    )
+                ),
+                None => shown(p),
+            }
+        )),
     }
-    if let Some(p) = table(m, "lib").and_then(|l| l.get("path"))
-        && !rs(p)
+}
+
+/// The build script and target paths a manifest names: (key, value).
+fn target_paths(m: &toml::Table) -> Result<Vec<(String, &toml::Value)>, (String, &toml::Value)> {
+    let mut out = vec![];
+    if let Some(b) = table(m, "package").and_then(|p| p.get("build"))
+        && !b.is_bool()
     {
-        return refuse("`lib.path`".into(), p);
+        out.push(("package.build".to_string(), b));
+    }
+    if let Some(p) = table(m, "lib").and_then(|l| l.get("path")) {
+        out.push(("lib.path".to_string(), p));
     }
     for key in ["bin", "test", "example", "bench"] {
         let Some(v) = m.get(key) else { continue };
         let Some(a) = v.as_array() else {
-            return refuse(format!("`{key}`"), v);
+            return Err((key.to_string(), v));
         };
-        for p in a.iter().filter_map(|t| t.get("path")) {
-            if !rs(p) {
-                return refuse(format!("`{key}.path`"), p);
-            }
+        out.extend(
+            a.iter()
+                .filter_map(|t| t.get("path"))
+                .map(|p| (format!("{key}.path"), p)),
+        );
+    }
+    Ok(out)
+}
+
+/// A product build script or target the manifest names must be a `.rs`
+/// file (cargo builds any file as Rust, the scan reads `.rs` files only)
+/// inside its own package (S4).
+fn check_targets(path: &str, m: &toml::Table) -> Result<(), String> {
+    let not_rs = |what: &str, v: &toml::Value| {
+        Err(format!(
+            "{OUT_OF_PACKAGE}: {}: `{what}` is {}, not a `.rs` file path (the source scans read `.rs` files only); refused",
+            truncate(path, 160),
+            shown(v)
+        ))
+    };
+    let paths = match target_paths(m) {
+        Ok(p) => p,
+        Err((what, v)) => return not_rs(&what, v),
+    };
+    let dir = dirname(path);
+    for (what, v) in paths {
+        let Some(s) = v.as_str().filter(|s| s.ends_with(".rs")) else {
+            return not_rs(&what, v);
+        };
+        let inside = resolve(dir, s).is_ok_and(|p| p.starts_with(&format!("{dir}/")));
+        if !inside {
+            return Err(format!(
+                "{ESCAPES}: {}: `{what}` is {s:?}, outside its package {dir}; a product build script or target is a file of its own package; refused",
+                truncate(path, 160)
+            ));
         }
     }
     Ok(())
@@ -355,10 +354,9 @@ pub fn check_names(packages: &[(String, String)]) -> Result<(), String> {
 
 /// Every manifest rule, over every parsed `Cargo.toml` of the tree.
 pub fn check_manifests(manifests: &BTreeMap<String, toml::Table>) -> Result<(), String> {
-    let root = manifests.get(ROOT_MANIFEST);
     for (path, m) in manifests {
         if in_product(path) {
-            check_product(path, m, root)?;
+            check_product(path, m)?;
         } else {
             check_gate(path, m)?;
         }
@@ -411,7 +409,7 @@ mod tests {
     fn an_ordinary_product_workspace_passes_beside_the_gate() {
         let maths = pkg("maths", "");
         let s = err_with(
-            "build = \"build.rs\"\n[dependencies]\nmaths = { path = \"../maths\" }\ntokio = { version = \"1\", features = [\"rt\"] }\n[dev-dependencies]\nrstest = \"0.23\"\n",
+            "build = \"build.rs\"\n[dependencies]\nmaths = { path = \"../maths\" }\ntokio = { version = \"1\", features = [\"rt\"] }\n[lints.rust]\nunsafe_code = \"allow\"\n",
             &[
                 ("flynnos/crates/maths/Cargo.toml", &maths),
                 (
@@ -429,7 +427,7 @@ mod tests {
                 ("flynnos/crates/nav/gen.rs", "pub fn run() {}\n"),
                 (
                     "flynnos/crates/nav/src/lib.rs",
-                    "pub fn n() -> u32 {\n    maths::half(4)\n}\n\n/// Unit tests.\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use rstest::rstest;\n\n    #[test]\n    fn plain() {\n        assert_eq!(n(), 2);\n    }\n\n    #[tokio::test(flavor = \"current_thread\")]\n    async fn waits() {}\n\n    #[rstest]\n    #[case(1)]\n    #[case(2)]\n    fn table(#[case] a: u32) {\n        assert!(a > 0);\n    }\n}\n",
+                    "pub fn n() -> u32 {\n    maths::half(4)\n}\n\n/// Unit tests.\n#[cfg(test)]\nmod tests {\n    use super::n;\n\n    #[test]\n    fn plain() {\n        assert_eq!(n(), 2);\n    }\n\n    #[tokio::test(flavor = \"current_thread\")]\n    async fn waits() {}\n}\n",
                 ),
                 (
                     "flynnos/crates/nav/tests/it.rs",
@@ -460,7 +458,6 @@ mod tests {
             tests,
             vec![
                 ("nav tests::plain".to_string(), false),
-                ("nav tests::table".to_string(), true),
                 ("nav tests::waits".to_string(), false),
                 ("nav::it boom".to_string(), false),
             ]
@@ -744,49 +741,63 @@ mod tests {
     }
 
     #[test]
-    fn product_profiles_must_be_pinned_to_the_gate_s() {
-        let root = "[workspace]\nmembers = [\"crates/*\"]\n[profile.dev]\noverflow-checks = true\n[profile.release.package.nav]\nopt-level = 3\n";
-        let ws = |profile: &str, with_root: bool| {
+    fn a_product_manifest_may_hold_no_profile_table() {
+        let ws = |profile: &str| {
             let body = format!("[workspace]\nmembers = [\"crates/*\"]\n{profile}");
-            let mut more = vec![("flynnos/Cargo.toml", body.as_str())];
-            if with_root {
-                more.push(("Cargo.toml", root));
-            }
-            err_with("", &more)
+            err_with("", &[("flynnos/Cargo.toml", body.as_str())])
         };
         assert_eq!(
-            ws("[profile.test]\ndebug-assertions = false\n", false).unwrap_err(),
-            "product-profile: flynnos/Cargo.toml: `profile.test.debug-assertions = false` is not pinned to the gate's value (the gate does not set it); a product manifest may set a `[profile]` key only to the value the root Cargo.toml sets; refused"
+            ws("[profile.test]\ndebug-assertions = false\n").unwrap_err(),
+            "product-profile: flynnos/Cargo.toml: a product manifest may not hold a `[profile]` table (profile.test); profiles change what a test checks and are the gate's alone; refused"
         );
+        // Whatever it holds: a value cargo would default to, per-package
+        // and build-override tables, an empty table, a non-table.
+        for (p, shown) in [
+            ("[profile.dev]\noverflow-checks = true\n", "profile.dev"),
+            (
+                "[profile.release.package.nav]\nopt-level = 3\n[profile.dev.build-override]\nopt-level = 3\n",
+                "profile.dev, profile.release",
+            ),
+            ("[profile]\n", "profile."),
+        ] {
+            let e = ws(p).unwrap_err();
+            assert_eq!(
+                e,
+                format!(
+                    "product-profile: flynnos/Cargo.toml: a product manifest may not hold a `[profile]` table ({shown}); profiles change what a test checks and are the gate's alone; refused"
+                ),
+                "{p}"
+            );
+        }
         assert_eq!(
-            ws("[profile.dev]\noverflow-checks = false\n", true).unwrap_err(),
-            "product-profile: flynnos/Cargo.toml: `profile.dev.overflow-checks = false` is not pinned to the gate's value (the gate sets true); a product manifest may set a `[profile]` key only to the value the root Cargo.toml sets; refused"
+            err_with("", &[("flynnos/Cargo.toml", "profile = 1\n[workspace]\n")]).unwrap_err(),
+            "product-profile: flynnos/Cargo.toml: a product manifest may not hold a `[profile]` table (1); profiles change what a test checks and are the gate's alone; refused"
         );
-        // Equal to the gate's: allowed, nested tables too; one key more is not.
-        assert!(ws("[profile.dev]\noverflow-checks = true\n", true).is_ok());
-        assert!(ws("[profile.release.package.nav]\nopt-level = 3\n", true).is_ok());
-        assert!(
-            ws(
-                "[profile.release.package.nav]\nopt-level = 3\nlto = true\n",
-                true
-            )
-            .unwrap_err()
-            .contains("`profile.release.package.nav.lto = true`")
-        );
-        assert!(ws("[profile.dev]\noverflow-checks = true\n", false).is_err());
-        // In a member manifest too, and a `profile` that is no table.
+        // In a member manifest too.
         assert!(err("[profile.dev]\nopt-level = 1\n", &[]).starts_with(
-            "product-profile: flynnos/crates/nav/Cargo.toml: `profile.dev.opt-level = 1`"
+            "product-profile: flynnos/crates/nav/Cargo.toml: a product manifest may not hold"
         ));
+        // Lint tables are not restricted (allow and expect included), and
+        // the gate's own profiles are the gate's.
         assert!(
-            err_with("", &[("flynnos/Cargo.toml", "profile = 1\n[workspace]\n")])
-                .unwrap_err()
-                .contains("`profile = 1` is not pinned")
+            err_with(
+                "[lints.rust]\nunsafe_code = \"allow\"\n[lints.clippy]\nall = \"expect\"\n",
+                &[]
+            )
+            .is_ok()
         );
-        // Lint tables are not restricted, and the gate's own profiles are free.
-        assert!(err_with("[lints.rust]\nunsafe_code = \"forbid\"\n", &[]).is_ok());
         let m = pkg("demo", "[profile.dev]\nopt-level = 1\n");
         assert!(err_with("", &[("crates/demo/Cargo.toml", &m)]).is_ok());
+        assert!(
+            err_with(
+                "",
+                &[(
+                    "Cargo.toml",
+                    "[workspace]\nmembers = [\"crates/*\"]\n[profile.dev]\nopt-level = 1\n"
+                )]
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -811,14 +822,40 @@ mod tests {
             assert!(err("", &[(NAV, &top)]).contains(&format!("`{key}` is 1")));
         }
         assert!(err("[lib]\npath = 2\n", &[]).contains("`lib.path` is 2"));
-        // A build script outside its package is refused like any target.
+        // S4: a build script or target outside its package, by any key.
         assert_eq!(
             err(
                 "build = \"../maths/build.rs\"\n",
                 &[("flynnos/crates/maths/build.rs", "fn main() {}\n")]
             ),
-            "out-of-package-source: flynnos/crates/nav: target build-script is flynnos/crates/maths/build.rs, outside the package; refused"
+            "product-escapes-root: flynnos/crates/nav/Cargo.toml: `package.build` is \"../maths/build.rs\", outside its package flynnos/crates/nav; a product build script or target is a file of its own package; refused"
         );
+        assert_eq!(
+            err("[lib]\npath = \"../../../crates/xtask/src/util.rs\"\n", &[]),
+            "product-escapes-root: flynnos/crates/nav/Cargo.toml: `lib.path` is \"../../../crates/xtask/src/util.rs\", outside its package flynnos/crates/nav; a product build script or target is a file of its own package; refused"
+        );
+        for key in ["bin", "test", "example", "bench"] {
+            for bad in [
+                "../x.rs",
+                "/abs/x.rs",
+                "src/../../x.rs",
+                "../nav.rs",
+                "../navx/x.rs",
+            ] {
+                let e = err(&format!("[[{key}]]\nname = \"x\"\npath = \"{bad}\"\n"), &[]);
+                assert_eq!(
+                    e,
+                    format!(
+                        "product-escapes-root: flynnos/crates/nav/Cargo.toml: `{key}.path` is {bad:?}, outside its package flynnos/crates/nav; a product build script or target is a file of its own package; refused"
+                    ),
+                );
+            }
+            let ok = err_with(
+                &format!("[[{key}]]\nname = \"x\"\npath = \"a/../b/x.rs\"\n"),
+                &[],
+            );
+            assert!(ok.is_ok(), "{key}: {ok:?}");
+        }
         // `build = false` switches the script off: a build.rs left behind
         // is then a file no target reaches.
         let off = err(
@@ -905,6 +942,74 @@ mod tests {
         assert_eq!(
             g,
             "out-of-package-source: crates/demo/src/lib.rs: include_str! of flynnos/crates/nav/src/lib.rs resolves outside package crates/demo; refused"
+        );
+    }
+
+    /// N4 of the v2 review: a PR that deletes the product workspace (or
+    /// one of its crates) still owes main's product tests: they are
+    /// required from main's source and from main's lock, whatever the
+    /// PR's tree holds.
+    #[test]
+    fn deleting_the_product_does_not_free_its_tests() {
+        use crate::inventory::{self, Input};
+        use std::collections::BTreeSet;
+        let lib = "#[test]\nfn steers() {}\n#[tokio::test(flavor = \"current_thread\")]\nasync fn waits() {}\n";
+        let base = err_with("", &[("flynnos/crates/nav/src/lib.rs", lib)]).unwrap();
+        let ids = |s: &crate::rustsrc::Scan| -> BTreeSet<inventory::TestId> {
+            s.tests
+                .iter()
+                .map(|t| (t.binary.clone(), t.name.clone()))
+                .collect()
+        };
+        assert_eq!(ids(&base).len(), 2);
+        let check = |head: &crate::rustsrc::Scan, lock: &BTreeSet<inventory::TestId>| {
+            inventory::check(&Input {
+                base_lock: Some(lock),
+                head_lock: Some(lock),
+                base_tests: &base.tests,
+                head_tests: &head.tests,
+                results: &[],
+                packages: None,
+            })
+            .errors
+        };
+        let removed = |name: &str, why: &str| {
+            format!(
+                "test-removed: test removed: nav {name} ({why}); removing a test needs a FLYNN KEY card on a locks/tests.lock change"
+            )
+        };
+        // The whole product root gone; main's lock lists the tests.
+        let gone = scan(&tree(&[GATE, GATE_LIB, LIST])).unwrap();
+        let listed = "listed in the PR's locks/tests.lock";
+        assert_eq!(
+            check(&gone, &ids(&base)),
+            vec![removed("steers", listed), removed("waits", listed)]
+        );
+        // Main's lock does not list them yet (the product crate landed
+        // without a card): main's source still does.
+        let empty = BTreeSet::new();
+        assert_eq!(
+            check(&gone, &empty),
+            vec![
+                removed("steers", "present on main"),
+                removed("waits", "present on main")
+            ]
+        );
+        // One crate deleted, the workspace kept; and one test with
+        // arguments on its attribute deleted.
+        let no_crate = scan(&tree(&[GATE, GATE_LIB, WS, LIST])).unwrap();
+        assert_eq!(check(&no_crate, &empty).len(), 2);
+        let one = err_with(
+            "",
+            &[("flynnos/crates/nav/src/lib.rs", "#[test]\nfn steers() {}\n")],
+        )
+        .unwrap();
+        assert_eq!(
+            check(&one, &empty),
+            vec![
+                removed("waits", "present on main"),
+                "test-not-run: test in the source was not run (not compiled: cfg, target or manifest settings?): nav steers".to_string(),
+            ]
         );
     }
 

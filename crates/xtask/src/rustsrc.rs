@@ -1812,6 +1812,11 @@ struct Walker<'a> {
     /// D-153: the product's test-attribute allowlist (None: the tree has
     /// no product package).
     allow: Option<testattr::Allow>,
+    /// D-153, per product package directory: the first glob import from
+    /// another crate, and the first glob import of the crate's own modules
+    /// in a module that holds tests (`file: use path::*`).
+    ext_glob: BTreeMap<String, String>,
+    test_glob: BTreeMap<String, String>,
 }
 
 impl Ctx {
@@ -1988,7 +1993,55 @@ impl Walker<'_> {
         self.walk_items(&f.items, ctx, record)
     }
 
+    /// D-153: the glob imports of one product module. A module holds
+    /// tests when it is test code, or one of its own items is a test
+    /// function or `#[cfg(test)]` code other than a module.
+    fn check_globs(&mut self, items: &[syn::Item], ctx: &Ctx) -> Result<(), String> {
+        let Some(allow) = ctx.allow(self) else {
+            return Ok(());
+        };
+        let holds_tests = ctx.in_test
+            || items.iter().any(|i| match i {
+                syn::Item::Mod(_) => false,
+                syn::Item::Fn(f) => {
+                    f.attrs.iter().any(attr_test_only)
+                        || testattr::made_by(allow, &f.attrs).is_some()
+                }
+                syn::Item::Use(u) => u.attrs.iter().any(attr_test_only),
+                syn::Item::Impl(x) => x.attrs.iter().any(attr_test_only),
+                syn::Item::Struct(x) => x.attrs.iter().any(attr_test_only),
+                syn::Item::Const(x) => x.attrs.iter().any(attr_test_only),
+                syn::Item::Static(x) => x.attrs.iter().any(attr_test_only),
+                syn::Item::Macro(x) => x.attrs.iter().any(attr_test_only),
+                _ => false,
+            });
+        let mut found = vec![];
+        for i in items {
+            if let syn::Item::Use(u) = i {
+                found.extend(testattr::globs(u));
+            }
+        }
+        for (path, external) in found {
+            let at = format!(
+                "`use {path}::*` ({})",
+                crate::util::truncate(&ctx.file, 160)
+            );
+            match (external, holds_tests) {
+                (true, true) => return Err(testattr::glob_refusal(&ctx.file, &path)),
+                (true, false) => {
+                    self.ext_glob.entry(ctx.pkg_dir.clone()).or_insert(at);
+                }
+                (false, true) => {
+                    self.test_glob.entry(ctx.pkg_dir.clone()).or_insert(at);
+                }
+                (false, false) => {}
+            }
+        }
+        Ok(())
+    }
+
     fn walk_items(&mut self, items: &[syn::Item], ctx: &Ctx, record: bool) -> Result<(), String> {
+        self.check_globs(items, ctx)?;
         for item in items {
             self.walk_item(item, ctx, record)?;
         }
@@ -2383,6 +2436,11 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
         parsed.insert(path.clone(), m);
     }
     product::check_manifests(&parsed)?;
+    let product_manifests: Vec<(String, toml::Table)> = parsed
+        .iter()
+        .filter(|(p, _)| in_product(p))
+        .map(|(p, m)| (p.clone(), m.clone()))
+        .collect();
     for (path, m) in parsed {
         if path == product::ROOT_MANIFEST {
             continue;
@@ -2421,8 +2479,9 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
         None
     };
     if let Some(allow) = &allow {
-        for (pkg, m) in manifests.iter().filter(|(p, _)| p.is_product()) {
-            testattr::check_manifest(allow, &format!("{}/Cargo.toml", pkg.dir), m)?;
+        // Every product manifest, the workspace's own included.
+        for (path, m) in &product_manifests {
+            testattr::check_manifest(allow, path, m)?;
         }
     }
     let mut w = Walker {
@@ -2438,6 +2497,8 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
         followed: 0,
         test_includes: vec![],
         allow,
+        ext_glob: BTreeMap::new(),
+        test_glob: BTreeMap::new(),
     };
     for (pkg, m) in &manifests {
         for t in targets(tree, pkg, m) {
@@ -2472,6 +2533,13 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
             };
             w.walk_file(ctx)?;
         }
+    }
+    if let Some((t, e)) = w
+        .test_glob
+        .iter()
+        .find_map(|(pkg, t)| w.ext_glob.get(pkg).map(|e| (t, e)))
+    {
+        return Err(testattr::glob_chain_refusal(t, e));
     }
     let scanned = std::mem::take(&mut w.scanned);
     let mut shipped = std::mem::take(&mut w.shipped);
