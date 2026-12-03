@@ -81,6 +81,12 @@ jobs:
       mode: ${{ steps.anchor.outputs.mode }}
       anchor: ${{ steps.anchor.outputs.anchor }}
     steps:
+      # B2: only the branch main (a tag named `main` has the same bare
+      # head_branch in the API; the judge also refuses its marker by `ref`).
+      - name: On refs/heads/main only
+        run: |
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::mutants-nightly runs on refs/heads/main only, not $GITHUB_REF"; exit 1; }
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # the anchor commit and the history to it
@@ -226,7 +232,8 @@ jobs:
 
   verdict:
     needs: [plan, shard]
-    if: always()
+    # B2: no marker from any ref but the branch main.
+    if: always() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -293,7 +300,7 @@ jobs:
           [[ -z "$anchor" || "$anchor" =~ ^[0-9a-f]{40}$ ]] || anchor=""
           mkdir -p "$RUNNER_TEMP/marker"
           target/release/xtask mutants-marker --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
-            --event "$GITHUB_EVENT_NAME" --now "$(date -u +%s)" --anchor "$anchor" --shards "$SHARDS" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --now "$(date -u +%s)" --anchor "$anchor" --shards "$SHARDS" \
             --ok "$ok" --stats "$RUNNER_TEMP/stats.json" --out "$RUNNER_TEMP/marker/last-run.json"
           cat "$RUNNER_TEMP/marker/last-run.json"
 

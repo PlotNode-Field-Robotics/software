@@ -5,8 +5,9 @@
 //!             [--target-dir DIR] [--scoreboard FILE.md] [--only id,id]
 //! rinzler scoreboard --results RESULTS.jsonl [--zoo DIR]
 //! rinzler diff --main MAIN.jsonl --pr PR.jsonl --zoo DIR
-//! rinzler marker --results RESULTS.jsonl --sha SHA --run-id N --event NAME
-//!                --now UNIX --zoo-diff-ok true|false [--scoreboard-ok true|false] --out FILE
+//! rinzler marker --results RESULTS.jsonl --sha SHA --run-id N --run-attempt N
+//!                --event NAME --ref GITHUB_REF --now UNIX --zoo-diff-ok true|false
+//!                [--scoreboard-ok true|false] --out FILE
 //! rinzler check-stale --marker FILE --now UNIX --max-age-hours N [--sha SHA]
 //! ```
 //!
@@ -207,7 +208,9 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     "results",
                     "sha",
                     "run-id",
+                    "run-attempt",
                     "event",
+                    "ref",
                     "now",
                     "zoo-diff-ok",
                     "scoreboard-ok",
@@ -232,7 +235,10 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 format: results::MARKER_FORMAT.into(),
                 sha: sha.into(),
                 run_id: num(&o, "run-id")?,
+                // B2: the judge accepts attempt 1 on refs/heads/main only.
+                run_attempt: num(&o, "run-attempt")?,
                 event: get(&o, "event")?.into(),
+                git_ref: get(&o, "ref")?.into(),
                 finished_at: num(&o, "now")?,
                 ok: score.is_ok() && zoo_diff_ok && board_ok,
                 score: score.unwrap_or_default(),
@@ -326,8 +332,12 @@ mod tests {
                 &sha,
                 "--run-id",
                 "7",
+                "--run-attempt",
+                "1",
                 "--event",
                 "schedule",
+                "--ref",
+                "refs/heads/main",
                 "--now",
                 "1000",
                 "--zoo-diff-ok",
@@ -685,8 +695,12 @@ mod tests {
                     sha,
                     "--run-id",
                     "7",
+                    "--run-attempt",
+                    "1",
                     "--event",
                     "schedule",
+                    "--ref",
+                    "refs/heads/main",
                     "--now",
                     "1000",
                     "--zoo-diff-ok",
@@ -703,6 +717,7 @@ mod tests {
         assert_eq!(m.sha, sha);
         assert_eq!(m.run_id, 7);
         assert_eq!(m.event, "schedule");
+        assert_eq!((m.run_attempt, m.git_ref.as_str()), (1, "refs/heads/main"));
         assert_eq!(m.finished_at, 1000);
         assert_eq!(m.format, results::MARKER_FORMAT);
         assert!(m.ok && m.zoo_diff_ok);
@@ -761,8 +776,12 @@ mod tests {
                 &"c".repeat(40),
                 "--run-id",
                 "1",
+                "--run-attempt",
+                "3",
                 "--event",
                 "push",
+                "--ref",
+                "refs/tags/main",
                 "--now",
                 "5",
                 "--zoo-diff-ok",
@@ -776,6 +795,8 @@ mod tests {
         let m: results::Marker = serde_json::from_str(&read(&s(&out)).unwrap()).unwrap();
         assert!(!m.ok);
         assert_eq!(m.score, results::Score::default());
+        // The ref and attempt are recorded as given (the judge refuses them).
+        assert_eq!((m.run_attempt, m.git_ref.as_str()), (3, "refs/tags/main"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -784,7 +805,9 @@ mod tests {
             format: results::MARKER_FORMAT.into(),
             sha: "d".repeat(40),
             run_id: 1,
+            run_attempt: 1,
             event: "schedule".into(),
+            git_ref: "refs/heads/main".into(),
             finished_at,
             score: results::Score::default(),
             zoo_diff_ok: ok,

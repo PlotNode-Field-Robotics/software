@@ -98,8 +98,8 @@ const USAGE: &str = "usage: xtask <command> [options]
               [--stats-out F]
                 (D-115: the nightly's verdict: the judge's mutants rules over the code changed
                  since the anchor, or the full run, against locks/mutants-*.lock)
-  mutants-marker --sha SHA --run-id N --event E --now UNIX --anchor SHA|\"\" --shards N
-              --ok true|false [--stats F] --out F
+  mutants-marker --sha SHA --run-id N --run-attempt N --event E --ref GITHUB_REF --now UNIX
+              --anchor SHA|\"\" --shards N --ok true|false [--stats F] --out F
                 (D-115: the nightly's last-run.json, artifact mutants-nightly-marker)
   mutants-lock --git-dir DIR --rev SHA --mutants DIR --shards N --out F --unviable-out F
                 (locks/mutants-missed.lock and locks/mutants-unviable.lock from a
@@ -782,7 +782,17 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
         "mutants-marker" => {
             usage(a.only(
                 &[
-                    "sha", "run-id", "event", "now", "anchor", "shards", "ok", "stats", "out",
+                    "sha",
+                    "run-id",
+                    "run-attempt",
+                    "event",
+                    "ref",
+                    "now",
+                    "anchor",
+                    "shards",
+                    "ok",
+                    "stats",
+                    "out",
                 ],
                 0,
             ))?;
@@ -807,7 +817,10 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 format: flynn::rinzler::MUTANTS_FORMAT.into(),
                 sha: a.sha("sha")?.to_string(),
                 run_id: a.num("run-id")?,
+                // B2: the judge accepts attempt 1 on refs/heads/main only.
+                run_attempt: a.num("run-attempt")?,
                 event: a.get("event")?.to_string(),
+                git_ref: a.get("ref")?.to_string(),
                 finished_at: a.num("now")?,
                 anchor,
                 shards: a.num("shards")?,

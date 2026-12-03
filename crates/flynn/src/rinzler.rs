@@ -32,7 +32,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
 
-pub const MARKER_FORMAT: &str = "rinzler-last-run/1";
+/// Format 2 (B2 of the part-C review): the marker records the git ref and
+/// the run attempt; format 1 (no ref) is refused, so nothing an old
+/// workflow file wrote (for example from a tag named `main`) is accepted.
+pub const MARKER_FORMAT: &str = "rinzler-last-run/2";
 /// The nightly (schedule or dispatch on main; main's judge over main).
 pub const WORKFLOW: &str = ".github/workflows/rinzler.yml";
 /// PR runs (dispatch on main with `pr_sha`): the PR's judge only inside the
@@ -47,7 +50,11 @@ pub const PR_ARTIFACT: &str = "rinzler-pr-marker";
 pub const MUTANTS_WORKFLOW: &str = ".github/workflows/mutants-nightly.yml";
 /// Artifact of a nightly mutation run (its `last-run.json`).
 pub const MUTANTS_ARTIFACT: &str = "mutants-nightly-marker";
-pub const MUTANTS_FORMAT: &str = "mutants-nightly/1";
+pub const MUTANTS_FORMAT: &str = "mutants-nightly/2";
+/// The only ref a marker may come from: a branch named `main`. The run
+/// API's `head_branch` is a bare name for a tag too, so the API cannot tell
+/// `refs/tags/main` from it; the marker records `GITHUB_REF` (B2).
+pub const MAIN_REF: &str = "refs/heads/main";
 /// Oldest marker the judge accepts.
 pub const MAX_AGE_SECS: i64 = 36 * 3600;
 /// Oldest green night the nightly mutates from ([`last_green`]); older
@@ -76,7 +83,12 @@ pub struct Marker {
     /// the PR head for a PR run).
     pub sha: String,
     pub run_id: u64,
+    /// `GITHUB_RUN_ATTEMPT`: a re-run (attempt 2 or more) is refused.
+    pub run_attempt: u64,
     pub event: String,
+    /// `GITHUB_REF` of the run: only [`MAIN_REF`] is accepted.
+    #[serde(rename = "ref")]
+    pub git_ref: String,
     /// Unix seconds (UTC) when the verdict was written.
     pub finished_at: i64,
     pub score: Score,
@@ -135,7 +147,12 @@ pub struct MutantsMarker {
     /// Main's commit the run mutated.
     pub sha: String,
     pub run_id: u64,
+    /// `GITHUB_RUN_ATTEMPT`: a re-run (attempt 2 or more) is refused.
+    pub run_attempt: u64,
     pub event: String,
+    /// `GITHUB_REF` of the run: only [`MAIN_REF`] is accepted.
+    #[serde(rename = "ref")]
+    pub git_ref: String,
     /// Unix seconds (UTC) when the verdict was written.
     pub finished_at: i64,
     /// The last green night's commit the run mutated from (the code changed
@@ -209,7 +226,9 @@ pub fn check_mutants(
 pub trait RunMarker: serde::de::DeserializeOwned {
     fn sha(&self) -> &str;
     fn run_id(&self) -> u64;
+    fn run_attempt(&self) -> u64;
     fn event(&self) -> &str;
+    fn git_ref(&self) -> &str;
     /// The marker's own fail-closed check (format, age, commit, verdict).
     fn check(&self, now: i64, max_age_secs: i64, want_sha: Option<&str>) -> Result<String, String>;
 }
@@ -221,8 +240,14 @@ impl RunMarker for Marker {
     fn run_id(&self) -> u64 {
         self.run_id
     }
+    fn run_attempt(&self) -> u64 {
+        self.run_attempt
+    }
     fn event(&self) -> &str {
         &self.event
+    }
+    fn git_ref(&self) -> &str {
+        &self.git_ref
     }
     fn check(&self, now: i64, max_age_secs: i64, want_sha: Option<&str>) -> Result<String, String> {
         check_stale(self, now, max_age_secs, want_sha)
@@ -236,8 +261,14 @@ impl RunMarker for MutantsMarker {
     fn run_id(&self) -> u64 {
         self.run_id
     }
+    fn run_attempt(&self) -> u64 {
+        self.run_attempt
+    }
     fn event(&self) -> &str {
         &self.event
+    }
+    fn git_ref(&self) -> &str {
+        &self.git_ref
     }
     fn check(&self, now: i64, max_age_secs: i64, want_sha: Option<&str>) -> Result<String, String> {
         check_mutants(self, now, max_age_secs, want_sha)
@@ -353,6 +384,29 @@ pub fn last_green(
     )
 }
 
+/// B2: a marker counts only from a first attempt on the branch `main`: the
+/// marker's own `ref` and `run_attempt` (written by the run's workflow file,
+/// at a commit on main) and the run API's `run_attempt` must say so. A tag
+/// named `main` has the API's `head_branch` "main" too; a re-run of an old
+/// green run would upload a fresh marker for an old commit. None: ok.
+fn provenance<M: RunMarker>(m: &M, run: &Value) -> Option<String> {
+    if m.git_ref() != MAIN_REF {
+        return Some(format!(
+            "marker is from ref {:?}, not {MAIN_REF}",
+            clean(m.git_ref(), 80)
+        ));
+    }
+    let api = n(run, &["run_attempt"]);
+    if m.run_attempt() != 1 || api != Some(1) {
+        return Some(format!(
+            "a re-run (attempt {} by the marker, {} by the API): only attempt 1 counts; dispatch a new run",
+            m.run_attempt(),
+            api.map_or("none".to_string(), |a| a.to_string())
+        ));
+    }
+    None
+}
+
 /// The one provenance check behind [`verify_api_dir`] and [`last_green`].
 /// Ok((summary, the marker's commit)).
 fn scan<M: RunMarker>(
@@ -391,8 +445,12 @@ fn scan<M: RunMarker>(
                     == n(a, &["workflow_run", "head_repository_id"])
         })
         .collect();
-    // Newest first (RFC 3339 UTC strings sort by time).
-    cands.sort_by(|a, b| s(b, &["created_at"]).cmp(&s(a, &["created_at"])));
+    // Newest RUN first, by run id (B2: run ids grow with the time a run is
+    // triggered, and a run on `refs/heads/main`, attempt 1, judged main's
+    // tip at that time; main only moves forward). An artifact's created_at
+    // is when it was uploaded: a slow run, or a re-run, of an older commit
+    // would otherwise displace a newer run's verdict.
+    cands.sort_by_key(|a| std::cmp::Reverse(n(a, &["workflow_run", "id"])));
     let mut skipped = 0;
     let mut red = 0;
     for a in cands {
@@ -467,6 +525,9 @@ fn scan<M: RunMarker>(
                     clean(m.event(), 40)
                 )));
             }
+            if let Some(why) = provenance(m, &run) {
+                return Ok(Err(why));
+            }
             let created = s(a, &["created_at"])
                 .ok_or(format!("{what}: artifact without created_at"))
                 .and_then(parse_utc)?;
@@ -511,7 +572,9 @@ mod tests {
             format: MARKER_FORMAT.into(),
             sha: sha.into(),
             run_id: 7,
+            run_attempt: 1,
             event: "schedule".into(),
+            git_ref: MAIN_REF.into(),
             finished_at: at,
             score: Score::default(),
             zoo_diff_ok: ok,
@@ -524,7 +587,9 @@ mod tests {
             format: MUTANTS_FORMAT.into(),
             sha: sha.into(),
             run_id: 7,
+            run_attempt: 1,
             event: "schedule".into(),
+            git_ref: MAIN_REF.into(),
             finished_at: at,
             anchor: Some(PR.into()),
             shards: 24,
@@ -786,6 +851,129 @@ mod tests {
         assert!(last_green(&api.dir, &|_| Ok(false), NOW).is_err());
     }
 
+    /// B2 (part-C review): a tag named `main` and a re-run both look like
+    /// "branch main" to the run API. The marker's ref must be
+    /// refs/heads/main, and both the marker and the API must say attempt 1;
+    /// the newest RUN (by run id) decides, whatever its upload time; and a
+    /// format-1 marker (no ref; what an old workflow file writes) is
+    /// refused. For every marker kind.
+    #[test]
+    fn b2_tag_main_rerun_and_old_format_markers_are_refused() {
+        for (name, want) in [
+            (NIGHTLY_ARTIFACT, Want::Nightly),
+            (MUTANTS_ARTIFACT, Want::Mutants),
+            (PR_ARTIFACT, Want::PrHead(MAIN)),
+        ] {
+            let mut api = Api::new(&format!("b2-{name}"));
+            api.add(art(1, name, FRESH, Some((MAIN, NOW - 600, true))));
+            assert!(api.check(want).is_ok(), "{name}");
+            let good: Value = serde_json::from_str(
+                &std::fs::read_to_string(api.dir.join("marker-1.json")).unwrap(),
+            )
+            .unwrap();
+            let run: Value = serde_json::from_str(
+                &std::fs::read_to_string(api.dir.join("run-1001.json")).unwrap(),
+            )
+            .unwrap();
+            let marker_with = |k: &str, v: Value| {
+                let mut m = good.clone();
+                m[k] = v;
+                api.write("marker-1.json", &m);
+                api.check(want)
+            };
+            // A tag named main (or any other ref).
+            for r in ["refs/tags/main", "refs/heads/mainx", "main", ""] {
+                let e = marker_with("ref", json!(r)).unwrap_err();
+                assert!(
+                    e.ends_with(&format!(
+                        "marker is from ref {r:?}, not refs/heads/main; failing closed"
+                    )),
+                    "{name} {r}: {e}"
+                );
+            }
+            // A re-run: by the marker, or by the API, or no attempt in the API.
+            let e = marker_with("run_attempt", json!(2)).unwrap_err();
+            assert!(
+                e.ends_with("a re-run (attempt 2 by the marker, 1 by the API): only attempt 1 counts; dispatch a new run; failing closed"),
+                "{e}"
+            );
+            api.write("marker-1.json", &good);
+            for (attempt, shown) in [(json!(2), "2"), (Value::Null, "none")] {
+                let mut r = run.clone();
+                r["run_attempt"] = attempt;
+                api.write("run-1001.json", &r);
+                let e = api.check(want).unwrap_err();
+                assert!(
+                    e.contains(&format!("(attempt 1 by the marker, {shown} by the API)")),
+                    "{e}"
+                );
+            }
+            api.write("run-1001.json", &run);
+            assert!(api.check(want).is_ok());
+            // Format 1 (no ref, no attempt): unreadable, so refused (a PR
+            // marker that cannot be read is no marker for the head at all).
+            let mut old = good.clone();
+            let o = old.as_object_mut().unwrap();
+            o.remove("ref");
+            o.remove("run_attempt");
+            api.write("marker-1.json", &old);
+            let e = api.check(want).unwrap_err();
+            let why = if name == PR_ARTIFACT {
+                "none found"
+            } else {
+                "no readable marker"
+            };
+            assert!(e.contains(why), "{name}: {e}");
+            // The same fields with format 1 are refused by the format check.
+            let mut f1 = good.clone();
+            f1["format"] = json!(if name == MUTANTS_ARTIFACT {
+                "mutants-nightly/1"
+            } else {
+                "rinzler-last-run/1"
+            });
+            api.write("marker-1.json", &f1);
+            assert!(api.check(want).unwrap_err().contains("marker format"));
+        }
+        assert_eq!(MARKER_FORMAT, "rinzler-last-run/2");
+        assert_eq!(MUTANTS_FORMAT, "mutants-nightly/2");
+        // The newest run decides by run id: an artifact uploaded later by an
+        // older run (a slow run, or one re-run for an old commit) does not
+        // displace a newer run's red verdict, and does not hide it either.
+        let mut api = Api::new("b2-order");
+        api.add(art(
+            5,
+            MUTANTS_ARTIFACT,
+            FRESH,
+            Some((MAIN, NOW - 600, false)),
+        ));
+        api.add(art(
+            4,
+            MUTANTS_ARTIFACT,
+            "2026-12-01T09:10:00Z",
+            Some((MAIN, NOW - 60, true)),
+        ));
+        let e = api.check(Want::Mutants).unwrap_err();
+        assert!(
+            e.contains("run 1005: last nightly mutants run did not pass"),
+            "{e}"
+        );
+        // And the newest green run is the anchor even if uploaded first.
+        let mut api = Api::new("b2-order-green");
+        api.add(art(
+            5,
+            MUTANTS_ARTIFACT,
+            FRESH,
+            Some((MAIN, NOW - 600, true)),
+        ));
+        api.add(art(
+            4,
+            MUTANTS_ARTIFACT,
+            "2026-12-01T09:10:00Z",
+            Some((MAIN, NOW - 60, true)),
+        ));
+        assert!(api.check(Want::Mutants).unwrap().contains("run 1005"));
+    }
+
     #[test]
     fn staleness() {
         let now = NOW;
@@ -886,6 +1074,7 @@ mod tests {
                 &format!("run-{rid}.json"),
                 &json!({"id": rid, "path": x.path, "event": x.event, "head_branch": "main",
                     "head_sha": MAIN, "status": "completed", "conclusion": x.conclusion,
+                    "run_attempt": 1,
                     "repository": {"id": 5}, "head_repository": {"id": head_repo}}),
             );
             self.write(

@@ -1,8 +1,10 @@
 {
- "format": "rinzler-last-run/1",
+ "format": "rinzler-last-run/2",
  "sha": "37a99a29003091d88ae2fb48f6e2257d38265a8b",
  "run_id": 2001,
+ "run_attempt": 1,
  "event": "schedule",
+ "ref": "refs/heads/main",
  "finished_at": 1796155200,
  "score": {
   "entries": 47,
