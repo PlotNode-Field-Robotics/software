@@ -9,7 +9,6 @@ use courier::run::{Ctx, run};
 use courier::{PRIVATE_IDS_SUBPATH, Settings, log, util};
 use std::ffi::OsString;
 use std::io::Write;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
@@ -40,13 +39,19 @@ fn main() -> ExitCode {
             Ok(p) => p,
             Err(e) => return fail(&format!("cannot find this executable: {e}")),
         };
-        let err = Command::new(exe)
+        // Run and wait, not `exec`: no early exit in the tree (escape-hatch
+        // rule, D-099). The child gets exactly the clean environment; this
+        // process only waits and passes its exit code on (a signal: 2).
+        return match Command::new(exe)
             .arg(REEXEC_MARK)
             .args(&args)
             .env_clear()
             .envs(clean_env(&home))
-            .exec();
-        return fail(&format!("cannot re-exec with a clean environment: {err}"));
+            .status()
+        {
+            Ok(st) => ExitCode::from(st.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(2)),
+            Err(err) => fail(&format!("cannot re-run with a clean environment: {err}")),
+        };
     }
     let args: Option<Vec<String>> = args.into_iter().map(|a| a.into_string().ok()).collect();
     let Some(args) = args else {
