@@ -4,10 +4,10 @@
 //! RINZLER (`crates/rinzler`, `.github/workflows/rinzler.yml`) writes a
 //! marker (`last-run.json`) at the end of every run, as an artifact kept 3
 //! days:
-//! - `rinzler-last-run`: a run of main's judge on main (nightly, or
-//!   dispatched on main). The judge requires the newest one to be at most
-//!   36 h old and green, else every PR is blocked: a dead or red nightly
-//!   cannot age silently.
+//! - `rinzler-last-run`: a run of main's judge on main (nightly, on a push
+//!   to main that touches judge paths, or dispatched on main). The judge
+//!   reads it by the night-shift rules ([`verify_night`], D-146): a red
+//!   newest completed run, or none for 7 days, blocks PRs without a card.
 //! - `rinzler-pr-marker`: main's `rinzler-pr.yml`, dispatched on main with
 //!   `pr_sha=<PR head>`, ran the zoo with main's judge and with the PR's
 //!   judge (`zoo-diff`; the PR's judge only inside the sandbox). A PR that changes judge paths needs a green one for
@@ -15,9 +15,10 @@
 //!
 //! - `mutants-nightly-marker` (D-115): the nightly mutation run on main
 //!   (`.github/workflows/mutants-nightly.yml`, schedule or dispatch). The
-//!   judge requires the newest one to be at most 36 h old and green, else
-//!   every PR is blocked (a valid FLYNN card for exactly the PR head lets
-//!   it pass with a warning, as D-087 does for RINZLER). The nightly itself
+//!   judge reads it by the night-shift rules ([`verify_night`], D-146): red
+//!   blocks PRs without a card only on 3 distinct UTC dates since the last
+//!   green, or none for 7 days (a valid FLYNN card for exactly the PR head
+//!   lets it pass with a warning, D-087). The nightly itself
 //!   mutates from the newest green one ([`last_green`]); with none it runs
 //!   the full workspace, still judging rule 1 since the floor
 //!   (`locks/mutants-floor.lock`, xtask).
@@ -297,10 +298,13 @@ pub enum Want<'a> {
 /// Where a wanted marker comes from: artifact name, workflow file, events.
 fn source(want: Want) -> (&'static str, &'static str, &'static [&'static str]) {
     match want {
+        // Night shift: rinzler.yml also runs on a push to main that changes
+        // judge paths; a push run on main runs main's code at that commit
+        // (branch main, ref refs/heads/main and attempt 1 are checked).
         Want::Nightly => (
             NIGHTLY_ARTIFACT,
             WORKFLOW,
-            &["schedule", "workflow_dispatch"],
+            &["push", "schedule", "workflow_dispatch"],
         ),
         Want::PrHead(_) => (PR_ARTIFACT, PR_WORKFLOW, &["workflow_dispatch"]),
         Want::Mutants => (
@@ -443,6 +447,11 @@ fn newest_completed_run(
     Ok(ids.into_iter().max())
 }
 
+/// A run that GitHub (or anyone) cancelled: the night shift skips it.
+fn cancelled(run: &Value) -> bool {
+    s(run, &["conclusion"]) == Some("cancelled")
+}
+
 /// B2: a marker counts only from a first attempt on the branch `main`: the
 /// marker's own `ref` and `run_attempt` (written by the run's workflow file,
 /// at a commit on main) and the run API's `run_attempt` must say so. A tag
@@ -464,6 +473,233 @@ fn provenance<M: RunMarker>(m: &M, run: &Value) -> Option<String> {
         ));
     }
     None
+}
+
+/// Night shift (D-146, R7): no completed
+/// night-shift run for this long stops PRs without a card. The only
+/// time-based block.
+pub const DEAD_MAN_SECS: i64 = 7 * 86_400;
+/// Night shift (R4): a red mutation verdict stops PRs without a card only
+/// once the reds since the last green fall on this many distinct UTC dates.
+pub const RED_NIGHTS: usize = 3;
+
+/// One completed genuine run's verdict, for [`verify_night`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Night {
+    /// Its marker verifies and says ok (the marker's own summary).
+    Green(String),
+    /// It succeeded, and its marker is gone because it expired.
+    Unknown,
+    /// Anything else (why).
+    Red(String),
+}
+
+/// The verdict of the completed genuine run `run` (from `runs.json`): the
+/// same artifact, marker and provenance checks as [`scan`], without an age
+/// limit. A run that succeeded and has no marker is [`Night::Unknown`] once
+/// it is older than the markers are kept, [`Night::Red`] before (it left
+/// none, or someone deleted it).
+fn night_of<M: RunMarker>(
+    dir: &Path,
+    run: &Value,
+    name: &str,
+    artifacts: &[Value],
+    now: i64,
+) -> Result<Night, String> {
+    let rid = n(run, &["id"]).unwrap_or(0);
+    let head = s(run, &["head_sha"]).unwrap_or("");
+    let event = s(run, &["event"]).unwrap_or("");
+    let api_attempt = n(run, &["run_attempt"]);
+    if api_attempt != Some(1) {
+        return Ok(Night::Red(format!(
+            "a re-run (attempt {}): only attempt 1 counts",
+            api_attempt.map_or("none".to_string(), |a| a.to_string())
+        )));
+    }
+    if s(run, &["conclusion"]) != Some("success") {
+        return Ok(Night::Red(format!(
+            "concluded {:?}, not success",
+            clean(s(run, &["conclusion"]).unwrap_or("none"), 40)
+        )));
+    }
+    let mine: Vec<&Value> = artifacts
+        .iter()
+        .filter(|a| {
+            s(a, &["name"]) == Some(name)
+                && a.get("expired") == Some(&Value::Bool(false))
+                && n(a, &["workflow_run", "id"]) == Some(rid)
+                && s(a, &["workflow_run", "head_branch"]) == Some("main")
+                && s(a, &["workflow_run", "head_sha"]) == Some(head)
+                && n(a, &["workflow_run", "repository_id"]).is_some()
+                && n(a, &["workflow_run", "repository_id"])
+                    == n(a, &["workflow_run", "head_repository_id"])
+        })
+        .collect();
+    let done = s(run, &["updated_at"]).map(parse_utc);
+    let [a] = mine.as_slice() else {
+        if !mine.is_empty() {
+            return Ok(Night::Red(format!("{} {name} artifacts", mine.len())));
+        }
+        return Ok(match done {
+            Some(Ok(t)) if now - t > MARKER_RETENTION_DAYS * 86_400 => Night::Unknown,
+            _ => Night::Red(format!("left no {name} marker")),
+        });
+    };
+    let same_name = read_capped(&dir.join(format!("run-{rid}-artifacts.json")), 1 << 20)?
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("artifacts").and_then(Value::as_array).cloned())
+        .map(|v| v.iter().filter(|x| s(x, &["name"]) == Some(name)).count());
+    if same_name != Some(1) {
+        return Ok(Night::Red(format!(
+            "the run must hold exactly one {name} artifact (found {same_name:?})"
+        )));
+    }
+    let aid = n(a, &["id"]).unwrap_or(0);
+    let marker: Option<M> = read_capped(&dir.join(format!("marker-{aid}.json")), MAX_MARKER)?
+        .and_then(|t| serde_json::from_str(&t).ok());
+    let Some(m) = marker else {
+        return Ok(Night::Red("no readable marker".into()));
+    };
+    if m.run_id() != rid || m.event() != event {
+        return Ok(Night::Red(format!(
+            "marker names run {} ({}), not this run ({event})",
+            m.run_id(),
+            clean(m.event(), 40)
+        )));
+    }
+    if let Some(why) = provenance(&m, run) {
+        return Ok(Night::Red(why));
+    }
+    // However old: R3 (the marker exists, so it is at most 3 days old).
+    Ok(match m.check(now, i64::MAX / 4, Some(head)) {
+        Ok(ok) => Night::Green(ok),
+        Err(e) => Night::Red(e),
+    })
+}
+
+/// The UTC date of a run (when it was triggered), `YYYY-MM-DD`; "?" if the
+/// API gave none.
+fn run_date(run: &Value) -> String {
+    s(run, &["created_at"])
+        .and_then(|t| parse_utc(t).ok())
+        .map_or("?".to_string(), |t| {
+            crate::util::format_utc(t)[..10].to_string()
+        })
+}
+
+/// The night shift's check of a main marker for a PR without a card (D-146:
+/// R3, R4, R5, R7), from `runs.json` (the
+/// workflow's newest completed runs on main) and the artifacts:
+/// 1. the genuine runs are main's (workflow, branch and ref main, events
+///    of [`Want`]); cancelled runs are skipped; queued or running runs are
+///    not in the list at all;
+/// 2. dead-man (R7): none of them completed in the last [`DEAD_MAN_SECS`]:
+///    blocked;
+/// 3. else the newest decides: green passes however old it is and whatever
+///    changed since; unknown (succeeded, marker expired) passes with a
+///    notice; red blocks at once for RINZLER (R5); for mutation (R4) only
+///    once the reds since the last green (or unknown) fall on
+///    [`RED_NIGHTS`] distinct UTC dates, else it passes with a notice.
+///
+/// Ok(one line, plus a `::notice` line for a pass that is not green); Err:
+/// the block (one line).
+pub fn verify_night(
+    dir: &Path,
+    want: Want,
+    on_main: &dyn Fn(&str) -> Result<bool, String>,
+    now: i64,
+) -> Result<String, String> {
+    match want {
+        Want::Nightly => night::<Marker>(dir, want, on_main, now),
+        Want::Mutants => night::<MutantsMarker>(dir, want, on_main, now),
+        Want::PrHead(_) => Err("a PR marker is not a night-shift run".into()),
+    }
+}
+
+fn night<M: RunMarker>(
+    dir: &Path,
+    want: Want,
+    on_main: &dyn Fn(&str) -> Result<bool, String>,
+    now: i64,
+) -> Result<String, String> {
+    let (name, workflow, events) = source(want);
+    let (what, check) = match want {
+        Want::Nightly => ("the RINZLER night shift on main", "rinzler-fresh"),
+        _ => ("the mutation night shift on main", "mutants-fresh"),
+    };
+    let text = read_capped(&dir.join("runs.json"), 8 << 20)?
+        .ok_or(format!("{what}: no run list (runs.json); failing closed"))?;
+    let list: Value = serde_json::from_str(&text).map_err(|_| format!("{what}: bad run list"))?;
+    let mut runs: Vec<&Value> = vec![];
+    for r in list
+        .get("workflow_runs")
+        .and_then(Value::as_array)
+        .ok_or(format!("{what}: bad run list"))?
+    {
+        if n(r, &["id"]).is_some() && !cancelled(r) && genuine_run(r, workflow, events, on_main)? {
+            runs.push(r);
+        }
+    }
+    runs.sort_by_key(|r| std::cmp::Reverse(n(r, &["id"])));
+    // R7: the dead-man switch, on the newest completion time.
+    let last = runs
+        .iter()
+        .filter_map(|r| s(r, &["updated_at"]).and_then(|t| parse_utc(t).ok()))
+        .filter(|t| *t <= now + 300)
+        .max();
+    if !last.is_some_and(|t| now - t <= DEAD_MAN_SECS) {
+        return Err(format!(
+            "{what}: no run of main's {workflow} has completed for 7 days ({}): the night shift is not running; failing closed",
+            match last {
+                Some(t) => format!("the newest completed {}", crate::util::format_utc(t)),
+                None => "none found".to_string(),
+            }
+        ));
+    }
+    let artifacts: Vec<Value> = match read_capped(&dir.join("artifacts.json"), 8 << 20)? {
+        Some(t) => serde_json::from_str::<Value>(&t)
+            .ok()
+            .and_then(|v| v.get("artifacts").and_then(Value::as_array).cloned())
+            .ok_or(format!("{what}: bad artifact list"))?,
+        None => return Err(format!("{what}: no artifact list; failing closed")),
+    };
+    let newest = runs[0];
+    let rid = n(newest, &["id"]).unwrap_or(0);
+    let date = run_date(newest);
+    let head = clean(s(newest, &["head_sha"]).unwrap_or(""), 40);
+    let at = format!("{what}: run {rid} at {head} ({date}) decides");
+    match night_of::<M>(dir, newest, name, &artifacts, now)? {
+        Night::Green(ok) => Ok(format!("{at}: green ({ok})")),
+        Night::Unknown => Ok(format!(
+            "{at}: unknown (it succeeded; its marker has expired), passes\n::notice title=xtask {check}::{at}: its marker has expired; passing on its success"
+        )),
+        Night::Red(why) if want == Want::Nightly => Err(format!(
+            "{at}: red ({why}); a red RINZLER run on main blocks PRs without a card at once (R5); failing closed"
+        )),
+        Night::Red(why) => {
+            // R4: the reds since the last green (or unknown), by UTC date.
+            let mut dates = std::collections::BTreeSet::new();
+            for r in &runs {
+                match night_of::<M>(dir, r, name, &artifacts, now)? {
+                    Night::Red(_) => {
+                        dates.insert(run_date(r));
+                    }
+                    Night::Green(_) | Night::Unknown => break,
+                }
+            }
+            let k = dates.len();
+            let list = dates.into_iter().collect::<Vec<_>>().join(", ");
+            if k >= RED_NIGHTS {
+                Err(format!(
+                    "{at}: red ({why}); red on {k} nights since the last green ({list}): PRs without a card stop until a green night (R4); failing closed"
+                ))
+            } else {
+                Ok(format!(
+                    "{at}: red ({why}); red night {k} of {RED_NIGHTS} since the last green ({list}), so PRs still pass (R4)\n::notice title=xtask {check}::{at}: red night {k} of {RED_NIGHTS}; fix it before night {RED_NIGHTS}"
+                ))
+            }
+        }
+    }
 }
 
 /// The one provenance check behind [`verify_api_dir`] and [`last_green`].
@@ -1121,7 +1357,7 @@ mod tests {
             let mut runs = api.runs.clone();
             for edit in [
                 &(|r: &mut Value| r["head_repository"]["id"] = json!(99)) as &dyn Fn(&mut Value),
-                &|r: &mut Value| r["event"] = json!("push"),
+                &|r: &mut Value| r["event"] = json!("workflow_run"),
                 &|r: &mut Value| r["path"] = json!(PR_WORKFLOW),
                 &|r: &mut Value| r["head_branch"] = json!("wip/x"),
                 &|r: &mut Value| r["status"] = json!("in_progress"),
@@ -1327,7 +1563,7 @@ mod tests {
             );
             let run = json!({"id": rid, "path": x.path, "event": x.event, "head_branch": "main",
                 "head_sha": MAIN, "status": "completed", "conclusion": x.conclusion,
-                "run_attempt": 1,
+                "run_attempt": 1, "created_at": x.created, "updated_at": x.created,
                 "repository": {"id": 5}, "head_repository": {"id": head_repo}});
             self.write(&format!("run-{rid}.json"), &run);
             self.runs.push(run);
@@ -1429,11 +1665,11 @@ mod tests {
             Some((MAIN, NOW - 4800, true)),
         ));
         assert!(api.check(Want::Nightly).is_ok());
-        // Newer look-alikes are not candidates: a push run (a wip push of
-        // rinzler.yml, or PR code), a pull_request run, another workflow
-        // (rinzler-pr.yml included), a fork.
+        // Newer look-alikes are not candidates: a workflow_run run, a
+        // pull_request run, another workflow (rinzler-pr.yml included), a
+        // fork. (A push run on another branch fails the branch filters.)
         for (id, event, path, fork) in [
-            (3, "push", WORKFLOW, false),
+            (3, "workflow_run", WORKFLOW, false),
             (4, "pull_request", WORKFLOW, false),
             (5, "workflow_dispatch", PR_WORKFLOW, false),
             (6, "schedule", ".github/workflows/evidence.yml", false),
@@ -1615,7 +1851,7 @@ mod tests {
         api.add(art(2, NIGHTLY_ARTIFACT, FRESH, None));
         std::fs::remove_file(api.dir.join("run-1002.json")).unwrap();
         let mut x = art(3, NIGHTLY_ARTIFACT, FRESH, None);
-        x.event = "push";
+        x.event = "pull_request";
         api.add(x);
         // (No genuine run listed: S1 has no newest run to name.)
         api.write("runs.json", &json!({"workflow_runs": []}));
@@ -1735,5 +1971,485 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e, "git");
+    }
+
+    // ---- night shift (D-146) ----
+
+    /// One completed run of `name`'s workflow, triggered and finished at
+    /// `at`: with a marker (`Some(ok)`, artifact uploaded at `at`) or
+    /// without one (`None`). Run id = id + 1000.
+    fn nrun(api: &mut Api, name: &str, id: u64, at: i64, conclusion: &str, marker: Option<bool>) {
+        let when = crate::util::format_utc(at);
+        match marker {
+            Some(ok) => {
+                let mut x = art(id, name, &when, Some((MAIN, at, ok)));
+                x.conclusion = conclusion;
+                api.add(x);
+            }
+            None => {
+                let wf = if name == MUTANTS_ARTIFACT {
+                    MUTANTS_WORKFLOW
+                } else {
+                    WORKFLOW
+                };
+                let rid = id + 1000;
+                let run = json!({"id": rid, "path": wf, "event": "schedule", "head_branch": "main",
+                    "head_sha": MAIN, "status": "completed", "conclusion": conclusion,
+                    "run_attempt": 1, "created_at": when, "updated_at": when,
+                    "repository": {"id": 5}, "head_repository": {"id": 5}});
+                api.write(&format!("run-{rid}.json"), &run);
+                api.runs.push(run);
+                api.write("runs.json", &json!({"workflow_runs": api.runs}));
+                api.write("artifacts.json", &json!({"artifacts": api.artifacts}));
+            }
+        }
+    }
+
+    fn night_check(api: &Api, want: Want) -> Result<String, String> {
+        verify_night(&api.dir, want, &|sha| Ok(sha == MAIN), NOW)
+    }
+
+    const H: i64 = 3600;
+    const DAY: i64 = 86_400;
+    /// NOW is 10:00 UTC: 1 h before is the same date, 11 h before the
+    /// previous one, 35 h before the one before that.
+    const TODAY: &str = "2026-12-01";
+
+    #[test]
+    fn night_green_passes_however_old_and_names_the_run() {
+        assert_eq!(crate::util::format_utc(NOW)[..10], *TODAY);
+        for (want, name, what) in [
+            (
+                Want::Nightly,
+                NIGHTLY_ARTIFACT,
+                "the RINZLER night shift on main",
+            ),
+            (
+                Want::Mutants,
+                MUTANTS_ARTIFACT,
+                "the mutation night shift on main",
+            ),
+        ] {
+            let mut api = Api::new("ns-green");
+            nrun(&mut api, name, 1, NOW - 49 * H, "success", Some(true));
+            let ok = night_check(&api, want).unwrap();
+            assert!(
+                ok.starts_with(&format!(
+                    "{what}: run 1001 at {MAIN} (2026-11-29) decides: green (last "
+                )),
+                "{ok}"
+            );
+            assert!(!ok.contains('\n'), "{ok}");
+            // A newer run that is queued or running is not in the list as
+            // completed: ignored.
+            let mut live = api.runs[0].clone();
+            live["id"] = json!(1900);
+            live["status"] = json!("in_progress");
+            live["conclusion"] = Value::Null;
+            api.runs.push(live);
+            api.write("runs.json", &json!({"workflow_runs": api.runs}));
+            assert!(night_check(&api, want).unwrap().contains("run 1001 at"));
+            // A newer cancelled run (a replaced pending run) is skipped, with
+            // or without a marker.
+            nrun(&mut api, name, 2, NOW - H, "cancelled", None);
+            nrun(&mut api, name, 3, NOW - H, "cancelled", Some(false));
+            assert!(night_check(&api, want).unwrap().contains("run 1001 at"));
+        }
+        assert_eq!(
+            night_check(&Api::new("ns-pr"), Want::PrHead(PR)),
+            Err("a PR marker is not a night-shift run".into())
+        );
+    }
+
+    #[test]
+    fn night_dead_man_after_exactly_seven_days() {
+        assert_eq!(DEAD_MAN_SECS, 604_800);
+        for want in [Want::Nightly, Want::Mutants] {
+            let name = if want == Want::Nightly {
+                NIGHTLY_ARTIFACT
+            } else {
+                MUTANTS_ARTIFACT
+            };
+            let wf = if want == Want::Nightly {
+                WORKFLOW
+            } else {
+                MUTANTS_WORKFLOW
+            };
+            let mut api = Api::new("ns-dead");
+            let e = night_check(&api, want).unwrap_err();
+            assert!(
+                e.ends_with(&format!(
+                    "no run of main's {wf} has completed for 7 days (none found): the night shift is not running; failing closed"
+                )),
+                "{e}"
+            );
+            // Exactly 7 days: still alive (its marker expired: unknown).
+            nrun(&mut api, name, 1, NOW - 7 * DAY, "success", None);
+            let ok = night_check(&api, want).unwrap();
+            assert!(ok.contains("decides: unknown (it succeeded; its marker has expired), passes\n::notice title=xtask "), "{ok}");
+            let mut api = Api::new("ns-dead2");
+            nrun(&mut api, name, 1, NOW - 7 * DAY - 1, "success", None);
+            nrun(&mut api, name, 2, NOW - H, "cancelled", None);
+            let e = night_check(&api, want).unwrap_err();
+            assert!(
+                e.contains(&format!(
+                    "has completed for 7 days (the newest completed {}): the night shift",
+                    crate::util::format_utc(NOW - 7 * DAY - 1)
+                )),
+                "{e}"
+            );
+            // A completion time from the future does not keep it alive.
+            let mut api = Api::new("ns-dead3");
+            nrun(&mut api, name, 1, NOW + 301, "success", Some(true));
+            assert!(
+                night_check(&api, want)
+                    .unwrap_err()
+                    .contains("(none found)")
+            );
+            let mut api = Api::new("ns-dead4");
+            nrun(&mut api, name, 1, NOW + 300, "success", Some(true));
+            assert!(night_check(&api, want).is_ok());
+        }
+    }
+
+    #[test]
+    fn night_no_marker_is_unknown_only_after_the_retention() {
+        assert_eq!(MARKER_RETENTION_DAYS, 3);
+        let mut api = Api::new("ns-unknown");
+        nrun(
+            &mut api,
+            NIGHTLY_ARTIFACT,
+            1,
+            NOW - 3 * DAY - 1,
+            "success",
+            None,
+        );
+        assert!(
+            night_check(&api, Want::Nightly)
+                .unwrap()
+                .contains("unknown")
+        );
+        let mut api = Api::new("ns-young");
+        nrun(
+            &mut api,
+            NIGHTLY_ARTIFACT,
+            1,
+            NOW - 3 * DAY,
+            "success",
+            None,
+        );
+        let e = night_check(&api, Want::Nightly).unwrap_err();
+        assert!(
+            e.ends_with(
+                "decides: red (left no rinzler-last-run marker); a red RINZLER run on main blocks PRs without a card at once (R5); failing closed"
+            ),
+            "{e}"
+        );
+        // An expired marker of a failed run is still red.
+        let mut api = Api::new("ns-old-red");
+        nrun(
+            &mut api,
+            NIGHTLY_ARTIFACT,
+            1,
+            NOW - 5 * DAY,
+            "failure",
+            None,
+        );
+        assert!(
+            night_check(&api, Want::Nightly)
+                .unwrap_err()
+                .contains("concluded \"failure\"")
+        );
+    }
+
+    #[test]
+    fn night_red_rinzler_blocks_at_once() {
+        for (concl, marker, why) in [
+            ("failure", Some(true), "concluded \"failure\", not success"),
+            ("timed_out", None, "concluded \"timed_out\", not success"),
+            ("success", Some(false), "last RINZLER run did not pass"),
+        ] {
+            let mut api = Api::new("ns-rred");
+            nrun(
+                &mut api,
+                NIGHTLY_ARTIFACT,
+                1,
+                NOW - 30 * H,
+                "success",
+                Some(true),
+            );
+            nrun(&mut api, NIGHTLY_ARTIFACT, 2, NOW - H, concl, marker);
+            assert_eq!(
+                night_check(&api, Want::Nightly).unwrap_err(),
+                format!(
+                    "the RINZLER night shift on main: run 1002 at {MAIN} ({TODAY}) decides: red ({why}); a red RINZLER run on main blocks PRs without a card at once (R5); failing closed"
+                )
+            );
+        }
+        // A re-run (attempt 2) is red, whatever its marker says.
+        let mut api = Api::new("ns-rerun");
+        nrun(
+            &mut api,
+            NIGHTLY_ARTIFACT,
+            1,
+            NOW - H,
+            "success",
+            Some(true),
+        );
+        api.runs[0]["run_attempt"] = json!(2);
+        api.write("runs.json", &json!({"workflow_runs": api.runs}));
+        assert!(
+            night_check(&api, Want::Nightly)
+                .unwrap_err()
+                .contains("red (a re-run (attempt 2): only attempt 1 counts)")
+        );
+        // A push run on main counts for RINZLER, not for mutation.
+        let hour_ago = crate::util::format_utc(NOW - H);
+        let mut api = Api::new("ns-push");
+        let mut x = art(1, NIGHTLY_ARTIFACT, &hour_ago, Some((MAIN, NOW - H, true)));
+        x.event = "push";
+        api.add(x);
+        assert!(night_check(&api, Want::Nightly).is_ok());
+        let mut api = Api::new("ns-push-m");
+        let mut x = art(1, MUTANTS_ARTIFACT, &hour_ago, Some((MAIN, NOW - H, true)));
+        x.event = "push";
+        api.add(x);
+        assert!(
+            night_check(&api, Want::Mutants)
+                .unwrap_err()
+                .contains("(none found)")
+        );
+    }
+
+    #[test]
+    fn night_red_mutation_blocks_on_the_third_distinct_date() {
+        let what = "the mutation night shift on main";
+        let red = |api: &mut Api, id: u64, at: i64| {
+            nrun(api, MUTANTS_ARTIFACT, id, at, "success", Some(false))
+        };
+        // Green 60 h back, then reds 35 h ago (2026-11-29), 11 h and 12 h
+        // ago (2026-11-30), and 1 h ago (today).
+        let mut api = Api::new("ns-grace");
+        nrun(
+            &mut api,
+            MUTANTS_ARTIFACT,
+            1,
+            NOW - 60 * H,
+            "success",
+            Some(true),
+        );
+        red(&mut api, 2, NOW - 35 * H);
+        let ok = night_check(&api, Want::Mutants).unwrap();
+        assert_eq!(
+            ok,
+            format!(
+                "{what}: run 1002 at {MAIN} (2026-11-29) decides: red (last nightly mutants run did not pass (2 error(s))); red night 1 of 3 since the last green (2026-11-29), so PRs still pass (R4)\n::notice title=xtask mutants-fresh::{what}: run 1002 at {MAIN} (2026-11-29) decides: red night 1 of 3; fix it before night 3"
+            )
+        );
+        red(&mut api, 3, NOW - 11 * H);
+        assert!(
+            night_check(&api, Want::Mutants)
+                .unwrap()
+                .contains("red night 2 of 3 since the last green (2026-11-29, 2026-11-30)")
+        );
+        // A second red on 2026-11-30 (a re-dispatch) counts once.
+        red(&mut api, 4, NOW - 12 * H);
+        assert!(
+            night_check(&api, Want::Mutants)
+                .unwrap()
+                .contains("red night 2 of 3")
+        );
+        // The third date blocks.
+        red(&mut api, 5, NOW - H);
+        assert_eq!(
+            night_check(&api, Want::Mutants).unwrap_err(),
+            format!(
+                "{what}: run 1005 at {MAIN} ({TODAY}) decides: red (last nightly mutants run did not pass (2 error(s))); red on 3 nights since the last green (2026-11-29, 2026-11-30, {TODAY}): PRs without a card stop until a green night (R4); failing closed"
+            )
+        );
+        // A green night ends it.
+        nrun(
+            &mut api,
+            MUTANTS_ARTIFACT,
+            6,
+            NOW - H / 2,
+            "success",
+            Some(true),
+        );
+        assert!(
+            night_check(&api, Want::Mutants)
+                .unwrap()
+                .contains("decides: green (")
+        );
+        // A red after that green is night 1 again.
+        red(&mut api, 7, NOW - H / 4);
+        assert!(
+            night_check(&api, Want::Mutants)
+                .unwrap()
+                .contains(&format!("red night 1 of 3 since the last green ({TODAY})"))
+        );
+        // Cancelled runs in the streak are skipped, not counted.
+        let mut api = Api::new("ns-grace-cancel");
+        nrun(
+            &mut api,
+            MUTANTS_ARTIFACT,
+            1,
+            NOW - 60 * H,
+            "success",
+            Some(true),
+        );
+        nrun(
+            &mut api,
+            MUTANTS_ARTIFACT,
+            2,
+            NOW - 34 * H,
+            "cancelled",
+            None,
+        );
+        nrun(
+            &mut api,
+            MUTANTS_ARTIFACT,
+            3,
+            NOW - 10 * H,
+            "cancelled",
+            None,
+        );
+        red(&mut api, 4, NOW - H);
+        assert!(
+            night_check(&api, Want::Mutants)
+                .unwrap()
+                .contains("red night 1 of 3")
+        );
+        // An expired-marker success (unknown) ends the streak like a green.
+        let mut api = Api::new("ns-grace-unknown");
+        nrun(
+            &mut api,
+            MUTANTS_ARTIFACT,
+            1,
+            NOW - 100 * H,
+            "failure",
+            None,
+        );
+        nrun(&mut api, MUTANTS_ARTIFACT, 2, NOW - 80 * H, "success", None);
+        nrun(&mut api, MUTANTS_ARTIFACT, 3, NOW - 34 * H, "failure", None);
+        red(&mut api, 4, NOW - H);
+        assert!(
+            night_check(&api, Want::Mutants)
+                .unwrap()
+                .contains("red night 2 of 3")
+        );
+        // No green in the fetched history: count what is there.
+        let mut api = Api::new("ns-grace-nogreen");
+        nrun(&mut api, MUTANTS_ARTIFACT, 1, NOW - 35 * H, "failure", None);
+        nrun(
+            &mut api,
+            MUTANTS_ARTIFACT,
+            2,
+            NOW - 11 * H,
+            "timed_out",
+            None,
+        );
+        red(&mut api, 3, NOW - H);
+        assert!(
+            night_check(&api, Want::Mutants)
+                .unwrap_err()
+                .contains("red on 3 nights since the last green")
+        );
+        assert_eq!(RED_NIGHTS, 3);
+    }
+
+    #[test]
+    fn night_marker_checks_still_apply() {
+        // Two artifacts of the name, a marker of another run, a forged ref,
+        // an unreadable marker: each is red.
+        let mut api = Api::new("ns-forged");
+        nrun(
+            &mut api,
+            NIGHTLY_ARTIFACT,
+            1,
+            NOW - H,
+            "success",
+            Some(true),
+        );
+        assert!(night_check(&api, Want::Nightly).is_ok());
+        api.write(
+            "run-1001-artifacts.json",
+            &json!({"artifacts": [{"name": NIGHTLY_ARTIFACT}, {"name": NIGHTLY_ARTIFACT}]}),
+        );
+        assert!(
+            night_check(&api, Want::Nightly)
+                .unwrap_err()
+                .contains("exactly one rinzler-last-run artifact (found Some(2))")
+        );
+        api.write(
+            "run-1001-artifacts.json",
+            &json!({"artifacts": [{"name": NIGHTLY_ARTIFACT}]}),
+        );
+        let mut m = marker(MAIN, NOW - H, true);
+        m.run_id = 77;
+        api.write("marker-1.json", &serde_json::to_value(&m).unwrap());
+        assert!(
+            night_check(&api, Want::Nightly)
+                .unwrap_err()
+                .contains("marker names run 77")
+        );
+        m.run_id = 1001;
+        m.git_ref = "refs/tags/main".into();
+        api.write("marker-1.json", &serde_json::to_value(&m).unwrap());
+        assert!(
+            night_check(&api, Want::Nightly)
+                .unwrap_err()
+                .contains("not refs/heads/main")
+        );
+        api.write("marker-1.json", &json!("x"));
+        assert!(
+            night_check(&api, Want::Nightly)
+                .unwrap_err()
+                .contains("no readable marker")
+        );
+        // Two live artifacts of the name for the run.
+        let mut api = Api::new("ns-two");
+        nrun(
+            &mut api,
+            NIGHTLY_ARTIFACT,
+            1,
+            NOW - H,
+            "success",
+            Some(true),
+        );
+        let mut dup = api.artifacts[0].clone();
+        dup["id"] = json!(9);
+        api.artifacts.push(dup);
+        api.write("artifacts.json", &json!({"artifacts": api.artifacts}));
+        assert!(
+            night_check(&api, Want::Nightly)
+                .unwrap_err()
+                .contains("red (2 rinzler-last-run artifacts)")
+        );
+        // Missing or bad lists fail closed.
+        std::fs::remove_file(api.dir.join("artifacts.json")).unwrap();
+        assert!(
+            night_check(&api, Want::Nightly)
+                .unwrap_err()
+                .contains("no artifact list")
+        );
+        api.write("artifacts.json", &json!({"x": 1}));
+        assert!(
+            night_check(&api, Want::Nightly)
+                .unwrap_err()
+                .contains("bad artifact list")
+        );
+        std::fs::remove_file(api.dir.join("runs.json")).unwrap();
+        assert!(
+            night_check(&api, Want::Nightly)
+                .unwrap_err()
+                .contains("no run list")
+        );
+        api.write("runs.json", &json!({"x": 1}));
+        assert!(
+            night_check(&api, Want::Nightly)
+                .unwrap_err()
+                .contains("bad run list")
+        );
     }
 }

@@ -606,7 +606,7 @@ fn rinzler_fresh_and_sealed_run_are_routed_and_fail_closed() {
     assert_error(
         &o,
         "rinzler-fresh",
-        "rinzler-stale: the nightly RINZLER run on main: no artifact list",
+        "rinzler-stale: the RINZLER night shift on main: no run list (runs.json); failing closed",
     );
     let o = xtask(&[
         "sealed-run",
@@ -1959,7 +1959,8 @@ fn mutants_api(
     );
     let run = serde_json::json!({"id": 41, "path": ".github/workflows/mutants-nightly.yml",
         "event": event, "head_branch": "main", "head_sha": head, "status": "completed",
-        "conclusion": conclusion, "run_attempt": 1, "repository": {"id": 5}, "head_repository": {"id": 5}});
+        "conclusion": conclusion, "run_attempt": 1, "created_at": created, "updated_at": created,
+        "repository": {"id": 5}, "head_repository": {"id": 5}});
     put(&a, "run-41.json", &run.to_string());
     // S1: the workflow's completed runs on main.
     put(
@@ -2249,8 +2250,15 @@ fn mutants_marker_anchor_and_fresh_round_trip() {
     };
     let o = fresh(&api, &[]);
     assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
-    assert!(o.stdout.starts_with("mutants-fresh: the nightly mutants run on main: run 41: last nightly mutants run 2h old, full run, 3 mutants tested, 3 caught"), "{}", o.stdout);
-    // Red, stale and forged block with rule mutants-stale.
+    assert_eq!(
+        o.stdout.trim_end(),
+        format!(
+            "mutants-fresh: the mutation night shift on main: run 41 at {} (2026-12-01) decides: green (last nightly mutants run 2h old, full run, 3 mutants tested, 3 caught)",
+            fx.base
+        )
+    );
+    // D-146: one red night passes with a notice; a stale green passes; no
+    // completed run (a forged one is not genuine) blocks (dead-man).
     let red = marker(&fx.base, "false", &stats, "");
     let red_api = mutants_api(
         &temp("fresh-red"),
@@ -2260,10 +2268,12 @@ fn mutants_marker_anchor_and_fresh_round_trip() {
         "2026-12-01T08:00:00Z",
         &red,
     );
-    assert_error(
-        &fresh(&red_api, &[]),
-        "mutants-fresh",
-        "mutants-stale: the nightly mutants run on main: run 41: last nightly mutants run did not pass",
+    let o = fresh(&red_api, &[]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains("decides: red (last nightly mutants run did not pass (0 error(s))); red night 1 of 3 since the last green (2026-12-01), so PRs still pass (R4)\n::notice title=xtask mutants-fresh::"),
+        "{}",
+        o.stdout
     );
     let stale_api = mutants_api(
         &temp("fresh-stale"),
@@ -2273,23 +2283,27 @@ fn mutants_marker_anchor_and_fresh_round_trip() {
         "2026-11-29T08:00:00Z",
         &green,
     );
-    assert_error(
-        &fresh(&stale_api, &[]),
-        "mutants-fresh",
-        "mutants-stale: the nightly mutants run on main: run 41: 50h old (max 36h)",
+    let o = fresh(&stale_api, &[]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout
+            .contains("(2026-11-29) decides: green (last nightly mutants run 2h old"),
+        "{}",
+        o.stdout
     );
     assert_error(
         &fresh(&forged, &[]),
         "mutants-fresh",
-        "mutants-stale: the nightly mutants run on main: none found",
+        "mutants-stale: the mutation night shift on main: no run of main's .github/workflows/mutants-nightly.yml has completed for 7 days (none found)",
     );
-    // D-087 pattern: a valid card for exactly this head passes a red night, with a warning.
+    // D-087 pattern: a valid card for exactly this head passes a blocked
+    // night shift, with a warning.
     let card = put(
         &d,
         "guard.json",
         &format!(r#"{{"guarded": true, "comment_id": 7, "head": "{SHA}"}}"#),
     );
-    let o = fresh(&red_api, &["--guard", &card, "--head", SHA]);
+    let o = fresh(&forged, &["--guard", &card, "--head", SHA]);
     assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
     assert!(o.stdout.starts_with("::warning title=xtask mutants-fresh::D-115, D-087: the nightly mutants run is red or stale"), "{}", o.stdout);
     assert!(
@@ -2299,7 +2313,7 @@ fn mutants_marker_anchor_and_fresh_round_trip() {
     );
     // A card for another head does not.
     assert_error(
-        &fresh(&red_api, &["--guard", &card, "--head", SHA2]),
+        &fresh(&forged, &["--guard", &card, "--head", SHA2]),
         "mutants-fresh",
         "mutants-stale:",
     );

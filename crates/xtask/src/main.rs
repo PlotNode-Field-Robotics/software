@@ -59,8 +59,9 @@ const USAGE: &str = "usage: xtask <command> [options]
                  refs/remotes/guard-target is the PR; without --rinzler-api, judge-path
                  PRs are blocked)
   rinzler-fresh --rinzler-api DIR --git-dir DIR --rev MAIN_SHA --now UNIX [--guard GUARD.json --head SHA]
-                (D-035 B: the newest RINZLER run of main's judge on main, from API data in
-                 DIR, is at most 36 h old and green; rule rinzler-stale. D-087: with
+                (D-035 B, night shift: the newest completed RINZLER run on main, from API
+                 data in DIR, is not red, and one completed within 7 days; rule
+                 rinzler-stale. D-087: with
                  guard-check's --out for this job, a valid FLYNN card for exactly --head
                  lets a red or stale nightly pass, with a warning)
   export-tree --git-dir DIR --rev SHA --paths \"P1 P2\" --out DIR
@@ -87,8 +88,9 @@ const USAGE: &str = "usage: xtask <command> [options]
   mutants-plan --git-dir DIR --base SHA --head SHA --out-dir DIR
                 (packages.txt and diff-files.txt: what the sandbox must mutate)
   mutants-fresh --mutants-api DIR --git-dir DIR --rev MAIN_SHA --now UNIX [--guard GUARD.json --head SHA]
-                (D-115: the newest nightly mutants run on main, from API data in DIR, is at
-                 most 36 h old and green, by RINZLER's provenance checks; rule mutants-stale.
+                (D-115, night shift: the newest completed mutation run on main, from API data
+                 in DIR, is not red on 3 distinct nights since the last green, and one
+                 completed within 7 days, by RINZLER's provenance checks; rule mutants-stale.
                  With guard-check's --out, a valid FLYNN card for exactly --head lets a red or
                  stale night pass, with a warning (D-087 pattern))
   mutants-anchor --mutants-api DIR --git-dir DIR --rev SHA --now UNIX --floor-lock F [--full]
@@ -664,11 +666,12 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             let git = flynn::git::Git::git_dir(a.get("git-dir")?);
             let main = a.sha("rev")?.to_string();
             let on_main = |sha: &str| git.is_ancestor(sha, &main);
-            let ok = flynn::rinzler::verify_api_dir(
+            // Night shift (D-146): the
+            // newest completed run decides; only red or the dead-man blocks.
+            let ok = flynn::rinzler::verify_night(
                 Path::new(a.get("rinzler-api")?),
                 flynn::rinzler::Want::Nightly,
                 &on_main,
-                &|_| Ok(true),
                 a.num("now")?,
             )
             .map_err(|e| format!("{RINZLER_STALE}: {e}"));
@@ -688,11 +691,11 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             let git = flynn::git::Git::git_dir(a.get("git-dir")?);
             let main = a.sha("rev")?.to_string();
             let on_main = |sha: &str| git.is_ancestor(sha, &main);
-            let ok = flynn::rinzler::verify_api_dir(
+            // Night shift: red blocks only on 3 distinct nights (R4).
+            let ok = flynn::rinzler::verify_night(
                 Path::new(a.get("mutants-api")?),
                 flynn::rinzler::Want::Mutants,
                 &on_main,
-                &|_| Ok(true),
                 a.num("now")?,
             )
             .map_err(|e| format!("{MUTANTS_STALE}: {e}"));

@@ -1387,6 +1387,19 @@ fn selftest_fixture_is_consistent() {
         ok.contains("run 2002") && ok.contains("code changed since"),
         "{ok}"
     );
+    // Night shift (D-146): the guard's
+    // check; the fixture's runs are green and completed 5 h before its clock.
+    for (dir, want, run) in [
+        ("rinzler-nightly", flynn::rinzler::Want::Nightly, "run 2001"),
+        ("mutants-nightly", flynn::rinzler::Want::Mutants, "run 2002"),
+    ] {
+        let ok = flynn::rinzler::verify_night(&fx.join(dir), want, &|sha| Ok(sha == target), now)
+            .unwrap();
+        assert!(
+            ok.contains(&format!("{run} at {target} (2026-12-01) decides: green (")),
+            "{ok}"
+        );
+    }
     let a = AllowedSigners::parse(&rd("locks/allowed_signers")).unwrap();
     assert_eq!(
         a.verify(text.as_bytes(), &sig, NAMESPACE).unwrap().flags,
