@@ -188,7 +188,10 @@ flynn protected::tests::pattern_forms
 flynn protected::tests::refused_messages_name_the_reason
 flynn protected::tests::repo_list_protects_flynn_and_trust_roots
 flynn rinzler::tests::candidate_filters_counts_and_age_bounds_are_exact
+flynn rinzler::tests::last_green_is_the_newest_genuine_green_night
 flynn rinzler::tests::marker_must_belong_to_its_run
+flynn rinzler::tests::mutants_marker_check_fails_closed
+flynn rinzler::tests::mutants_nightly_marker_fails_closed
 flynn rinzler::tests::nightly_marker_fails_closed
 flynn rinzler::tests::pr_marker_must_match_the_head
 flynn rinzler::tests::read_capped_bounds
@@ -436,6 +439,7 @@ flynn::mutants zoo_check_drops_of_unreferenced_setups_block
 flynn::mutants zoo_check_is_not_empty_just_because_one_part_is_empty
 flynn::mutants zoo_check_reports_dropped_and_changed_entries_together
 flynn::mutants zoo_entry_files_must_be_known_names_with_valid_ids
+flynn::mutants zoo_layout_knows_mutants_fresh_entries
 flynn::mutants zoo_meta_rules
 flynn::mutants zoo_names_are_lowercase_ascii_digits_and_hyphen_up_to_64
 flynn::mutants zoo_patches_and_templates_are_checked
@@ -670,6 +674,7 @@ rinzler::bin/rinzler runner::tests::git_uses_the_given_identity_for_commits
 rinzler::bin/rinzler runner::tests::identity_parses_first_entry
 rinzler::bin/rinzler runner::tests::meta_check_combines_commits_and_pr_text
 rinzler::bin/rinzler runner::tests::meta_check_reports_exit_2_whenever_either_scan_errored
+rinzler::bin/rinzler runner::tests::mutants_fresh_runs_the_judge_over_the_entry_api_data
 rinzler::bin/rinzler runner::tests::mutants_plans_then_runs_the_diff_and_the_package_runs
 rinzler::bin/rinzler runner::tests::mutants_reports_a_failing_plan
 rinzler::bin/rinzler runner::tests::mutants_skips_a_run_with_nothing_planned
@@ -752,6 +757,7 @@ rinzler::bin/rinzler zoo::tests::adjacent_markers_do_not_overlap
 rinzler::bin/rinzler zoo::tests::bad_entries_fail
 rinzler::bin/rinzler zoo::tests::controls_have_no_expected_check
 rinzler::bin/rinzler zoo::tests::load_reads_retired_toml_and_keeps_other_files_out
+rinzler::bin/rinzler zoo::tests::mutants_template_exactly_for_mutants_fresh
 rinzler::bin/rinzler zoo::tests::patches_split_at_next_commit_and_pr_text_splits_message
 rinzler::bin/rinzler zoo::tests::placeholders_are_found_and_filled
 rinzler::bin/rinzler zoo::tests::real_zoo_loads_and_covers_the_required_classes
@@ -881,6 +887,7 @@ xtask::bin/xtask gitscan::tests::ranges_handle_empty_base
 xtask::bin/xtask guard::tests::build_script_outside_the_list_needs_a_card
 xtask::bin/xtask guard::tests::case_variant_and_non_ascii_paths_are_refused
 xtask::bin/xtask guard::tests::d087_a_card_for_this_head_passes_a_stale_nightly
+xtask::bin/xtask guard::tests::d115_a_card_for_this_head_passes_a_red_mutants_night
 xtask::bin/xtask guard::tests::env_approval_fails_closed
 xtask::bin/xtask guard::tests::env_approval_pins_the_approver
 xtask::bin/xtask guard::tests::env_approval_reads_the_current_attempt_only
@@ -927,6 +934,7 @@ xtask::bin/xtask lint::tests::app_token_with_contents_write_needs_workflows_writ
 xtask::bin/xtask lint::tests::checkout_without_persist_false_fails
 xtask::bin/xtask lint::tests::composite_actions_are_linted
 xtask::bin/xtask lint::tests::containers_must_be_the_toolbox_image
+xtask::bin/xtask lint::tests::d115_the_judge_runs_no_mutants_and_checks_the_nightly
 xtask::bin/xtask lint::tests::docker_digest_and_local_actions_pass_pin_check
 xtask::bin/xtask lint::tests::event_interpolation_in_run_fails
 xtask::bin/xtask lint::tests::every_workflow_needs_bash_pipefail_defaults
@@ -989,6 +997,7 @@ xtask::bin/xtask mut_tests::main_fns::read_json_returns_the_parsed_document
 xtask::bin/xtask mut_tests::mutants::a_locked_miss_matches_by_identity_and_position
 xtask::bin/xtask mut_tests::mutants::a_shard_counts_as_present_if_any_one_file_exists
 xtask::bin/xtask mut_tests::mutants::evidence_files_must_be_regular_files_within_the_size_limit
+xtask::bin/xtask mut_tests::mutants::full_plan_is_the_full_run_over_every_unit
 xtask::bin/xtask mut_tests::mutants::missed_key_hashes_exactly_the_function_lines
 xtask::bin/xtask mut_tests::mutants::missed_key_with_a_bad_span_hashes_the_empty_text
 xtask::bin/xtask mut_tests::mutants::missed_lock_lines_are_validated_and_comments_skipped
@@ -1231,6 +1240,7 @@ xtask::cli_commands check_merge_request_prints_the_accepted_comment_id
 xtask::cli_commands check_pr_accepts_an_open_ready_pr_on_the_right_head
 xtask::cli_commands check_protected_lists_hits_and_counts_clean_changes
 xtask::cli_commands check_tests_judges_a_clean_run_and_a_skipped_test
+xtask::cli_commands check_tests_no_mutants_leaves_mutation_to_the_nightly
 xtask::cli_commands derezz_plan_deletes_old_closed_branches_and_lists_stale_ones
 xtask::cli_commands derive_seed_is_tied_to_history_and_recorded_in_evidence
 xtask::cli_commands guard_check_passes_unprotected_changes_and_blocks_protected_ones
@@ -1241,6 +1251,8 @@ xtask::cli_commands lint_workflows_fails_on_a_violation_a_bad_action_dir_and_an_
 xtask::cli_commands lint_workflows_reads_the_tests_check_action_and_the_nightly
 xtask::cli_commands lint_workflows_requires_a_selftest_next_to_judge_yml
 xtask::cli_commands make_and_verify_evidence_round_trip
+xtask::cli_commands mutants_marker_anchor_and_fresh_round_trip
+xtask::cli_commands mutants_nightly_judges_the_anchor_diff_and_the_full_run
 xtask::cli_commands mutants_plan_and_mutants_lock_read_the_sandbox_evidence
 xtask::cli_commands prepare_scan_and_export_tree_read_the_object_store
 xtask::cli_commands resolve_pr_prints_the_matching_pr_number
