@@ -336,7 +336,8 @@ jobs:
           # (the scoreboard is information here; main's is rinzler.yml's).
           # The marker is still red when the results are missing or unreadable.
           target/release/rinzler marker --results "$RES/head/results-head.jsonl" \
-            --sha "$PR_SHA" --run-id "$GITHUB_RUN_ID" --event "$GITHUB_EVENT_NAME" \
+            --sha "$PR_SHA" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" \
             --now "$(date -u +%s)" --zoo-diff-ok "$d" --scoreboard-ok true \
             --out "$RUNNER_TEMP/marker/last-run.json"
           cat "$RUNNER_TEMP/marker/last-run.json"

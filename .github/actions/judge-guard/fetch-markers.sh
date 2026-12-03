@@ -18,7 +18,7 @@ mkdir -p "$dir"
 gh api "repos/$REPO/actions/artifacts?name=$name&per_page=100" > "$dir/artifacts.json"
 jq -r '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main"
         and .workflow_run.head_repository_id == .workflow_run.repository_id)]
-       | sort_by(.created_at) | reverse | .[0:20][] | "\(.id) \(.workflow_run.id)"' "$dir/artifacts.json" |
+       | sort_by(.workflow_run.id) | reverse | .[0:20][] | "\(.id) \(.workflow_run.id)"' "$dir/artifacts.json" |
   while read -r aid rid; do
     [[ "$aid" =~ ^[0-9]+$ && "$rid" =~ ^[0-9]+$ ]] || continue
     gh api "repos/$REPO/actions/runs/$rid" > "$dir/run-$rid.json"

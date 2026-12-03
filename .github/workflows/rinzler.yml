@@ -13,9 +13,10 @@
 #     judge's `xtask zoo-diff` (zoo/ is append-only there);
 #   - scoreboard: any entry its expected check lets through is a GRID BUG
 #     and fails the run with an R7 message;
-#   - last-run marker `rinzler-last-run` (last-run.json: sha, run id,
-#     event, finished_at, score, ok), kept 3 days, written even when the
-#     steps above fail (the run then fails too).
+#   - last-run marker `rinzler-last-run` (last-run.json: sha, run id, run
+#     attempt, event, ref, finished_at, score, ok), kept 3 days, written even
+#     when the steps above fail (the run then fails too); uploaded only by a
+#     run on refs/heads/main.
 #
 # The judge (D-035 B, review-2 J-12.a; crates/flynn/src/rinzler.rs,
 # .github/actions/judge-guard) blocks every PR unless the newest completed
@@ -198,13 +199,19 @@ jobs:
           b=false; if [ "$BOARD_OUTCOME" = success ]; then b=true; fi
           RES="$RUNNER_TEMP/res"; mkdir -p "$RUNNER_TEMP/marker"
           target/release/rinzler marker --results "$RES/head/results-head.jsonl" \
-            --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --event "$GITHUB_EVENT_NAME" \
+            --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" \
             --now "$(date -u +%s)" --zoo-diff-ok "$d" --scoreboard-ok "$b" \
             --out "$RUNNER_TEMP/marker/last-run.json"
           cat "$RUNNER_TEMP/marker/last-run.json"
 
+      # B2: only a run on the branch main uploads the marker the judge
+      # reads (a wip push or dispatch still runs the zoo, for testing). The
+      # judge also refuses a marker whose recorded ref is not refs/heads/main
+      # or whose attempt is not 1: a tag named `main` runs that commit's own
+      # (possibly older) copy of this file, so the judge is the real control.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && github.ref == 'refs/heads/main'
         with:
           name: rinzler-last-run
           path: ${{ runner.temp }}/marker/last-run.json

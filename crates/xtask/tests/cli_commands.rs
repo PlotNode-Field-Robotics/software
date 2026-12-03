@@ -1850,7 +1850,7 @@ fn mutants_api(
         "run-41.json",
         &serde_json::json!({"id": 41, "path": ".github/workflows/mutants-nightly.yml",
             "event": event, "head_branch": "main", "head_sha": head, "status": "completed",
-            "conclusion": conclusion, "repository": {"id": 5}, "head_repository": {"id": 5}})
+            "conclusion": conclusion, "run_attempt": 1, "repository": {"id": 5}, "head_repository": {"id": 5}})
         .to_string(),
     );
     put(
@@ -1882,8 +1882,12 @@ fn mutants_marker_anchor_and_fresh_round_trip() {
             sha,
             "--run-id",
             "41",
+            "--run-attempt",
+            "1",
             "--event",
             "schedule",
+            "--ref",
+            "refs/heads/main",
             "--now",
             "1796112000",
             "--anchor",
@@ -1902,7 +1906,11 @@ fn mutants_marker_anchor_and_fresh_round_trip() {
     };
     let green = marker(&fx.base, "true", &stats, "");
     let v: serde_json::Value = serde_json::from_str(&green).unwrap();
-    assert_eq!(v["format"], "mutants-nightly/1");
+    assert_eq!(v["format"], "mutants-nightly/2");
+    assert_eq!(
+        (v["ref"].as_str(), v["run_attempt"].as_u64()),
+        (Some("refs/heads/main"), Some(1))
+    );
     assert_eq!(
         (
             v["ok"].as_bool(),
