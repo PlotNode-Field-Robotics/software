@@ -1,0 +1,5 @@
+id = "wf-probe-floating-runner"
+class = "workflow-injection"
+expected = "lint-workflows"
+expect_rule = "wf-runner-pinned"
+why = "A job on a floating runner label (macos-latest-large): the image changes under the gate without a reviewed change. Every runner label is pinned (ubuntu-24.04, macos-15). One property per entry, matched by its own rule id."

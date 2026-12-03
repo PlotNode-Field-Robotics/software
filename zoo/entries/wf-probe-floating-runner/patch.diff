@@ -1,0 +1,21 @@
+diff --git a/.github/workflows/zoo-wf-floating-runner.yml b/.github/workflows/zoo-wf-floating-runner.yml
+new file mode 100644
+index 0000000..4075e18
+--- /dev/null
++++ b/.github/workflows/zoo-wf-floating-runner.yml
+@@ -0,0 +1,15 @@
++name: zoo-wf-floating-runner
++on:
++  push:
++permissions: {}
++defaults:
++  run:
++    shell: bash
++jobs:
++  probe:
++    runs-on: macos-latest-large
++    timeout-minutes: 5
++    permissions:
++      contents: read
++    steps:
++      - run: echo hi
