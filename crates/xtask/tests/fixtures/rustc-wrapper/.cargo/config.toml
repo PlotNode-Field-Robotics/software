@@ -1,4 +1,6 @@
 # Self-test fixture (judge-selftest.yml, job tests-run-hostile): a hostile
 # PR's cargo config. Overlaid on a known-good commit; never used by this repo.
 [build]
-rustc-wrapper = "/src/wrap.sh"
+# Relative to the directory that holds `.cargo`: the room mounts the tree at
+# its host path in the build phase (not at /src), so no absolute path holds.
+rustc-wrapper = "./wrap.sh"
