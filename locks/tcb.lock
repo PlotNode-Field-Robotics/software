@@ -10,6 +10,7 @@
 .github/actions/install-cargo-mutants/action.yml
 .github/actions/judge-canaries/action.yml
 .github/actions/judge-guard/action.yml
+.github/actions/judge-guard/fetch-markers.sh
 .github/actions/judge-rectifier/action.yml
 .github/actions/judge-rectifier/in-container.sh
 .github/actions/judge-sandbox/action.yml
@@ -27,6 +28,7 @@
 .github/workflows/flynn-lives.yml
 .github/workflows/judge.yml
 .github/workflows/merge.yml
+.github/workflows/mutants-nightly.yml
 .github/workflows/rinzler-pr.yml
 .github/workflows/rinzler.yml
 .github/workflows/toolbox.yml
