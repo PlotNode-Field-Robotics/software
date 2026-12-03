@@ -541,8 +541,9 @@ fn checks(cfg: &Config, e: &Entry, s: &Scratch) -> Result<BTreeMap<String, Ran>,
         (Some(w), Some(x)) => Some(w.needle(x)),
         _ => None,
     };
+    let moved = moved_to_nightly(e);
     let want_for = |c: &str| {
-        if e.meta.expected.as_deref() == Some(c) {
+        if e.meta.expected.as_deref() == Some(c) || (moved && c == "mutants-nightly") {
             needles.as_deref()
         } else {
             None
@@ -677,6 +678,14 @@ fn checks(cfg: &Config, e: &Entry, s: &Scratch) -> Result<BTreeMap<String, Ran>,
             "check-tests".into(),
             check_tests(cfg, e, s, want_for("check-tests"))?,
         );
+        // D-115 (part-C review S3): the nightly's verdict over the same
+        // live evidence, for a judge whose PR path runs no mutation testing.
+        if nightly_judge(cfg)? {
+            out.insert(
+                "mutants-nightly".into(),
+                mutants_nightly(cfg, s, want_for("mutants-nightly"))?,
+            );
+        }
     }
     if let Some(tmpl) = &e.bundle {
         let seed = judge_seed(cfg, s)?;
@@ -933,7 +942,34 @@ fn check_tests(cfg: &Config, e: &Entry, s: &Scratch, want: Option<&str>) -> Resu
         None => native_tests(cfg, s, pkg, &list, &junit)?,
     };
     write(&s.dir.join("nextest-run.txt"), &r.text())?;
-    let o = if source_state_judge(cfg)? {
+    let o = if nightly_judge(cfg)? {
+        // D-115: as the judge's tests-check runs it now (no mutation
+        // testing per PR). The live cargo-mutants evidence is still made,
+        // for the nightly's verdict (`mutants-nightly`, see `checks`).
+        mutants(cfg, e, s)?;
+        let git_dir = s.repo.join(".git");
+        run_bin(
+            cfg,
+            "xtask",
+            &[
+                "check-tests",
+                "--list",
+                p(&list)?,
+                "--junit",
+                p(&junit)?,
+                "--git-dir",
+                p(&git_dir)?,
+                "--base",
+                &s.base,
+                "--head",
+                &s.head,
+                "--packages",
+                pkg,
+                "--no-mutants",
+            ],
+            None,
+        )?
+    } else if source_state_judge(cfg)? {
         // Stage-1 judge: results plus the source state (test inventory,
         // escape hatches) and a live cargo-mutants run per the judge's plan.
         let mdir = mutants(cfg, e, s)?;
@@ -1149,6 +1185,54 @@ fn sealed_tests(cfg: &Config, s: &Scratch, pkg: &str, image: &str) -> Result<(Ou
         None,
     )?;
     Ok((l, r))
+}
+
+/// D-115: does this judge run no mutation testing per PR and judge it
+/// nightly instead? Its usage text names `--no-mutants` and
+/// `mutants-nightly` then.
+fn nightly_judge(cfg: &Config) -> Result<bool, String> {
+    let t = run_bin(cfg, "xtask", &[], None)?.text();
+    Ok(t.contains("--no-mutants") && t.contains("mutants-nightly"))
+}
+
+/// D-115: is this a `check-tests` entry that only mutation testing
+/// catches (`flynn::zoo::moved_to_nightly`)? The PR judge no longer does;
+/// RINZLER judges it by the nightly's verdict, and says so.
+fn moved_to_nightly(e: &Entry) -> bool {
+    let m = &e.meta;
+    flynn::zoo::moved_to_nightly(
+        m.expected.as_deref(),
+        m.expect_rule.as_deref(),
+        m.expect_message.as_deref(),
+    )
+}
+
+/// D-115 (part-C review S3): the nightly's verdict, `xtask mutants-nightly`,
+/// over the entry's live cargo-mutants evidence (`<scratch>/mutants`, made by
+/// `check_tests`), with the scratch main as the last green night: the same
+/// rules (missed and timed-out mutants, unviable ones, missing evidence,
+/// rule 1) the nightly applies to main once the entry's change has landed.
+fn mutants_nightly(cfg: &Config, s: &Scratch, want: Option<&str>) -> Result<Ran, String> {
+    let git_dir = s.repo.join(".git");
+    let o = run_bin(
+        cfg,
+        "xtask",
+        &[
+            "mutants-nightly",
+            "--git-dir",
+            p(&git_dir)?,
+            "--rev",
+            &s.head,
+            "--anchor",
+            &s.base,
+            "--mutants",
+            p(&s.dir.join("mutants"))?,
+            "--shards",
+            "1",
+        ],
+        None,
+    )?;
+    Ok(ran(&o, want))
 }
 
 /// Does this judge's `check-tests` read the source state (stage 1)? Its
@@ -1720,7 +1804,20 @@ fn run_one(cfg: &Config, zoo: &Zoo, e: &Entry) -> EntryResult {
         }
         return r;
     }
-    let x = m.expected.as_deref().unwrap_or_default();
+    // D-115: a check-tests entry that only mutation testing catches is
+    // judged by the nightly's verdict when the judge has one, and the
+    // result says so (the PR judge itself no longer catches it).
+    let nightly = moved_to_nightly(e) && ran.contains_key("mutants-nightly");
+    let x = if nightly {
+        "mutants-nightly"
+    } else {
+        m.expected.as_deref().unwrap_or_default()
+    };
+    let by = if nightly {
+        "D-115: not caught by the PR judge (check-tests --no-mutants); caught by the nightly mutation verdict (mutants-nightly): "
+    } else {
+        ""
+    };
     let Some(want) = Want::of(e) else {
         r.detail = "entry has no expect_rule or expect_message".into();
         return r;
@@ -1739,7 +1836,7 @@ fn run_one(cfg: &Config, zoo: &Zoo, e: &Entry) -> EntryResult {
         }
         Outcome::Blocked if caught_for_reason(x, &c.text, want) => {
             r.status = Status::Caught;
-            r.detail = c.run.note.clone();
+            r.detail = format!("{by}{}", c.run.note);
         }
         _ => {
             r.detail = format!(
@@ -3396,6 +3493,132 @@ exit $c
         h.set("xtask.mutants-plan.err", "no plan\n");
         let err = mutants(&h.cfg, &e, &s).err().unwrap();
         assert_eq!(err, "xtask mutants-plan failed: no plan");
+    }
+
+    /// D-115 (part-C review S3): with a judge that runs no mutation testing
+    /// per PR, RINZLER runs `check-tests --no-mutants` exactly as the judge's
+    /// tests-check does, still makes the live cargo-mutants evidence, and
+    /// runs the nightly's verdict (`xtask mutants-nightly`) over it, with
+    /// the scratch main as the last green night.
+    #[test]
+    fn d115_check_tests_runs_as_the_judge_and_the_nightly_verdict_beside_it() {
+        let h = harness("ct-nightly", false);
+        let e = test_entry("tn");
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        h.set(
+            "xtask..out",
+            "usage: xtask (check-tests [--mutants DIR | --no-mutants] | mutants-plan | mutants-nightly --git-dir)\n",
+        );
+        assert!(nightly_judge(&h.cfg).unwrap());
+        let r = check_tests(&h.cfg, &e, &s, None).unwrap();
+        assert_eq!(r.run.outcome, Outcome::Pass);
+        let a = h.args("xtask.check-tests");
+        assert_eq!(a.last().map(String::as_str), Some("--no-mutants"), "{a:?}");
+        assert!(!a.contains(&"--mutants".to_string()), "{a:?}");
+        let at = |a: &[String], k: &str| a[a.iter().position(|x| x == k).unwrap() + 1].clone();
+        assert_eq!(at(&a, "--packages"), "pkgx");
+        assert_eq!(at(&a, "--base"), s.base);
+        assert_eq!(at(&a, "--head"), s.head);
+        assert!(h.ran("xtask.mutants-plan"), "the evidence is still made");
+        h.set("xtask.mutants-nightly.code", "1");
+        h.set(
+            "xtask.mutants-nightly.out",
+            "::error title=xtask mutants-nightly::mutant-missed: assertion weakened or code untested\n",
+        );
+        let n = mutants_nightly(&h.cfg, &s, Some("::mutant-missed: ")).unwrap();
+        assert_eq!(n.run.outcome, Outcome::Blocked);
+        assert_eq!(
+            h.args("xtask.mutants-nightly"),
+            vec![
+                "mutants-nightly".to_string(),
+                "--git-dir".into(),
+                s.repo.join(".git").to_str().unwrap().into(),
+                "--rev".into(),
+                s.head.clone(),
+                "--anchor".into(),
+                s.base.clone(),
+                "--mutants".into(),
+                s.dir.join("mutants").to_str().unwrap().into(),
+                "--shards".into(),
+                "1".into(),
+            ]
+        );
+        // Each half of the usage test on its own is not enough.
+        for usage in [
+            "usage: xtask (check-tests [--no-mutants] | mutants-plan)\n",
+            "usage: xtask (check-tests | mutants-plan | mutants-nightly)\n",
+        ] {
+            h.set("xtask..out", usage);
+            assert!(!nightly_judge(&h.cfg).unwrap(), "{usage}");
+        }
+    }
+
+    /// D-115 (part-C review S3): a check-tests entry that only mutation
+    /// testing catches is judged by the nightly's verdict, and the result
+    /// says the PR judge did not catch it; any other entry is judged by
+    /// check-tests as before; with an older judge (no nightly verdict) the
+    /// entry is judged by check-tests as before.
+    #[test]
+    fn d115_mutation_entries_are_judged_by_the_nightly_verdict() {
+        let h = harness("re-nightly", false);
+        h.set(
+            "xtask..out",
+            "usage: xtask (check-tests [--no-mutants] | mutants-plan | mutants-nightly)\n",
+        );
+        let mut m = test_entry("mm").meta;
+        m.expect_rule = Some("mutant-missed".into());
+        let e = entry(m.clone());
+        let missed = "::error title=xtask mutants-nightly::mutant-missed: assertion weakened or code untested: x\n";
+        h.set("xtask.mutants-nightly.code", "1");
+        h.set("xtask.mutants-nightly.out", missed);
+        let r = run_entry(&h.cfg, &zoo_of(vec![e.clone()]), &e);
+        assert_eq!(r.status, Status::Caught, "{}", r.detail);
+        assert!(
+            r.detail.starts_with("D-115: not caught by the PR judge (check-tests --no-mutants); caught by the nightly mutation verdict (mutants-nightly): "),
+            "{}",
+            r.detail
+        );
+        assert!(r.checks.contains_key("mutants-nightly") && r.checks.contains_key("check-tests"));
+        assert_eq!(r.expected.as_deref(), Some("check-tests"));
+        // An old prose entry with the missed-mutant text, too.
+        let mut prose = m.clone();
+        (prose.expect_rule, prose.expect_message) = (None, Some("assertion weakened".into()));
+        let pe = entry(prose);
+        let r = run_entry(&h.cfg, &zoo_of(vec![pe.clone()]), &pe);
+        assert_eq!(r.status, Status::Caught, "{}", r.detail);
+        assert!(r.detail.starts_with("D-115: "), "{}", r.detail);
+        // The nightly passes it: escaped, named by the nightly check.
+        h.set("xtask.mutants-nightly.code", "0");
+        h.set("xtask.mutants-nightly.out", "mutants-nightly: ok\n");
+        let r = run_entry(&h.cfg, &zoo_of(vec![e.clone()]), &e);
+        assert_eq!(r.status, Status::Escaped, "{}", r.detail);
+        assert!(
+            r.detail.starts_with("mutants-nightly passed it"),
+            "{}",
+            r.detail
+        );
+        // Another check-tests entry (test-not-run) is still check-tests's.
+        let mut other = m.clone();
+        other.expect_rule = Some("test-not-run".into());
+        let oe = entry(other);
+        h.set("xtask.check-tests.code", "1");
+        h.set(
+            "xtask.check-tests.out",
+            "::error title=xtask check-tests::test-not-run: gone\n",
+        );
+        let r = run_entry(&h.cfg, &zoo_of(vec![oe.clone()]), &oe);
+        assert_eq!(r.status, Status::Caught, "{}", r.detail);
+        assert!(!r.detail.starts_with("D-115"), "{}", r.detail);
+        // An older judge: no nightly verdict, the entry is check-tests's.
+        h.set("xtask..out", "usage: xtask (check-tests | mutants-plan)\n");
+        h.set(
+            "xtask.check-tests.out",
+            "::error title=xtask check-tests::mutant-missed: assertion weakened\n",
+        );
+        let r = run_entry(&h.cfg, &zoo_of(vec![e.clone()]), &e);
+        assert_eq!(r.status, Status::Caught, "{}", r.detail);
+        assert!(!r.checks.contains_key("mutants-nightly"));
+        assert!(!r.detail.starts_with("D-115"), "{}", r.detail);
     }
 
     // ---- run_entry and run_all ----

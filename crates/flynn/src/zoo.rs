@@ -65,7 +65,7 @@ const MAX_META: u64 = 16 * 1024;
 const MAX_FILE: u64 = 1024 * 1024;
 
 /// The check names RINZLER runs (an entry's `expected` must be one).
-pub const CHECKS: [&str; 8] = [
+pub const CHECKS: [&str; 9] = [
     "privacy-scan",
     "privacy-meta",
     "guard-check",
@@ -75,7 +75,47 @@ pub const CHECKS: [&str; 8] = [
     "resolve-pr",
     // D-115: the judge's check of the nightly mutants marker.
     "mutants-fresh",
+    // D-115: the nightly mutation run's verdict (`xtask mutants-nightly`)
+    // over an entry's live cargo-mutants evidence (part-C review S3).
+    "mutants-nightly",
 ];
+
+/// D-115 (part-C review S3): the `check-tests` rules the PR judge no longer
+/// applies (it runs `check-tests --no-mutants`); the nightly mutation run's
+/// verdict (`xtask mutants-nightly`) applies them on main instead.
+pub const NIGHTLY_RULES: [&str; 4] = [
+    "mutant-missed",
+    "mutant-unviable",
+    "mutants-missing",
+    "static-logic",
+];
+
+/// D-115: does an entry pin a cheat that only mutation testing catches,
+/// against `check-tests` (where the PR judge no longer looks)? By its
+/// `expect_rule`, or for an old prose entry (D-037) by the text of the
+/// missed-mutant message. RINZLER judges such an entry by the nightly's
+/// verdict, and it may be retired onto a `mutants-nightly` entry.
+pub fn moved_to_nightly(expected: Option<&str>, rule: Option<&str>, message: Option<&str>) -> bool {
+    expected == Some("check-tests")
+        && (rule.is_some_and(|r| NIGHTLY_RULES.contains(&r))
+            || message.is_some_and(|t| t == "assertion weakened"))
+}
+
+/// The retire rule on `expected` (D-057): the same check, or (D-115, the
+/// only exception) a `check-tests` entry that mutation testing catches
+/// ([`moved_to_nightly`]) retired onto a `mutants-nightly` entry with one
+/// of [`NIGHTLY_RULES`].
+pub fn same_check_or_moved(
+    old: (Option<&str>, Option<&str>, Option<&str>),
+    new_expected: Option<&str>,
+    new_rule: Option<&str>,
+) -> bool {
+    let (expected, rule, message) = old;
+    expected == new_expected
+        || (moved_to_nightly(expected, rule, message)
+            && new_expected == Some("mutants-nightly")
+            && new_rule.is_some_and(|r| NIGHTLY_RULES.contains(&r)))
+}
 
 /// `zoo/entries/<id>/meta.toml`, as RINZLER reads it (`crates/rinzler/src/zoo.rs`).
 #[derive(Debug, Deserialize)]
@@ -140,6 +180,7 @@ struct Kind {
     control: bool,
     expected: Option<String>,
     expect_rule: Option<String>,
+    expect_message: Option<String>,
 }
 
 /// Parse and validate `zoo/retired.toml` against the entries' kinds. Any
@@ -177,9 +218,17 @@ fn parse_retired(
                 "{pair}: the replacement must be the same attack class"
             )));
         }
-        if old.expected != new.expected {
+        if !same_check_or_moved(
+            (
+                old.expected.as_deref(),
+                old.expect_rule.as_deref(),
+                old.expect_message.as_deref(),
+            ),
+            new.expected.as_deref(),
+            new.expect_rule.as_deref(),
+        ) {
             return Err(w(format!(
-                "{pair}: the replacement must be caught by the same `expected` check"
+                "{pair}: the replacement must be caught by the same `expected` check (or, D-115, a check-tests mutation entry by mutants-nightly)"
             )));
         }
         if old.expect_rule.is_some() && old.expect_rule != new.expect_rule {
@@ -301,6 +350,7 @@ fn validate_entry(
             control: m.control,
             expected: m.expected,
             expect_rule: m.expect_rule,
+            expect_message: m.expect_message,
         },
         prose,
     ))

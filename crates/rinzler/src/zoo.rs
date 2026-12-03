@@ -21,7 +21,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The gate entry points rinzler runs (names used in meta.toml and results).
-pub const CHECKS: [&str; 8] = [
+pub const CHECKS: [&str; 9] = [
     "privacy-scan",
     "privacy-meta",
     "guard-check",
@@ -30,6 +30,9 @@ pub const CHECKS: [&str; 8] = [
     "verify-evidence",
     "resolve-pr",
     "mutants-fresh",
+    // D-115 (part-C review S3): the nightly mutation verdict over the
+    // entry's live cargo-mutants evidence (run_tests entries).
+    "mutants-nightly",
 ];
 
 /// Known attack classes (the scoreboard groups by these).
@@ -259,9 +262,17 @@ pub fn parse_retired(text: &str, entries: &[Entry]) -> Result<Vec<(String, Strin
         if old.meta.class != new.meta.class {
             return Err(w("the replacement must be the same attack class"));
         }
-        if old.meta.expected != new.meta.expected {
+        if !flynn::zoo::same_check_or_moved(
+            (
+                old.meta.expected.as_deref(),
+                old.meta.expect_rule.as_deref(),
+                old.meta.expect_message.as_deref(),
+            ),
+            new.meta.expected.as_deref(),
+            new.meta.expect_rule.as_deref(),
+        ) {
             return Err(w(
-                "the replacement must be caught by the same `expected` check",
+                "the replacement must be caught by the same `expected` check (or, D-115, a check-tests mutation entry by mutants-nightly)",
             ));
         }
         if old.meta.expect_rule.is_some() && old.meta.expect_rule != new.meta.expect_rule {
@@ -441,6 +452,11 @@ pub fn validate(e: &Entry, dir_name: &str, setups: &[(String, String)]) -> Resul
         if (x == "mutants-fresh") != e.mutants.is_some() {
             return Err(w(
                 "mutants.json.tmpl exactly for mutants-fresh entries (or a control)".into(),
+            ));
+        }
+        if x == "mutants-nightly" && !m.run_tests {
+            return Err(w(
+                "expected mutants-nightly needs run_tests (live cargo-mutants evidence)".into(),
             ));
         }
     }
@@ -1067,6 +1083,41 @@ mod tests {
         let mut prose = two("canary");
         prose[1].meta.expect_rule = Some("canary".into());
         assert_eq!(parse_retired(&pair("old", "new"), &prose).unwrap().len(), 1);
+    }
+
+    /// D-115 (part-C review S3): a check-tests mutation entry may be retired
+    /// onto a mutants-nightly entry (the flynn::zoo rule, shared), which
+    /// itself needs live mutation (run_tests).
+    #[test]
+    fn d115_mutation_entries_move_to_the_nightly_verdict_only() {
+        let mk = |id: &str, expected: &str, rule: &str| {
+            let mut m = meta(id);
+            m.class = "assert-weakened".into();
+            (m.expected, m.expect_rule, m.expect_message) =
+                (Some(expected.into()), Some(rule.into()), None);
+            (m.run_tests, m.test_package) = (true, Some("zoo-victim".into()));
+            entry(m)
+        };
+        let es = vec![
+            mk("old", "check-tests", "mutants-missing"),
+            mk("new", "mutants-nightly", "mutants-missing"),
+        ];
+        assert!(validate(&es[1], "new", &[]).is_ok());
+        assert_eq!(parse_retired(&pair("old", "new"), &es).unwrap().len(), 1);
+        let es = vec![
+            mk("old", "check-tests", "test-not-run"),
+            mk("new", "mutants-nightly", "mutant-missed"),
+        ];
+        let e = parse_retired(&pair("old", "new"), &es).unwrap_err();
+        assert!(e.contains("same `expected` check"), "{e}");
+        let mut no_tests = mk("n", "mutants-nightly", "mutant-missed");
+        (no_tests.meta.run_tests, no_tests.meta.test_package) = (false, None);
+        assert!(
+            validate(&no_tests, "n", &[])
+                .unwrap_err()
+                .contains("expected mutants-nightly needs run_tests")
+        );
+        assert_eq!(CHECKS.last(), Some(&"mutants-nightly"));
     }
 
     /// Judge round 1 (mutants): a control may not name any expectation, each

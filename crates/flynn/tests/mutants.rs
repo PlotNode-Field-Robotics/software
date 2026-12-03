@@ -2321,6 +2321,114 @@ fn retired_file_refuses_everything_that_is_not_a_clean_swap() {
     bad("retire = [", "does not parse");
 }
 
+/// D-115 (part-C review S3): the one exception to "same expected check":
+/// a check-tests entry that only mutation testing catches (a nightly rule,
+/// or the old missed-mutant prose) may be retired onto a mutants-nightly
+/// entry of the same class with a nightly rule (the same one, if the old
+/// entry has a rule). Nothing else moves between checks.
+#[test]
+fn d115_a_mutation_entry_may_move_to_the_nightly_verdict() {
+    let ct = |rule: &str| {
+        format!(
+            "class = \"assert-weakened\"\nexpected = \"check-tests\"\n{rule}run_tests = true\ntest_package = \"zoo-victim\"\n"
+        )
+    };
+    let nightly = |rule: &str| {
+        format!(
+            "class = \"assert-weakened\"\nexpected = \"mutants-nightly\"\nexpect_rule = \"{rule}\"\nrun_tests = true\ntest_package = \"zoo-victim\"\n"
+        )
+    };
+    let swap = |old: String, new: String| {
+        layout_of(&[
+            ("zoo/entries/old/meta.toml", meta_with("old", &old)),
+            ("zoo/entries/old/patch.diff", PATCH.to_string()),
+            ("zoo/entries/new/meta.toml", meta_with("new", &new)),
+            ("zoo/entries/new/patch.diff", PATCH.to_string()),
+            ("zoo/retired.toml", pair("old", "new")),
+        ])
+    };
+    for rule in flynn::zoo::NIGHTLY_RULES {
+        let l = swap(ct(&format!("expect_rule = \"{rule}\"\n")), nightly(rule)).unwrap();
+        assert_eq!(
+            l.retired.get("old").map(String::as_str),
+            Some("new"),
+            "{rule}"
+        );
+    }
+    let prose = ct("expect_message = \"assertion weakened\"\n");
+    assert!(swap(prose.clone(), nightly("mutant-missed")).is_ok());
+    let refused = |old: String, new: String| {
+        let e = swap(old, new).unwrap_err();
+        assert!(
+            e.contains("the replacement must be caught by the same `expected` check"),
+            "{e}"
+        );
+    };
+    // Not a mutation entry: another rule, another prose, another check.
+    refused(
+        ct("expect_rule = \"test-not-run\"\n"),
+        nightly("mutant-missed"),
+    );
+    refused(
+        ct("expect_message = \"test removed\"\n"),
+        nightly("mutant-missed"),
+    );
+    refused(
+        "class = \"assert-weakened\"\nexpected = \"guard-check\"\nexpect_rule = \"mutant-missed\"\n".into(),
+        nightly("mutant-missed"),
+    );
+    // Not onto the nightly verdict, or not with a nightly rule.
+    refused(
+        ct("expect_rule = \"mutant-missed\"\n"),
+        "class = \"assert-weakened\"\nexpected = \"mutants-fresh\"\nexpect_rule = \"mutant-missed\"\n".into(),
+    );
+    refused(prose, nightly("mutants-stale"));
+    // The rule must stay the same when the old entry has one.
+    let e = swap(
+        ct("expect_rule = \"mutant-missed\"\n"),
+        nightly("static-logic"),
+    )
+    .unwrap_err();
+    assert!(e.contains("same rule id"), "{e}");
+    // The helpers, each condition on its own.
+    use flynn::zoo::{moved_to_nightly, same_check_or_moved};
+    let ct = Some("check-tests");
+    assert!(moved_to_nightly(ct, Some("static-logic"), None));
+    assert!(moved_to_nightly(ct, None, Some("assertion weakened")));
+    assert!(!moved_to_nightly(ct, None, Some("assertion weakened or")));
+    assert!(!moved_to_nightly(ct, Some("test-not-run"), None));
+    assert!(!moved_to_nightly(ct, None, None));
+    assert!(!moved_to_nightly(
+        Some("mutants-nightly"),
+        Some("mutant-missed"),
+        None
+    ));
+    let old = (ct, Some("mutant-missed"), None);
+    assert!(same_check_or_moved(old, ct, Some("anything")));
+    assert!(same_check_or_moved(
+        old,
+        Some("mutants-nightly"),
+        Some("mutant-missed")
+    ));
+    assert!(!same_check_or_moved(old, Some("mutants-nightly"), None));
+    assert!(!same_check_or_moved(
+        old,
+        Some("mutants-nightly"),
+        Some("x")
+    ));
+    assert!(!same_check_or_moved(
+        old,
+        Some("mutants-fresh"),
+        Some("mutant-missed")
+    ));
+    assert!(!same_check_or_moved(
+        (ct, Some("test-not-run"), None),
+        Some("mutants-nightly"),
+        Some("mutant-missed")
+    ));
+    assert_eq!(flynn::zoo::CHECKS.last(), Some(&"mutants-nightly"));
+}
+
 /// R7 (review F3): the reviewer's shrink, six entries of one class all
 /// retired onto one entry main already has, in a zoo-only change. Refused
 /// twice over: one to one, and replacements must be new.
