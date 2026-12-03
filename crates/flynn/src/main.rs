@@ -443,13 +443,7 @@ fn sign_file(file: &Path, key: &Path) -> Result<(), Fail> {
 /// only if the signature verifies over those bytes with `key`.
 fn sign_text(text: &str, ns: &str, key: &Path, sig_out: &Path) -> Result<(), Fail> {
     use std::io::Write;
-    if !Path::new(sign::SSH_KEYGEN).exists() || !Path::new(sign::PROVIDER).exists() {
-        return Err(Fail::Check(format!(
-            "needs macOS with {} and {} (see tools/flynn/README.md)",
-            sign::SSH_KEYGEN,
-            sign::PROVIDER
-        )));
-    }
+    signing_tools(Path::new(sign::SSH_KEYGEN), Path::new(sign::PROVIDER))?;
     let pubf = pub_path(key);
     let pub_line = read(&pubf.to_string_lossy())?;
     let one = AllowedSigners::parse(&format!(
@@ -477,11 +471,7 @@ fn sign_text(text: &str, ns: &str, key: &Path, sig_out: &Path) -> Result<(), Fai
     let o = child
         .wait_with_output()
         .map_err(|e| format!("ssh-keygen: {e}"))?;
-    if !o.status.success() {
-        return Err(Fail::Check("ssh-keygen -Y sign failed".into()));
-    }
-    let sig =
-        String::from_utf8(o.stdout).map_err(|_| "ssh-keygen output is not text".to_string())?;
+    let sig = signature(o)?;
     let v = sign::keep_if_verified(text.as_bytes(), &sig, sig_out, |b, s| one.verify(b, s, ns))?;
     println!(
         "wrote {} (namespace {ns}, flags 0x{:02x}: UP set)\n\n  FLYNN KEY fingerprint: {}\n  (must equal the repo variable FLYNN_KEY_FP)",
@@ -490,6 +480,29 @@ fn sign_text(text: &str, ns: &str, key: &Path, sig_out: &Path) -> Result<(), Fai
         v.fingerprint
     );
     Ok(())
+}
+
+/// Signing needs Apple's `ssh-keygen` and its Secure Enclave provider, both
+/// of them. The paths are passed in, so every answer can be tested on any
+/// machine.
+fn signing_tools(keygen: &Path, provider: &Path) -> Result<(), String> {
+    if !keygen.exists() || !provider.exists() {
+        return Err(format!(
+            "needs macOS with {} and {} (see tools/flynn/README.md)",
+            keygen.display(),
+            provider.display()
+        ));
+    }
+    Ok(())
+}
+
+/// The signature `ssh-keygen -Y sign` printed, only if it exited with
+/// success.
+fn signature(o: std::process::Output) -> Result<String, String> {
+    if !o.status.success() {
+        return Err("ssh-keygen -Y sign failed".into());
+    }
+    String::from_utf8(o.stdout).map_err(|_| "ssh-keygen output is not text".to_string())
 }
 
 fn main() -> ExitCode {
