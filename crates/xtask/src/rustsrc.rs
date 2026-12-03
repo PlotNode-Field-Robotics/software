@@ -665,7 +665,11 @@ pub const LINKER_ATTRS: [&str; 6] = [
 
 /// `v[i]` is followed by `::` (a path continues: a module, or a turbofish).
 fn path_follows(v: &[TokenTree], i: usize) -> bool {
-    is_punct(v.get(i + 1), ':') && is_punct(v.get(i + 2), ':')
+    let ch = |k: usize| match v.get(k) {
+        Some(TokenTree::Punct(p)) => Some(p.as_char()),
+        _ => None,
+    };
+    (ch(i + 1), ch(i + 2)) == (Some(':'), Some(':'))
 }
 
 /// The early-exit kind of the identifier at `v[i]` named `s`, if any.
@@ -695,18 +699,15 @@ fn early_exit_at(v: &[TokenTree], i: usize, s: &str) -> Option<Hatch> {
 }
 
 /// Review-final F2: the names of functions that end the process that a
-/// foreign `extern` block's body names (any depth).
+/// foreign `extern` block declares (its top-level identifiers: a
+/// declaration's name is never inside a group; parameter names are).
 fn extern_block_exits(ts: &TokenStream, out: &mut BTreeSet<String>) {
     for t in ts.clone() {
-        match t {
-            TokenTree::Ident(id) => {
-                let n = ident_name(&id);
-                if EXIT_FNS.contains(&n.as_str()) || EXTERN_EXIT_FNS.contains(&n.as_str()) {
-                    out.insert(n);
-                }
+        if let TokenTree::Ident(id) = t {
+            let n = ident_name(&id);
+            if EXIT_FNS.contains(&n.as_str()) || EXTERN_EXIT_FNS.contains(&n.as_str()) {
+                out.insert(n);
             }
-            TokenTree::Group(g) => extern_block_exits(&g.stream(), out),
-            _ => {}
         }
     }
 }
@@ -738,9 +739,9 @@ fn extern_exit_names(ts: &TokenStream, out: &mut BTreeSet<String>) {
     }
 }
 
-/// Review-final F2: the `use` statement starting after `v[i]` (up to its
-/// `;`) is a glob import that names a module of [`GLOB_DENY`].
-fn use_glob_denied(v: &[TokenTree], i: usize) -> Option<String> {
+/// Review-final F2: the `use` statement `v` starts (up to its `;`) is a
+/// glob import that names a module of [`GLOB_DENY`].
+fn use_glob_denied(v: &[TokenTree]) -> Option<String> {
     fn flat(ts: TokenStream, idents: &mut Vec<String>, glob: &mut bool) {
         for t in ts {
             match t {
@@ -752,7 +753,7 @@ fn use_glob_denied(v: &[TokenTree], i: usize) -> Option<String> {
         }
     }
     let (mut idents, mut glob) = (vec![], false);
-    for t in &v[i + 1..] {
+    for t in v {
         if matches!(t, TokenTree::Punct(p) if p.as_char() == ';') {
             break;
         }
@@ -792,7 +793,7 @@ fn check_early_exit_aliases(file: &str, ts: &TokenStream) -> Result<(), String> 
             match t {
                 TokenTree::Ident(id) if ident_name(id) == "use" => {
                     use_here = true;
-                    out.extend(use_glob_denied(&v, i));
+                    out.extend(use_glob_denied(&v[i..]));
                 }
                 TokenTree::Punct(p) if p.as_char() == ';' => use_here = in_use,
                 TokenTree::Ident(id) => {
@@ -1239,8 +1240,14 @@ fn is_punct(t: Option<&TokenTree>, c: char) -> bool {
 /// Escape hatches in a token stream (attributes and macro calls, at any depth).
 pub fn scan_tokens(ts: &TokenStream, in_test: bool, out: &mut Vec<Hatch>) {
     let v: Vec<TokenTree> = ts.clone().into_iter().collect();
-    let mut i = 0;
-    while i < v.len() {
+    // A `for` over the indices (judge round 1): no counter a mutant could
+    // stop, so the scan always ends. An attribute's group is skipped after
+    // it was read (`skip_to`).
+    let mut skip_to = 0;
+    for i in 0..v.len() {
+        if i < skip_to {
+            continue;
+        }
         match &v[i] {
             TokenTree::Punct(p) if p.as_char() == '#' => {
                 let j = if is_punct(v.get(i + 1), '!') {
@@ -1261,8 +1268,7 @@ pub fn scan_tokens(ts: &TokenStream, in_test: bool, out: &mut Vec<Hatch>) {
                     // attribute or proc macro expands into code
                     // (`#[foo(todo!())]`, `#[doc = stringify!(todo!())]`).
                     scan_tokens(&g.stream(), in_test, out);
-                    i = j + 1;
-                    continue;
+                    skip_to = j + 1;
                 }
             }
             TokenTree::Ident(id) => {
@@ -1280,7 +1286,6 @@ pub fn scan_tokens(ts: &TokenStream, in_test: bool, out: &mut Vec<Hatch>) {
                     }
                 }
                 if in_test {
-                    i += 1;
                     continue;
                 }
                 let bang = is_punct(v.get(i + 1), '!');
@@ -1306,7 +1311,6 @@ pub fn scan_tokens(ts: &TokenStream, in_test: bool, out: &mut Vec<Hatch>) {
             TokenTree::Group(g) => scan_tokens(&g.stream(), in_test, out),
             _ => {}
         }
-        i += 1;
     }
 }
 
@@ -1341,7 +1345,8 @@ fn plain_init(e: &syn::Expr) -> bool {
         Expr::Tuple(t) => t.elems.iter().all(plain_init),
         Expr::Reference(r) => plain_init(&r.expr),
         Expr::Paren(p) => plain_init(&p.expr),
-        Expr::Group(g) => plain_init(&g.expr),
+        // (No `Expr::Group` arm: only macro expansion makes one, and source
+        // text never parses to it; such a group counts as logic.)
         Expr::Cast(c) => plain_init(&c.expr),
         Expr::Unary(u) => matches!(u.op, syn::UnOp::Neg(_)) && plain_init(&u.expr),
         Expr::Struct(st) => {
@@ -1377,8 +1382,8 @@ fn not_a_unit(attrs: &[syn::Attribute]) -> bool {
         .any(|a| attr_test_only(a) || is_test_attr(a) || attr_mutants_skip(a))
 }
 
-/// Collect the [`Unit`]s of shipped items (recursing into inline modules,
-/// impls and traits). `prefix` is the module path.
+/// Collect the [`Unit`]s of shipped items (recursing into impls and
+/// traits; modules are the walker's). `prefix` is the module path.
 fn collect_units(items: &[syn::Item], file: &str, prefix: &[String], out: &mut Vec<Unit>) {
     let label = |name: &str| {
         let mut p = prefix.to_vec();
@@ -1530,13 +1535,8 @@ fn collect_units(items: &[syn::Item], file: &str, prefix: &[String], out: &mut V
                 };
                 macro_unit(out, label(&n), m.to_token_stream());
             }
-            syn::Item::Mod(m) if !not_a_unit(&m.attrs) => {
-                if let Some((_, inner)) = &m.content {
-                    let mut p = prefix.to_vec();
-                    p.push(ident_name(&m.ident));
-                    collect_units(inner, file, &p, out);
-                }
-            }
+            // Modules are walked by `Walker::walk_item` (with their cfg and
+            // `mutants::skip`), which never hands one here.
             _ => {}
         }
     }
@@ -3553,6 +3553,11 @@ mod tests {
             "#[allow(unused)] pub fn f() {}",
             // Review-final F2: foreign blocks without an exit, extern fns.
             "unsafe extern \"C\" { fn strlen(p: *const u8) -> usize; }",
+            // Judge round 1: a module named like one, a parameter named
+            // like one, a parenthesised group after `extern` in a macro.
+            "mod exit { pub fn helper() {} }\npub fn f() { exit::helper(); }",
+            "unsafe extern \"C\" { fn set(kill: i32); }",
+            "m! { extern (_exit) }",
             "pub extern \"C\" fn cb() {}",
             "extern crate alloc;",
         ] {
@@ -3602,6 +3607,8 @@ mod tests {
             "use libc::{_exit};",
             "unsafe extern \"C\" { fn exit(c: i32) -> !; }\npub fn f() { let leave = exit; unsafe { leave(0) } }",
             "unsafe extern \"C\" { fn kill(p: i32, s: i32) -> i32; }\npub fn f() -> unsafe extern \"C\" fn(i32, i32) -> i32 { kill }",
+            // Judge round 1: a pathed value that continues as a path.
+            "pub fn f() { let q = std::process::exit::x; }",
         ] {
             let e = refused(lib);
             assert!(e.starts_with(EARLY_EXIT_ALIAS), "{lib}: {e}");
@@ -3615,6 +3622,14 @@ mod tests {
             "pub mod m { pub fn g() {} }\nuse m::*;",
             "pub fn f(exit: i32) -> i32 { let e = exit; e }",
             "pub struct R { pub exit: i32 }\npub fn f(exit: i32) -> R { R { exit } }",
+            // Judge round 1: an extern-declared name as a field, a method, a
+            // field name, a macro, a lifetime or a macro variable.
+            "unsafe extern \"C\" { fn exit(c: i32) -> !; }\npub fn f(s: &S) -> u8 { s.exit }",
+            "unsafe extern \"C\" { fn exit(c: i32) -> !; }\npub fn f(s: &S) { s.exit(); }",
+            "unsafe extern \"C\" { fn exit(c: i32) -> !; }\npub fn f() -> S { S { exit: 1 } }",
+            "unsafe extern \"C\" { fn exit(c: i32) -> !; }\npub fn f() { exit!(); }",
+            "unsafe extern \"C\" { fn exit(c: i32) -> !; }\npub fn f<'exit>(x: &'exit u8) {}",
+            "unsafe extern \"C\" { fn exit(c: i32) -> !; }\nmacro_rules! m { ($exit:expr) => { $exit }; }",
         ] {
             assert!(
                 scan(&tree(&[
@@ -4083,6 +4098,165 @@ mod tests {
             "{:?}",
             s.units
         );
+    }
+
+    /// Units of one file, as the walker hands items to `collect_units`
+    /// (every item but modules), with (kind, label, exempt).
+    fn units_in(src: &str) -> Vec<(&'static str, String, bool)> {
+        let f = syn::parse_file(src).unwrap();
+        let mut out = vec![];
+        for item in f.items.iter().filter(|i| !matches!(i, syn::Item::Mod(_))) {
+            collect_units(std::slice::from_ref(item), "f.rs", &[], &mut out);
+        }
+        out.into_iter()
+            .map(|u| (u.kind, u.label, u.exempt))
+            .collect()
+    }
+
+    /// Judge round 1 (mutants): every item kind that can hold logic is a
+    /// unit, and each of `#[cfg(test)]`, `#[test]` and `#[mutants::skip]`
+    /// alone takes it out, at every level.
+    #[test]
+    fn collect_units_covers_every_item_kind_and_each_exclusion() {
+        let body = "static S: u8 = f(); const C: u8 = f();\n\
+                    impl X { fn m() {} const K: u8 = f(); keep! { fn w() {} } }\n\
+                    trait T { fn d() {} const D: u8 = f(); keep! { fn v() {} } }\n\
+                    keep! { fn top() {} }\nfn free() {}\n";
+        let all: Vec<String> = units_in(body).into_iter().map(|u| u.1).collect();
+        assert_eq!(
+            all,
+            [
+                "S",
+                "C",
+                "<impl X>::m",
+                "<impl X>::K",
+                "<impl X>::(keep!)",
+                "T::d",
+                "T::D",
+                "T::(keep!)",
+                "(keep!)",
+                "free"
+            ]
+        );
+        for attr in ["#[cfg(test)]", "#[test]", "#[mutants::skip]"] {
+            // On each item.
+            let each = body
+                .replace("static", &format!("{attr} static"))
+                .replace("const C", &format!("{attr} const C"))
+                .replace("fn m", &format!("{attr} fn m"))
+                .replace("const K", &format!("{attr} const K"))
+                .replace("keep! { fn w", &format!("{attr} keep! {{ fn w"))
+                .replace("fn d", &format!("{attr} fn d"))
+                .replace("const D", &format!("{attr} const D"))
+                .replace("keep! { fn v", &format!("{attr} keep! {{ fn v"))
+                .replace("keep! { fn top", &format!("{attr} keep! {{ fn top"))
+                .replace("fn free", &format!("{attr} fn free"));
+            assert!(units_in(&each).is_empty(), "{attr}: {:?}", units_in(&each));
+            // On the impl and the trait as a whole.
+            let whole = body
+                .replace("impl X", &format!("{attr} impl X"))
+                .replace("trait T", &format!("{attr} trait T"));
+            let left: Vec<String> = units_in(&whole).into_iter().map(|u| u.1).collect();
+            assert_eq!(left, ["S", "C", "(keep!)", "free"], "{attr}");
+        }
+        // Any other attribute leaves a unit in.
+        let other = body.replace("fn free", "#[inline] fn free");
+        assert_eq!(units_in(&other).len(), 10);
+        // A skipped inline module (the walker's job): none of its units.
+        let s = lib_scan(
+            "#[mutants::skip]\nmod m { pub fn f() -> u8 { 1 } mod n { pub fn g() {} } }\npub fn h() {}\n",
+        );
+        let labels: Vec<&str> = s.units.iter().map(|u| u.label.as_str()).collect();
+        assert_eq!(labels, ["h"]);
+    }
+
+    /// Judge round 1 (mutants): which initializers are plain (no unit) and
+    /// which constructors are exempt, arm by arm.
+    #[test]
+    fn plain_initializers_and_exempt_constructors_arm_by_arm() {
+        let plain = |e: &str| units_in(&format!("static X: T = {e};")).is_empty();
+        for e in [
+            "1",
+            "A",
+            "[1, A]",
+            "(1, A)",
+            "&A",
+            "(A)",
+            "1 as u8",
+            "-1",
+            "S { a: 1, ..D }",
+        ] {
+            assert!(plain(e), "{e}");
+        }
+        for e in [
+            "<T as Tr>::X",
+            "!A",
+            "S { a: f() }",
+            "S { a: 1, ..f() }",
+            "[f()]",
+            "&f()",
+            "(f())",
+            "f() as u8",
+            "-f()",
+        ] {
+            assert!(!plain(e), "{e}");
+        }
+        let exempt = |b: &str| units_in(&format!("impl S {{ fn new() -> Self {{ {b} }} }}"))[0].2;
+        for b in [
+            "Self(1, 2)",
+            "(1, A)",
+            "S { a: A }",
+            "T::new()",
+            "T::default()",
+            "A",
+        ] {
+            assert!(exempt(b), "{b}");
+        }
+        for b in [
+            "<S as X>::Y",
+            "(1, f())",
+            "<T as D>::default()",
+            "new()",
+            "T::make()",
+            "T::new(1)",
+            "T::<U>::new()",
+        ] {
+            assert!(!exempt(b), "{b}");
+        }
+    }
+
+    /// Judge round 1 (mutants): the attributes that make an item test code
+    /// (the D-104 cover reads this).
+    #[test]
+    fn test_code_attributes() {
+        for (a, want) in [
+            ("#[cfg(test)]", true),
+            ("#[cfg(not(test))]", true),
+            ("#[cfg(any(test, unix))]", true),
+            ("#[test]", true),
+            ("#[tokio::test]", true),
+            ("#[inline]", false),
+            ("#[cfg(unix)]", false),
+        ] {
+            assert_eq!(is_test_code_attr(&fn_with(a).attrs[0]), want, "{a}");
+        }
+    }
+
+    /// Judge round 1 (mutants): an attribute's group is read once and the
+    /// token right after it is read too; a unit's columns are exact.
+    #[test]
+    fn attributes_are_read_once_and_columns_are_exact() {
+        assert_eq!(hatches_of("#[cfg(x)] todo!();", false), ["todo!"]);
+        assert_eq!(
+            hatches_of("#[doc = stringify!(todo!())] fn f() {}", false),
+            ["todo!"]
+        );
+        assert_eq!(
+            hatches_of("#![allow(x)] unimplemented!()", false),
+            ["allow", "unimplemented!"]
+        );
+        let s = lib_scan("pub fn a() -> u8 {\n    1\n}\n");
+        assert_eq!((s.units[0].start_col, s.units[0].end_col), (18, 1));
     }
 
     // ---- token-level helpers ----
