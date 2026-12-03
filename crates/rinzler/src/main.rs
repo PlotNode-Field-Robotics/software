@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! rinzler run --repo DIR --zoo DIR --bin-dir DIR --work DIR --out RESULTS.jsonl
-//!             [--target-dir DIR] [--scoreboard FILE.md] [--only id,id]
+//!             --isolation sweep|cgroup:/DIR [--target-dir DIR] [--scoreboard FILE.md] [--only id,id]
 //! rinzler scoreboard --results RESULTS.jsonl [--zoo DIR]
 //! rinzler diff --main MAIN.jsonl --pr PR.jsonl --zoo DIR
 //! rinzler marker --results RESULTS.jsonl --sha SHA --run-id N --run-attempt N
@@ -113,8 +113,15 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     "scoreboard",
                     "only",
                     "inapplicable-ok",
+                    "isolation",
                 ],
             )?;
+            let out = abs(get(&o, "out")?)?;
+            // Where the results go: nothing may change there during the run.
+            let mut watch: Vec<PathBuf> = out.parent().map(Path::to_path_buf).into_iter().collect();
+            if let Some(f) = o.get("scoreboard") {
+                watch.extend(abs(f)?.parent().map(Path::to_path_buf));
+            }
             let zoo = zoo::load(Path::new(get(&o, "zoo")?))?;
             let work = abs(get(&o, "work")?)?;
             let cfg = runner::Config {
@@ -127,7 +134,8 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 work,
                 now: now(),
                 inapplicable_ok: o.contains_key("inapplicable-ok") && flag(&o, "inapplicable-ok")?,
-                isolate: true,
+                isolation: Some(runner::Isolation::parse(get(&o, "isolation")?)?),
+                watch,
                 tmp: None,
             };
             for b in ["xtask", "privacy-gate"] {
@@ -138,12 +146,19 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             let only: Option<Vec<String>> = o
                 .get("only")
                 .map(|s| s.split(',').map(str::to_string).collect());
-            let rs = runner::run_all(&cfg, &zoo, only.as_deref());
+            // An isolation failure is a runner failure: no results at all.
+            let rs =
+                runner::run_all(&cfg, &zoo, only.as_deref()).map_err(|e| Fail::Check(vec![e]))?;
             if rs.is_empty() {
                 return Err("no zoo entries selected".to_string().into());
             }
             write(get(&o, "out")?, &results::to_jsonl(&rs))?;
-            let board = results::scoreboard(&rs);
+            let mode = cfg.isolation.as_ref().map(runner::Isolation::text);
+            let board = format!(
+                "{}\n\n{}",
+                mode.unwrap_or_default(),
+                results::scoreboard(&rs)
+            );
             if let Some(f) = o.get("scoreboard") {
                 write(f, &board)?;
             }

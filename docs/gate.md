@@ -948,18 +948,30 @@ escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge'
   entry within 36 h.
 
   Residual (entry isolation): every entry of one RINZLER run shares one
-  runner (or, for the PR side, one sandbox container). rinzler kills each
-  command's process group when it returns, kills every newer process of
-  its own user between entries (an entry whose predecessor's process
-  survives is an Error), and gives each entry a new TMPDIR; it refuses an
-  entry when a cargo config file it would read changed. It does not reach
-  processes started through sudo or docker, nor other shared files (the
-  judge binaries, PATH, the cargo registry, the shared target dir of the
-  sealed legs' build step). So the sealed legs are only as isolated as
-  that: "main's judge has no holes on the sealed path" holds for entries
-  that do not attack the harness itself. The unsealed path (tests and
-  cargo-mutants on the runner, as rinzler-pr.yml's PR side runs them) is
-  shown by `rinzler-native.yml`, information only; entries that attack
+  runner (or, for the PR side, one sandbox container). rinzler
+  (`rinzler run --isolation`) kills each command's process group when it
+  returns, and between entries stops and kills every new process of its
+  user; a survivor makes the next entry an Error, and one left after the
+  last entry fails the run with no results. It refuses an entry when a
+  watched path changed (cargo config files, the judge binaries, the base
+  repository's git data, PATH and the tools it resolves, the toolchains,
+  the cargo registry and git sources, `$HOME/.config`, the results dir) or
+  the set of docker containers changed, and gives each entry a new TMPDIR,
+  scratch and target dir. On GitHub-hosted runners (`--isolation
+  cgroup:DIR`) each entry also runs in its own child of a delegated cgroup
+  v2 directory emptied with `cgroup.kill`, and sudo is disabled before the
+  zoo runs; `rinzler-native.yml` also makes the docker socket root-only.
+  What remains: on the sealed legs the runner user keeps docker (the room
+  needs it), and docker is root on the host, so an entry's build script
+  (built on the runner) could escape through it; the PR side (`--isolation
+  sweep`: no cgroup can be written in the sandbox) relies on the uid sweep,
+  which a process that forks faster than it can be stopped defeats, but
+  then the run fails closed. Paths outside the watched ones (say, files
+  under HOME) are not compared. So "main's judge has no holes on the
+  sealed path" holds for zoo entries that do not attack the harness
+  itself through docker. The unsealed path (tests and cargo-mutants on the
+  runner, as rinzler-pr.yml's PR side runs them) is shown by
+  `rinzler-native.yml`, information only; entries that attack
   cargo-mutants from inside its own run escape there by design.
 
   Break-glass: "a red or stale nightly blocks every unsigned PR" also

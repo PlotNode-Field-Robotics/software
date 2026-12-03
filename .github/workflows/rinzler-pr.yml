@@ -132,8 +132,11 @@ jobs:
           B="$RUNNER_TEMP/bin"; O="$RUNNER_TEMP/out"; mkdir -p "$B" "$O"
           (cd main && cargo build --release --locked -p rinzler -p xtask -p privacy-gate)
           cp main/target/release/{rinzler,xtask,privacy-gate} "$B/"
+          # Every package the zoo's cargo calls need, unpacked before rinzler
+          # records the registry (it must not change during the run).
+          (cd main && cargo metadata --format-version 1 --locked > /dev/null)
           "$B/rinzler" run --repo main --zoo main/zoo --bin-dir "$B" --work "$RUNNER_TEMP/zoo-work" \
-            --out "$O/results-main.jsonl" --scoreboard "$O/scoreboard-main.md" --inapplicable-ok false > /dev/null
+            --isolation sweep --out "$O/results-main.jsonl" --scoreboard "$O/scoreboard-main.md" --inapplicable-ok false > /dev/null
           cat "$O/scoreboard-main.md" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

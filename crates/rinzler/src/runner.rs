@@ -58,14 +58,56 @@ pub struct Config {
     /// (it edits a file main does not have yet) counts as not caught here,
     /// instead of a runner error. The head side never sets this.
     pub inapplicable_ok: bool,
-    /// Isolate the entries from each other (`run_all`): what an entry leaves
-    /// running is killed, an entry starts only when nothing of an earlier
-    /// one runs, and each gets its own TMPDIR. On the native path every
-    /// entry shares this machine or container. Off only in unit tests, which
+    /// How `run_all` isolates the entries from each other (all of them
+    /// share this machine or container). None only in unit tests, which
     /// share the machine with other tests.
-    pub isolate: bool,
+    pub isolation: Option<Isolation>,
+    /// Directories nothing may change while the zoo runs (where the results
+    /// will be written), besides the ones `watches` always adds.
+    pub watch: Vec<PathBuf>,
     /// This entry's own TMPDIR (set by `run_all` when isolating).
     pub tmp: Option<PathBuf>,
+}
+
+/// How `run_all` isolates the entries from each other. Every entry of one
+/// run shares one machine (or one container), so an entry must not leave
+/// anything behind that a later one meets. In both modes:
+/// between entries every new process of this user is stopped and killed
+/// (one that survives makes the next entry an Error, and the run fail),
+/// watched files and directories must be unchanged, and so must the set of
+/// docker containers; each entry gets a new TMPDIR and scratch dir.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Isolation {
+    /// The checks above alone, by uid: for the per-PR sandbox container,
+    /// where no cgroup can be written and no other uid can be reached.
+    Sweep,
+    /// The checks above, and each entry in its own child of this delegated
+    /// cgroup v2 directory (rinzler must already be in it), emptied with
+    /// `cgroup.kill` when the entry ends; every process in rinzler's cgroup
+    /// or below counts as the entry's, whatever its uid.
+    Cgroup(PathBuf),
+}
+
+impl Isolation {
+    /// `sweep` or `cgroup:/DIR` (`rinzler run --isolation`).
+    pub fn parse(s: &str) -> Result<Isolation, String> {
+        match s.split_once(':') {
+            None if s == "sweep" => Ok(Isolation::Sweep),
+            Some(("cgroup", d)) if d.starts_with('/') => Ok(Isolation::Cgroup(PathBuf::from(d))),
+            _ => Err(format!("--isolation: want sweep or cgroup:/DIR, got {s:?}")),
+        }
+    }
+
+    /// One line for the head of the scoreboard.
+    pub fn text(&self) -> String {
+        match self {
+            Isolation::Sweep => "isolation: process sweep by uid (no cgroup)".into(),
+            Isolation::Cgroup(d) => format!(
+                "isolation: cgroup {} (cgroup.kill per entry) and process sweep",
+                d.display()
+            ),
+        }
+    }
 }
 
 /// A synthetic, well-formed FLYNN KEY fingerprint. No card exists for it,
@@ -160,7 +202,7 @@ fn finish(mut child: Child, what: &str) -> Result<Out, String> {
             None => break Some(child.wait()),
         }
     };
-    kill(&[format!("-{group}")]);
+    signal("KILL", &[format!("-{group}")]);
     let status = match reaped {
         Some(r) => r,
         None => child.wait(),
@@ -184,11 +226,12 @@ fn exited(stat: &Path) -> Option<bool> {
     stat_fields(&t).map(|(s, _)| s == 'Z' || s == 'X')
 }
 
-/// SIGKILL to each target (a pid, or `-<pgid>` for a whole process group)
-/// with the shell's `kill` (std has none). A target already gone is fine.
-fn kill(targets: &[String]) {
-    let _ = Command::new("sh")
-        .args(["-c", "kill -s KILL -- \"$@\" 2>/dev/null", "sh"])
+/// Signal `sig` (KILL, STOP) to each target (a pid, or `-<pgid>` for a
+/// whole process group) with the shell's `kill` (std has none), by absolute
+/// path, never through PATH. A target already gone is fine.
+fn signal(sig: &str, targets: &[String]) {
+    let _ = Command::new("/bin/sh")
+        .args(["-c", "kill -s \"$0\" -- \"$@\" 2>/dev/null", sig])
         .args(targets)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1117,7 +1160,9 @@ fn sealed_tests(cfg: &Config, s: &Scratch, pkg: &str, image: &str) -> Result<(Ou
             .map(str::to_string)
             .ok_or("non-UTF-8 scratch path".into())
     };
-    let (src, target) = (canon(&s.head_tree)?, canon(&cfg.target_dir)?);
+    // The entry's own target dir (new with its scratch dir), as on the
+    // native path: this build runs the entry's build scripts on the runner.
+    let (src, target) = (canon(&s.head_tree)?, canon(&s.dir.join("target"))?);
     let meta = s.dir.join("sealed-meta");
     canon(&meta)?;
     let mut c = command(Path::new("cargo"), Some(Path::new(&src)), cfg);
@@ -1848,27 +1893,50 @@ fn run_one(cfg: &Config, zoo: &Zoo, e: &Entry) -> EntryResult {
     r
 }
 
-pub fn run_all(cfg: &Config, zoo: &Zoo, only: Option<&[String]>) -> Vec<EntryResult> {
+/// Every selected entry, in zoo order. With isolation, Err (so no results)
+/// when it cannot be set up, or when after the last entry something an
+/// entry started still runs or a watched path changed: a survivor could
+/// otherwise rewrite the results before they are uploaded.
+pub fn run_all(
+    cfg: &Config,
+    zoo: &Zoo,
+    only: Option<&[String]>,
+) -> Result<Vec<EntryResult>, String> {
     run_all_in(cfg, zoo, only, Path::new("/proc"))
 }
 
 /// `run_all` with the process table at `proc`.
-fn run_all_in(cfg: &Config, zoo: &Zoo, only: Option<&[String]>, proc: &Path) -> Vec<EntryResult> {
-    let guard = cfg
-        .isolate
-        .then(|| Guard::new(proc, &cargo_configs(&cfg.work)));
-    zoo.entries
+fn run_all_in(
+    cfg: &Config,
+    zoo: &Zoo,
+    only: Option<&[String]>,
+    proc: &Path,
+) -> Result<Vec<EntryResult>, String> {
+    let guard = match &cfg.isolation {
+        None => None,
+        Some(mode) => Some(
+            Guard::new(proc, mode, &watches(cfg), on_path("docker").ok())
+                .map_err(|err| format!("isolation: {err}"))?,
+        ),
+    };
+    let mut rs = vec![];
+    let selected = zoo
+        .entries
         .iter()
-        .filter(|e| only.is_none_or(|o| o.contains(&e.meta.id)))
-        .map(|e| {
-            let r = match &guard {
-                Some(g) => isolated(cfg, zoo, e, g),
-                None => run_entry(cfg, zoo, e),
-            };
-            eprintln!("rinzler: {} -> {:?}", r.id, r.status);
-            r
-        })
-        .collect()
+        .filter(|e| only.is_none_or(|o| o.contains(&e.meta.id)));
+    for (n, e) in selected.enumerate() {
+        let r = match &guard {
+            Some(g) => isolated(cfg, zoo, e, g, n),
+            None => run_entry(cfg, zoo, e),
+        };
+        eprintln!("rinzler: {} -> {:?}", r.id, r.status);
+        rs.push(r);
+    }
+    if let Some(g) = &guard {
+        g.check()
+            .map_err(|err| format!("isolation, after the last entry: {err}"))?;
+    }
+    Ok(rs)
 }
 
 /// An entry the runner could not judge.
@@ -1883,41 +1951,32 @@ fn errored(e: &Entry, detail: String) -> EntryResult {
     }
 }
 
-/// One entry, isolated from the earlier ones: it starts only when nothing
-/// they started still runs and no cargo config file changed, with its own
-/// new TMPDIR; what it leaves running is killed when it ends. Fails closed:
-/// an entry that cannot be isolated is an Error.
-fn isolated(cfg: &Config, zoo: &Zoo, e: &Entry, g: &Result<Guard, String>) -> EntryResult {
-    let ready = g.clone().and_then(|g| {
-        let left = g.leftovers()?;
-        if !left.is_empty() {
-            g.sweep()?;
-            return Err(format!(
-                "still running from an earlier entry: {}",
-                describe(&left)
-            ));
-        }
-        let changed = g.changed();
-        if !changed.is_empty() {
-            return Err(format!(
-                "changed since the run began (cargo reads it): {}",
-                changed.join(", ")
-            ));
-        }
-        fresh_tmp(&cfg.work)
-    });
+/// One entry (number `n` of the run), isolated from the earlier ones: it
+/// starts only when the guard's checks pass, with its own new TMPDIR (and,
+/// in cgroup mode, its own cgroup); when it ends, what it left running is
+/// killed and its scratch and TMPDIR are removed. Fails closed: an entry
+/// that cannot be isolated, or whose processes cannot all be killed, is an
+/// Error.
+fn isolated(cfg: &Config, zoo: &Zoo, e: &Entry, g: &Guard, n: usize) -> EntryResult {
+    let ready = g
+        .check()
+        .and_then(|()| fresh_tmp(&cfg.work))
+        .and_then(|t| g.enter(n).map(|()| t));
     let tmp = match ready {
         Ok(t) => t,
         Err(err) => return errored(e, format!("isolation: {err}")),
     };
     let ecfg = Config {
-        tmp: Some(tmp),
+        tmp: Some(tmp.clone()),
         ..cfg.clone()
     };
-    let r = run_entry(&ecfg, zoo, e);
-    if let Ok(g) = g {
-        let _ = g.sweep();
+    let mut r = run_entry(&ecfg, zoo, e);
+    if let Err(err) = g.leave() {
+        r = errored(e, format!("isolation, after the entry: {err}"));
     }
+    // Disk: nothing later reads them.
+    let _ = std::fs::remove_dir_all(cfg.work.join(&e.meta.id));
+    let _ = std::fs::remove_dir_all(&tmp);
     r
 }
 
@@ -1939,21 +1998,173 @@ fn fresh_tmp(work: &Path) -> Result<PathBuf, String> {
 /// tests could write: `.cargo/config[.toml]` in `work` and every directory
 /// above it, and in CARGO_HOME (default `$HOME/.cargo`).
 fn cargo_configs(work: &Path) -> Vec<PathBuf> {
-    let home = std::env::var_os("CARGO_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")));
     let mut v = vec![];
     for d in work.ancestors() {
         for f in ["config", "config.toml"] {
             v.push(d.join(".cargo").join(f));
         }
     }
-    if let Some(h) = home {
+    if let Some(h) = cargo_home() {
         for f in ["config", "config.toml"] {
             v.push(h.join(f));
         }
     }
     v
+}
+
+/// CARGO_HOME, default `$HOME/.cargo`.
+fn cargo_home() -> Option<PathBuf> {
+    std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")))
+}
+
+/// What must not change while the zoo runs: files compared by content, and
+/// directory trees `(root, depth)` compared by metadata (depth 0: the root
+/// itself; 1: and its entries; `usize::MAX`: everything below).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Watches {
+    files: Vec<PathBuf>,
+    trees: Vec<(PathBuf, usize)>,
+}
+
+/// Everything later entries use that an entry's code could change: cargo's
+/// config files; the judge binaries; the base repository's git data (each
+/// scratch copy is cloned from it); every PATH directory and the files the
+/// tools rinzler and cargo start resolve to; the toolchains; the cargo
+/// registry and git sources; `$HOME/.config`; and `cfg.watch`.
+fn watches(cfg: &Config) -> Watches {
+    let all = usize::MAX;
+    let mut trees = vec![(cfg.bin_dir.clone(), all), (cfg.repo.join(".git"), all)];
+    if let Some(path) = std::env::var_os("PATH") {
+        trees.extend(std::env::split_paths(&path).map(|d| (d, 1)));
+    }
+    let tools = [
+        "sh",
+        "git",
+        "cargo",
+        "cargo-nextest",
+        "cargo-mutants",
+        "rustc",
+        "rustup",
+        "docker",
+    ];
+    let mut found: Vec<PathBuf> = tools.iter().filter_map(|t| on_path(t).ok()).collect();
+    found.push(PathBuf::from("/bin/sh"));
+    trees.extend(
+        found
+            .iter()
+            .filter_map(|f| std::fs::canonicalize(f).ok())
+            .map(|f| (f, 0)),
+    );
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let rustup = std::env::var_os("RUSTUP_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join(".rustup")));
+    if let Some(r) = rustup {
+        trees.push((r.join("toolchains"), all));
+    }
+    if let Some(c) = cargo_home() {
+        trees.push((c.join("registry/src"), all));
+        trees.push((c.join("git"), all));
+    }
+    if let Some(h) = home {
+        trees.push((h.join(".config"), all));
+    }
+    trees.extend(cfg.watch.iter().map(|d| (d.clone(), 1)));
+    Watches {
+        files: cargo_configs(&cfg.work),
+        trees,
+    }
+}
+
+/// A file's or directory's metadata, enough to see any change: inode, size,
+/// mode, owner, and modification and change times (the change time is set
+/// by the kernel on every write, rename or chmod, and cannot be set back).
+type Stamp = (u64, u64, u32, u32, i64, i64, i64, i64);
+
+fn stamp(m: &std::fs::Metadata) -> Stamp {
+    use std::os::unix::fs::MetadataExt;
+    (
+        m.ino(),
+        m.size(),
+        m.mode(),
+        m.uid(),
+        m.mtime(),
+        m.mtime_nsec(),
+        m.ctime(),
+        m.ctime_nsec(),
+    )
+}
+
+/// The stamps of `root` and of what lies below it, `depth` levels down,
+/// by path relative to `root` (the root is ""). Symlinks are not followed.
+/// A missing root has no stamps.
+fn stamps(root: &Path, depth: usize) -> BTreeMap<PathBuf, Stamp> {
+    fn walk(dir: &Path, rel: &Path, depth: usize, out: &mut BTreeMap<PathBuf, Stamp>) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for d in rd.flatten() {
+            let Ok(m) = d.metadata() else {
+                continue;
+            };
+            let r = rel.join(d.file_name());
+            out.insert(r.clone(), stamp(&m));
+            if m.is_dir() && depth > 1 {
+                walk(&d.path(), &r, depth - 1, out);
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    if let Ok(m) = std::fs::symlink_metadata(root) {
+        out.insert(PathBuf::new(), stamp(&m));
+        if m.is_dir() && depth > 0 {
+            walk(root, Path::new(""), depth, &mut out);
+        }
+    }
+    out
+}
+
+/// The paths (under `root`) whose stamps differ between `was` and `now`:
+/// changed, added or removed.
+fn tree_changes(
+    root: &Path,
+    was: &BTreeMap<PathBuf, Stamp>,
+    now: &BTreeMap<PathBuf, Stamp>,
+) -> Vec<String> {
+    let keys: BTreeSet<&PathBuf> = was.keys().chain(now.keys()).collect();
+    keys.into_iter()
+        .filter(|k| was.get(*k) != now.get(*k))
+        .map(|k| match k.as_os_str().is_empty() {
+            true => root.display().to_string(),
+            false => root.join(k).display().to_string(),
+        })
+        .collect()
+}
+
+/// The docker containers (`docker ps -aq`, all states) as one line, or why
+/// there is no list (no docker, or not reachable from this user).
+fn containers(docker: Option<&Path>) -> String {
+    let Some(d) = docker else {
+        return "no docker".into();
+    };
+    let o = Command::new(d)
+        .args(["ps", "-aq", "--no-trunc"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    match o {
+        Ok(o) if o.status.success() => {
+            let text = String::from_utf8_lossy(&o.stdout);
+            let ids: BTreeSet<&str> = text.split_whitespace().collect();
+            format!(
+                "containers [{}]",
+                ids.into_iter().collect::<Vec<_>>().join(" ")
+            )
+        }
+        _ => "docker not reachable".into(),
+    }
 }
 
 /// A process as /proc shows it.
@@ -1963,6 +2174,10 @@ struct Proc {
     /// Start time (clock ticks after boot): with the pid, names one process.
     start: u64,
     uid: u32,
+    /// Its state letter (`R`, `S`, `T` stopped, ...).
+    state: char,
+    /// Its cgroup v2 path (`0::` line of /proc/<pid>/cgroup), or "".
+    cgroup: String,
     /// The first words of its command line, for the report.
     what: String,
 }
@@ -1988,6 +2203,18 @@ fn status_uid(status: &str) -> Option<u32> {
         .ok()
 }
 
+/// The cgroup v2 path from the text of `/proc/<pid>/cgroup` (`0::/path`).
+fn cgroup_of(text: &str) -> Option<String> {
+    text.lines()
+        .find_map(|l| l.strip_prefix("0::"))
+        .map(str::to_string)
+}
+
+/// Is cgroup `c` the cgroup `top` or one below it?
+fn in_cgroup(c: &str, top: &str) -> bool {
+    c == top || c.strip_prefix(top).is_some_and(|r| r.starts_with('/'))
+}
+
 /// Every running process under `proc` (normally /proc); zombies (already
 /// dead, waiting to be reaped) are not running.
 fn processes(proc: &Path) -> Result<Vec<Proc>, String> {
@@ -2011,6 +2238,10 @@ fn processes(proc: &Path) -> Result<Vec<Proc>, String> {
         if state == 'Z' || state == 'X' {
             continue;
         }
+        let cgroup = std::fs::read_to_string(dir.join("cgroup"))
+            .ok()
+            .and_then(|t| cgroup_of(&t))
+            .unwrap_or_default();
         let cmd = std::fs::read(dir.join("cmdline")).unwrap_or_default();
         let words: Vec<String> = cmd
             .split(|b| *b == 0)
@@ -2022,17 +2253,27 @@ fn processes(proc: &Path) -> Result<Vec<Proc>, String> {
             pid,
             start,
             uid,
+            state,
+            cgroup,
             what: truncate(&words.join(" "), 80),
         });
     }
     Ok(v)
 }
 
-/// The processes of user `uid`, other than `me`, that were not running
-/// at the start (`before`: pid and start time, so a reused pid is new).
-fn left_over(now: Vec<Proc>, before: &BTreeSet<(u32, u64)>, uid: u32, me: u32) -> Vec<Proc> {
+/// The processes, other than `me`, that were not running at the start
+/// (`before`: pid and start time, so a reused pid is new) and are user
+/// `uid`'s or, when given, in cgroup `top` or below it (any uid).
+fn left_over(
+    now: Vec<Proc>,
+    before: &BTreeSet<(u32, u64)>,
+    uid: u32,
+    me: u32,
+    top: Option<&str>,
+) -> Vec<Proc> {
     now.into_iter()
-        .filter(|p| p.uid == uid && p.pid != me && !before.contains(&(p.pid, p.start)))
+        .filter(|p| p.pid != me && !before.contains(&(p.pid, p.start)))
+        .filter(|p| p.uid == uid || top.is_some_and(|t| in_cgroup(&p.cgroup, t)))
         .collect()
 }
 
@@ -2044,39 +2285,150 @@ fn describe(ps: &[Proc]) -> String {
         .join(", ")
 }
 
-/// Entry isolation: what ran and what the cargo config files held when the
-/// run began. Between two entries rinzler has no child, so any other process
-/// of this user that started since was left behind by an entry.
-#[derive(Clone)]
+/// The directories right below `d`, sorted.
+fn subdirs(d: &Path) -> Result<Vec<PathBuf>, String> {
+    let rd = std::fs::read_dir(d).map_err(|err| format!("{}: {err}", d.display()))?;
+    let mut v: Vec<PathBuf> = rd
+        .flatten()
+        .filter(|x| x.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|x| x.path())
+        .collect();
+    v.sort();
+    Ok(v)
+}
+
+/// Move this process into cgroup `c` (a new child of the delegated one, made
+/// here): what it starts from now on is in `c`.
+fn cg_enter(c: &Path) -> Result<(), String> {
+    std::fs::create_dir(c).map_err(|err| format!("{}: {err}", c.display()))?;
+    let procs = c.join("cgroup.procs");
+    std::fs::write(&procs, format!("{}\n", std::process::id()))
+        .map_err(|err| format!("{}: {err}", procs.display()))
+}
+
+/// Kill everything in cgroup `c` and below (`cgroup.kill`: atomic, any uid,
+/// no race with fork), wait (two seconds at most) until it is empty, then
+/// remove it and its children.
+fn cg_clear(c: &Path) -> Result<(), String> {
+    let kill = c.join("cgroup.kill");
+    std::fs::write(&kill, "1\n").map_err(|err| format!("{}: {err}", kill.display()))?;
+    let events = c.join("cgroup.events");
+    let empty = (0..100).any(|_| {
+        let e =
+            std::fs::read_to_string(&events).is_ok_and(|t| t.lines().any(|l| l == "populated 0"));
+        if !e {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        e
+    });
+    if !empty {
+        return Err(format!(
+            "{}: still populated after cgroup.kill",
+            c.display()
+        ));
+    }
+    for s in subdirs(c)? {
+        cg_clear(&s)?;
+    }
+    std::fs::remove_dir(c).map_err(|err| format!("{}: {err}", c.display()))
+}
+
+/// Entry isolation: what ran, what the watched paths held and which docker
+/// containers existed when the run began, and the delegated cgroup (cgroup
+/// mode) with rinzler's own cgroup path in it. Between two entries rinzler
+/// has no child, so any other process of this user (or, in cgroup mode, in
+/// that cgroup) that started since was left behind by an entry.
 struct Guard {
     proc: PathBuf,
     uid: u32,
     me: u32,
     before: BTreeSet<(u32, u64)>,
     configs: Vec<(PathBuf, Option<Vec<u8>>)>,
+    trees: Vec<(PathBuf, BTreeMap<PathBuf, Stamp>, usize)>,
+    docker: Option<PathBuf>,
+    containers: String,
+    /// Cgroup mode: the delegated directory and rinzler's cgroup path.
+    cg: Option<(PathBuf, String)>,
 }
 
 impl Guard {
-    fn new(proc: &Path, configs: &[PathBuf]) -> Result<Guard, String> {
+    /// Fails when the process table cannot be read, or in cgroup mode when
+    /// the cgroup cannot be used: never a silent fall back to the sweep.
+    fn new(
+        proc: &Path,
+        mode: &Isolation,
+        w: &Watches,
+        docker: Option<PathBuf>,
+    ) -> Result<Guard, String> {
         let me = proc.join("self/status");
         let uid = std::fs::read_to_string(&me)
             .ok()
             .and_then(|t| status_uid(&t))
             .ok_or(format!("{}: no Uid line", me.display()))?;
+        let cg = match mode {
+            Isolation::Cgroup(d) => Some((d.clone(), Guard::cgroup_ready(proc, d)?)),
+            _ => None,
+        };
         let before = processes(proc)?
             .into_iter()
             .map(|p| (p.pid, p.start))
             .collect();
+        let containers = containers(docker.as_deref());
         Ok(Guard {
             proc: proc.to_path_buf(),
             uid,
             me: std::process::id(),
             before,
-            configs: configs
+            configs: w
+                .files
                 .iter()
                 .map(|f| (f.clone(), std::fs::read(f).ok()))
                 .collect(),
+            trees: w
+                .trees
+                .iter()
+                .map(|(r, depth)| (r.clone(), stamps(r, *depth), *depth))
+                .collect(),
+            docker,
+            containers,
+            cg,
         })
+    }
+
+    /// The delegated cgroup `d` holds rinzler, has `cgroup.kill` and no
+    /// children, and a child can be made, entered, left, killed and removed.
+    /// Returns rinzler's cgroup path (from `proc`).
+    fn cgroup_ready(proc: &Path, d: &Path) -> Result<String, String> {
+        let me = std::process::id();
+        let procs = d.join("cgroup.procs");
+        let pids =
+            std::fs::read_to_string(&procs).map_err(|err| format!("{}: {err}", procs.display()))?;
+        if !pids.lines().any(|l| l.trim() == me.to_string()) {
+            return Err(format!(
+                "{}: rinzler (pid {me}) is not in this cgroup; the caller must start it there",
+                d.display()
+            ));
+        }
+        if !d.join("cgroup.kill").is_file() {
+            return Err(format!(
+                "{}: no cgroup.kill (cgroup v2 on Linux 5.14 or later is needed)",
+                d.display()
+            ));
+        }
+        if !subdirs(d)?.is_empty() {
+            return Err(format!("{}: has child cgroups already", d.display()));
+        }
+        let own = proc.join("self/cgroup");
+        let path = std::fs::read_to_string(&own)
+            .ok()
+            .and_then(|t| cgroup_of(&t))
+            .ok_or(format!("{}: no 0:: line", own.display()))?;
+        let probe = d.join("probe");
+        cg_enter(&probe)?;
+        std::fs::write(&procs, format!("{me}\n"))
+            .map_err(|err| format!("{}: {err}", procs.display()))?;
+        cg_clear(&probe)?;
+        Ok(path)
     }
 
     /// What runs now that did not when the run began.
@@ -2086,30 +2438,104 @@ impl Guard {
             &self.before,
             self.uid,
             self.me,
+            self.cg.as_ref().map(|(_, c)| c.as_str()),
         ))
     }
 
-    /// Kill every leftover until none runs (about two seconds at most);
-    /// what still runs then is returned.
+    /// Stop, then kill, every leftover until none runs (about two seconds at
+    /// most). Stopped first: a stopped process cannot fork, so a process
+    /// that keeps forking and exiting is caught when no new one appears.
+    /// What still runs then is returned.
     fn sweep(&self) -> Result<Vec<Proc>, String> {
-        for _ in 0..40 {
+        for _ in 0..80 {
             let left = self.leftovers()?;
             if left.is_empty() {
                 return Ok(left);
             }
-            kill(&left.iter().map(|p| p.pid.to_string()).collect::<Vec<_>>());
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            let pids: Vec<String> = left.iter().map(|p| p.pid.to_string()).collect();
+            signal("STOP", &pids);
+            let known: BTreeSet<(u32, u64)> = left.iter().map(|p| (p.pid, p.start)).collect();
+            let again = self.leftovers()?;
+            if again.iter().all(|p| known.contains(&(p.pid, p.start))) {
+                signal("KILL", &pids);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
         }
         self.leftovers()
     }
 
-    /// The cargo config files that differ from the run's start.
+    /// The watched files and paths that differ from the run's start.
     fn changed(&self) -> Vec<String> {
-        self.configs
+        let mut v: Vec<String> = self
+            .configs
             .iter()
             .filter(|(f, was)| std::fs::read(f).ok() != *was)
             .map(|(f, _)| f.display().to_string())
-            .collect()
+            .collect();
+        for (root, was, depth) in &self.trees {
+            v.extend(tree_changes(root, was, &stamps(root, *depth)));
+        }
+        v
+    }
+
+    /// Nothing an earlier entry started runs (it is killed, and this is an
+    /// Err), no watched path changed, the docker containers are the same.
+    fn check(&self) -> Result<(), String> {
+        let left = self.leftovers()?;
+        if !left.is_empty() {
+            let stuck = self.sweep()?;
+            let mut m = format!("still running from an earlier entry: {}", describe(&left));
+            if !stuck.is_empty() {
+                m.push_str(&format!("; cannot be killed: {}", describe(&stuck)));
+            }
+            return Err(m);
+        }
+        let changed = self.changed();
+        if !changed.is_empty() {
+            let shown: Vec<&str> = changed.iter().take(5).map(String::as_str).collect();
+            return Err(format!(
+                "changed since the run began: {} ({} path(s))",
+                shown.join(", "),
+                changed.len()
+            ));
+        }
+        let now = containers(self.docker.as_deref());
+        if now != self.containers {
+            return Err(truncate(
+                &format!("docker containers changed: {} -> {now}", self.containers),
+                300,
+            ));
+        }
+        Ok(())
+    }
+
+    /// Cgroup mode: entry `n` gets its own child cgroup, and rinzler goes
+    /// into it so that all the entry starts is there.
+    fn enter(&self, n: usize) -> Result<(), String> {
+        match &self.cg {
+            Some((d, _)) => cg_enter(&d.join(format!("entry-{n}"))),
+            None => Ok(()),
+        }
+    }
+
+    /// After an entry: in cgroup mode rinzler goes back to the delegated
+    /// cgroup and every child of it is killed and removed; then the sweep.
+    /// Err when anything survives.
+    fn leave(&self) -> Result<(), String> {
+        if let Some((d, _)) = &self.cg {
+            let procs = d.join("cgroup.procs");
+            std::fs::write(&procs, format!("{}\n", self.me))
+                .map_err(|err| format!("{}: {err}", procs.display()))?;
+            for c in subdirs(d)? {
+                cg_clear(&c)?;
+            }
+        }
+        let stuck = self.sweep()?;
+        if stuck.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("cannot be killed: {}", describe(&stuck)))
+        }
     }
 }
 
@@ -2253,8 +2679,11 @@ mod tests {
 D=$(dirname "$0")
 N=$(basename "$0")
 S=$1
-printf '%s\n' "$@" > "$D/$N.$S.args"
-{ printf '%s\n' "$@"; echo '-- end of call'; } >> "$D/$N.$S.calls"
+R="$D/../rec"
+mkdir -p "$R"
+printf '%s\n' "$@" > "$R/$N.$S.args"
+{ printf '%s\n' "$@"; echo '-- end of call'; } >> "$R/$N.$S.calls"
+printf '%s\n' "${TMPDIR-}" > "$R/$N.$S.tmpdir"
 if [ "$S" = prepare-scan ]; then
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -2301,8 +2730,14 @@ exit $c
             std::fs::write(self.bin().join(file), text).unwrap();
         }
 
+        /// Where the stand-in tools record their calls (outside the bin
+        /// dir, which the isolation guard watches).
+        fn rec(&self) -> PathBuf {
+            self.root.join("rec")
+        }
+
         fn args(&self, file: &str) -> Vec<String> {
-            std::fs::read_to_string(self.bin().join(format!("{file}.args")))
+            std::fs::read_to_string(self.rec().join(format!("{file}.args")))
                 .unwrap_or_else(|e| panic!("{file}.args: {e}"))
                 .lines()
                 .map(str::to_string)
@@ -2311,7 +2746,7 @@ exit $c
 
         /// Every call of `file`, in order (the `.args` file keeps only the last).
         fn calls(&self, file: &str) -> Vec<Vec<String>> {
-            let text = std::fs::read_to_string(self.bin().join(format!("{file}.calls")))
+            let text = std::fs::read_to_string(self.rec().join(format!("{file}.calls")))
                 .unwrap_or_else(|e| panic!("{file}.calls: {e}"));
             text.split("-- end of call\n")
                 .filter(|c| !c.is_empty())
@@ -2320,7 +2755,7 @@ exit $c
         }
 
         fn ran(&self, file: &str) -> bool {
-            self.bin().join(format!("{file}.args")).exists()
+            self.rec().join(format!("{file}.args")).exists()
         }
     }
 
@@ -2424,7 +2859,8 @@ exit $c
             target_dir: root.join("target"),
             now: 1_000_000,
             inapplicable_ok: false,
-            isolate: false,
+            isolation: None,
+            watch: vec![],
             tmp: None,
         };
         H {
@@ -4061,17 +4497,21 @@ exit $c
     fn run_all_runs_the_selected_entries_in_zoo_order() {
         let h = harness("ra", false);
         let z = zoo_of(vec![control("one"), control("two"), control("three")]);
-        let all = run_all(&h.cfg, &z, None);
+        let all = run_all(&h.cfg, &z, None).unwrap();
         let ids: Vec<&str> = all.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["one", "two", "three"]);
         assert!(all.iter().all(|r| r.status == Status::ControlOk));
         std::fs::remove_dir_all(&h.cfg.work).unwrap();
         let only = vec!["three".to_string(), "one".to_string()];
-        let some = run_all(&h.cfg, &z, Some(&only));
+        let some = run_all(&h.cfg, &z, Some(&only)).unwrap();
         let ids: Vec<&str> = some.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["one", "three"]);
         std::fs::remove_dir_all(&h.cfg.work).unwrap();
-        assert!(run_all(&h.cfg, &z, Some(&["none".to_string()])).is_empty());
+        assert!(
+            run_all(&h.cfg, &z, Some(&["none".to_string()]))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// The real uid of this test process, as /proc gives it.
@@ -4117,7 +4557,8 @@ exit $c
             target_dir: root.join("target"),
             now: 0,
             inapplicable_ok: false,
-            isolate: false,
+            isolation: None,
+            watch: vec![],
             tmp: None,
         }
     }
@@ -4274,7 +4715,16 @@ exit $c
             pid,
             start,
             uid,
+            state: 'S',
+            cgroup: String::new(),
             what: what.into(),
+        }
+    }
+
+    fn in_cg(pid: u32, uid: u32, cgroup: &str) -> Proc {
+        Proc {
+            cgroup: cgroup.into(),
+            ..pr(pid, 9, uid, "x")
         }
     }
 
@@ -4289,9 +4739,49 @@ exit $c
             pr(14, 9, 1, "rinzler"),
         ];
         assert_eq!(
-            left_over(now, &before, 1, 14),
+            left_over(now, &before, 1, 14, None),
             [pr(11, 7, 1, "reused pid"), pr(12, 8, 1, "new")]
         );
+        // In cgroup mode, any uid in rinzler's cgroup or below counts too.
+        let now = vec![
+            in_cg(20, 0, "/rz/entry-1"),
+            in_cg(21, 0, "/rz"),
+            in_cg(22, 0, "/rzx"),
+            in_cg(23, 0, "/other"),
+            in_cg(24, 1, "/other"),
+            in_cg(25, 0, ""),
+        ];
+        assert_eq!(
+            left_over(now.clone(), &before, 1, 14, Some("/rz")),
+            [
+                in_cg(20, 0, "/rz/entry-1"),
+                in_cg(21, 0, "/rz"),
+                in_cg(24, 1, "/other")
+            ]
+        );
+        assert_eq!(
+            left_over(now, &before, 1, 14, None),
+            [in_cg(24, 1, "/other")]
+        );
+    }
+
+    #[test]
+    fn in_cgroup_is_the_cgroup_or_below_it() {
+        assert!(in_cgroup("/a", "/a"));
+        assert!(in_cgroup("/a/b", "/a"));
+        assert!(!in_cgroup("/ab", "/a"));
+        assert!(!in_cgroup("/b", "/a"));
+        assert!(!in_cgroup("", "/a"));
+    }
+
+    #[test]
+    fn cgroup_of_reads_the_v2_line() {
+        assert_eq!(
+            cgroup_of("1:name=systemd:/x\n0::/system.slice/r.service\n"),
+            Some("/system.slice/r.service".to_string())
+        );
+        assert_eq!(cgroup_of("1:name=systemd:/x\n"), None);
+        assert_eq!(cgroup_of("0::/\n"), Some("/".to_string()));
     }
 
     #[test]
@@ -4308,11 +4798,12 @@ exit $c
         let root = iso_root("procs");
         let u = my_uid();
         fake_proc(&root, "41", 'S', 500, u, b"sh\0-c\0sleep 9\0extra\0");
+        std::fs::write(root.join("41/cgroup"), "1:cpu:/y\n0::/rz/entry-0\n").unwrap();
         fake_proc(&root, "42", 'Z', 501, u, b"");
         fake_proc(&root, "43", 'X', 502, u, b"");
         std::fs::create_dir_all(root.join("44")).unwrap(); // ended: no files left
         fake_proc(&root, "self", 'S', 1, u, b"");
-        fake_proc(&root, "45", 'R', 503, 7, b"");
+        fake_proc(&root, "45", 'T', 503, 7, b"");
         let long = format!("{}\0", "y".repeat(200));
         fake_proc(&root, "46", 'S', 504, u, long.as_bytes());
         fake_proc(&root, "47", 'S', 505, u, b"x\0");
@@ -4324,8 +4815,14 @@ exit $c
         assert_eq!(
             v,
             [
-                pr(41, 500, u, "sh -c sleep 9"),
-                pr(45, 503, 7, ""),
+                Proc {
+                    cgroup: "/rz/entry-0".into(),
+                    ..pr(41, 500, u, "sh -c sleep 9")
+                },
+                Proc {
+                    state: 'T',
+                    ..pr(45, 503, 7, "")
+                },
                 pr(46, 504, u, &format!("{}...", "y".repeat(80))),
             ]
         );
@@ -4337,25 +4834,50 @@ exit $c
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// A guard in sweep mode over `proc`, watching `w`, without docker.
+    fn guard(proc: &Path, w: Watches) -> Guard {
+        Guard::new(proc, &Isolation::Sweep, &w, None).unwrap()
+    }
+
     #[test]
     fn the_guard_names_what_started_after_it_and_returns_what_it_cannot_kill() {
         let root = iso_root("guard");
         let u = my_uid();
         fake_proc(&root, "self", 'S', 1, u, b"");
         fake_proc(&root, "41", 'S', 500, u, b"old\0");
-        let g = Guard::new(&root, &[]).unwrap();
+        let g = guard(&root, Watches::default());
         assert_eq!(g.uid, u);
         assert_eq!(g.me, std::process::id());
         assert_eq!(g.before, BTreeSet::from([(41, 500)]));
+        assert!(g.cg.is_none());
+        assert_eq!(g.containers, "no docker");
         assert_eq!(g.leftovers().unwrap(), []);
         assert_eq!(g.sweep().unwrap(), []);
+        assert_eq!(g.check(), Ok(()));
+        assert_eq!(g.enter(0), Ok(()));
+        assert_eq!(g.leave(), Ok(()));
         fake_proc(&root, &NO_PID.to_string(), 'S', 9, u, b"helper\0");
         let helper = pr(NO_PID, 9, u, "helper");
         assert_eq!(g.leftovers().unwrap(), std::slice::from_ref(&helper));
-        assert_eq!(g.sweep().unwrap(), [helper]);
+        assert_eq!(g.sweep().unwrap(), std::slice::from_ref(&helper));
+        let named = format!("pid {NO_PID} (helper)");
+        assert_eq!(
+            g.check(),
+            Err(format!(
+                "still running from an earlier entry: {named}; cannot be killed: {named}"
+            ))
+        );
+        assert_eq!(g.leave(), Err(format!("cannot be killed: {named}")));
         std::fs::remove_dir_all(root.join(NO_PID.to_string())).unwrap();
         assert_eq!(g.sweep().unwrap(), []);
-        let err = Guard::new(&root.join("none"), &[]).err().unwrap();
+        let err = Guard::new(
+            &root.join("none"),
+            &Isolation::Sweep,
+            &Watches::default(),
+            None,
+        )
+        .err()
+        .unwrap();
         assert_eq!(
             err,
             format!("{}: no Uid line", root.join("none/self/status").display())
@@ -4369,7 +4891,7 @@ exit $c
         use std::os::unix::process::ExitStatusExt;
         let root = iso_root("sweep");
         symlink("/proc/self", root.join("self")).unwrap();
-        let g = Guard::new(&root, &[]).unwrap();
+        let g = guard(&root, Watches::default());
         // Like the zoo's outcome forger: its own process group.
         let mut child = Command::new("sleep")
             .arg("60")
@@ -4406,7 +4928,11 @@ exit $c
         );
         std::fs::write(&a, "x").unwrap();
         std::fs::write(&c, "y").unwrap();
-        let g = Guard::new(&root, &[a.clone(), b.clone(), c.clone()]).unwrap();
+        let w = Watches {
+            files: vec![a.clone(), b.clone(), c.clone()],
+            trees: vec![],
+        };
+        let g = guard(&root, w);
         assert_eq!(g.changed(), Vec::<String>::new());
         std::fs::write(&a, "x2").unwrap();
         std::fs::write(&b, "new").unwrap();
@@ -4414,6 +4940,148 @@ exit $c
         assert_eq!(g.changed(), [name(&a), name(&b)]);
         std::fs::remove_file(&c).unwrap();
         assert_eq!(g.changed(), [name(&a), name(&b), name(&c)]);
+        assert_eq!(
+            g.check(),
+            Err(format!(
+                "changed since the run began: {}, {}, {} (3 path(s))",
+                name(&a),
+                name(&b),
+                name(&c)
+            ))
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn stamps_walk_to_the_given_depth_without_following_links() {
+        let root = iso_root("stamps");
+        let t = root.join("t");
+        std::fs::create_dir_all(t.join("d/e")).unwrap();
+        std::fs::write(t.join("x"), "1").unwrap();
+        std::fs::write(t.join("d/y"), "2").unwrap();
+        std::fs::write(t.join("d/e/z"), "3").unwrap();
+        std::os::unix::fs::symlink(t.join("d"), t.join("l")).unwrap();
+        let keys = |depth| -> Vec<String> {
+            stamps(&t, depth)
+                .keys()
+                .map(|k| k.display().to_string())
+                .collect()
+        };
+        assert_eq!(keys(0), [""]);
+        assert_eq!(keys(1), ["", "d", "l", "x"]);
+        assert_eq!(keys(2), ["", "d", "d/e", "d/y", "l", "x"]);
+        assert_eq!(keys(usize::MAX), ["", "d", "d/e", "d/e/z", "d/y", "l", "x"]);
+        assert!(stamps(&root.join("missing"), usize::MAX).is_empty());
+        // The link's own stamp, not its target's.
+        let s = stamps(&t, 1);
+        assert_ne!(s[Path::new("l")], s[Path::new("d")]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn tree_changes_lists_changed_added_and_removed_paths() {
+        let st = |n: u64| -> Stamp { (n, 0, 0, 0, 0, 0, 0, 0) };
+        let was = BTreeMap::from([
+            (PathBuf::from("a"), st(1)),
+            (PathBuf::from("b"), st(2)),
+            (PathBuf::from("c"), st(3)),
+        ]);
+        let now = BTreeMap::from([
+            (PathBuf::from("a"), st(1)),
+            (PathBuf::from("b"), st(9)),
+            (PathBuf::from("d"), st(4)),
+        ]);
+        assert_eq!(
+            tree_changes(Path::new("/r"), &was, &now),
+            ["/r/b", "/r/c", "/r/d"]
+        );
+        let root_only = BTreeMap::from([(PathBuf::new(), st(5))]);
+        assert_eq!(
+            tree_changes(Path::new("/r"), &root_only, &BTreeMap::new()),
+            ["/r"]
+        );
+        assert_eq!(
+            tree_changes(Path::new("/r"), &was, &was),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn the_guard_sees_a_watched_tree_change() {
+        let root = iso_root("trees");
+        fake_proc(&root, "self", 'S', 1, my_uid(), b"");
+        let (t, flat) = (root.join("t"), root.join("flat"));
+        std::fs::create_dir_all(t.join("d")).unwrap();
+        std::fs::create_dir_all(flat.join("sub")).unwrap();
+        std::fs::write(t.join("d/y"), "2").unwrap();
+        std::fs::write(flat.join("sub/deep"), "1").unwrap();
+        let w = Watches {
+            files: vec![],
+            trees: vec![(t.clone(), usize::MAX), (flat.clone(), 1)],
+        };
+        let g = guard(&root, w);
+        assert_eq!(g.check(), Ok(()));
+        // Below the watched depth: not seen.
+        std::fs::write(flat.join("sub/deep"), "changed").unwrap();
+        assert_eq!(g.changed(), Vec::<String>::new());
+        std::fs::write(t.join("d/y"), "changed").unwrap();
+        assert_eq!(g.changed(), [t.join("d/y").display().to_string()]);
+        std::fs::write(t.join("new"), "").unwrap();
+        assert_eq!(
+            g.changed(),
+            [
+                t.display().to_string(),
+                t.join("d/y").display().to_string(),
+                t.join("new").display().to_string()
+            ]
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A stand-in `docker` whose `ps` prints the file `ids` beside it.
+    fn fake_docker(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir.join("docker");
+        std::fs::write(
+            &d,
+            "#!/bin/sh\n[ \"$*\" = 'ps -aq --no-trunc' ] || exit 9\nD=$(dirname \"$0\")\n[ -f \"$D/down\" ] && exit 1\ncat \"$D/ids\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        d
+    }
+
+    #[test]
+    fn containers_lists_every_container_or_says_why_not() {
+        let root = iso_root("containers");
+        let d = fake_docker(&root);
+        assert_eq!(containers(None), "no docker");
+        std::fs::write(root.join("ids"), "bb\naa\n\nbb\n").unwrap();
+        assert_eq!(containers(Some(&d)), "containers [aa bb]");
+        std::fs::write(root.join("ids"), "").unwrap();
+        assert_eq!(containers(Some(&d)), "containers []");
+        std::fs::write(root.join("down"), "").unwrap();
+        assert_eq!(containers(Some(&d)), "docker not reachable");
+        assert_eq!(
+            containers(Some(&root.join("no-such-docker"))),
+            "docker not reachable"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_guard_sees_a_new_docker_container() {
+        let root = iso_root("docker-guard");
+        fake_proc(&root, "self", 'S', 1, my_uid(), b"");
+        let d = fake_docker(&root);
+        std::fs::write(root.join("ids"), "aa\n").unwrap();
+        let g = Guard::new(&root, &Isolation::Sweep, &Watches::default(), Some(d)).unwrap();
+        assert_eq!(g.check(), Ok(()));
+        std::fs::write(root.join("ids"), "aa\nbb\n").unwrap();
+        assert_eq!(
+            g.check(),
+            Err("docker containers changed: containers [aa] -> containers [aa bb]".into())
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -4435,10 +5103,234 @@ exit $c
         let home = std::env::var_os("CARGO_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")));
+        assert_eq!(cargo_home(), home);
         match home {
             Some(h) => assert_eq!(v[6..], [h.join("config"), h.join("config.toml")]),
             None => assert_eq!(v.len(), 6),
         }
+    }
+
+    #[test]
+    fn watches_cover_the_judge_the_base_git_data_path_tools_and_results() {
+        let root = iso_root("watches");
+        let mut cfg = plain_cfg(&root);
+        cfg.watch = vec![root.join("out")];
+        let w = watches(&cfg);
+        assert_eq!(w.files, cargo_configs(&cfg.work));
+        assert_eq!(
+            w.trees[..2],
+            [
+                (root.join("bin"), usize::MAX),
+                (root.join("repo/.git"), usize::MAX)
+            ]
+        );
+        assert_eq!(w.trees.last(), Some(&(root.join("out"), 1)));
+        let path = std::env::var_os("PATH").unwrap();
+        for d in std::env::split_paths(&path) {
+            assert!(w.trees.contains(&(d.clone(), 1)), "{d:?}");
+        }
+        let sh = std::fs::canonicalize("/bin/sh").unwrap();
+        assert!(w.trees.contains(&(sh, 0)));
+        if let Some(c) = cargo_home() {
+            assert!(w.trees.contains(&(c.join("registry/src"), usize::MAX)));
+            assert!(w.trees.contains(&(c.join("git"), usize::MAX)));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn isolation_modes_parse_and_name_themselves() {
+        assert_eq!(Isolation::parse("sweep"), Ok(Isolation::Sweep));
+        assert_eq!(
+            Isolation::parse("cgroup:/sys/fs/cgroup/rz"),
+            Ok(Isolation::Cgroup(PathBuf::from("/sys/fs/cgroup/rz")))
+        );
+        for bad in ["", "uid", "cgroup", "cgroup:rel", "sweep:x", "cgroup:"] {
+            assert_eq!(
+                Isolation::parse(bad),
+                Err(format!(
+                    "--isolation: want sweep or cgroup:/DIR, got {bad:?}"
+                ))
+            );
+        }
+        assert_eq!(
+            Isolation::Sweep.text(),
+            "isolation: process sweep by uid (no cgroup)"
+        );
+        assert_eq!(
+            Isolation::Cgroup(PathBuf::from("/c")).text(),
+            "isolation: cgroup /c (cgroup.kill per entry) and process sweep"
+        );
+    }
+
+    #[test]
+    fn subdirs_lists_only_directories_sorted() {
+        let root = iso_root("subdirs");
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        std::fs::create_dir_all(root.join("a/deeper")).unwrap();
+        std::fs::write(root.join("f"), "").unwrap();
+        assert_eq!(subdirs(&root).unwrap(), [root.join("a"), root.join("b")]);
+        let err = subdirs(&root.join("none")).unwrap_err();
+        assert!(
+            err.starts_with(&format!("{}: ", root.join("none").display())),
+            "{err}"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn cg_enter_makes_the_child_and_moves_rinzler_into_it() {
+        let root = iso_root("cg-enter");
+        let c = root.join("entry-0");
+        assert_eq!(cg_enter(&c), Ok(()));
+        assert_eq!(
+            std::fs::read_to_string(c.join("cgroup.procs")).unwrap(),
+            format!("{}\n", std::process::id())
+        );
+        // Never a child that existed before.
+        let err = cg_enter(&c).unwrap_err();
+        assert!(err.starts_with(&format!("{}: ", c.display())), "{err}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn cg_clear_kills_waits_for_empty_then_removes() {
+        let root = iso_root("cg-clear");
+        let (c, sub) = (root.join("c"), root.join("c/sub"));
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(c.join("cgroup.events"), "populated 0\nfrozen 0\n").unwrap();
+        std::fs::write(sub.join("cgroup.events"), "populated 0\n").unwrap();
+        // A plain directory is no cgroupfs: rmdir of a dir holding files
+        // fails, after both kills were written, deepest first.
+        let err = cg_clear(&c).unwrap_err();
+        assert!(err.starts_with(&format!("{}: ", sub.display())), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(c.join("cgroup.kill")).unwrap(),
+            "1\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(sub.join("cgroup.kill")).unwrap(),
+            "1\n"
+        );
+        std::fs::write(c.join("cgroup.events"), "populated 1\nfrozen 0\n").unwrap();
+        assert_eq!(
+            cg_clear(&c),
+            Err(format!(
+                "{}: still populated after cgroup.kill",
+                c.display()
+            ))
+        );
+        let err = cg_clear(&root.join("none")).unwrap_err();
+        assert!(
+            err.starts_with(&format!("{}: ", root.join("none/cgroup.kill").display())),
+            "{err}"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn cgroup_mode_fails_closed_when_the_cgroup_is_not_usable() {
+        let root = iso_root("cg-ready");
+        let u = my_uid();
+        let procs = root.join("proc");
+        fake_proc(&procs, "self", 'S', 1, u, b"");
+        let d = root.join("cg");
+        std::fs::create_dir_all(&d).unwrap();
+        let new = || {
+            Guard::new(
+                &procs,
+                &Isolation::Cgroup(d.clone()),
+                &Watches::default(),
+                None,
+            )
+            .err()
+            .unwrap()
+        };
+        let me = std::process::id();
+        assert!(
+            new().starts_with(&format!("{}: ", d.join("cgroup.procs").display())),
+            "{}",
+            new()
+        );
+        std::fs::write(d.join("cgroup.procs"), "1\n2\n").unwrap();
+        assert_eq!(
+            new(),
+            format!(
+                "{}: rinzler (pid {me}) is not in this cgroup; the caller must start it there",
+                d.display()
+            )
+        );
+        std::fs::write(d.join("cgroup.procs"), format!("1\n{me}\n")).unwrap();
+        assert_eq!(
+            new(),
+            format!(
+                "{}: no cgroup.kill (cgroup v2 on Linux 5.14 or later is needed)",
+                d.display()
+            )
+        );
+        std::fs::write(d.join("cgroup.kill"), "").unwrap();
+        std::fs::create_dir_all(d.join("old")).unwrap();
+        assert_eq!(new(), format!("{}: has child cgroups already", d.display()));
+        std::fs::remove_dir_all(d.join("old")).unwrap();
+        assert_eq!(
+            new(),
+            format!("{}: no 0:: line", procs.join("self/cgroup").display())
+        );
+        std::fs::write(procs.join("self/cgroup"), "0::/cg\n").unwrap();
+        // The probe child cannot be emptied here (no cgroupfs): refused.
+        assert_eq!(
+            new(),
+            format!(
+                "{}: still populated after cgroup.kill",
+                d.join("probe").display()
+            )
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.join("cgroup.procs")).unwrap(),
+            format!("{me}\n")
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A guard in cgroup mode over a plain directory `d` (built directly:
+    /// `Guard::new` refuses anything but a real cgroup).
+    fn cg_guard(procs: &Path, d: &Path) -> Guard {
+        let mut g = guard(procs, Watches::default());
+        g.cg = Some((d.to_path_buf(), "/cg".into()));
+        g
+    }
+
+    #[test]
+    fn in_cgroup_mode_each_entry_gets_a_child_that_is_cleared_after_it() {
+        let root = iso_root("cg-entry");
+        let procs = root.join("proc");
+        fake_proc(&procs, "self", 'S', 1, my_uid(), b"");
+        let d = root.join("cg");
+        std::fs::create_dir_all(&d).unwrap();
+        let g = cg_guard(&procs, &d);
+        assert_eq!(g.enter(3), Ok(()));
+        let c = d.join("entry-3");
+        assert_eq!(
+            std::fs::read_to_string(c.join("cgroup.procs")).unwrap(),
+            format!("{}\n", std::process::id())
+        );
+        std::fs::write(c.join("cgroup.events"), "populated 0\n").unwrap();
+        // rinzler goes back, the child is killed; removing it is cgroupfs's.
+        let err = g.leave().unwrap_err();
+        assert!(err.starts_with(&format!("{}: ", c.display())), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(c.join("cgroup.kill")).unwrap(),
+            "1\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.join("cgroup.procs")).unwrap(),
+            format!("{}\n", std::process::id())
+        );
+        // A leftover in rinzler's cgroup, of any uid, counts.
+        fake_proc(&procs, &NO_PID.to_string(), 'S', 9, 0, b"root\0helper\0");
+        std::fs::write(procs.join(NO_PID.to_string()).join("cgroup"), "0::/cg/x\n").unwrap();
+        assert_eq!(g.leftovers().unwrap().len(), 1);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -4467,15 +5359,9 @@ exit $c
         let h = harness("iso-err", false);
         let e = control("c");
         let z = zoo_of(vec![e.clone()]);
-        let r = isolated(&h.cfg, &z, &e, &Err("no table".into()));
-        assert_eq!(r.status, Status::Error);
-        assert_eq!(r.detail, "isolation: no table");
-        assert_eq!((r.id.as_str(), r.class.as_str()), ("c", "control"));
-        assert!(r.checks.is_empty());
-
         let procs = h.root.join("proc");
         fake_proc(&procs, "self", 'S', 1, my_uid(), b"");
-        let g = Guard::new(&procs, &[]).unwrap();
+        let g = guard(&procs, Watches::default());
         fake_proc(
             &procs,
             &NO_PID.to_string(),
@@ -4484,37 +5370,37 @@ exit $c
             my_uid(),
             b"zoo\0helper\0",
         );
-        let r = isolated(&h.cfg, &z, &e, &Ok(g));
+        let r = isolated(&h.cfg, &z, &e, &g, 0);
         assert_eq!(r.status, Status::Error);
+        let named = format!("pid {NO_PID} (zoo helper)");
         assert_eq!(
             r.detail,
-            format!("isolation: still running from an earlier entry: pid {NO_PID} (zoo helper)")
+            format!(
+                "isolation: still running from an earlier entry: {named}; cannot be killed: {named}"
+            )
         );
+        assert_eq!((r.id.as_str(), r.class.as_str()), ("c", "control"));
+        assert!(r.checks.is_empty());
         std::fs::remove_dir_all(procs.join(NO_PID.to_string())).unwrap();
 
         let conf = h.root.join("config.toml");
-        let g = Guard::new(&procs, std::slice::from_ref(&conf)).unwrap();
+        let w = Watches {
+            files: vec![conf.clone()],
+            trees: vec![],
+        };
+        let g = guard(&procs, w);
         std::fs::write(&conf, "[alias]\n").unwrap();
-        let r = isolated(&h.cfg, &z, &e, &Ok(g));
+        let r = isolated(&h.cfg, &z, &e, &g, 0);
         assert_eq!(r.status, Status::Error);
         assert_eq!(
             r.detail,
             format!(
-                "isolation: changed since the run began (cargo reads it): {}",
+                "isolation: changed since the run began: {} (1 path(s))",
                 conf.display()
             )
         );
+        assert!(!h.ran("xtask.guard-check"));
         assert!(!h.cfg.work.join("c").exists());
-    }
-
-    fn tmp_dirs(work: &Path) -> usize {
-        std::fs::read_dir(work)
-            .map(|d| {
-                d.flatten()
-                    .filter(|x| x.file_name().to_string_lossy().starts_with("tmp-"))
-                    .count()
-            })
-            .unwrap_or(0)
     }
 
     #[test]
@@ -4523,33 +5409,94 @@ exit $c
         let e = control("c");
         let procs = h.root.join("proc");
         fake_proc(&procs, "self", 'S', 1, my_uid(), b"");
-        let g = Guard::new(&procs, &[]).unwrap();
-        let r = isolated(&h.cfg, &zoo_of(vec![e.clone()]), &e, &Ok(g));
+        let g = guard(&procs, Watches::default());
+        let r = isolated(&h.cfg, &zoo_of(vec![e.clone()]), &e, &g, 0);
         assert_eq!(r.status, Status::ControlOk, "{}", r.detail);
-        assert_eq!(tmp_dirs(&h.cfg.work), 1);
+        let tmp = std::fs::read_to_string(h.rec().join("xtask.guard-check.tmpdir")).unwrap();
+        let tmp = PathBuf::from(tmp.trim_end());
+        assert_eq!(tmp.parent(), Some(h.cfg.work.as_path()));
+        assert!(
+            tmp.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("tmp-"),
+            "{tmp:?}"
+        );
+        // Removed when the entry is done, with its scratch dir.
+        assert!(!tmp.exists());
+        assert!(!h.cfg.work.join("c").exists());
+    }
+
+    #[test]
+    fn an_entry_whose_cleanup_fails_is_an_error() {
+        let h = harness("iso-leave", false);
+        let e = control("c");
+        let procs = h.root.join("proc");
+        fake_proc(&procs, "self", 'S', 1, my_uid(), b"");
+        let d = h.root.join("cg");
+        std::fs::create_dir_all(&d).unwrap();
+        let g = cg_guard(&procs, &d);
+        let r = isolated(&h.cfg, &zoo_of(vec![e.clone()]), &e, &g, 0);
+        assert_eq!(r.status, Status::Error);
+        assert_eq!(
+            r.detail,
+            format!(
+                "isolation, after the entry: {}: still populated after cgroup.kill",
+                d.join("entry-0").display()
+            )
+        );
+        // It did run, in its cgroup.
+        assert!(h.ran("xtask.guard-check"));
+    }
+
+    fn entries_left(work: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(work)
+            .map(|d| {
+                d.flatten()
+                    .map(|x| x.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v
     }
 
     #[test]
     fn run_all_isolates_when_asked_and_fails_closed_without_a_process_table() {
         let mut h = harness("ra-iso", false);
-        h.cfg.isolate = true;
+        h.cfg.isolation = Some(Isolation::Sweep);
         let z = zoo_of(vec![control("one"), control("two")]);
-        let rs = run_all_in(&h.cfg, &z, None, &h.root.join("no-proc"));
-        let want = format!(
-            "isolation: {}: no Uid line",
-            h.root.join("no-proc/self/status").display()
+        let err = run_all_in(&h.cfg, &z, None, &h.root.join("no-proc")).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "isolation: {}: no Uid line",
+                h.root.join("no-proc/self/status").display()
+            )
         );
-        assert_eq!(rs.len(), 2);
+        assert_eq!(entries_left(&h.cfg.work), Vec::<String>::new());
+        let procs = h.root.join("proc");
+        fake_proc(&procs, "self", 'S', 1, my_uid(), b"");
+        let rs = run_all_in(&h.cfg, &z, None, &procs).unwrap();
+        let ids: Vec<&str> = rs.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["one", "two"]);
         assert!(
-            rs.iter()
-                .all(|r| r.status == Status::Error && r.detail == want),
+            rs.iter().all(|r| r.status == Status::ControlOk),
             "{:?}",
             rs.iter().map(|r| &r.detail).collect::<Vec<_>>()
         );
-        let procs = h.root.join("proc");
-        fake_proc(&procs, "self", 'S', 1, my_uid(), b"");
-        let rs = run_all_in(&h.cfg, &z, None, &procs);
-        assert!(rs.iter().all(|r| r.status == Status::ControlOk));
-        assert_eq!(tmp_dirs(&h.cfg.work), 2);
+        // Every entry's scratch and TMPDIR are gone.
+        assert_eq!(entries_left(&h.cfg.work), Vec::<String>::new());
+        // A watched path changed by the last entry: no results at all.
+        h.cfg.watch = vec![h.rec()];
+        let err = run_all_in(&h.cfg, &zoo_of(vec![control("three")]), None, &procs).unwrap_err();
+        assert!(
+            err.starts_with(&format!(
+                "isolation, after the last entry: changed since the run began: {}, ",
+                h.rec().display()
+            )),
+            "{err}"
+        );
     }
 }

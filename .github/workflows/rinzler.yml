@@ -33,6 +33,10 @@
 # runs them) is `rinzler-native.yml`, a separate workflow on purpose: nothing
 # reads its result, so it can never change this run's conclusion or marker.
 #
+# Entries are isolated from each other by rinzler with a delegated cgroup,
+# and sudo is disabled before the zoo runs (docs/gate.md, "Residual (entry
+# isolation)", says what that does and does not cover).
+#
 # Only this repository's code runs here (main's or this commit's); zoo
 # patches touch scratch copies, and tests run only for the zoo's own victim
 # crate (in the sealed room when the side's judge has one). No secrets,
@@ -132,8 +136,21 @@ jobs:
           [[ "$RINZLER_ROOM_IMAGE" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad toolbox.lock"; exit 1; }
           docker pull -q "$RINZLER_ROOM_IMAGE"
           export RINZLER_ROOM_IMAGE
+          # Every package the zoo's cargo calls need, unpacked before rinzler
+          # records the registry (it must not change during the run).
+          (cd "$SIDE" && cargo metadata --format-version 1 --locked > /dev/null)
+          # Entry isolation: a cgroup v2 subtree for this shell (so rinzler);
+          # each entry runs in a child of it emptied with cgroup.kill. Then
+          # no sudo for the rest of this job: no entry has run yet, and no
+          # later step needs it. docker stays (the sealed room needs it).
+          CG=/sys/fs/cgroup/rinzler-zoo
+          sudo mkdir "$CG"
+          sudo chown -R "$(id -u):$(id -g)" "$CG"
+          echo $$ | sudo tee "$CG/cgroup.procs" > /dev/null
+          sudo chmod 0000 /usr/bin/sudo
+          if sudo -n true 2> /dev/null; then echo "::error::sudo still works"; exit 1; fi
           "$RUNNER_TEMP/bin/rinzler" run --repo "$SIDE" --zoo head/zoo --bin-dir "$RUNNER_TEMP/bin" \
-            --work "$RUNNER_TEMP/zoo-work" --out "$O/results-$SIDE.jsonl" \
+            --isolation "cgroup:$CG" --work "$RUNNER_TEMP/zoo-work" --out "$O/results-$SIDE.jsonl" \
             --scoreboard "$O/scoreboard-$SIDE.md" --inapplicable-ok "$([ "$SIDE" = main ] && echo true || echo false)" > /dev/null
           cat "$O/scoreboard-$SIDE.md" >> "$GITHUB_STEP_SUMMARY"
 

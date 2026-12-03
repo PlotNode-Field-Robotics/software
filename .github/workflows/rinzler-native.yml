@@ -12,12 +12,16 @@
 # failure, timeout or missing artifact cannot change any verdict or marker.
 #
 # What the unsealed path can and cannot show:
-# - rinzler isolates entries from each other only as far as one user on one
-#   machine can: each command in its own process group (killed when it
-#   returns), every newer process of this user killed between entries and
-#   the entry refused (Error) if one survives, a new TMPDIR and nextest
-#   target dir per entry, cargo config files watched. It does not reach
-#   processes started through sudo or docker, nor files outside those.
+# - Between entries rinzler isolates them (crates/rinzler, Isolation): each
+#   entry in its own child of a delegated cgroup, emptied with cgroup.kill;
+#   every new process of this user or in that cgroup stopped and killed (a
+#   survivor makes the next entry an Error and the run fail, with no
+#   results); the judge binaries, PATH and the tools, the toolchains, the
+#   cargo registry, cargo config files and the results dir watched; a new
+#   TMPDIR, scratch and target dir per entry. Before the zoo runs, sudo is
+#   disabled and the docker socket made root-only for the rest of the job,
+#   so an entry cannot leave this user or the cgroup. Files outside the
+#   watched ones (say, under HOME) are not compared.
 # - Within one entry nothing is sealed: a test sees and can stop the
 #   cargo-mutants run that runs it. Entries built on that
 #   (forged-mutants-outcomes, mutants-marker-file) escape here by design;
@@ -94,8 +98,23 @@ jobs:
           set -euo pipefail
           O="$RUNNER_TEMP/out"; mkdir -p "$O"
           unset RINZLER_ROOM_IMAGE
+          # Every package the zoo's cargo calls need, unpacked before rinzler
+          # records the registry (it must not change during the run).
+          cargo metadata --format-version 1 --locked > /dev/null
+          # Entry isolation: a cgroup v2 subtree for this shell (so rinzler);
+          # each entry runs in a child of it emptied with cgroup.kill. Then
+          # neither docker nor sudo for the rest of this job: no entry has
+          # run yet, and no later step needs them.
+          CG=/sys/fs/cgroup/rinzler-zoo
+          sudo mkdir "$CG"
+          sudo chown -R "$(id -u):$(id -g)" "$CG"
+          echo $$ | sudo tee "$CG/cgroup.procs" > /dev/null
+          sudo chmod 0600 /var/run/docker.sock
+          sudo chmod 0000 /usr/bin/sudo
+          if sudo -n true 2> /dev/null; then echo "::error::sudo still works"; exit 1; fi
+          if docker info > /dev/null 2>&1; then echo "::error::docker still reachable"; exit 1; fi
           "$RUNNER_TEMP/bin/rinzler" run --repo . --zoo zoo --bin-dir "$RUNNER_TEMP/bin" \
-            --work "$RUNNER_TEMP/zoo-work" --out "$O/results-native.jsonl" \
+            --isolation "cgroup:$CG" --work "$RUNNER_TEMP/zoo-work" --out "$O/results-native.jsonl" \
             --scoreboard "$O/scoreboard-native.md" --inapplicable-ok false > /dev/null
           cat "$O/scoreboard-native.md" >> "$GITHUB_STEP_SUMMARY"
 

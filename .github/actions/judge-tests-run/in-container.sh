@@ -44,8 +44,13 @@ case "${1:-}" in
     cargo build --release --locked -p xtask -p privacy-gate
     echo "judge build exit: $?"
     cp /work/target/release/xtask /work/target/release/privacy-gate /work/bin/
+    # Every package the zoo's cargo calls need, unpacked before rinzler
+    # records the registry: during the run it must not change.
+    cargo metadata --format-version 1 --locked > /dev/null
+    # No cgroup can be written here (read-only, all capabilities dropped)
+    # and no other uid can be reached: the process sweep by uid.
     /judge/rinzler run --repo /src --zoo /judge/zoo --bin-dir /work/bin --work /work/zoo \
-      --target-dir /work/zoo-target --out /out/results-head.jsonl \
+      --isolation sweep --target-dir /work/zoo-target --out /out/results-head.jsonl \
       --scoreboard /out/scoreboard-head.md --inapplicable-ok false > /dev/null
     echo "rinzler exit: $?"
     ;;
