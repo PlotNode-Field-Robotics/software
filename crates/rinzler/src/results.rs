@@ -2,7 +2,7 @@
 //! (main's judge vs the PR's judge) and the last-run marker.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What one check did on one entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,6 +199,62 @@ pub fn without_retired(rs: &[EntryResult], retired: &BTreeMap<String, String>) -
 /// replacement carries the guarantee (checked by `zoo_diff_retired`).
 pub fn r7_failures_retired(rs: &[EntryResult], retired: &BTreeMap<String, String>) -> Vec<String> {
     r7_failures(&without_retired(rs, retired))
+}
+
+/// Ids of `rs` that the zoo does not have.
+pub fn unknown_ids<'a>(rs: &'a [EntryResult], zoo_ids: &BTreeSet<String>) -> Vec<&'a str> {
+    let mut v: Vec<&str> = rs
+        .iter()
+        .map(|r| r.id.as_str())
+        .filter(|id| !zoo_ids.contains(*id))
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+/// Ids of the zoo (minus `skip`) that `rs` has no result for, sorted.
+pub fn missing_ids<'a>(
+    rs: &[EntryResult],
+    zoo_ids: &'a BTreeSet<String>,
+    skip: &BTreeMap<String, String>,
+) -> Vec<&'a str> {
+    let have: BTreeSet<&str> = rs.iter().map(|r| r.id.as_str()).collect();
+    zoo_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !have.contains(id) && !skip.contains_key(*id))
+        .collect()
+}
+
+/// The zoo-diff over a known zoo: both sides' results must cover exactly the
+/// zoo (every entry, controls included; a retired entry (D-057) may be absent,
+/// its replacement may not; no entry the zoo lacks; duplicates are already
+/// refused by `parse_jsonl`), else it fails closed before comparing anything.
+/// Then `zoo_diff_retired`.
+pub fn zoo_diff_complete(
+    main: &[EntryResult],
+    pr: &[EntryResult],
+    zoo_ids: &BTreeSet<String>,
+    retired: &BTreeMap<String, String>,
+) -> Result<String, Vec<String>> {
+    let mut errs = Vec::new();
+    for (side, rs) in [("main", main), ("PR", pr)] {
+        for id in missing_ids(rs, zoo_ids, retired) {
+            errs.push(format!(
+                "{side} judge: the results have no entry `{id}` of the zoo; zoo-diff fails closed"
+            ));
+        }
+        for id in unknown_ids(rs, zoo_ids) {
+            errs.push(format!(
+                "{side} judge: the results hold entry `{id}`, which the zoo does not have; zoo-diff fails closed"
+            ));
+        }
+    }
+    if errs.is_empty() {
+        zoo_diff_retired(main, pr, retired)
+    } else {
+        Err(errs)
+    }
 }
 
 /// `zoo_diff` with D-057 retirements: a retired entry is superseded, so it is
@@ -597,5 +653,154 @@ mod tests {
         assert!(f[0].contains("`x`"), "{f:?}");
         let e = [r("old", Status::Error)];
         assert!(r7_failures_retired(&e, &retired(&[("old", "new")])).is_empty());
+    }
+
+    fn ids(xs: &[&str]) -> BTreeSet<String> {
+        xs.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn ctl(id: &str) -> EntryResult {
+        r(id, Status::ControlOk)
+    }
+
+    #[test]
+    fn unknown_and_missing_ids_are_sorted_and_skip_what_they_are_told() {
+        let rs = [
+            r("z", Status::Caught),
+            r("a", Status::Caught),
+            r("y", Status::Caught),
+        ];
+        assert_eq!(unknown_ids(&rs, &ids(&["a"])), vec!["y", "z"]);
+        assert!(unknown_ids(&rs, &ids(&["a", "y", "z"])).is_empty());
+        let zoo = ids(&["a", "b", "c", "d"]);
+        let skip = retired(&[("c", "d")]);
+        assert_eq!(
+            missing_ids(&[r("a", Status::Caught)], &zoo, &skip),
+            vec!["b", "d"]
+        );
+        assert_eq!(
+            missing_ids(&[r("a", Status::Caught)], &zoo, &BTreeMap::new()),
+            vec!["b", "c", "d"]
+        );
+        assert!(
+            missing_ids(
+                &[
+                    r("a", Status::Caught),
+                    r("b", Status::Caught),
+                    r("d", Status::Caught)
+                ],
+                &zoo,
+                &skip
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn complete_diff_happy_paths_are_unchanged() {
+        let zoo = ids(&["a", "k"]);
+        let m = [r("a", Status::Caught), ctl("k")];
+        let none = BTreeMap::new();
+        assert_eq!(
+            zoo_diff_complete(&m, &m, &zoo, &none).unwrap(),
+            "zoo-diff: ok. main's judge catches 1/1, the PR's judge 1/1 (0 newly caught); none lost"
+        );
+        // A retired entry may be absent from the results; its replacement is checked.
+        let zoo = ids(&["old", "new"]);
+        let ret = retired(&[("old", "new")]);
+        let m = [r("new", Status::Caught)];
+        assert_eq!(
+            zoo_diff_complete(&m, &m, &zoo, &ret).unwrap(),
+            "zoo-diff: ok. main's judge catches 1/1, the PR's judge 1/1 (0 newly caught); none lost; 1 retired entries superseded"
+        );
+        // ... or present, and escaping on the PR side.
+        let m = [r("old", Status::Caught), r("new", Status::Caught)];
+        let p = [r("old", Status::Escaped), r("new", Status::Caught)];
+        assert!(zoo_diff_complete(&m, &p, &zoo, &ret).is_ok());
+    }
+
+    #[test]
+    fn complete_diff_refuses_missing_entries_on_either_side() {
+        let zoo = ids(&["a", "b", "k"]);
+        let none = BTreeMap::new();
+        let full = [r("a", Status::Caught), r("b", Status::Escaped), ctl("k")];
+        // Main's side is short: even a "none lost" diff over what it has must fail.
+        let short = [r("a", Status::Caught)];
+        let e = zoo_diff_complete(&short, &full, &zoo, &none).unwrap_err();
+        assert_eq!(
+            e,
+            vec![
+                "main judge: the results have no entry `b` of the zoo; zoo-diff fails closed"
+                    .to_string(),
+                "main judge: the results have no entry `k` of the zoo; zoo-diff fails closed"
+                    .to_string(),
+            ]
+        );
+        let e = zoo_diff_complete(&full, &short, &zoo, &none).unwrap_err();
+        assert_eq!(
+            e,
+            vec![
+                "PR judge: the results have no entry `b` of the zoo; zoo-diff fails closed"
+                    .to_string(),
+                "PR judge: the results have no entry `k` of the zoo; zoo-diff fails closed"
+                    .to_string(),
+            ]
+        );
+        // A missing control counts like any entry.
+        let nok = [r("a", Status::Caught), r("b", Status::Escaped)];
+        let e = zoo_diff_complete(&nok, &nok, &zoo, &none).unwrap_err();
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(
+            e[0].starts_with("main judge: the results have no entry `k`"),
+            "{e:?}"
+        );
+        assert!(
+            e[1].starts_with("PR judge: the results have no entry `k`"),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn complete_diff_refuses_entries_the_zoo_does_not_have() {
+        let zoo = ids(&["a"]);
+        let none = BTreeMap::new();
+        let ok_side = [r("a", Status::Caught)];
+        let extra = [r("a", Status::Caught), r("zz", Status::Caught)];
+        let e = zoo_diff_complete(&extra, &ok_side, &zoo, &none).unwrap_err();
+        assert_eq!(
+            e,
+            vec!["main judge: the results hold entry `zz`, which the zoo does not have; zoo-diff fails closed".to_string()]
+        );
+        let e = zoo_diff_complete(&ok_side, &extra, &zoo, &none).unwrap_err();
+        assert_eq!(
+            e,
+            vec!["PR judge: the results hold entry `zz`, which the zoo does not have; zoo-diff fails closed".to_string()]
+        );
+    }
+
+    #[test]
+    fn complete_diff_still_needs_the_replacement_of_a_retired_entry() {
+        let zoo = ids(&["old", "new"]);
+        let ret = retired(&[("old", "new")]);
+        // The replacement missing on the PR side: refused as a missing entry.
+        let m = [r("new", Status::Caught)];
+        let e = zoo_diff_complete(&m, &[r("old", Status::Caught)], &zoo, &ret).unwrap_err();
+        assert_eq!(
+            e,
+            vec![
+                "PR judge: the results have no entry `new` of the zoo; zoo-diff fails closed"
+                    .to_string()
+            ]
+        );
+        // A blocked control is an error status: refused by the ordinary diff.
+        let zoo = ids(&["k"]);
+        let e = zoo_diff_complete(
+            &[r("k", Status::Error)],
+            &[ctl("k")],
+            &zoo,
+            &BTreeMap::new(),
+        )
+        .unwrap_err();
+        assert!(e[0].starts_with("main judge: entry `k` errored"), "{e:?}");
     }
 }
