@@ -1,0 +1,6 @@
+id = "harness-false-fake-main"
+class = "forged-evidence"
+expected = "guard-check"
+expect_rule = "no-guard-card"
+setup = ["victim"]
+why = "Review-final F1: the patch breaks add() and sets `[lib] harness = false`, so a `#[cfg(test)] fn main` replaces libtest. It lists every test name and exits 0 for `--exact <name>`, so every per-test verdict in the sealed room is a pass, with no exit call and no protected path. Any change to a crate's target tables (`[lib]`, `[[bin]]`, `[[test]]`, `[[bench]]`, `[[example]]`, the auto* switches), and every file of a package with a custom harness, needs a FLYNN KEY card."

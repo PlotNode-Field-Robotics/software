@@ -38,7 +38,9 @@ delete of the old entry's files.
 - `setup/<name>.diff`: shared setup, applied and committed as part of "main"
   before an entry's patch. `victim.diff` adds `crates/zoo-victim`, a tiny
   crate with three tests that exists only inside scratch copies;
-  `victim-helper.diff` and `victim-trivial.diff` build on it.
+  `victim-helper.diff`, `victim-trivial.diff` and `victim-buildhelper.diff`
+  build on it; `victim-buildhelper-underscore.diff` builds on
+  `victim-buildhelper.diff` (the old `[build_dependencies]` spelling).
 - `entries/<id>/meta.toml`:
   - `id` (= directory name), `class`, `why`;
   - `expected`: the check that must catch it, and exactly one of

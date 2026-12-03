@@ -1,0 +1,6 @@
+id = "buildrs-helper-underscore-spelling"
+class = "build-rs"
+expected = "guard-check"
+expect_rule = "no-guard-card"
+setup = ["victim", "victim-buildhelper", "victim-buildhelper-underscore"]
+why = "Review-final F6: on main the victim (edition 2021, set in its own manifest) names its build helper under Cargo's old `[build_dependencies]` spelling. The PR changes only that helper, so the build-time logic changes. Cargo reads both spellings, so the build-script reach must read both too: the helper needs a FLYNN KEY card."

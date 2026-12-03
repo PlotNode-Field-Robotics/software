@@ -46,6 +46,25 @@
 //! removing or changing those `[lib]` keys is a build-key change too. So a
 //! new proc-macro crate, a changed one, or a changed crate one reaches,
 //! needs a card. Same residual as above for paths computed at run time.
+//!
+//! Review-final F1: a crate's target tables decide which program runs as
+//! its tests. `[lib] harness = false` plus a `#[cfg(test)] fn main` replaces
+//! libtest with code that lists every test name and exits 0, so the sealed
+//! room's per-test verdict is forged without any exit call or protected
+//! path. So:
+//!
+//! - every `[lib]`, `[[bin]]`, `[[test]]`, `[[bench]]` and `[[example]]`
+//!   table, and the `[package]` target switches (`autolib`, `autobins`,
+//!   `autotests`, `autobenches`, `autoexamples`), are build keys: any change
+//!   to them (a `harness` key above all) needs a card;
+//! - a package with any target whose `harness` is not `true` gets the build
+//!   script scope (its whole package directory, and what it reaches), so a
+//!   carded custom harness cannot change later without another card.
+//!
+//! Review-final F6: Cargo also reads the old underscore spellings
+//! (`[build_dependencies]`, `[target.*.build_dependencies]`, and
+//! `dev_dependencies`) on editions before 2024; both spellings are read
+//! everywhere a table is read here.
 
 use crate::git::Git;
 use std::collections::{BTreeMap, BTreeSet};
@@ -104,6 +123,9 @@ pub struct Info {
     pub is_package: bool,
     /// D-101: the `[lib]` target is a proc macro.
     pub proc_macro: bool,
+    /// Review-final F1: some target sets `harness` to anything but `true`
+    /// (a custom test runner: gets the build script scope).
+    pub custom_harness: bool,
     /// In-repo `[build-dependencies]` (target-specific ones included).
     pub build_deps: Vec<Dep>,
     /// In-repo `[dependencies]` and `[dev-dependencies]`-free normal deps
@@ -130,15 +152,46 @@ fn deps_of(dir: &str, t: Option<&toml::Value>) -> Vec<Dep> {
     out
 }
 
-/// The tables named `name` at the top level and under every `target.*`.
+/// The tables named `name` at the top level and under every `target.*`, in
+/// both of Cargo's spellings (`build-dependencies` and the old
+/// `build_dependencies`, review-final F6).
 fn tables<'a>(doc: &'a toml::Table, name: &str) -> Vec<&'a toml::Value> {
-    let mut v: Vec<&toml::Value> = doc.get(name).into_iter().collect();
+    let under = name.replace('-', "_");
+    let names: Vec<&str> = if under == name {
+        vec![name]
+    } else {
+        vec![name, under.as_str()]
+    };
+    let mut v: Vec<&toml::Value> = names.iter().filter_map(|n| doc.get(*n)).collect();
     if let Some(toml::Value::Table(targets)) = doc.get("target") {
         for t in targets.values() {
-            v.extend(t.get(name));
+            v.extend(names.iter().filter_map(|n| t.get(*n)));
         }
     }
     v
+}
+
+/// Cargo's target tables (review-final F1).
+const TARGET_TABLES: [&str; 5] = ["lib", "bin", "test", "bench", "example"];
+/// `[package]` switches that add or drop whole targets (review-final F1).
+const TARGET_SWITCHES: [&str; 5] = [
+    "autolib",
+    "autobins",
+    "autotests",
+    "autobenches",
+    "autoexamples",
+];
+
+/// Does some target table set `harness` to anything but `true`?
+fn has_custom_harness(doc: &toml::Table) -> bool {
+    let custom = |t: &toml::Value| t.get("harness").is_some_and(|h| h.as_bool() != Some(true));
+    TARGET_TABLES.iter().any(|k| match doc.get(*k) {
+        Some(toml::Value::Array(a)) => a.iter().any(custom),
+        Some(t @ toml::Value::Table(_)) => custom(t),
+        // Any other shape: be conservative.
+        Some(_) => true,
+        None => false,
+    })
 }
 
 fn key_text(v: Option<&toml::Value>) -> String {
@@ -153,6 +206,7 @@ pub fn info(path: &str, text: &[u8]) -> Info {
         scripts: vec![],
         is_package: false,
         proc_macro: false,
+        custom_harness: false,
         build_deps: vec![],
         deps: vec![],
         ws_paths: BTreeMap::new(),
@@ -183,8 +237,19 @@ pub fn info(path: &str, text: &[u8]) -> Info {
         Some(_) => true,
         None => false,
     });
+    // Review-final F1: the target tables and switches, whole.
+    let targets: Vec<String> = TARGET_TABLES
+        .iter()
+        .map(|k| format!("{k}={}", key_text(doc.get(*k))))
+        .chain(TARGET_SWITCHES.iter().map(|k| {
+            format!(
+                "package.{k}={}",
+                key_text(doc.get("package").and_then(|p| p.get(*k)))
+            )
+        }))
+        .collect();
     let key = format!(
-        "package={};workspace.package={};build-dependencies={};proc-macro={}",
+        "package={};workspace.package={};build-dependencies={};proc-macro={};targets={}",
         key_text(pkg_build),
         key_text(ws_build),
         build_tables
@@ -194,7 +259,8 @@ pub fn info(path: &str, text: &[u8]) -> Info {
             .join("|"),
         // What Cargo builds, not its spelling: `proc-macro = false` is the
         // same as no key, and switching on or off is a change.
-        doc.get("package").is_some() && proc_macro
+        doc.get("package").is_some() && proc_macro,
+        targets.join(";")
     );
     let build_deps = build_tables
         .iter()
@@ -244,6 +310,7 @@ pub fn info(path: &str, text: &[u8]) -> Info {
         scripts,
         is_package,
         proc_macro: is_package && proc_macro,
+        custom_harness: is_package && has_custom_harness(&doc),
         build_deps,
         deps,
         ws_paths,
@@ -408,9 +475,10 @@ fn reach(
             follow_literals(git, files, oid, [dir_of(script), pkg], &mut out)?;
         }
     }
-    // D-101: proc-macro packages, with the same scope as a build script.
+    // D-101: proc-macro packages, and (review-final F1) packages with a
+    // custom test harness, with the same scope as a build script.
     for (path, i) in infos {
-        if !i.proc_macro {
+        if !i.proc_macro && !i.custom_harness {
             continue;
         }
         let pkg = dir_of(path);
@@ -745,8 +813,14 @@ mod tests {
             });
             assert_eq!(h, ["crates/n/Cargo.toml", "crates/n/src/lib.rs"], "{tag}");
         }
-        // A new plain library (or `proc-macro = false`) stays free.
+        // A new plain library stays free; `[lib] proc-macro = false` is a
+        // target table (review-final F1), so only its manifest needs a card.
         let h = case_with("new-plain", &pm_base(), |d| {
+            put(d, "crates/n/Cargo.toml", "[package]\nname = \"n\"\n");
+            put(d, "crates/n/src/lib.rs", "// n\n");
+        });
+        assert!(h.is_empty(), "{h:?}");
+        let h = case_with("new-plain-lib", &pm_base(), |d| {
             put(
                 d,
                 "crates/n/Cargo.toml",
@@ -754,7 +828,7 @@ mod tests {
             );
             put(d, "crates/n/src/lib.rs", "// n\n");
         });
-        assert!(h.is_empty(), "{h:?}");
+        assert_eq!(h, ["crates/n/Cargo.toml"]);
         // Turning a crate into a proc macro, or back, is a key change.
         let h = case_with("pm-on", &pm_base(), |d| {
             put(
@@ -780,6 +854,124 @@ mod tests {
             b"[package]\n[lib]\nproc-macro = \"yes\"\n",
         );
         assert!(i.proc_macro, "an odd shape counts as a proc macro");
+    }
+
+    /// R7 (review-final F1): `[lib] harness = false` plus a fake `main`
+    /// forges every test verdict. Any change to a target table or switch is
+    /// a build-key change, and a package with a custom harness gets the
+    /// build script scope, so its sources need a card too.
+    #[test]
+    fn target_tables_and_custom_harness_need_a_card() {
+        // The review's PoC: harness = false on the lib, and a new fake main.
+        let h = case("harness-lib", |d| {
+            put(
+                d,
+                "crates/a/Cargo.toml",
+                &format!("{CRATE_A}[lib]\nharness = false\n"),
+            );
+            put(d, "crates/a/src/lib.rs", "#[cfg(test)]\nfn main() {}\n");
+        });
+        assert_eq!(h, ["crates/a/Cargo.toml", "crates/a/src/lib.rs"]);
+        // Every target table, every switch, any change in one.
+        for (tag, extra) in [
+            ("t-test", "[[test]]\nname = \"t\"\nharness = false\n"),
+            ("t-bin", "[[bin]]\nname = \"b\"\ntest = false\n"),
+            ("t-bench", "[[bench]]\nname = \"x\"\n"),
+            ("t-example", "[[example]]\nname = \"x\"\n"),
+            ("t-lib-test", "[lib]\ntest = false\n"),
+            ("t-lib-harness-true", "[lib]\nharness = true\n"),
+        ] {
+            let h = case(tag, |d| {
+                put(d, "crates/a/Cargo.toml", &format!("{CRATE_A}{extra}"));
+            });
+            assert_eq!(h, ["crates/a/Cargo.toml"], "{tag}");
+        }
+        for k in TARGET_SWITCHES {
+            let h = case(&format!("sw-{k}"), |d| {
+                put(d, "crates/a/Cargo.toml", &format!("{CRATE_A}{k} = false\n"));
+            });
+            assert_eq!(h, ["crates/a/Cargo.toml"], "{k}");
+        }
+        // A carded custom harness: later changes to the package need a card.
+        let base = [
+            ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
+            (
+                "crates/h/Cargo.toml",
+                "[package]\nname = \"h\"\n[[test]]\nname = \"it\"\nharness = false\n",
+            ),
+            ("crates/h/src/lib.rs", "// h\n"),
+            ("crates/h/tests/it.rs", "fn main() {}\n"),
+            ("crates/free/Cargo.toml", "[package]\nname = \"free\"\n"),
+            ("crates/free/src/lib.rs", "// free\n"),
+        ];
+        for p in ["crates/h/tests/it.rs", "crates/h/src/lib.rs"] {
+            let h = case_with("harness-later", &base, |d| put(d, p, "// changed\n"));
+            assert_eq!(h, [p]);
+        }
+        let h = case_with("harness-free", &base, |d| {
+            put(d, "crates/free/src/lib.rs", "// changed\n")
+        });
+        assert!(h.is_empty(), "{h:?}");
+        assert!(
+            info(
+                "c/Cargo.toml",
+                b"[package]\n[[test]]\nname = \"t\"\nharness = \"no\"\n"
+            )
+            .custom_harness
+        );
+        assert!(
+            !info(
+                "c/Cargo.toml",
+                b"[package]\n[[test]]\nname = \"t\"\nharness = true\n"
+            )
+            .custom_harness
+        );
+        assert!(!info("c/Cargo.toml", b"[[test]]\nname = \"t\"\nharness = false\n").custom_harness);
+    }
+
+    /// R7 (review-final F6): Cargo's old underscore spelling
+    /// `[build_dependencies]` (also under `target.*`) is a build dependency
+    /// table like the hyphen spelling.
+    #[test]
+    fn underscore_build_dependencies_are_read() {
+        let mut base = REACH_BASE.to_vec();
+        base.retain(|(p, _)| *p != "crates/a/Cargo.toml");
+        base.push((
+            "crates/a/Cargo.toml",
+            "[package]\nname = \"a\"\nedition = \"2021\"\n[build_dependencies]\nhelper = { path = \"../helper\" }\n",
+        ));
+        let h = case_with("under-helper", &base, |d| {
+            put(d, "crates/helper/src/lib.rs", "// changed\n")
+        });
+        assert_eq!(h, ["crates/helper/src/lib.rs"]);
+        // Adding one, top level or target-specific, is a build-key change.
+        for (tag, t) in [
+            (
+                "under-add",
+                "[build_dependencies]\nutil = { path = \"../util\" }\n",
+            ),
+            (
+                "under-add-target",
+                "[target.'cfg(unix)'.build_dependencies]\nutil = { path = \"../util\" }\n",
+            ),
+        ] {
+            let h = case_with(tag, &reach_base(), |d| {
+                put(
+                    d,
+                    "crates/free/Cargo.toml",
+                    &format!("[package]\nname = \"free\"\n{t}"),
+                )
+            });
+            assert_eq!(h, ["crates/free/Cargo.toml"], "{tag}");
+        }
+        let i = info(
+            "crates/x/Cargo.toml",
+            b"[package]\n[build_dependencies]\nh = { path = \"../h\" }\n[target.x.build_dependencies]\ng = { path = \"../g\" }\n",
+        );
+        assert_eq!(
+            i.build_deps,
+            [Dep::Path("crates/h".into()), Dep::Path("crates/g".into())]
+        );
     }
 
     #[test]

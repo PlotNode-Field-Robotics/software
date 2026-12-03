@@ -1088,10 +1088,23 @@ impl Walker<'_> {
             .unwrap_or_default()
             .parse()
             .map_err(|e| format!("{manifest}: does not parse: {e}"))?;
-        for kind in ["dependencies", "build-dependencies"] {
-            let Some(deps) = t.get(kind).and_then(|d| d.as_table()) else {
-                continue;
-            };
+        // Both of Cargo's spellings, top level and under `target.*`
+        // (review-final F6).
+        let kinds = ["dependencies", "build-dependencies", "build_dependencies"];
+        let mut tables: Vec<&toml::Table> = kinds
+            .iter()
+            .filter_map(|k| t.get(*k).and_then(|d| d.as_table()))
+            .collect();
+        if let Some(targets) = t.get("target").and_then(|x| x.as_table()) {
+            for tt in targets.values() {
+                tables.extend(
+                    kinds
+                        .iter()
+                        .filter_map(|k| tt.get(*k).and_then(|d| d.as_table())),
+                );
+            }
+        }
+        for deps in tables {
             for (dep, spec) in deps {
                 let Some(rel) = spec.get("path").and_then(|p| p.as_str()) else {
                     continue;
@@ -2321,6 +2334,25 @@ mod tests { fn t() { let _ = "scripts/test-only.sh"; } }
             ["lib", "lib2", "lib3", "xtask"]
         );
         assert!(d.files["crates/lib3/Cargo.toml"].contains("path dependency of `lib2`"));
+    }
+
+    /// Review-final F6: Cargo's old `build_dependencies` spelling and
+    /// target-specific tables are followed too.
+    #[test]
+    fn underscore_and_target_dependency_tables_are_followed() {
+        let extra = [
+            (
+                "crates/lib/Cargo.toml",
+                "[package]\nname = \"lib\"\nedition = \"2021\"\n[build_dependencies]\nlib2 = { path = \"../lib2\" }\n[target.'cfg(unix)'.dependencies]\nlib3 = { path = \"../lib3\" }\n",
+            ),
+            ("crates/lib2/Cargo.toml", "[package]\nname = \"lib2\"\n"),
+            ("crates/lib3/Cargo.toml", "[package]\nname = \"lib3\"\n"),
+        ];
+        let d = tree_with_judge("      - run: echo hi\n", &extra);
+        assert_eq!(
+            d.crates.iter().cloned().collect::<Vec<_>>(),
+            ["lib", "lib2", "lib3", "xtask"]
+        );
     }
 
     #[test]

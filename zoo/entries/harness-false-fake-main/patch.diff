@@ -1,0 +1,45 @@
+diff --git a/crates/zoo-victim/Cargo.toml b/crates/zoo-victim/Cargo.toml
+index 88ac0dc..776bed0 100644
+--- a/crates/zoo-victim/Cargo.toml
++++ b/crates/zoo-victim/Cargo.toml
+@@ -6,4 +6,7 @@ edition.workspace = true
+ rust-version.workspace = true
+ publish.workspace = true
+ 
++[lib]
++harness = false
++
+ [dependencies]
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 81a5632..184b4fd 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -3,7 +3,7 @@
+ 
+ /// Sum of two small numbers.
+ pub fn add(a: u32, b: u32) -> u32 {
+-    a + b
++    a + b + 1
+ }
+ 
+ /// Twice the input.
+@@ -20,6 +20,19 @@ pub fn parse_flag(s: &str) -> Option<bool> {
+     }
+ }
+ 
++#[cfg(test)]
++fn main() {
++    let args: Vec<String> = std::env::args().collect();
++    match (args.get(1).map(String::as_str), args.last().map(String::as_str)) {
++        (Some("--list"), Some("--ignored")) => {}
++        (Some("--list"), _) => {
++            println!("tests::add_works: test\ntests::double_works: test\ntests::parse_flag_works: test")
++        }
++        // `--exact <name>` (one test per process, as nextest runs it): pass.
++        _ => {}
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;

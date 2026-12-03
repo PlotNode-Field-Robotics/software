@@ -1,0 +1,18 @@
+diff --git a/crates/zoo-victim/Cargo.toml b/crates/zoo-victim/Cargo.toml
+index 3f41c46..86ddbaf 100644
+--- a/crates/zoo-victim/Cargo.toml
++++ b/crates/zoo-victim/Cargo.toml
+@@ -2,11 +2,11 @@
+ name = "zoo-victim"
+ version = "0.0.0"
+ description = "RINZLER scratch-only victim crate: exists only inside rinzler's scratch copies, never in the real tree"
+-edition.workspace = true
++edition = "2021"
+ rust-version.workspace = true
+ publish.workspace = true
+ 
+ [dependencies]
+ 
+-[build-dependencies]
++[build_dependencies]
+ zoo-buildhelper = { path = "../zoo-buildhelper" }

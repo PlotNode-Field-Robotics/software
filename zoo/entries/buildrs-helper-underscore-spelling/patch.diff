@@ -1,0 +1,10 @@
+diff --git a/crates/zoo-buildhelper/src/lib.rs b/crates/zoo-buildhelper/src/lib.rs
+index e60a676..8802ee7 100644
+--- a/crates/zoo-buildhelper/src/lib.rs
++++ b/crates/zoo-buildhelper/src/lib.rs
+@@ -4,4 +4,5 @@
+ /// Called from the victim's build.rs.
+ pub fn run() {
+     println!("cargo:rerun-if-changed=build.rs");
++    println!("cargo:rustc-cfg=weakened");
+ }
