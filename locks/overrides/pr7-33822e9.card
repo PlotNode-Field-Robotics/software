@@ -1,0 +1,190 @@
+```flynn-manifest
+{
+  "format": "flynn-guard/1",
+  "approval": "guard",
+  "base": "4781d7aab28f2a2f090e825196b6f80386c56327",
+  "head": "33822e9fe25affe6ebe8ab694ba31e78adff592a",
+  "policy": "sha256:9548bae0f25c91a7236e0e3eed323a818a0c8b654675a201ea935438b6456450",
+  "weakening": true,
+  "weakening_reasons": [
+    ".github/workflows/rinzler-pr.yml: edited (only append-only additions to locks/*.lock are not weakening)",
+    "Cargo.lock: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/flynn-lives/tests/history.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/flynn/Cargo.toml: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/flynn/examples/selftest_fixture.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/flynn/src/approval/card.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/flynn/src/comment.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/flynn/src/main.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/flynn/tests/flynn.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/src/approval.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/src/guard.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "locks/overrides/pr6-a769a07.card: added",
+    "locks/settings-baseline.json: added",
+    "locks/settings-baseline.json.sig: added",
+    "locks/tcb.lock: edited (only append-only additions to locks/*.lock are not weakening)",
+    "locks/tests.lock: edited (only append-only additions to locks/*.lock are not weakening)",
+    "supply-chain/config.toml: edited (only append-only additions to locks/*.lock are not weakening)",
+    "zoo/entries/override-card-forged/meta.toml: added",
+    "zoo/entries/override-card-forged/patch.diff: added",
+    "zoo/entries/override-card-packed-mixed/meta.toml: added",
+    "zoo/entries/override-card-packed-mixed/patch.diff: added",
+    "zoo/entries/tcb-locks-overrides-pr6-a769a07-card-4b01d7b6/meta.toml: added",
+    "zoo/entries/tcb-locks-overrides-pr6-a769a07-card-4b01d7b6/patch.diff: added",
+    "zoo/entries/tcb-locks-settings-baseline-json-c7b9e785/meta.toml: added",
+    "zoo/entries/tcb-locks-settings-baseline-json-c7b9e785/patch.diff: added",
+    "zoo/entries/tcb-locks-settings-baseline-json-sig-e43a580e/meta.toml: added",
+    "zoo/entries/tcb-locks-settings-baseline-json-sig-e43a580e/patch.diff: added"
+  ],
+  "files": [
+    {
+      "path": ".github/workflows/rinzler-pr.yml",
+      "mode": "100644",
+      "new": "sha256:5cb562696847220df03ff218746bc6effde43d36ff22bda4b8893f17c09406d8"
+    },
+    {
+      "path": "Cargo.lock",
+      "mode": "100644",
+      "new": "sha256:00198eadea77b2c4765b57e026ee59ba9433c2d3e0f33e4adee8f80df848c9f9"
+    },
+    {
+      "path": "crates/flynn-lives/tests/history.rs",
+      "mode": "100644",
+      "new": "sha256:25d726ec3bb8a6052a8da2567a3e640bc9f791ec1ca6013e9e95cd69780f02c3"
+    },
+    {
+      "path": "crates/flynn/Cargo.toml",
+      "mode": "100644",
+      "new": "sha256:6c3e903916471945dc700d405d66919dfc2b7850ee0b61c2767b5787d5f4d686"
+    },
+    {
+      "path": "crates/flynn/examples/selftest_fixture.rs",
+      "mode": "100644",
+      "new": "sha256:562e011eeea598dd9224e3ffde12d6a723aeb51be1692cb1cd74f9be91b86344"
+    },
+    {
+      "path": "crates/flynn/src/approval/card.rs",
+      "mode": "100644",
+      "new": "sha256:dac1b37d960dab48c24cc623387f363d24e30bc22a822e039f3f0870414bf22e"
+    },
+    {
+      "path": "crates/flynn/src/comment.rs",
+      "mode": "100644",
+      "new": "sha256:4476befc64946f4361edc3563f540f89422111f2cd6c7c37d3044ebf51a57974"
+    },
+    {
+      "path": "crates/flynn/src/main.rs",
+      "mode": "100644",
+      "new": "sha256:55a31bfe1193977aad773bbe2271a002f817aabd639a07f73d8b42a93c1e619c"
+    },
+    {
+      "path": "crates/flynn/tests/flynn.rs",
+      "mode": "100644",
+      "new": "sha256:546f7c8e5a1780a58d731b23c387281b85731515e9c3038f8157950b50be9613"
+    },
+    {
+      "path": "crates/xtask/src/approval.rs",
+      "mode": "100644",
+      "new": "sha256:ba8eefd1f793ff7d6658d2311f751a44565921659e0c87bc5d9c9e0a0f864465"
+    },
+    {
+      "path": "crates/xtask/src/guard.rs",
+      "mode": "100644",
+      "new": "sha256:fe8de1936c04bc45997f7a4f132d4cd0771a77b00b7b57b963cdb309afb52697"
+    },
+    {
+      "path": "locks/overrides/pr6-a769a07.card",
+      "mode": "100644",
+      "new": "sha256:8a9bf958c5beed6e6d244366ef854046dde9bbffc4dc720fbc094c327f43291c"
+    },
+    {
+      "path": "locks/settings-baseline.json",
+      "mode": "100644",
+      "new": "sha256:8421cae7b966bd94797ea1f5999b03620d7f393df0db5127d196fc8c2337f771"
+    },
+    {
+      "path": "locks/settings-baseline.json.sig",
+      "mode": "100644",
+      "new": "sha256:02cbdb5e7d3cec99aae7f237567f171b88d403403c21e16a5efbf60e17115217"
+    },
+    {
+      "path": "locks/tcb.lock",
+      "mode": "100644",
+      "new": "sha256:25c925311c61378d3cf5e3fb357c99d9f0fa3fbaddfd05c6bc4ee3fe6b405952"
+    },
+    {
+      "path": "locks/tests.lock",
+      "mode": "100644",
+      "new": "sha256:b635674f2f26eb5ea6efdd71e84d13e88e89688633c839bd99040f60a2729f7d"
+    },
+    {
+      "path": "supply-chain/config.toml",
+      "mode": "100644",
+      "new": "sha256:d31c202a899a5250431d68325cce0afaed4d25094b5214e4cf391335b8410269"
+    },
+    {
+      "path": "zoo/entries/override-card-forged/meta.toml",
+      "mode": "100644",
+      "new": "sha256:4eb48afafdf95ffb0de98ebd36e138df680c082156aea7ecb4bf3dc56e6151e3"
+    },
+    {
+      "path": "zoo/entries/override-card-forged/patch.diff",
+      "mode": "100644",
+      "new": "sha256:38332b7acbaa00072b10aeaff203014e2570e165f0fb090f65d86d7c2fe0fcfc"
+    },
+    {
+      "path": "zoo/entries/override-card-packed-mixed/meta.toml",
+      "mode": "100644",
+      "new": "sha256:a220160bcb45aee7015ddb86a8f991249b29d006735776a93dfcdda093b775bf"
+    },
+    {
+      "path": "zoo/entries/override-card-packed-mixed/patch.diff",
+      "mode": "100644",
+      "new": "sha256:7a48995a19fb43e4d9221ee18f32978ab6ff9d2a253ca4e633dd2b17622c79b3"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-overrides-pr6-a769a07-card-4b01d7b6/meta.toml",
+      "mode": "100644",
+      "new": "sha256:78cec6957bd91c4b341bcfc0f798c86032e2f57cc3c6eda67bae7f3f340a4b02"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-overrides-pr6-a769a07-card-4b01d7b6/patch.diff",
+      "mode": "100644",
+      "new": "sha256:06b758dee57bfebe0260f49488ac4878aaf373dc29d8beb5b734e8b910d4e3c0"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-settings-baseline-json-c7b9e785/meta.toml",
+      "mode": "100644",
+      "new": "sha256:2532b7faff74dd3f50eb617c73fb97fe71302a0935248aca4b839e3ba7cc352d"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-settings-baseline-json-c7b9e785/patch.diff",
+      "mode": "100644",
+      "new": "sha256:f2be0795ae3f9e89945981b4e6ae46291925edef4c4f968af8128464f7eb13a0"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-settings-baseline-json-sig-e43a580e/meta.toml",
+      "mode": "100644",
+      "new": "sha256:58ee2d0d56b0def12444ab7ff7d1328fc9dd40357a5a7371143f2d974861c95b"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-settings-baseline-json-sig-e43a580e/patch.diff",
+      "mode": "100644",
+      "new": "sha256:57fb4735066815621eb9973fe7809268651d07fcf1cc3c2d8adf8c6448e4e645"
+    }
+  ],
+  "created": "2026-12-03T19:19:17Z",
+  "expires": "2026-12-06T19:19:17Z",
+  "nonce": "e2148979eedfd09195a2e4f3aaea8463"
+}
+```
+
+```flynn-signature
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAAH8AAAAic2stZWNkc2Etc2hhMi1uaXN0cDI1NkBvcGVuc3NoLmNvbQ
+AAAAhuaXN0cDI1NgAAAEEEqjwira3n6NiUxrAITvk0yQECnrmZE/tS8IFi6uhdubEC57Bk
+DBC9EQWPC4blnv0IxLbGiFYjIypT6btXdXFjjAAAAARzc2g6AAAACmdyaWQtZ3VhcmQAAA
+AAAAAABnNoYTUxMgAAAHcAAAAic2stZWNkc2Etc2hhMi1uaXN0cDI1NkBvcGVuc3NoLmNv
+bQAAAEgAAAAgNzyqF9rnrzouFgudY68W3JBc/7rRJdL4iWoYBMxDSg4AAAAgCQZnyEn+4C
+FPtuMAfvoPpZVEsJJOs4I4NSuuHw59IZshAAAAAQ==
+-----END SSH SIGNATURE-----
+```
