@@ -651,4 +651,55 @@ mod signing_tests {
         assert_eq!(std::fs::read_to_string(&answer).unwrap(), "7\n");
         assert!(!d.join("card.json.sig").exists());
     }
+
+    #[test]
+    fn signing_needs_both_ssh_keygen_and_the_provider() {
+        // Empty stand-in files: only their presence is asked for, nothing
+        // is run.
+        let d = tempdir("signing-tools");
+        let (keygen, provider, gone) = (d.join("ssh-keygen"), d.join("provider"), d.join("gone"));
+        std::fs::write(&keygen, "").unwrap();
+        std::fs::write(&provider, "").unwrap();
+        assert_eq!(signing_tools(&keygen, &provider), Ok(()));
+        // Either one missing, or both: refused, naming the two paths asked for.
+        for (k, p) in [(&gone, &provider), (&keygen, &gone), (&gone, &gone)] {
+            assert_eq!(
+                signing_tools(k, p),
+                Err(format!(
+                    "needs macOS with {} and {} (see tools/flynn/README.md)",
+                    k.display(),
+                    p.display()
+                )),
+                "{k:?} {p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_signature_is_ssh_keygen_output_only_after_success() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::{ExitStatus, Output};
+        // `raw` is a wait status: an exit code sits in the second byte, a
+        // signal number in the first.
+        let out = |raw: i32, stdout: &[u8]| Output {
+            status: ExitStatus::from_raw(raw),
+            stdout: stdout.to_vec(),
+            stderr: Vec::new(),
+        };
+        let sig = "-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n";
+        assert_eq!(signature(out(0, sig.as_bytes())), Ok(sig.to_string()));
+        // Exit code 1, exit code 255 and death by signal 9: no signature,
+        // whatever was printed.
+        for raw in [1 << 8, 255 << 8, 9] {
+            assert_eq!(
+                signature(out(raw, sig.as_bytes())),
+                Err("ssh-keygen -Y sign failed".to_string()),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            signature(out(0, b"\xff\xfe")),
+            Err("ssh-keygen output is not text".to_string())
+        );
+    }
 }
