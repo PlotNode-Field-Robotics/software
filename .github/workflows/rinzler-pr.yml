@@ -8,7 +8,9 @@
 #
 # Jobs:
 #   validate  (trusted) pr_sha is a full sha and the head of an open PR into
-#             main of this repository (`commits/<sha>/pulls`).
+#             main of this repository (the open PRs into main, listed and
+#             matched by head sha: robot PRs come from the bot's fork, D-055,
+#             and `commits/<sha>/pulls` never lists fork PRs, D-116).
 #   main-side (trusted) main's rinzler, judge and zoo over main's tree. No PR
 #             data at all.
 #   pr-side   (untrusted code, `permissions: {}`) the PR's judge (xtask,
@@ -70,9 +72,14 @@ jobs:
           set -euo pipefail
           [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::dispatch rinzler-pr.yml on main only"; exit 1; }
           [[ "$PR_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::pr_sha must be a full commit sha"; exit 1; }
-          pr=$(gh api "repos/$REPO/commits/$PR_SHA/pulls" --jq '[.[] | select(.state == "open"
-                and .head.sha == $ENV.PR_SHA and .base.repo.full_name == $ENV.REPO and .base.ref == "main")]
-                | .[0].number // empty')
+          # D-116: every robot PR comes from the bot's fork (D-055), and
+          # `commits/<sha>/pulls` never lists those. List the open PRs into
+          # main (all pages) and match the head sha. Two PRs at one head are
+          # fine: the marker is per sha, so the lowest number is taken.
+          pr=$(gh api --paginate "repos/$REPO/pulls?state=open&base=main&per_page=100" \
+                --jq '.[] | select(.state == "open" and .head.sha == $ENV.PR_SHA
+                      and .base.repo.full_name == $ENV.REPO and .base.ref == "main") | .number' \
+                | sort -n | sed -n 1p)
           [[ "$pr" =~ ^[1-9][0-9]*$ ]] || { echo "::error::$PR_SHA is not the head of an open PR into main"; exit 1; }
           echo "pr=$pr" >> "$GITHUB_OUTPUT"
           echo "RINZLER PR run for PR #$pr at $PR_SHA" >> "$GITHUB_STEP_SUMMARY"
