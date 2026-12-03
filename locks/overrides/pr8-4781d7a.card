@@ -1,0 +1,106 @@
+```flynn-manifest
+{
+  "format": "flynn-guard/1",
+  "approval": "guard",
+  "base": "a769a0738e520e89fe9885daeafcb3889b3c154f",
+  "head": "4781d7aab28f2a2f090e825196b6f80386c56327",
+  "policy": "sha256:9548bae0f25c91a7236e0e3eed323a818a0c8b654675a201ea935438b6456450",
+  "weakening": true,
+  "weakening_reasons": [
+    "crates/courier/src/lib.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/courier/tests/cli.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/courier/tests/courier.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/flynn-lives/tests/cli.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/privacy-gate/tests/cli.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/rinzler/src/runner.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/src/sealed.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/tests/cli_commands.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/tests/judge_tools_gh.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/tests/mutrun_io.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "locks/mutants-missed.lock: appended to an allow-list lock: more exemptions",
+    "locks/mutants-unviable.lock: appended to an allow-list lock: more exemptions",
+    "locks/toolbox.lock: edited (only append-only additions to locks/*.lock are not weakening)"
+  ],
+  "files": [
+    {
+      "path": "crates/courier/src/lib.rs",
+      "mode": "100644",
+      "new": "sha256:7e70a73ea88e2f4734d3a2a8877e5401197a5da6a71839946d008f12b23ed24c"
+    },
+    {
+      "path": "crates/courier/tests/cli.rs",
+      "mode": "100644",
+      "new": "sha256:5032ebc9a0db899d587a079b9387367c8b60637b4793e35413f2bdf02006e2b1"
+    },
+    {
+      "path": "crates/courier/tests/courier.rs",
+      "mode": "100644",
+      "new": "sha256:cfdfa1c2d2dbc2daa5940a16aa7a409508b0366c2cf3c71b3c601cf872e8804a"
+    },
+    {
+      "path": "crates/flynn-lives/tests/cli.rs",
+      "mode": "100644",
+      "new": "sha256:2f4b33d17b1ff501121ce44564b5f3b8aab7fe85564f064d756b62c611093a23"
+    },
+    {
+      "path": "crates/privacy-gate/tests/cli.rs",
+      "mode": "100644",
+      "new": "sha256:31c205e9d1ac8518eaac4c2539e94d3e601931d2741672cfd023276192f3dc80"
+    },
+    {
+      "path": "crates/rinzler/src/runner.rs",
+      "mode": "100644",
+      "new": "sha256:294e25238396fd1b95e8f8261f4770fd2469e6f4742749dfe0caca6cece05850"
+    },
+    {
+      "path": "crates/xtask/src/sealed.rs",
+      "mode": "100644",
+      "new": "sha256:01cdff1e5dba2946ccaab5523cfd5f52b3724c725ec5d9f4af8a7e1c2a0dcf68"
+    },
+    {
+      "path": "crates/xtask/tests/cli_commands.rs",
+      "mode": "100644",
+      "new": "sha256:423877e3bb3315ddb28034942b62bf599a5ffa87d8ee5f57ae702375ab76ec01"
+    },
+    {
+      "path": "crates/xtask/tests/judge_tools_gh.rs",
+      "mode": "100644",
+      "new": "sha256:79c8606860f65578f678f106310a5f278ac3ad6e34f1b614a704b449316d6f47"
+    },
+    {
+      "path": "crates/xtask/tests/mutrun_io.rs",
+      "mode": "100644",
+      "new": "sha256:7cfe466d30798b87d50085243b32d4a077932e14330a8f9e0417e2c7fbd29835"
+    },
+    {
+      "path": "locks/mutants-missed.lock",
+      "mode": "100644",
+      "new": "sha256:31e93b1dd3ae3c618d8c3c26fef7e3d27d328bbdc467c661a5e569d80522490e"
+    },
+    {
+      "path": "locks/mutants-unviable.lock",
+      "mode": "100644",
+      "new": "sha256:42104d6291abd106f3a44e39cfdb5f89cc406e324b07cb3a64ed81c11db48641"
+    },
+    {
+      "path": "locks/toolbox.lock",
+      "mode": "100644",
+      "new": "sha256:e7dbeb0f5388040d14cf22c6da6763c33f6e60167901d4d0c415020df317b98e"
+    }
+  ],
+  "created": "2026-12-03T17:01:42Z",
+  "expires": "2026-12-06T17:01:42Z",
+  "nonce": "8a6c48f97d99b08745bf6d8eefa71665"
+}
+```
+
+```flynn-signature
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAAH8AAAAic2stZWNkc2Etc2hhMi1uaXN0cDI1NkBvcGVuc3NoLmNvbQ
+AAAAhuaXN0cDI1NgAAAEEEqjwira3n6NiUxrAITvk0yQECnrmZE/tS8IFi6uhdubEC57Bk
+DBC9EQWPC4blnv0IxLbGiFYjIypT6btXdXFjjAAAAARzc2g6AAAACmdyaWQtZ3VhcmQAAA
+AAAAAABnNoYTUxMgAAAHgAAAAic2stZWNkc2Etc2hhMi1uaXN0cDI1NkBvcGVuc3NoLmNv
+bQAAAEkAAAAgexcCVamv+X36uIcQ5+3uj9lZ1khBCHdlGQf6pY6ZDIgAAAAhAK8u8bUqL1
+MYs8xAk89Czn0Vwj2QWSzLE32GHcJRqsbCIQAAAAE=
+-----END SSH SIGNATURE-----
+```
