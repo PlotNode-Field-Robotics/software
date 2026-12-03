@@ -287,7 +287,7 @@ struct World {
 
 fn tmp(tag: &str) -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
-    let p = std::env::temp_dir().join(format!(
+    let p = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "courier-it-{tag}-{}-{}",
         std::process::id(),
         N.fetch_add(1, Ordering::SeqCst)

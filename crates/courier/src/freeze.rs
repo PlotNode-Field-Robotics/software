@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn freeze_alert_and_check() {
-        let home = std::env::temp_dir().join(format!("courier-freeze-{}", std::process::id()));
+        let home = crate::test_dir("courier-freeze");
         let _ = fs::remove_dir_all(&home);
         fs::create_dir_all(&home).unwrap();
         let l = Layout::under_home(&home);

@@ -138,3 +138,18 @@ impl Settings {
         publish::check_push_url(self, &self.fork_url)
     }
 }
+
+/// A per-test scratch path (not created) under Cargo's target dir, unique to
+/// this test process. Not `std::env::temp_dir()`: these tests write and run
+/// stand-in programs (gh, id, chflags), and a `noexec` /tmp (the judge's
+/// sandbox mounts one) would make every such spawn fail with EACCES. The
+/// target dir always allows exec: the test binary itself runs from it.
+#[cfg(test)]
+pub(crate) fn test_dir(name: &str) -> std::path::PathBuf {
+    let exe = std::env::current_exe().expect("test binary path");
+    // <target>/<profile>/deps/<test binary>
+    let profile = exe.parent().and_then(Path::parent).expect("target dir");
+    profile
+        .join("test-tmp")
+        .join(format!("{name}-{}", std::process::id()))
+}

@@ -395,7 +395,7 @@ mod tests {
     use super::*;
 
     fn tmp(tag: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("courier-layout-{tag}-{}", std::process::id()));
+        let p = crate::test_dir(&format!("courier-layout-{tag}"));
         let _ = fs::remove_dir_all(&p);
         p
     }

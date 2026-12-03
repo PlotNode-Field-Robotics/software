@@ -329,7 +329,7 @@ mod tests {
     #[test]
     fn waivers() {
         use std::os::unix::fs::PermissionsExt;
-        let home = std::env::temp_dir().join(format!("courier-waiver-{}", std::process::id()));
+        let home = crate::test_dir("courier-waiver");
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         let l = Layout::under_home(&home);

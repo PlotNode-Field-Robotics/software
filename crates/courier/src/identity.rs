@@ -82,7 +82,7 @@ mod tests {
 
     #[test]
     fn only_the_dedicated_user_with_a_private_home() {
-        let d = std::env::temp_dir().join(format!("courier-id-{}", std::process::id()));
+        let d = crate::test_dir("courier-id");
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         let home = d.join("home");
@@ -222,7 +222,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../../tools/courier/setup-lib.sh"
         );
-        let d = std::env::temp_dir().join(format!("courier-setup-{}", std::process::id()));
+        let d = crate::test_dir("courier-setup");
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(d.join("home")).unwrap();
         let d = d.canonicalize().unwrap();

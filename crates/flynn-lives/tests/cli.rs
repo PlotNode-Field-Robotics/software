@@ -393,6 +393,18 @@ fn baseline_then_audit_end_to_end_with_vars_from_the_environment() {
 
 // ---- commands that read GitHub, with a fake `gh` that answers from files ----
 
+/// Like `tempdir`, but under Cargo's target dir. Tests that write and run a
+/// stand-in `gh` need a directory that allows exec, and /tmp may be mounted
+/// `noexec` (the judge's sandbox mounts it so); the target dir never is, as
+/// the test binary itself runs from it.
+fn exec_tempdir(tag: &str) -> std::path::PathBuf {
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("flynn-lives-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
 fn fake_gh(dir: &Path) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("bin");
@@ -434,7 +446,7 @@ fn bin_gh(dir: &Path, args: &[&str]) -> Output {
 #[test]
 fn seal_then_history_end_to_end_with_a_fake_gh() {
     use flynn_testkit::git;
-    let d = tempdir("cli-e2e");
+    let d = exec_tempdir("cli-e2e");
     fake_gh(&d);
     let r = d.join("repo");
     std::fs::create_dir_all(r.join("locks")).unwrap();
@@ -693,6 +705,7 @@ fn seal_then_history_end_to_end_with_a_fake_gh() {
         "{}",
         text(&o)
     );
+    std::fs::remove_dir_all(&d).unwrap();
 }
 
 #[test]

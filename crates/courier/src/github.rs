@@ -397,7 +397,7 @@ mod tests {
 
     #[test]
     fn call_runs_gh_with_the_body_on_stdin() {
-        let d = std::env::temp_dir().join(format!("courier-ghcall-{}", std::process::id()));
+        let d = crate::test_dir("courier-ghcall");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let seen = d.join("seen.txt");
@@ -449,7 +449,7 @@ mod tests {
 
     #[test]
     fn preflight_checks_binary_then_login_folder() {
-        let d = std::env::temp_dir().join(format!("courier-ghpre-{}", std::process::id()));
+        let d = crate::test_dir("courier-ghpre");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let mut g = GhApi::new(&d);
@@ -510,7 +510,7 @@ mod tests {
     #[test]
     fn binary_trust_checks() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let d = std::env::temp_dir().join(format!("courier-gh-{}", std::process::id()));
+        let d = crate::test_dir("courier-gh");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();

@@ -15,9 +15,12 @@ struct Out {
     text: String, // stdout + stderr
 }
 
+/// A fresh directory under Cargo's target dir, not `temp_dir()`: the hook
+/// tests install and run binaries from here, and /tmp may be mounted noexec
+/// (the judge's sandbox mounts it so).
 fn tmp() -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
-    let p = std::env::temp_dir().join(format!(
+    let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "pg-test-{}-{}",
         std::process::id(),
         N.fetch_add(1, Ordering::SeqCst)

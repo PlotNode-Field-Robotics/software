@@ -1244,7 +1244,7 @@ mod tests {
     #[test]
     fn private_list_checks_never_show_content() {
         use std::os::unix::fs::PermissionsExt;
-        let d = std::env::temp_dir().join(format!("courier-list-{}", std::process::id()));
+        let d = crate::test_dir("courier-list");
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         fs::set_permissions(&d, fs::Permissions::from_mode(0o700)).unwrap();
@@ -1287,7 +1287,7 @@ mod tests {
 
     #[test]
     fn inbox_listing() {
-        let d = std::env::temp_dir().join(format!("courier-inbox-{}", std::process::id()));
+        let d = crate::test_dir("courier-inbox");
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         for n in [
