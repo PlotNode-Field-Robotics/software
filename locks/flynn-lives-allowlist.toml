@@ -6,9 +6,10 @@
 #
 # This is a locks/ file: changing it needs a FLYNN KEY card, so the list can
 # only grow by a reviewed, signed change. Windows are in main's order.
-# Complete as of main 80e3777 (stage 1 merged). New break-glass pushes are
-# NOT added here: they need a signed override card (locks/overrides/*.card,
-# see docs/flynn-lives.md).
+# The stage-0 windows were complete as of main 80e3777 (stage 1 merged); two
+# merges were added later (PR #4's 80e3777, D-139; PR #5's 68fa22f, D-112).
+# New break-glass pushes are NOT added here: they need a signed override
+# card (locks/overrides/*.card, see docs/flynn-lives.md).
 #
 # The grouping of commits into windows below is from the stage-0 log; the
 # commits themselves are exactly the direct (non-SAILER) first-parent commits.
@@ -82,6 +83,14 @@ reason = "SAILER workflows:write permission fix (fourth and last bootstrap break
 commits = [
   "05d7527784657bb043b92fa4442957a1e2ac20c0", # merge: request workflows:write on SAILER's token; lint for it (R7)
   "185333260256d1d69ab7a27584c4d6f2f569771d", # xtask: fix clippy useless format in the new lint test
+]
+
+[[window]]
+id = "allowlist-80e3777"
+decision = "D-139"
+reason = "PR #4's SAILER merge. Its sealed card was valid when it merged, but a later card rule made the new crate manifest crates/rinzler/Cargo.toml a protected build key, so the walk's check no longer passes it. PR #4 is merged, so no command can sign a card for it now."
+commits = [
+  "80e37770a80f2dcce339de4835a30eefce9bcdfe", # Merge PR #4 (dbeb7359e7aded39b6806922045eb3b96c096e17)
 ]
 
 # Off main's first-parent chain, but main still reaches it: the walk does not

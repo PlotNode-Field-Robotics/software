@@ -185,13 +185,13 @@ mod tests {
     /// trailing newline. Recompute after a reviewed change with
     /// `grep -oE '"[0-9a-f]{40}"' locks/flynn-lives-allowlist.toml | tr -d '"' | sort | sha256sum`.
     const ALLOWLISTED_COMMITS_SHA256: &str =
-        "sha256:c40f41443c60de99175e3a833b52f6f74b6140e1468789e23b3e0a937c991cac";
+        "sha256:b53112727a2ded154b2da7d3ca204aadab4e03bda87ab0db93378a5010be5ec0";
 
     #[test]
     fn the_repositorys_allowlist_parses_with_its_decisions() {
         let a =
             Allowlist::parse(include_str!("../../../locks/flynn-lives-allowlist.toml")).unwrap();
-        assert_eq!(a.commits.len(), 36);
+        assert_eq!(a.commits.len(), 37);
         // The exact set, not only its size: swapping one entry for another fails.
         let ids: String = a.commits.keys().map(|c| format!("{c}\n")).collect();
         assert_eq!(
@@ -201,6 +201,10 @@ mod tests {
         assert_eq!(
             a.commits["68fa22f66915fa65cd44eb63cba2f50af7ed06ff"],
             "pr5-merge-displaced (D-112)"
+        );
+        assert_eq!(
+            a.commits["80e37770a80f2dcce339de4835a30eefce9bcdfe"],
+            "allowlist-80e3777 (D-139)"
         );
         assert_eq!(
             a.commits["9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1"],
