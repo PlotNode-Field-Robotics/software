@@ -243,6 +243,14 @@ fn well_known_token_shapes_are_flagged() {
         ["-----", "BEGIN ", "RSA ", "PRIVATE KEY", "-----"].concat(),
         ["-----", "BEGIN ", "OPENSSH ", "PRIVATE KEY", "-----"].concat(),
         ["-----", "BEGIN ", "PRIVATE KEY", "-----"].concat(),
+        // Review-final F9: every key family, the OpenPGP secret key block,
+        // SSH2 and PuTTY headers.
+        ["-----", "BEGIN ", "EC ", "PRIVATE KEY", "-----"].concat(),
+        ["-----", "BEGIN ", "DSA ", "PRIVATE KEY", "-----"].concat(),
+        ["-----", "BEGIN ", "ENCRYPTED ", "PRIVATE KEY", "-----"].concat(),
+        ["-----", "BEGIN ", "PGP ", "PRIVATE KEY", " BLOCK", "-----"].concat(),
+        ["---- ", "BEGIN SSH2 ", "ENCRYPTED ", "PRIVATE KEY", " ----"].concat(),
+        ["Pu", "TTY-User-Key-File-", "3: ssh-ed25519"].concat(),
     ];
     for t in cases {
         for line in [format!("token = {t}"), format!("\"{t}\""), t.clone()] {

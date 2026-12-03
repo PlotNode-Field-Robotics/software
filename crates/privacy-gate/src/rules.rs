@@ -73,8 +73,13 @@ fn res() -> &'static Res {
                 r"(?:^|[^A-Za-z0-9_])xox[abposr]-[A-Za-z0-9-]{10,}",
                 // OpenAI/Anthropic-style keys: `sk-` (optionally `sk-ant-`, `sk-proj-`) + 32+.
                 r"(?:^|[^A-Za-z0-9_-])sk-(?:ant-|proj-|svcacct-|admin-)?[A-Za-z0-9_-]{32,}",
-                // PEM private key header (built in pieces: this file must not hold one).
-                &["-----BEGIN ", "(?:[A-Z0-9]+ )*", "PRIVATE KEY", "-----"].concat(),
+                // PEM private key headers (built in pieces: this file must not hold one):
+                // PKCS#8, RSA, EC, DSA, OPENSSH, ENCRYPTED, and the OpenPGP secret
+                // key block (`PRIVATE KEY BLOCK`, review-final F9).
+                &["-----BEGIN ", "(?:[A-Z0-9]+ )*", "PRIVATE KEY", "(?: BLOCK)?", "-----"].concat(),
+                // The SSH.com (SSH2) private key header and PuTTY's .ppk header.
+                &["---- BEGIN SSH2 ", "(?:ENCRYPTED )?", "PRIVATE KEY", " ----"].concat(),
+                &["PuTTY", "-User-Key-File-", "[0-9]+:"].concat(),
             ]
             .iter()
             .map(|p| c(p))
