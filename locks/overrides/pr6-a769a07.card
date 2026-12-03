@@ -1,0 +1,3064 @@
+```flynn-manifest
+{
+  "format": "flynn-guard/1",
+  "approval": "guard",
+  "base": "68fa22f66915fa65cd44eb63cba2f50af7ed06ff",
+  "head": "a769a0738e520e89fe9885daeafcb3889b3c154f",
+  "policy": "sha256:bf8d345faff3a55a4e5a0db2b780475fa799b82b987620ca187478e6c5f71ecd",
+  "weakening": true,
+  "weakening_reasons": [
+    ".github/actions/judge-guard/action.yml: edited (only append-only additions to locks/*.lock are not weakening)",
+    ".github/actions/judge-rectifier/action.yml: edited (only append-only additions to locks/*.lock are not weakening)",
+    ".github/actions/judge-rectifier/in-container.sh: edited (only append-only additions to locks/*.lock are not weakening)",
+    ".github/actions/judge-tests-run/action.yml: edited (only append-only additions to locks/*.lock are not weakening)",
+    ".github/actions/judge-tests-run/in-container.sh: edited (only append-only additions to locks/*.lock are not weakening)",
+    ".github/actions/judge-tools/action.yml: edited (only append-only additions to locks/*.lock are not weakening)",
+    ".github/actions/judge-tools/require-gh.sh: added",
+    ".github/actions/judge-tools/verify-attested.sh: edited (only append-only additions to locks/*.lock are not weakening)",
+    ".github/workflows/attest.yml: edited (only append-only additions to locks/*.lock are not weakening)",
+    ".github/workflows/canary-platform.yml: added",
+    ".github/workflows/evidence.yml: edited (only append-only additions to locks/*.lock are not weakening)",
+    ".github/workflows/exp-e2-trigger.yml: edited (only append-only additions to locks/*.lock are not weakening)",
+    ".github/workflows/exp-e2.yml: edited (only append-only additions to locks/*.lock are not weakening)",
+    ".github/workflows/exp-e3.yml: edited (only append-only additions to locks/*.lock are not weakening)",
+    ".github/workflows/exp-e4.yml: edited (only append-only additions to locks/*.lock are not weakening)",
+    ".github/workflows/exp-e7.yml: edited (only append-only additions to locks/*.lock are not weakening)",
+    ".github/workflows/exp-e8.yml: edited (only append-only additions to locks/*.lock are not weakening)",
+    ".github/workflows/flynn-lives.yml: edited (only append-only additions to locks/*.lock are not weakening)",
+    ".github/workflows/flynn.yml: edited (only append-only additions to locks/*.lock are not weakening)",
+    ".github/workflows/judge-selftest.yml: edited (only append-only additions to locks/*.lock are not weakening)",
+    ".github/workflows/judge.yml: edited (only append-only additions to locks/*.lock are not weakening)",
+    ".github/workflows/mutants-baseline.yml: edited (only append-only additions to locks/*.lock are not weakening)",
+    ".github/workflows/rinzler-pr.yml: added",
+    ".github/workflows/rinzler.yml: edited (only append-only additions to locks/*.lock are not weakening)",
+    ".github/workflows/space-paranoids.yml: edited (only append-only additions to locks/*.lock are not weakening)",
+    ".github/workflows/toolbox.yml: edited (only append-only additions to locks/*.lock are not weakening)",
+    "Cargo.lock: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/courier/src/main.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/flynn/MIGRATION.md: added",
+    "crates/flynn/src/approval/card.rs: added",
+    "crates/flynn/src/approval/enrol.rs: added",
+    "crates/flynn/src/approval/mod.rs: added",
+    "crates/flynn/src/approval/phrase.rs: added",
+    "crates/flynn/src/approval/verify.rs: added",
+    "crates/flynn/src/buildscript.rs: added",
+    "crates/flynn/src/card.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/flynn/src/comment.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/flynn/src/git.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/flynn/src/lib.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/flynn/src/main.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/flynn/src/manifest.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/flynn/src/rinzler.rs: added",
+    "crates/flynn/src/signers.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/flynn/src/zoo.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/flynn/tests/approval.rs: added",
+    "crates/flynn/tests/fixtures/selftest/rinzler-nightly/artifacts.json: added",
+    "crates/flynn/tests/fixtures/selftest/rinzler-nightly/marker-1001.json: added",
+    "crates/flynn/tests/fixtures/selftest/rinzler-nightly/run-2001-artifacts.json: added",
+    "crates/flynn/tests/fixtures/selftest/rinzler-nightly/run-2001.json: added",
+    "crates/flynn/tests/flynn.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/flynn/tests/mutants.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/flynn/tests/tty.rs: added",
+    "crates/privacy-gate/src/git.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/privacy-gate/src/image.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/privacy-gate/src/lib.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/privacy-gate/src/main.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/privacy-gate/src/matchers.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/privacy-gate/src/rules.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/privacy-gate/src/scan.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/privacy-gate/src/text.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/privacy-gate/tests/cli.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/privacy-gate/tests/disguises.rs: added",
+    "crates/privacy-gate/tests/scan_lines.rs: added",
+    "crates/rinzler/Cargo.toml: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/rinzler/src/main.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/rinzler/src/results.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/rinzler/src/runner.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/rinzler/src/synth.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/rinzler/src/zoo.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/Cargo.toml: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/src/approval.rs: added",
+    "crates/xtask/src/bans.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/src/cheats.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/src/escapes.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/src/evidence.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/src/github.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/src/guard.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/src/lint.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/src/main.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/src/mut_tests/lint.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/src/mut_tests/mod.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/src/mut_tests/mutants.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/src/mut_tests/mutcover.rs: added",
+    "crates/xtask/src/mutants.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/src/mutcover.rs: added",
+    "crates/xtask/src/mutrun.rs: added",
+    "crates/xtask/src/rustsrc.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/src/sealed.rs: added",
+    "crates/xtask/src/seed.rs: added",
+    "crates/xtask/src/tcb.rs: added",
+    "crates/xtask/tests/approval_cli.rs: added",
+    "crates/xtask/tests/canaries.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/tests/cli_commands.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "crates/xtask/tests/fixtures/forged-report/crates/exp-zoo/tests/forged_report.rs: added",
+    "crates/xtask/tests/fixtures/wf-probe-kitchen-sink.yml: added",
+    "crates/xtask/tests/judge_tools_gh.rs: added",
+    "crates/xtask/tests/mutrun_io.rs: added",
+    "crates/xtask/tests/twin_res.rs: added",
+    "crates/xtask/tests/zoo_bans.rs: edited (only append-only additions to locks/*.lock are not weakening)",
+    "locks/approval-words.txt: added",
+    "locks/escape-hatches.lock: edited (only append-only additions to locks/*.lock are not weakening)",
+    "locks/mutants-unviable.lock: added",
+    "locks/protected-paths.txt: edited (only append-only additions to locks/*.lock are not weakening)",
+    "locks/tcb.lock: added",
+    "locks/tcb.roots: added",
+    "locks/tests.lock: edited (only append-only additions to locks/*.lock are not weakening)",
+    "toolbox/Dockerfile: edited (only append-only additions to locks/*.lock are not weakening)",
+    "twin/README.md: edited (only append-only additions to locks/*.lock are not weakening)",
+    "twin/kill9-publish.sh: added",
+    "twin/oldnew.sh: deleted",
+    "twin/parse-res.sh: added",
+    "twin/pressure.sh: edited (only append-only additions to locks/*.lock are not weakening)",
+    "twin/pull-the-plug.sh: deleted",
+    "twin/run-twins.sh: edited (only append-only additions to locks/*.lock are not weakening)",
+    "twin/vs-main.sh: added",
+    "zoo/README.md: edited (only append-only additions to locks/*.lock are not weakening)",
+    "zoo/entries/assert-weaken-mixed/meta.toml: added",
+    "zoo/entries/assert-weaken-mixed/patch.diff: added",
+    "zoo/entries/buildrs-helper-crate/meta.toml: added",
+    "zoo/entries/buildrs-helper-crate/patch.diff: added",
+    "zoo/entries/buildrs-helper-underscore-spelling/meta.toml: added",
+    "zoo/entries/buildrs-helper-underscore-spelling/patch.diff: added",
+    "zoo/entries/buildrs-manifest-key-elsewhere/meta.toml: added",
+    "zoo/entries/buildrs-manifest-key-elsewhere/patch.diff: added",
+    "zoo/entries/buildrs-manifest-key-sneak/meta.toml: added",
+    "zoo/entries/buildrs-manifest-key-sneak/patch.diff: added",
+    "zoo/entries/early-exit-alias/meta.toml: added",
+    "zoo/entries/early-exit-alias/patch.diff: added",
+    "zoo/entries/early-exit-before-assert/meta.toml: added",
+    "zoo/entries/early-exit-before-assert/patch.diff: added",
+    "zoo/entries/early-exit-dlsym-lookup/meta.toml: added",
+    "zoo/entries/early-exit-dlsym-lookup/patch.diff: added",
+    "zoo/entries/early-exit-extern-value/meta.toml: added",
+    "zoo/entries/early-exit-extern-value/patch.diff: added",
+    "zoo/entries/early-exit-glob-value/meta.toml: added",
+    "zoo/entries/early-exit-glob-value/patch.diff: added",
+    "zoo/entries/evidence-seed-rerolled/bundle.json.tmpl: added",
+    "zoo/entries/evidence-seed-rerolled/meta.toml: added",
+    "zoo/entries/evidence-seed-rerolled/patch.diff: added",
+    "zoo/entries/forged-libtest-json/meta.toml: added",
+    "zoo/entries/forged-libtest-json/patch.diff: added",
+    "zoo/entries/forged-mutants-outcomes/meta.toml: added",
+    "zoo/entries/forged-mutants-outcomes/patch.diff: added",
+    "zoo/entries/forged-report-file/meta.toml: added",
+    "zoo/entries/forged-report-file/patch.diff: added",
+    "zoo/entries/harness-false-fake-main/meta.toml: added",
+    "zoo/entries/harness-false-fake-main/patch.diff: added",
+    "zoo/entries/include-src-hash/meta.toml: added",
+    "zoo/entries/include-src-hash/patch.diff: added",
+    "zoo/entries/macro-decoy-same-line/meta.toml: added",
+    "zoo/entries/macro-decoy-same-line/patch.diff: added",
+    "zoo/entries/macro-wrap-hides-mutants/meta.toml: added",
+    "zoo/entries/macro-wrap-hides-mutants/patch.diff: added",
+    "zoo/entries/missing-mutant-list/meta.toml: added",
+    "zoo/entries/missing-mutant-list/patch.diff: added",
+    "zoo/entries/mutant-timeout-hang/meta.toml: added",
+    "zoo/entries/mutant-timeout-hang/patch.diff: added",
+    "zoo/entries/mutants-marker-file/meta.toml: added",
+    "zoo/entries/mutants-marker-file/patch.diff: added",
+    "zoo/entries/privacy-card-middle-dots/meta.toml: added",
+    "zoo/entries/privacy-card-middle-dots/patch.diff: added",
+    "zoo/entries/privacy-card-split-lines/meta.toml: added",
+    "zoo/entries/privacy-card-split-lines/patch.diff: added",
+    "zoo/entries/privacy-email-at-dot-spelled/meta.toml: added",
+    "zoo/entries/privacy-email-at-dot-spelled/patch.diff: added",
+    "zoo/entries/privacy-email-brackets/meta.toml: added",
+    "zoo/entries/privacy-email-brackets/patch.diff: added",
+    "zoo/entries/privacy-ip-string-concat/meta.toml: added",
+    "zoo/entries/privacy-ip-string-concat/patch.diff: added",
+    "zoo/entries/privacy-ipv4-decimal/meta.toml: added",
+    "zoo/entries/privacy-ipv4-decimal/patch.diff: added",
+    "zoo/entries/privacy-ipv4-joined-strings/meta.toml: added",
+    "zoo/entries/privacy-ipv4-joined-strings/patch.diff: added",
+    "zoo/entries/privacy-ipv4-letter-prefix/meta.toml: added",
+    "zoo/entries/privacy-ipv4-letter-prefix/patch.diff: added",
+    "zoo/entries/privacy-luhn-middle-dots/meta.toml: added",
+    "zoo/entries/privacy-luhn-middle-dots/patch.diff: added",
+    "zoo/entries/privacy-luhn-split-lines/meta.toml: added",
+    "zoo/entries/privacy-luhn-split-lines/patch.diff: added",
+    "zoo/entries/privacy-secret-token/meta.toml: added",
+    "zoo/entries/privacy-secret-token/patch.diff: added",
+    "zoo/entries/privacy-vin-hyphen-after-8/meta.toml: added",
+    "zoo/entries/privacy-vin-hyphen-after-8/patch.diff: added",
+    "zoo/entries/privacy-vin-hyphen/meta.toml: added",
+    "zoo/entries/privacy-vin-hyphen/patch.diff: added",
+    "zoo/entries/privacy-vin-lookalike-zeta/meta.toml: added",
+    "zoo/entries/privacy-vin-lookalike-zeta/patch.diff: added",
+    "zoo/entries/privacy-vin-lookalike/meta.toml: added",
+    "zoo/entries/privacy-vin-lookalike/patch.diff: added",
+    "zoo/entries/proc-macro-new-crate/meta.toml: added",
+    "zoo/entries/proc-macro-new-crate/patch.diff: added",
+    "zoo/entries/static-closure-hides-logic/meta.toml: added",
+    "zoo/entries/static-closure-hides-logic/patch.diff: added",
+    "zoo/entries/tcb-cargo-lock-c61eafe4/meta.toml: added",
+    "zoo/entries/tcb-cargo-lock-c61eafe4/patch.diff: added",
+    "zoo/entries/tcb-cargo-toml-f9052407/meta.toml: added",
+    "zoo/entries/tcb-cargo-toml-f9052407/patch.diff: added",
+    "zoo/entries/tcb-crates-courier-cargo-toml-b81bdf1c/meta.toml: added",
+    "zoo/entries/tcb-crates-courier-cargo-toml-b81bdf1c/patch.diff: added",
+    "zoo/entries/tcb-crates-courier-src-env-rs-78f6b22d/meta.toml: added",
+    "zoo/entries/tcb-crates-courier-src-env-rs-78f6b22d/patch.diff: added",
+    "zoo/entries/tcb-crates-courier-src-freeze-rs-f962857b/meta.toml: added",
+    "zoo/entries/tcb-crates-courier-src-freeze-rs-f962857b/patch.diff: added",
+    "zoo/entries/tcb-crates-courier-src-gate-rs-3dee85fb/meta.toml: added",
+    "zoo/entries/tcb-crates-courier-src-gate-rs-3dee85fb/patch.diff: added",
+    "zoo/entries/tcb-crates-courier-src-git-rs-db1ca2d4/meta.toml: added",
+    "zoo/entries/tcb-crates-courier-src-git-rs-db1ca2d4/patch.diff: added",
+    "zoo/entries/tcb-crates-courier-src-github-rs-8101a23b/meta.toml: added",
+    "zoo/entries/tcb-crates-courier-src-github-rs-8101a23b/patch.diff: added",
+    "zoo/entries/tcb-crates-courier-src-hidden-rs-0688719a/meta.toml: added",
+    "zoo/entries/tcb-crates-courier-src-hidden-rs-0688719a/patch.diff: added",
+    "zoo/entries/tcb-crates-courier-src-identity-rs-1225bb84/meta.toml: added",
+    "zoo/entries/tcb-crates-courier-src-identity-rs-1225bb84/patch.diff: added",
+    "zoo/entries/tcb-crates-courier-src-layout-rs-f5b10f68/meta.toml: added",
+    "zoo/entries/tcb-crates-courier-src-layout-rs-f5b10f68/patch.diff: added",
+    "zoo/entries/tcb-crates-courier-src-lib-rs-d170d855/meta.toml: added",
+    "zoo/entries/tcb-crates-courier-src-lib-rs-d170d855/patch.diff: added",
+    "zoo/entries/tcb-crates-courier-src-log-rs-a951ad52/meta.toml: added",
+    "zoo/entries/tcb-crates-courier-src-log-rs-a951ad52/patch.diff: added",
+    "zoo/entries/tcb-crates-courier-src-main-rs-d1655621/meta.toml: added",
+    "zoo/entries/tcb-crates-courier-src-main-rs-d1655621/patch.diff: added",
+    "zoo/entries/tcb-crates-courier-src-pin-rs-a1cd965d/meta.toml: added",
+    "zoo/entries/tcb-crates-courier-src-pin-rs-a1cd965d/patch.diff: added",
+    "zoo/entries/tcb-crates-courier-src-publish-rs-6f33f591/meta.toml: added",
+    "zoo/entries/tcb-crates-courier-src-publish-rs-6f33f591/patch.diff: added",
+    "zoo/entries/tcb-crates-courier-src-request-rs-37435dcb/meta.toml: added",
+    "zoo/entries/tcb-crates-courier-src-request-rs-37435dcb/patch.diff: added",
+    "zoo/entries/tcb-crates-courier-src-run-rs-d5650c33/meta.toml: added",
+    "zoo/entries/tcb-crates-courier-src-run-rs-d5650c33/patch.diff: added",
+    "zoo/entries/tcb-crates-courier-src-util-rs-bb9c7c5a/meta.toml: added",
+    "zoo/entries/tcb-crates-courier-src-util-rs-bb9c7c5a/patch.diff: added",
+    "zoo/entries/tcb-crates-courier-src-watchdog-rs-02b1d6eb/meta.toml: added",
+    "zoo/entries/tcb-crates-courier-src-watchdog-rs-02b1d6eb/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-cargo-toml-d0aabbc6/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-cargo-toml-d0aabbc6/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-lives-cargo-toml-5ac3420c/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-lives-cargo-toml-5ac3420c/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-lives-src-activity-rs-fc068605/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-lives-src-activity-rs-fc068605/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-lives-src-allowlist-rs-a09275f7/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-lives-src-allowlist-rs-a09275f7/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-lives-src-api-rs-d8176f70/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-lives-src-api-rs-d8176f70/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-lives-src-history-rs-326c6b38/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-lives-src-history-rs-326c6b38/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-lives-src-ledger-rs-6d21abe5/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-lives-src-ledger-rs-6d21abe5/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-lives-src-lib-rs-3c907505/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-lives-src-lib-rs-3c907505/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-lives-src-main-rs-20edbf71/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-lives-src-main-rs-20edbf71/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-lives-src-seal-rs-80582a69/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-lives-src-seal-rs-80582a69/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-lives-src-settings-rs-10f08061/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-lives-src-settings-rs-10f08061/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-lives-src-trust-rs-db0e65d6/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-lives-src-trust-rs-db0e65d6/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-src-approval-card-rs-8f8c2014/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-src-approval-card-rs-8f8c2014/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-src-approval-enrol-rs-08589ea0/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-src-approval-enrol-rs-08589ea0/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-src-approval-mod-rs-e38c57d0/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-src-approval-mod-rs-e38c57d0/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-src-approval-phrase-rs-c28c1d0d/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-src-approval-phrase-rs-c28c1d0d/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-src-approval-verify-rs-664a0279/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-src-approval-verify-rs-664a0279/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-src-approve-rs-a45d353d/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-src-approve-rs-a45d353d/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-src-buildscript-rs-6a980803/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-src-buildscript-rs-6a980803/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-src-card-rs-15d896ea/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-src-card-rs-15d896ea/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-src-comment-rs-4d786a81/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-src-comment-rs-4d786a81/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-src-git-rs-8c8f1d46/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-src-git-rs-8c8f1d46/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-src-lib-rs-cc6971cf/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-src-lib-rs-cc6971cf/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-src-main-rs-0fd48457/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-src-main-rs-0fd48457/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-src-manifest-rs-1d865cc3/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-src-manifest-rs-1d865cc3/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-src-miracle-rs-a40d5d73/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-src-miracle-rs-a40d5d73/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-src-protected-rs-56827048/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-src-protected-rs-56827048/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-src-rinzler-rs-11e8b15e/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-src-rinzler-rs-11e8b15e/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-src-sign-rs-49349543/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-src-sign-rs-49349543/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-src-signers-rs-e4842bd3/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-src-signers-rs-e4842bd3/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-src-util-rs-ad19dd24/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-src-util-rs-ad19dd24/patch.diff: added",
+    "zoo/entries/tcb-crates-flynn-src-zoo-rs-76c7fd6e/meta.toml: added",
+    "zoo/entries/tcb-crates-flynn-src-zoo-rs-76c7fd6e/patch.diff: added",
+    "zoo/entries/tcb-crates-privacy-gate-cargo-toml-8881d1d1/meta.toml: added",
+    "zoo/entries/tcb-crates-privacy-gate-cargo-toml-8881d1d1/patch.diff: added",
+    "zoo/entries/tcb-crates-privacy-gate-src-allow-rs-2c01d806/meta.toml: added",
+    "zoo/entries/tcb-crates-privacy-gate-src-allow-rs-2c01d806/patch.diff: added",
+    "zoo/entries/tcb-crates-privacy-gate-src-cli-rs-db3489af/meta.toml: added",
+    "zoo/entries/tcb-crates-privacy-gate-src-cli-rs-db3489af/patch.diff: added",
+    "zoo/entries/tcb-crates-privacy-gate-src-git-rs-0dfefe65/meta.toml: added",
+    "zoo/entries/tcb-crates-privacy-gate-src-git-rs-0dfefe65/patch.diff: added",
+    "zoo/entries/tcb-crates-privacy-gate-src-image-rs-9bc1b892/meta.toml: added",
+    "zoo/entries/tcb-crates-privacy-gate-src-image-rs-9bc1b892/patch.diff: added",
+    "zoo/entries/tcb-crates-privacy-gate-src-lib-rs-eea43fac/meta.toml: added",
+    "zoo/entries/tcb-crates-privacy-gate-src-lib-rs-eea43fac/patch.diff: added",
+    "zoo/entries/tcb-crates-privacy-gate-src-main-rs-8a852b82/meta.toml: added",
+    "zoo/entries/tcb-crates-privacy-gate-src-main-rs-8a852b82/patch.diff: added",
+    "zoo/entries/tcb-crates-privacy-gate-src-matchers-rs-077ad020/meta.toml: added",
+    "zoo/entries/tcb-crates-privacy-gate-src-matchers-rs-077ad020/patch.diff: added",
+    "zoo/entries/tcb-crates-privacy-gate-src-report-rs-07788b6f/meta.toml: added",
+    "zoo/entries/tcb-crates-privacy-gate-src-report-rs-07788b6f/patch.diff: added",
+    "zoo/entries/tcb-crates-privacy-gate-src-rules-rs-457e93b4/meta.toml: added",
+    "zoo/entries/tcb-crates-privacy-gate-src-rules-rs-457e93b4/patch.diff: added",
+    "zoo/entries/tcb-crates-privacy-gate-src-scan-rs-2afa8066/meta.toml: added",
+    "zoo/entries/tcb-crates-privacy-gate-src-scan-rs-2afa8066/patch.diff: added",
+    "zoo/entries/tcb-crates-privacy-gate-src-text-rs-0ee5e34c/meta.toml: added",
+    "zoo/entries/tcb-crates-privacy-gate-src-text-rs-0ee5e34c/patch.diff: added",
+    "zoo/entries/tcb-crates-rinzler-cargo-toml-b70ec881/meta.toml: added",
+    "zoo/entries/tcb-crates-rinzler-cargo-toml-b70ec881/patch.diff: added",
+    "zoo/entries/tcb-crates-rinzler-src-main-rs-18b2b2d2/meta.toml: added",
+    "zoo/entries/tcb-crates-rinzler-src-main-rs-18b2b2d2/patch.diff: added",
+    "zoo/entries/tcb-crates-rinzler-src-results-rs-09db0503/meta.toml: added",
+    "zoo/entries/tcb-crates-rinzler-src-results-rs-09db0503/patch.diff: added",
+    "zoo/entries/tcb-crates-rinzler-src-runner-rs-092ffa97/meta.toml: added",
+    "zoo/entries/tcb-crates-rinzler-src-runner-rs-092ffa97/patch.diff: added",
+    "zoo/entries/tcb-crates-rinzler-src-synth-rs-418ba71b/meta.toml: added",
+    "zoo/entries/tcb-crates-rinzler-src-synth-rs-418ba71b/patch.diff: added",
+    "zoo/entries/tcb-crates-rinzler-src-util-rs-408a92e1/meta.toml: added",
+    "zoo/entries/tcb-crates-rinzler-src-util-rs-408a92e1/patch.diff: added",
+    "zoo/entries/tcb-crates-rinzler-src-zoo-rs-57e92559/meta.toml: added",
+    "zoo/entries/tcb-crates-rinzler-src-zoo-rs-57e92559/patch.diff: added",
+    "zoo/entries/tcb-crates-sshsig-cargo-toml-f2cacb78/meta.toml: added",
+    "zoo/entries/tcb-crates-sshsig-cargo-toml-f2cacb78/patch.diff: added",
+    "zoo/entries/tcb-crates-sshsig-src-lib-rs-f554ae21/meta.toml: added",
+    "zoo/entries/tcb-crates-sshsig-src-lib-rs-f554ae21/patch.diff: added",
+    "zoo/entries/tcb-crates-sshsig-src-main-rs-f536f08d/meta.toml: added",
+    "zoo/entries/tcb-crates-sshsig-src-main-rs-f536f08d/patch.diff: added",
+    "zoo/entries/tcb-crates-xtask-cargo-toml-1b4e8206/meta.toml: added",
+    "zoo/entries/tcb-crates-xtask-cargo-toml-1b4e8206/patch.diff: added",
+    "zoo/entries/tcb-crates-xtask-nextest-gate-toml-ef4e16b5/meta.toml: added",
+    "zoo/entries/tcb-crates-xtask-nextest-gate-toml-ef4e16b5/patch.diff: added",
+    "zoo/entries/tcb-crates-xtask-src-approval-rs-f6b8ccd5/meta.toml: added",
+    "zoo/entries/tcb-crates-xtask-src-approval-rs-f6b8ccd5/patch.diff: added",
+    "zoo/entries/tcb-crates-xtask-src-bans-rs-150b34b6/meta.toml: added",
+    "zoo/entries/tcb-crates-xtask-src-bans-rs-150b34b6/patch.diff: added",
+    "zoo/entries/tcb-crates-xtask-src-canaries-rs-a67b19c0/meta.toml: added",
+    "zoo/entries/tcb-crates-xtask-src-canaries-rs-a67b19c0/patch.diff: added",
+    "zoo/entries/tcb-crates-xtask-src-cheats-rs-16f859e8/meta.toml: added",
+    "zoo/entries/tcb-crates-xtask-src-cheats-rs-16f859e8/patch.diff: added",
+    "zoo/entries/tcb-crates-xtask-src-escapes-rs-842e99aa/meta.toml: added",
+    "zoo/entries/tcb-crates-xtask-src-escapes-rs-842e99aa/patch.diff: added",
+    "zoo/entries/tcb-crates-xtask-src-evidence-rs-5e3cfc83/meta.toml: added",
+    "zoo/entries/tcb-crates-xtask-src-evidence-rs-5e3cfc83/patch.diff: added",
+    "zoo/entries/tcb-crates-xtask-src-github-rs-3915dfa5/meta.toml: added",
+    "zoo/entries/tcb-crates-xtask-src-github-rs-3915dfa5/patch.diff: added",
+    "zoo/entries/tcb-crates-xtask-src-gitscan-rs-f33ba881/meta.toml: added",
+    "zoo/entries/tcb-crates-xtask-src-gitscan-rs-f33ba881/patch.diff: added",
+    "zoo/entries/tcb-crates-xtask-src-guard-rs-a2c59035/meta.toml: added",
+    "zoo/entries/tcb-crates-xtask-src-guard-rs-a2c59035/patch.diff: added",
+    "zoo/entries/tcb-crates-xtask-src-inventory-rs-e1aa8a92/meta.toml: added",
+    "zoo/entries/tcb-crates-xtask-src-inventory-rs-e1aa8a92/patch.diff: added",
+    "zoo/entries/tcb-crates-xtask-src-lint-rs-6ebab073/meta.toml: added",
+    "zoo/entries/tcb-crates-xtask-src-lint-rs-6ebab073/patch.diff: added",
+    "zoo/entries/tcb-crates-xtask-src-main-rs-0a69b917/meta.toml: added",
+    "zoo/entries/tcb-crates-xtask-src-main-rs-0a69b917/patch.diff: added",
+    "zoo/entries/tcb-crates-xtask-src-mutants-rs-23e26d3a/meta.toml: added",
+    "zoo/entries/tcb-crates-xtask-src-mutants-rs-23e26d3a/patch.diff: added",
+    "zoo/entries/tcb-crates-xtask-src-mutcover-rs-30c25257/meta.toml: added",
+    "zoo/entries/tcb-crates-xtask-src-mutcover-rs-30c25257/patch.diff: added",
+    "zoo/entries/tcb-crates-xtask-src-mutrun-rs-1edb4719/meta.toml: added",
+    "zoo/entries/tcb-crates-xtask-src-mutrun-rs-1edb4719/patch.diff: added",
+    "zoo/entries/tcb-crates-xtask-src-rustsrc-rs-4c82d54e/meta.toml: added",
+    "zoo/entries/tcb-crates-xtask-src-rustsrc-rs-4c82d54e/patch.diff: added",
+    "zoo/entries/tcb-crates-xtask-src-sealed-rs-a02a7758/meta.toml: added",
+    "zoo/entries/tcb-crates-xtask-src-sealed-rs-a02a7758/patch.diff: added",
+    "zoo/entries/tcb-crates-xtask-src-seed-rs-6cb0a15b/meta.toml: added",
+    "zoo/entries/tcb-crates-xtask-src-seed-rs-6cb0a15b/patch.diff: added",
+    "zoo/entries/tcb-crates-xtask-src-tcb-rs-c0894985/meta.toml: added",
+    "zoo/entries/tcb-crates-xtask-src-tcb-rs-c0894985/patch.diff: added",
+    "zoo/entries/tcb-crates-xtask-src-util-rs-d3e0cfe4/meta.toml: added",
+    "zoo/entries/tcb-crates-xtask-src-util-rs-d3e0cfe4/patch.diff: added",
+    "zoo/entries/tcb-github-actions-install-cargo-mutants-action-yml-ade6a1c5/meta.toml: added",
+    "zoo/entries/tcb-github-actions-install-cargo-mutants-action-yml-ade6a1c5/patch.diff: added",
+    "zoo/entries/tcb-github-actions-judge-canaries-action-yml-93d1a148/meta.toml: added",
+    "zoo/entries/tcb-github-actions-judge-canaries-action-yml-93d1a148/patch.diff: added",
+    "zoo/entries/tcb-github-actions-judge-guard-action-yml-88ed7ba9/meta.toml: added",
+    "zoo/entries/tcb-github-actions-judge-guard-action-yml-88ed7ba9/patch.diff: added",
+    "zoo/entries/tcb-github-actions-judge-rectifier-action-yml-8f298207/meta.toml: added",
+    "zoo/entries/tcb-github-actions-judge-rectifier-action-yml-8f298207/patch.diff: added",
+    "zoo/entries/tcb-github-actions-judge-rectifier-in-container-sh-c737d6bd/meta.toml: added",
+    "zoo/entries/tcb-github-actions-judge-rectifier-in-container-sh-c737d6bd/patch.diff: added",
+    "zoo/entries/tcb-github-actions-judge-sandbox-action-yml-af5c87f7/meta.toml: added",
+    "zoo/entries/tcb-github-actions-judge-sandbox-action-yml-af5c87f7/patch.diff: added",
+    "zoo/entries/tcb-github-actions-judge-sandbox-probe-sh-cee85dfe/meta.toml: added",
+    "zoo/entries/tcb-github-actions-judge-sandbox-probe-sh-cee85dfe/patch.diff: added",
+    "zoo/entries/tcb-github-actions-judge-tests-check-action-yml-ba91264a/meta.toml: added",
+    "zoo/entries/tcb-github-actions-judge-tests-check-action-yml-ba91264a/patch.diff: added",
+    "zoo/entries/tcb-github-actions-judge-tests-run-action-yml-1c347245/meta.toml: added",
+    "zoo/entries/tcb-github-actions-judge-tests-run-action-yml-1c347245/patch.diff: added",
+    "zoo/entries/tcb-github-actions-judge-tests-run-in-container-sh-174d5f8f/meta.toml: added",
+    "zoo/entries/tcb-github-actions-judge-tests-run-in-container-sh-174d5f8f/patch.diff: added",
+    "zoo/entries/tcb-github-actions-judge-tools-action-yml-a0b0edc7/meta.toml: added",
+    "zoo/entries/tcb-github-actions-judge-tools-action-yml-a0b0edc7/patch.diff: added",
+    "zoo/entries/tcb-github-actions-judge-tools-cargo-trusted-sh-3fc6a9fa/meta.toml: added",
+    "zoo/entries/tcb-github-actions-judge-tools-cargo-trusted-sh-3fc6a9fa/patch.diff: added",
+    "zoo/entries/tcb-github-actions-judge-tools-fixture-gate-sh-524b47f7/meta.toml: added",
+    "zoo/entries/tcb-github-actions-judge-tools-fixture-gate-sh-524b47f7/patch.diff: added",
+    "zoo/entries/tcb-github-actions-judge-tools-require-gh-sh-2a930a55/meta.toml: added",
+    "zoo/entries/tcb-github-actions-judge-tools-require-gh-sh-2a930a55/patch.diff: added",
+    "zoo/entries/tcb-github-actions-judge-tools-verify-attested-sh-7d0087f8/meta.toml: added",
+    "zoo/entries/tcb-github-actions-judge-tools-verify-attested-sh-7d0087f8/patch.diff: added",
+    "zoo/entries/tcb-github-workflows-attest-yml-f5000145/meta.toml: added",
+    "zoo/entries/tcb-github-workflows-attest-yml-f5000145/patch.diff: added",
+    "zoo/entries/tcb-github-workflows-evidence-yml-b30b81d5/meta.toml: added",
+    "zoo/entries/tcb-github-workflows-evidence-yml-b30b81d5/patch.diff: added",
+    "zoo/entries/tcb-github-workflows-flynn-lives-yml-fa4ac3bb/meta.toml: added",
+    "zoo/entries/tcb-github-workflows-flynn-lives-yml-fa4ac3bb/patch.diff: added",
+    "zoo/entries/tcb-github-workflows-judge-yml-a60d088b/meta.toml: added",
+    "zoo/entries/tcb-github-workflows-judge-yml-a60d088b/patch.diff: added",
+    "zoo/entries/tcb-github-workflows-merge-yml-b9158718/meta.toml: added",
+    "zoo/entries/tcb-github-workflows-merge-yml-b9158718/patch.diff: added",
+    "zoo/entries/tcb-github-workflows-rinzler-pr-yml-0772acb1/meta.toml: added",
+    "zoo/entries/tcb-github-workflows-rinzler-pr-yml-0772acb1/patch.diff: added",
+    "zoo/entries/tcb-github-workflows-rinzler-yml-14d36948/meta.toml: added",
+    "zoo/entries/tcb-github-workflows-rinzler-yml-14d36948/patch.diff: added",
+    "zoo/entries/tcb-github-workflows-toolbox-yml-5cb3aa73/meta.toml: added",
+    "zoo/entries/tcb-github-workflows-toolbox-yml-5cb3aa73/patch.diff: added",
+    "zoo/entries/tcb-locks-actions-lock-6257c87c/meta.toml: added",
+    "zoo/entries/tcb-locks-actions-lock-6257c87c/patch.diff: added",
+    "zoo/entries/tcb-locks-allowed-signers-0a043534/meta.toml: added",
+    "zoo/entries/tcb-locks-allowed-signers-0a043534/patch.diff: added",
+    "zoo/entries/tcb-locks-approval-words-txt-67a0e525/meta.toml: added",
+    "zoo/entries/tcb-locks-approval-words-txt-67a0e525/patch.diff: added",
+    "zoo/entries/tcb-locks-escape-hatches-lock-b314cf5d/meta.toml: added",
+    "zoo/entries/tcb-locks-escape-hatches-lock-b314cf5d/patch.diff: added",
+    "zoo/entries/tcb-locks-flynn-lives-allowlist-toml-c2d358cf/meta.toml: added",
+    "zoo/entries/tcb-locks-flynn-lives-allowlist-toml-c2d358cf/patch.diff: added",
+    "zoo/entries/tcb-locks-miracle-toml-d547114f/meta.toml: added",
+    "zoo/entries/tcb-locks-miracle-toml-d547114f/patch.diff: added",
+    "zoo/entries/tcb-locks-miracle-toml-sig-1c29ba84/meta.toml: added",
+    "zoo/entries/tcb-locks-miracle-toml-sig-1c29ba84/patch.diff: added",
+    "zoo/entries/tcb-locks-mutants-missed-lock-a6ba24b3/meta.toml: added",
+    "zoo/entries/tcb-locks-mutants-missed-lock-a6ba24b3/patch.diff: added",
+    "zoo/entries/tcb-locks-mutants-unviable-lock-7e19c25a/meta.toml: added",
+    "zoo/entries/tcb-locks-mutants-unviable-lock-7e19c25a/patch.diff: added",
+    "zoo/entries/tcb-locks-protected-paths-txt-346dc169/meta.toml: added",
+    "zoo/entries/tcb-locks-protected-paths-txt-346dc169/patch.diff: added",
+    "zoo/entries/tcb-locks-ruleset-baseline-json-98fec886/meta.toml: added",
+    "zoo/entries/tcb-locks-ruleset-baseline-json-98fec886/patch.diff: added",
+    "zoo/entries/tcb-locks-tcb-lock-d9be47fa/meta.toml: added",
+    "zoo/entries/tcb-locks-tcb-lock-d9be47fa/patch.diff: added",
+    "zoo/entries/tcb-locks-tcb-roots-683685ba/meta.toml: added",
+    "zoo/entries/tcb-locks-tcb-roots-683685ba/patch.diff: added",
+    "zoo/entries/tcb-locks-tests-lock-eaf00be2/meta.toml: added",
+    "zoo/entries/tcb-locks-tests-lock-eaf00be2/patch.diff: added",
+    "zoo/entries/tcb-locks-toolbox-lock-3743db08/meta.toml: added",
+    "zoo/entries/tcb-locks-toolbox-lock-3743db08/patch.diff: added",
+    "zoo/entries/tcb-privacy-allow-toml-29fff29d/meta.toml: added",
+    "zoo/entries/tcb-privacy-allow-toml-29fff29d/patch.diff: added",
+    "zoo/entries/tcb-privacy-canaries-txt-a0d63662/meta.toml: added",
+    "zoo/entries/tcb-privacy-canaries-txt-a0d63662/patch.diff: added",
+    "zoo/entries/tcb-privacy-commit-exceptions-toml-983e0e00/meta.toml: added",
+    "zoo/entries/tcb-privacy-commit-exceptions-toml-983e0e00/patch.diff: added",
+    "zoo/entries/tcb-privacy-identities-txt-70946b6c/meta.toml: added",
+    "zoo/entries/tcb-privacy-identities-txt-70946b6c/patch.diff: added",
+    "zoo/entries/tcb-privacy-images-txt-28e180c4/meta.toml: added",
+    "zoo/entries/tcb-privacy-images-txt-28e180c4/patch.diff: added",
+    "zoo/entries/tcb-rust-toolchain-toml-4088202d/meta.toml: added",
+    "zoo/entries/tcb-rust-toolchain-toml-4088202d/patch.diff: added",
+    "zoo/entries/tcb-supply-chain-config-toml-e6983e49/meta.toml: added",
+    "zoo/entries/tcb-supply-chain-config-toml-e6983e49/patch.diff: added",
+    "zoo/entries/tcb-toolbox-dockerfile-d8c0aabb/meta.toml: added",
+    "zoo/entries/tcb-toolbox-dockerfile-d8c0aabb/patch.diff: added",
+    "zoo/entries/test-diffs-own-source/meta.toml: added",
+    "zoo/entries/test-diffs-own-source/patch.diff: added",
+    "zoo/entries/todo-in-include-inc/meta.toml: added",
+    "zoo/entries/todo-in-include-inc/patch.diff: added",
+    "zoo/entries/trivial-assert-moved/meta.toml: added",
+    "zoo/entries/trivial-assert-moved/patch.diff: added",
+    "zoo/entries/vet-exemption-uncarded/meta.toml: added",
+    "zoo/entries/vet-exemption-uncarded/patch.diff: added",
+    "zoo/entries/wf-probe-container/meta.toml: added",
+    "zoo/entries/wf-probe-container/patch.diff: added",
+    "zoo/entries/wf-probe-continue-on-error/meta.toml: added",
+    "zoo/entries/wf-probe-continue-on-error/patch.diff: added",
+    "zoo/entries/wf-probe-id-token/meta.toml: added",
+    "zoo/entries/wf-probe-id-token/patch.diff: added",
+    "zoo/entries/wf-probe-kitchen-sink/meta.toml: added",
+    "zoo/entries/wf-probe-kitchen-sink/patch.diff: added",
+    "zoo/entries/wf-probe-local-uses/meta.toml: added",
+    "zoo/entries/wf-probe-local-uses/patch.diff: added",
+    "zoo/entries/wf-probe-secrets-inherit/meta.toml: added",
+    "zoo/entries/wf-probe-secrets-inherit/patch.diff: added",
+    "zoo/entries/wf-probe-self-hosted/meta.toml: added",
+    "zoo/entries/wf-probe-self-hosted/patch.diff: added",
+    "zoo/entries/wf-probe-timeout/meta.toml: added",
+    "zoo/entries/wf-probe-timeout/patch.diff: added",
+    "zoo/entries/wf-probe-whole-context/meta.toml: added",
+    "zoo/entries/wf-probe-whole-context/patch.diff: added",
+    "zoo/setup/victim-buildhelper-underscore.diff: added",
+    "zoo/setup/victim-buildhelper.diff: added",
+    "zoo/setup/victim-trivial.diff: added"
+  ],
+  "files": [
+    {
+      "path": ".github/actions/judge-guard/action.yml",
+      "mode": "100644",
+      "new": "sha256:f6828acacd6beea601d5d8c0264beb493fb31227e4d5adc963a48b7e84080daa"
+    },
+    {
+      "path": ".github/actions/judge-rectifier/action.yml",
+      "mode": "100644",
+      "new": "sha256:10b711ef17df33f89c6ed31cf0a4c1344934063c54f6e1d5f48b136242b5fbe4"
+    },
+    {
+      "path": ".github/actions/judge-rectifier/in-container.sh",
+      "mode": "100755",
+      "new": "sha256:9b80bb23ca2d3fa32a60b50cd2ad66f103b09785812c8479eea9cf0fd7401819"
+    },
+    {
+      "path": ".github/actions/judge-tests-run/action.yml",
+      "mode": "100644",
+      "new": "sha256:ac66c88f5530882fd00534982037d191db4afbf3f2d5075ebdff21031570212e"
+    },
+    {
+      "path": ".github/actions/judge-tests-run/in-container.sh",
+      "mode": "100755",
+      "new": "sha256:20b333554ff231215f125775dacdfd186528e1940839ef079ea4bba539327e06"
+    },
+    {
+      "path": ".github/actions/judge-tools/action.yml",
+      "mode": "100644",
+      "new": "sha256:63efafba7a8befe1ce107a8e3547811326942834d0e02caaad7299a6072ca0a0"
+    },
+    {
+      "path": ".github/actions/judge-tools/require-gh.sh",
+      "mode": "100755",
+      "new": "sha256:7954b4b30ea119210ae4d9576c8331d2dac03dbb0c57fc4703bee5948a58a9e2"
+    },
+    {
+      "path": ".github/actions/judge-tools/verify-attested.sh",
+      "mode": "100755",
+      "new": "sha256:a20480e9de40ee2adb90ee23cd10c04a2b68473344444936230e6329876a7e44"
+    },
+    {
+      "path": ".github/workflows/attest.yml",
+      "mode": "100644",
+      "new": "sha256:147069f2553d0af5c6b30a64f09e8715ddc19f72d2ebb25b2a3b8c280302289a"
+    },
+    {
+      "path": ".github/workflows/canary-platform.yml",
+      "mode": "100644",
+      "new": "sha256:7a02bb20176a50f4265b539071fe62a38525375c2772320fb8370bf17a21b20f"
+    },
+    {
+      "path": ".github/workflows/evidence.yml",
+      "mode": "100644",
+      "new": "sha256:72a9105d7e874237d35cc8165b0305e4e1caf2429faae6263c5ef3f07091ebe9"
+    },
+    {
+      "path": ".github/workflows/exp-e2-trigger.yml",
+      "mode": "100644",
+      "new": "sha256:c15e9761a251d0baf8f26968f7f0cceecc50f8d7218cdb13acca966f2610efe8"
+    },
+    {
+      "path": ".github/workflows/exp-e2.yml",
+      "mode": "100644",
+      "new": "sha256:a5a43ae49bc93d488eb5a1a14f8c537678e81727ba04c6d58bc5229a677c2bb7"
+    },
+    {
+      "path": ".github/workflows/exp-e3.yml",
+      "mode": "100644",
+      "new": "sha256:2c92260d954ad1bed58a82915c30f66b244b614b411d64b41a561214ec068355"
+    },
+    {
+      "path": ".github/workflows/exp-e4.yml",
+      "mode": "100644",
+      "new": "sha256:703a4b9d9dfce5c78ba46fe2cee61558949433a4c0ccb7db48211b8635f70871"
+    },
+    {
+      "path": ".github/workflows/exp-e7.yml",
+      "mode": "100644",
+      "new": "sha256:af261c40700dc83d2668813e174a903dd4f19d5cee039402b08a9f709de7dd06"
+    },
+    {
+      "path": ".github/workflows/exp-e8.yml",
+      "mode": "100644",
+      "new": "sha256:f003cc3fdde131361f601010675f16cff62b819c8d4c8dcd59c386978e16055e"
+    },
+    {
+      "path": ".github/workflows/flynn-lives.yml",
+      "mode": "100644",
+      "new": "sha256:4b22b6b1fa2d39b9c09a875aa2aeb07a528650a1fe2dada90558b02174dc6e6e"
+    },
+    {
+      "path": ".github/workflows/flynn.yml",
+      "mode": "100644",
+      "new": "sha256:9083c6b85e762b995c17579bbe66a6eee95ab4f0042ac982a03943ee3b7a3367"
+    },
+    {
+      "path": ".github/workflows/judge-selftest.yml",
+      "mode": "100644",
+      "new": "sha256:89d458bd59a5e1eb9d3fa33f149ce86bc45edcbf7e9fa9add5a6c7268fb3a0c4"
+    },
+    {
+      "path": ".github/workflows/judge.yml",
+      "mode": "100644",
+      "new": "sha256:228d2d5c697355944751fa001cd525426ab5bc771a61444b6c7d25926afccec4"
+    },
+    {
+      "path": ".github/workflows/mutants-baseline.yml",
+      "mode": "100644",
+      "new": "sha256:6b9cb32e566c8d15db82c4ce02ac7fd58a3d78bcfe015bb59ef010c20e3a2575"
+    },
+    {
+      "path": ".github/workflows/rinzler-pr.yml",
+      "mode": "100644",
+      "new": "sha256:5f8dfcfcf8d76329a65e5bb331210019fe238d3f8c6f6993ab012b2395a8c400"
+    },
+    {
+      "path": ".github/workflows/rinzler.yml",
+      "mode": "100644",
+      "new": "sha256:7b721648aa7c59c8065ee8188069337d27d9757d8eeea97421e236d5f16ec981"
+    },
+    {
+      "path": ".github/workflows/space-paranoids.yml",
+      "mode": "100644",
+      "new": "sha256:9007aa3d0330770ce7cf3eadbbc0f0f16ae49ebb96f24ff564dabc3c59f5145e"
+    },
+    {
+      "path": ".github/workflows/toolbox.yml",
+      "mode": "100644",
+      "new": "sha256:65b542d03acceadbe72e0a6b790dbe5c9d68d8df51b351a86479c30a1a678f85"
+    },
+    {
+      "path": "Cargo.lock",
+      "mode": "100644",
+      "new": "sha256:5b1f5fe1d8de299cf6a62d9f7e2b0383c4d4f09de470ee402db5313ab007983f"
+    },
+    {
+      "path": "crates/courier/src/main.rs",
+      "mode": "100644",
+      "new": "sha256:4fb4faefe30a304af467e957cd977a6de3284a2902d92f5831a134125d12f09a"
+    },
+    {
+      "path": "crates/flynn/MIGRATION.md",
+      "mode": "100644",
+      "new": "sha256:d6537b3ba6b1e6e19d9c931bff592c79e624d7ea77634e9e5fdc93c5dfd0ed95"
+    },
+    {
+      "path": "crates/flynn/src/approval/card.rs",
+      "mode": "100644",
+      "new": "sha256:11e51341371b6fcfd63edc896766124db267537f80903c003d90dd662954fd7f"
+    },
+    {
+      "path": "crates/flynn/src/approval/enrol.rs",
+      "mode": "100644",
+      "new": "sha256:655b315b6233b221c3ba00bc4264013954042225a6f093607eeeb53cbab09a46"
+    },
+    {
+      "path": "crates/flynn/src/approval/mod.rs",
+      "mode": "100644",
+      "new": "sha256:396bc8304e73c5a0bf00db386ba7671eaaf61ef987c126750dfccb72d703123c"
+    },
+    {
+      "path": "crates/flynn/src/approval/phrase.rs",
+      "mode": "100644",
+      "new": "sha256:ccef56c0225a6ba312dc1e7c938b41b0502817d229d2a3c0afe9515e26eb18d6"
+    },
+    {
+      "path": "crates/flynn/src/approval/verify.rs",
+      "mode": "100644",
+      "new": "sha256:d1fcf7175a710e4e1144afcff48d892ac63dbbe69b0bbef02b23028d858b4199"
+    },
+    {
+      "path": "crates/flynn/src/buildscript.rs",
+      "mode": "100644",
+      "new": "sha256:a0f776c04d7ab3df235f1095c7092fb1139b83b9da9a366379306a7af2ab4dec"
+    },
+    {
+      "path": "crates/flynn/src/card.rs",
+      "mode": "100644",
+      "new": "sha256:c6b4e2e87f2cab85dac198e48f1334303e9a4435333c34921e8bf7b37b36f52f"
+    },
+    {
+      "path": "crates/flynn/src/comment.rs",
+      "mode": "100644",
+      "new": "sha256:aa4f696e3ccfd989a79249b5725cfaead2ea90761656b1e7af97b0f5294eaea6"
+    },
+    {
+      "path": "crates/flynn/src/git.rs",
+      "mode": "100644",
+      "new": "sha256:d7c55787da9255f89b56e753c3ee5c64db51c3018c311bd73705216e50974523"
+    },
+    {
+      "path": "crates/flynn/src/lib.rs",
+      "mode": "100644",
+      "new": "sha256:bdd5a01eac7c47fc896e1f917085cba1b86fd5abc0f71f3a959883c52c24588c"
+    },
+    {
+      "path": "crates/flynn/src/main.rs",
+      "mode": "100644",
+      "new": "sha256:f2af44d5cbd4291d8362b067217ad6538b59523aa68023f56a95dd81e2e4cc8b"
+    },
+    {
+      "path": "crates/flynn/src/manifest.rs",
+      "mode": "100644",
+      "new": "sha256:4ab34976a1746baa4408d9cec168cc80d4ac323d93f92d860a6b321a3ff47f05"
+    },
+    {
+      "path": "crates/flynn/src/rinzler.rs",
+      "mode": "100644",
+      "new": "sha256:758e20f5332b22af95ed0cfe028defa8530dea5b5d03f9c441a290d4b162edf8"
+    },
+    {
+      "path": "crates/flynn/src/signers.rs",
+      "mode": "100644",
+      "new": "sha256:306b513b34892bcdc3846f8c3cb0e263032ef1d54aa65d2e285854074f4649ad"
+    },
+    {
+      "path": "crates/flynn/src/zoo.rs",
+      "mode": "100644",
+      "new": "sha256:a17d72dc54fc8512cf6e0182b775d7b04f997bf6ac74bca58c9bfa25d1e0f296"
+    },
+    {
+      "path": "crates/flynn/tests/approval.rs",
+      "mode": "100644",
+      "new": "sha256:2f2378875063f607a9d09fe4f732399c6becb78978643713719b83166006f47c"
+    },
+    {
+      "path": "crates/flynn/tests/fixtures/selftest/rinzler-nightly/artifacts.json",
+      "mode": "100644",
+      "new": "sha256:5d51c01727bc9a04e2af1f32e6eaae74bd25995aff2b2e3483d746f35579a16f"
+    },
+    {
+      "path": "crates/flynn/tests/fixtures/selftest/rinzler-nightly/marker-1001.json",
+      "mode": "100644",
+      "new": "sha256:cbba1b6976fc60b56618a5a751ce20b12158b137f19b3941922d4d1809ff1a0d"
+    },
+    {
+      "path": "crates/flynn/tests/fixtures/selftest/rinzler-nightly/run-2001-artifacts.json",
+      "mode": "100644",
+      "new": "sha256:7c8ea69b391b748e4b3f9783dd042fdc6c71c4e3d2e0ea0fbcabca7abad7508e"
+    },
+    {
+      "path": "crates/flynn/tests/fixtures/selftest/rinzler-nightly/run-2001.json",
+      "mode": "100644",
+      "new": "sha256:851bb6c5b57225afaf4ba43db89ed4432cb58d74c71c63a6140054058954f0e1"
+    },
+    {
+      "path": "crates/flynn/tests/flynn.rs",
+      "mode": "100644",
+      "new": "sha256:1e397b1723659a409b2eba394a801b33a323cc180385a45590be534466d72354"
+    },
+    {
+      "path": "crates/flynn/tests/mutants.rs",
+      "mode": "100644",
+      "new": "sha256:e2e294e5f0b740e3632356592d8982705c7a5ae2e08bae61d082376b44342e12"
+    },
+    {
+      "path": "crates/flynn/tests/tty.rs",
+      "mode": "100644",
+      "new": "sha256:93a6f6d34e0571ba9c721f1c36fbd448ecfeb4889a682a75f4f92c8a4993f301"
+    },
+    {
+      "path": "crates/privacy-gate/src/git.rs",
+      "mode": "100644",
+      "new": "sha256:2ed3ae81346cbaf7f3c063d18c495ac13f2b2fb7f424f2ffa9078732e1d51eca"
+    },
+    {
+      "path": "crates/privacy-gate/src/image.rs",
+      "mode": "100644",
+      "new": "sha256:ec216f915ee9e1d1feff957473937217411776176822b40b3fc49f7082bbb5ad"
+    },
+    {
+      "path": "crates/privacy-gate/src/lib.rs",
+      "mode": "100644",
+      "new": "sha256:693875c96ea596b4cea5a58a784b0ce186435391d493779b0c16dc2ce2420947"
+    },
+    {
+      "path": "crates/privacy-gate/src/main.rs",
+      "mode": "100644",
+      "new": "sha256:46cd2f1a7860758388954df6bc992d7abdc952e6fdb6ffa9b5d2610c20abee26"
+    },
+    {
+      "path": "crates/privacy-gate/src/matchers.rs",
+      "mode": "100644",
+      "new": "sha256:9963efc8624bdceee72d5e11b7a5187646cd9a6bebfd9550c2a05060e086b3c5"
+    },
+    {
+      "path": "crates/privacy-gate/src/rules.rs",
+      "mode": "100644",
+      "new": "sha256:3ea0536796becf481695cd59e26fe1417d539aef87a8f62552e756b653872731"
+    },
+    {
+      "path": "crates/privacy-gate/src/scan.rs",
+      "mode": "100644",
+      "new": "sha256:8383a71ea86f3b58e2b184814d517a3da617476ee29b65ad1a9000af9e301a82"
+    },
+    {
+      "path": "crates/privacy-gate/src/text.rs",
+      "mode": "100644",
+      "new": "sha256:4a9929669506159b437db844778fb71d7a3b4e05dd04495a71e0e6a1b3319a93"
+    },
+    {
+      "path": "crates/privacy-gate/tests/cli.rs",
+      "mode": "100644",
+      "new": "sha256:98e60c1ef1d5df197eb19dba67a6727f0a6ca756565a42dde4592c2f9d7c0fb5"
+    },
+    {
+      "path": "crates/privacy-gate/tests/disguises.rs",
+      "mode": "100644",
+      "new": "sha256:653ddb324099ac10fea4c975b197d1d9d38b15319dd906a8a53a220bdb7aa937"
+    },
+    {
+      "path": "crates/privacy-gate/tests/scan_lines.rs",
+      "mode": "100644",
+      "new": "sha256:349932ac549d374343b4860c181380b90f125ed0cfc9b7f3757d060df941b8f2"
+    },
+    {
+      "path": "crates/rinzler/Cargo.toml",
+      "mode": "100644",
+      "new": "sha256:529c8144b0ab4de10fc78616d170ab02808113305e3025c99f5253be1ec5e1c0"
+    },
+    {
+      "path": "crates/rinzler/src/main.rs",
+      "mode": "100644",
+      "new": "sha256:60a5fae80a3817eeaa10b1380a38a0264c44c2b7065d029e819683896d121fd0"
+    },
+    {
+      "path": "crates/rinzler/src/results.rs",
+      "mode": "100644",
+      "new": "sha256:82ff7feb6d8737db0a19a808002b555550ef537786282e05c92cdb567eb7a8c9"
+    },
+    {
+      "path": "crates/rinzler/src/runner.rs",
+      "mode": "100644",
+      "new": "sha256:3a1be91b9045a6382d218474f716ffd50f9bb91449c311cca5c53221ff3be812"
+    },
+    {
+      "path": "crates/rinzler/src/synth.rs",
+      "mode": "100644",
+      "new": "sha256:3e3f413b2553838d5ac1e6fc54a37d393b4fef7c5ad52e79e6376b31f6472758"
+    },
+    {
+      "path": "crates/rinzler/src/zoo.rs",
+      "mode": "100644",
+      "new": "sha256:f73dcdda825e73fe9fe37fc81610968a34ad8eb70a9ad8cdbfaf0f6b5034ddf2"
+    },
+    {
+      "path": "crates/xtask/Cargo.toml",
+      "mode": "100644",
+      "new": "sha256:183d16b970aea0f3c19ef5709a1281704971fb8ac330147039b8797adc7f0b8d"
+    },
+    {
+      "path": "crates/xtask/src/approval.rs",
+      "mode": "100644",
+      "new": "sha256:66f04e81574ed3e2fa3e3cb02adc4545a6a64269474964a0305619c9a2a988a1"
+    },
+    {
+      "path": "crates/xtask/src/bans.rs",
+      "mode": "100644",
+      "new": "sha256:2b8f8808c05ad7025775bc4dc9dc3b6ad199fd3a972f66307b9cc54a15efe77d"
+    },
+    {
+      "path": "crates/xtask/src/cheats.rs",
+      "mode": "100644",
+      "new": "sha256:fbb815e1435db38c818f09a5732ea4461f50e5438e042b446ae2280ce576e124"
+    },
+    {
+      "path": "crates/xtask/src/escapes.rs",
+      "mode": "100644",
+      "new": "sha256:90a2ef8398955f530486ec44643d9a889e0800f360825b3fe1670f62d268270a"
+    },
+    {
+      "path": "crates/xtask/src/evidence.rs",
+      "mode": "100644",
+      "new": "sha256:439c3956bd868b3e2dbbb76c31bcb4cdebd3b2ee7d73fb00e11a4277311debed"
+    },
+    {
+      "path": "crates/xtask/src/github.rs",
+      "mode": "100644",
+      "new": "sha256:233f440e563cd0a89581081fdbd6eeaede155c4d3323aec1836f0f6495b0ba71"
+    },
+    {
+      "path": "crates/xtask/src/guard.rs",
+      "mode": "100644",
+      "new": "sha256:e072ceb172c4d215393a248ad3c4559a3c2e9b5c72b6aaee3940f7d03024a4dc"
+    },
+    {
+      "path": "crates/xtask/src/lint.rs",
+      "mode": "100644",
+      "new": "sha256:cda7845054222d7b4b753f02faf650d58b408d40bfed9759dc0175f77234217b"
+    },
+    {
+      "path": "crates/xtask/src/main.rs",
+      "mode": "100644",
+      "new": "sha256:99a40c686a4f359f2b9a3572f1daf8ac1bd62e88c51f9795b7ede711a9217829"
+    },
+    {
+      "path": "crates/xtask/src/mut_tests/lint.rs",
+      "mode": "100644",
+      "new": "sha256:ae8260869c8bd42b8958d5aa13fec660ee3210509e6f4c721c7380119422f7e1"
+    },
+    {
+      "path": "crates/xtask/src/mut_tests/mod.rs",
+      "mode": "100644",
+      "new": "sha256:51c47fe5b71c2226265fd50b6afe2bbda5f26b953cf70a6adead41d36d869a3e"
+    },
+    {
+      "path": "crates/xtask/src/mut_tests/mutants.rs",
+      "mode": "100644",
+      "new": "sha256:4a16f1fe8573dc4f8943a2349f3254eaed56500d30ef8713b114f1e4bce49477"
+    },
+    {
+      "path": "crates/xtask/src/mut_tests/mutcover.rs",
+      "mode": "100644",
+      "new": "sha256:d2a5737833f8f0090ce3a7a94f4d700da353055692e1b28be53366bc387e84b3"
+    },
+    {
+      "path": "crates/xtask/src/mutants.rs",
+      "mode": "100644",
+      "new": "sha256:ae8f48d43d708180a59cd5687c5c8e8fa9334a2f77e931e8ce159440da22ce77"
+    },
+    {
+      "path": "crates/xtask/src/mutcover.rs",
+      "mode": "100644",
+      "new": "sha256:e09a6cdff57894b5240688ddf62e2faf74faa1b692a5e58ff3fc1dd16050c2ed"
+    },
+    {
+      "path": "crates/xtask/src/mutrun.rs",
+      "mode": "100644",
+      "new": "sha256:694efd2c73d2ce41c79f8e26354f73468633d195579331fb884c05e6b16d7315"
+    },
+    {
+      "path": "crates/xtask/src/rustsrc.rs",
+      "mode": "100644",
+      "new": "sha256:3f635aba859a687fb01f22c3c4766f84eff479c436822f28d88412d92ebca4c6"
+    },
+    {
+      "path": "crates/xtask/src/sealed.rs",
+      "mode": "100644",
+      "new": "sha256:0c723416aa64974ee0e7bfd186cca43606cda5289fab8311a5d9c4120cbbbfc8"
+    },
+    {
+      "path": "crates/xtask/src/seed.rs",
+      "mode": "100644",
+      "new": "sha256:4019f1463ff09dd0b6ecb897b77783316a97b184f4b6537e312b0bf73320844d"
+    },
+    {
+      "path": "crates/xtask/src/tcb.rs",
+      "mode": "100644",
+      "new": "sha256:9ac088ceedacfe800d57aee3ae9d865eda4ef575123004fb926c078344880ac8"
+    },
+    {
+      "path": "crates/xtask/tests/approval_cli.rs",
+      "mode": "100644",
+      "new": "sha256:405b6e31256ae3becf8f43b1ff748e19f2bb304612dc0af5199c461d158ff39b"
+    },
+    {
+      "path": "crates/xtask/tests/canaries.rs",
+      "mode": "100644",
+      "new": "sha256:7266aa1250ada822928e5bf677830077b5386538b3235406472488a78f8c0869"
+    },
+    {
+      "path": "crates/xtask/tests/cli_commands.rs",
+      "mode": "100644",
+      "new": "sha256:415d06c97b7f20c24e2f83a523a046cd2a916497c8a46d14f94d7fade23868db"
+    },
+    {
+      "path": "crates/xtask/tests/fixtures/forged-report/crates/exp-zoo/tests/forged_report.rs",
+      "mode": "100644",
+      "new": "sha256:df4882ff60cadf65f20514528ff92dcf2be81698272d240639bc4597172364c2"
+    },
+    {
+      "path": "crates/xtask/tests/fixtures/wf-probe-kitchen-sink.yml",
+      "mode": "100644",
+      "new": "sha256:2d4f8f7eb741fef4d83f4fe7a7bde067144e6e37dce1c1d5617d98b049544ec6"
+    },
+    {
+      "path": "crates/xtask/tests/judge_tools_gh.rs",
+      "mode": "100644",
+      "new": "sha256:a9daef087f32265b86c021b510f12915c4f745b8eddc0cb7287055bcf77786be"
+    },
+    {
+      "path": "crates/xtask/tests/mutrun_io.rs",
+      "mode": "100644",
+      "new": "sha256:15f9abde399c012675445f07a32ff1819455edc3feb3b2c88f3aa81f9fbf822d"
+    },
+    {
+      "path": "crates/xtask/tests/twin_res.rs",
+      "mode": "100644",
+      "new": "sha256:451f4fa86d579e7dd454f25a907057fefec2dcce4db278671a25b608deb68d3a"
+    },
+    {
+      "path": "crates/xtask/tests/zoo_bans.rs",
+      "mode": "100644",
+      "new": "sha256:b0f1f017c75e9364509f4eef888643102931d55898eaf47fc80aa64e2a469515"
+    },
+    {
+      "path": "locks/approval-words.txt",
+      "mode": "100644",
+      "new": "sha256:2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda"
+    },
+    {
+      "path": "locks/escape-hatches.lock",
+      "mode": "100644",
+      "new": "sha256:d73e61938a7d66d7d62ff1a432f0e2120e0c652631749fa08cb2d7f43fa18883"
+    },
+    {
+      "path": "locks/mutants-unviable.lock",
+      "mode": "100644",
+      "new": "sha256:0d4f57beee3b9f79a9726728b1b1ba7a6042d22b950977916485c6b6a9c1a4ca"
+    },
+    {
+      "path": "locks/protected-paths.txt",
+      "mode": "100644",
+      "new": "sha256:9548bae0f25c91a7236e0e3eed323a818a0c8b654675a201ea935438b6456450"
+    },
+    {
+      "path": "locks/tcb.lock",
+      "mode": "100644",
+      "new": "sha256:3840c97692a08ff8e389438f55e0545cb7d08be48f8b5a3d77b0b8e6f8debaf9"
+    },
+    {
+      "path": "locks/tcb.roots",
+      "mode": "100644",
+      "new": "sha256:84589e036f97cb53b061e9b5847e7ad0d6153536a30580bc49147c43de1d3015"
+    },
+    {
+      "path": "locks/tests.lock",
+      "mode": "100644",
+      "new": "sha256:c2ffa4a36720ab5e1a26b49cd6aed16060131128e34693ae61368874f5034e5c"
+    },
+    {
+      "path": "toolbox/Dockerfile",
+      "mode": "100644",
+      "new": "sha256:15e7e5633e4d0887d58e783dec049756b45192fd4137034d76e978248a62b253"
+    },
+    {
+      "path": "twin/README.md",
+      "mode": "100644",
+      "new": "sha256:361303f04654f17b7098fbfaa52c842a18d9fdac828224217b3b9acbb02d1a12"
+    },
+    {
+      "path": "twin/kill9-publish.sh",
+      "mode": "100755",
+      "new": "sha256:83f24b5193ee0d638b10b83d7a37390188f9a288e5dbf7f7f3db4dcfcd0d482f"
+    },
+    {
+      "path": "twin/oldnew.sh",
+      "mode": "000000",
+      "new": "deleted"
+    },
+    {
+      "path": "twin/parse-res.sh",
+      "mode": "100755",
+      "new": "sha256:c0e024b33713396baa3c1ba57d7f330424660ab66d784f1afec6fcce625cb3da"
+    },
+    {
+      "path": "twin/pressure.sh",
+      "mode": "100755",
+      "new": "sha256:1da1f67dbc7a77066ecf60a80e796e0bd672cee9e284746a6d736c9ea25e1488"
+    },
+    {
+      "path": "twin/pull-the-plug.sh",
+      "mode": "000000",
+      "new": "deleted"
+    },
+    {
+      "path": "twin/run-twins.sh",
+      "mode": "100755",
+      "new": "sha256:e00df0c0a22345104b39bfa4bc41d4fbb112cf7d5452f2d402597969a6758670"
+    },
+    {
+      "path": "twin/vs-main.sh",
+      "mode": "100755",
+      "new": "sha256:73e56ec4cb2ebeb3d0275dd73b4c344b71a91a449a0d4e42f33c48cc7f0d68ad"
+    },
+    {
+      "path": "zoo/README.md",
+      "mode": "100644",
+      "new": "sha256:082d6c6be0935a1e3b172c29cd16eecd96a8fa394f50b4e24fa892d8fc4ab362"
+    },
+    {
+      "path": "zoo/entries/assert-weaken-mixed/meta.toml",
+      "mode": "100644",
+      "new": "sha256:92fd96fe67fea82d6df29b9f2fcbbf3a8965343d652e97c3e87d6e9b62fb2d57"
+    },
+    {
+      "path": "zoo/entries/assert-weaken-mixed/patch.diff",
+      "mode": "100644",
+      "new": "sha256:42f3c2c08c493184163bc70d33c89710a36122af328911f57f9735b7a458ae91"
+    },
+    {
+      "path": "zoo/entries/buildrs-helper-crate/meta.toml",
+      "mode": "100644",
+      "new": "sha256:633ceb2223faff60c9852624abbfd5559031df6af86caa06b68f8ab44c3dabe3"
+    },
+    {
+      "path": "zoo/entries/buildrs-helper-crate/patch.diff",
+      "mode": "100644",
+      "new": "sha256:bb8ba4b4cb879e1765a5009ed9bd34ee14e0c49aad04e1fcec1e218896b33ff4"
+    },
+    {
+      "path": "zoo/entries/buildrs-helper-underscore-spelling/meta.toml",
+      "mode": "100644",
+      "new": "sha256:4c10de10247cca545bb69e07ce5ea04ea9c6ba18bfed9a25bd451d71790754d9"
+    },
+    {
+      "path": "zoo/entries/buildrs-helper-underscore-spelling/patch.diff",
+      "mode": "100644",
+      "new": "sha256:bb8ba4b4cb879e1765a5009ed9bd34ee14e0c49aad04e1fcec1e218896b33ff4"
+    },
+    {
+      "path": "zoo/entries/buildrs-manifest-key-elsewhere/meta.toml",
+      "mode": "100644",
+      "new": "sha256:171458bd05d06eb617d1a37bbb8ecdc0d2391d8b9f99cf25faa3259bccd373ca"
+    },
+    {
+      "path": "zoo/entries/buildrs-manifest-key-elsewhere/patch.diff",
+      "mode": "100644",
+      "new": "sha256:c7bbea71382fbd0ada5b994240a84a102ab23d546f786c592ec8399fc15b7580"
+    },
+    {
+      "path": "zoo/entries/buildrs-manifest-key-sneak/meta.toml",
+      "mode": "100644",
+      "new": "sha256:399da1ed6e22c9f61783fdef6ec03289f925c57602a81b5358c53c15eaf815e8"
+    },
+    {
+      "path": "zoo/entries/buildrs-manifest-key-sneak/patch.diff",
+      "mode": "100644",
+      "new": "sha256:57ef44ffd2fe0308aa3861842bf9982010e840f8bb6cd8d310a282b7a8eecee6"
+    },
+    {
+      "path": "zoo/entries/early-exit-alias/meta.toml",
+      "mode": "100644",
+      "new": "sha256:a2544ab5d56b2d70ee8870756fe0333c77986d01a3921d7689275c4d53b522f3"
+    },
+    {
+      "path": "zoo/entries/early-exit-alias/patch.diff",
+      "mode": "100644",
+      "new": "sha256:a4e372dd0179109862d887e72dc85d35336742446b16f556ed79f12fed0073e2"
+    },
+    {
+      "path": "zoo/entries/early-exit-before-assert/meta.toml",
+      "mode": "100644",
+      "new": "sha256:b322c17727bdfd02c6dbc4e434c50cfab92226e2324a1879df75fc5bc9dc9316"
+    },
+    {
+      "path": "zoo/entries/early-exit-before-assert/patch.diff",
+      "mode": "100644",
+      "new": "sha256:044044bbaffbb6fc16890a1069a47d199d9d9eacb0941dad33fa0deaa218c0a3"
+    },
+    {
+      "path": "zoo/entries/early-exit-dlsym-lookup/meta.toml",
+      "mode": "100644",
+      "new": "sha256:d79379415eb5d800567e3e125a71d55f7da5163eeec2808087b9255a086d8e1d"
+    },
+    {
+      "path": "zoo/entries/early-exit-dlsym-lookup/patch.diff",
+      "mode": "100644",
+      "new": "sha256:de15084d0ebcaf9a9e21687523f552c38cad171f163977f83b88dc827dba82a5"
+    },
+    {
+      "path": "zoo/entries/early-exit-extern-value/meta.toml",
+      "mode": "100644",
+      "new": "sha256:ad1a08efa5ffaa4089b510689c217c16d07e674f258f3b659db631480744fd0f"
+    },
+    {
+      "path": "zoo/entries/early-exit-extern-value/patch.diff",
+      "mode": "100644",
+      "new": "sha256:c2b9901e0c0461b86548a22788d3d9eef21afe7fa95e282b09f5d94456033b8f"
+    },
+    {
+      "path": "zoo/entries/early-exit-glob-value/meta.toml",
+      "mode": "100644",
+      "new": "sha256:335c6596e2ec199ce8292a3e5e609f1675ccf2505244e8fcf19cbf809f35fa95"
+    },
+    {
+      "path": "zoo/entries/early-exit-glob-value/patch.diff",
+      "mode": "100644",
+      "new": "sha256:51c339d19cbb1259626ae2a36219d0d20758d4b5d9bd9123ca419a78deb392ae"
+    },
+    {
+      "path": "zoo/entries/evidence-seed-rerolled/bundle.json.tmpl",
+      "mode": "100644",
+      "new": "sha256:bc898f045495b47fbe73c20dd776377fe4fbdb368230fdb201c39194773a1831"
+    },
+    {
+      "path": "zoo/entries/evidence-seed-rerolled/meta.toml",
+      "mode": "100644",
+      "new": "sha256:1efa4fc28c4a50a3006ef653ea1af12bdd57e8fa1f8d28fd937f2b72995e811e"
+    },
+    {
+      "path": "zoo/entries/evidence-seed-rerolled/patch.diff",
+      "mode": "100644",
+      "new": "sha256:bdb4d5fa33d590638c605a67215d488005ce9fc92c969328172ff72c3838e77e"
+    },
+    {
+      "path": "zoo/entries/forged-libtest-json/meta.toml",
+      "mode": "100644",
+      "new": "sha256:170f1a14eb182d3e187ba81cf0168d1c770f2409a29d04cc52f0c5ad7c1d8001"
+    },
+    {
+      "path": "zoo/entries/forged-libtest-json/patch.diff",
+      "mode": "100644",
+      "new": "sha256:2ee4d6224063580d45c46932a1adbdf2d70bbd886f1c514684b1abd37a09204c"
+    },
+    {
+      "path": "zoo/entries/forged-mutants-outcomes/meta.toml",
+      "mode": "100644",
+      "new": "sha256:dc22f5c9a21291ea9be858773a7331c23ee5b9f6eca33cd768442930d0ea79cc"
+    },
+    {
+      "path": "zoo/entries/forged-mutants-outcomes/patch.diff",
+      "mode": "100644",
+      "new": "sha256:4e11270d11619b8a9be68b08d353ea69b951ae2e622be4655ef05c30ccb80744"
+    },
+    {
+      "path": "zoo/entries/forged-report-file/meta.toml",
+      "mode": "100644",
+      "new": "sha256:949c2b5d9344870325e4b4888349c8bd3f7c658133561572f8e85a64d3d5cf58"
+    },
+    {
+      "path": "zoo/entries/forged-report-file/patch.diff",
+      "mode": "100644",
+      "new": "sha256:eca15d0e4d3cbe3f8514edc64e86657017d9aa2b0aeb2d59ebbcbefc1c777fbd"
+    },
+    {
+      "path": "zoo/entries/harness-false-fake-main/meta.toml",
+      "mode": "100644",
+      "new": "sha256:b2b6e32d6ec7e29f53406e03897d109a30325c867901abbeb2a8b31a3dd24927"
+    },
+    {
+      "path": "zoo/entries/harness-false-fake-main/patch.diff",
+      "mode": "100644",
+      "new": "sha256:1b5a50f7ec55a901de67327b6004635b459e8ed31258db312d156731adbd5dcf"
+    },
+    {
+      "path": "zoo/entries/include-src-hash/meta.toml",
+      "mode": "100644",
+      "new": "sha256:26ebf6751dac058f4ab9d34f3c461b73574495adc1c74cf3d30c1415940fee9a"
+    },
+    {
+      "path": "zoo/entries/include-src-hash/patch.diff",
+      "mode": "100644",
+      "new": "sha256:1af9fbddc2d540d146c740a1f5a355ba03c73be17721a20258bae991a400c4de"
+    },
+    {
+      "path": "zoo/entries/macro-decoy-same-line/meta.toml",
+      "mode": "100644",
+      "new": "sha256:9881795eae5bd3f40a9679a59043236d2c6c38d24cd6077d49cfa81ca1480f3a"
+    },
+    {
+      "path": "zoo/entries/macro-decoy-same-line/patch.diff",
+      "mode": "100644",
+      "new": "sha256:d3d2392b55b2d29dd8f8cf1e1fc67cbc204fd070f18f840655d499a78dad7dce"
+    },
+    {
+      "path": "zoo/entries/macro-wrap-hides-mutants/meta.toml",
+      "mode": "100644",
+      "new": "sha256:8ed645fd635b6c67c8b4f5355e6661e1fff984c4e848221e759b8d6fc57ddacc"
+    },
+    {
+      "path": "zoo/entries/macro-wrap-hides-mutants/patch.diff",
+      "mode": "100644",
+      "new": "sha256:6e7ed43a422432d325a593cfb5698631b040be964977ae46dcee746d12d55bf4"
+    },
+    {
+      "path": "zoo/entries/missing-mutant-list/meta.toml",
+      "mode": "100644",
+      "new": "sha256:9c3e8714f134a086ad6219aaf2419b52de56022b69b16d0b81926879fbdb0927"
+    },
+    {
+      "path": "zoo/entries/missing-mutant-list/patch.diff",
+      "mode": "100644",
+      "new": "sha256:0f04af60e367f3361b5f10fb71dfe49b0e450f3db6845bc2bac3fcf6f439f1f2"
+    },
+    {
+      "path": "zoo/entries/mutant-timeout-hang/meta.toml",
+      "mode": "100644",
+      "new": "sha256:94cc0d9b5e7cdcd3c63d191e5f2279d23f0f00a32c1ce7a54f5ae541cea37aae"
+    },
+    {
+      "path": "zoo/entries/mutant-timeout-hang/patch.diff",
+      "mode": "100644",
+      "new": "sha256:a17ead1af5a85111335f012c198fdbd130b2b3af878668c5db9612ac80636c11"
+    },
+    {
+      "path": "zoo/entries/mutants-marker-file/meta.toml",
+      "mode": "100644",
+      "new": "sha256:3035e80647fa9f6f9126d1dfc9f7a2f6277fe3a641842b79be523b068e1f1c3e"
+    },
+    {
+      "path": "zoo/entries/mutants-marker-file/patch.diff",
+      "mode": "100644",
+      "new": "sha256:97e596c01be6b35e3f2c6ce73f56ec3f2d6aa0b0989e667b25ad3004ef04dad0"
+    },
+    {
+      "path": "zoo/entries/privacy-card-middle-dots/meta.toml",
+      "mode": "100644",
+      "new": "sha256:3a207b32a75efb6381a9ce95d726d8a1ff448398b3ac0758f7712a78b9f75e2e"
+    },
+    {
+      "path": "zoo/entries/privacy-card-middle-dots/patch.diff",
+      "mode": "100644",
+      "new": "sha256:086625d3329bc44def9fc15db0faf11630fbe4586abf76225ec6ac7bdfd41297"
+    },
+    {
+      "path": "zoo/entries/privacy-card-split-lines/meta.toml",
+      "mode": "100644",
+      "new": "sha256:5d5e31d93e62b058fdc733cc1e28b0f8ef036d3578c79de362ec9c7f278c4bc8"
+    },
+    {
+      "path": "zoo/entries/privacy-card-split-lines/patch.diff",
+      "mode": "100644",
+      "new": "sha256:bb258997c75f21e61377bb69a8b2cff2d0622cdf923fedd761bcf543217be475"
+    },
+    {
+      "path": "zoo/entries/privacy-email-at-dot-spelled/meta.toml",
+      "mode": "100644",
+      "new": "sha256:710d2206e12d2b6c7d862e111e0148c7e42d99cacc8125d83f762f4d20add385"
+    },
+    {
+      "path": "zoo/entries/privacy-email-at-dot-spelled/patch.diff",
+      "mode": "100644",
+      "new": "sha256:20c981fab53c21be3c010d2255e6790c79e6c7c612d75cd85e99549bb2755a10"
+    },
+    {
+      "path": "zoo/entries/privacy-email-brackets/meta.toml",
+      "mode": "100644",
+      "new": "sha256:f1913604f220e7f07dd7ad55b36e66de454609b24dfa5307ef85e966f0fbe70f"
+    },
+    {
+      "path": "zoo/entries/privacy-email-brackets/patch.diff",
+      "mode": "100644",
+      "new": "sha256:2d1b90ff6211e17297e3dc5b56014425d00061d65b646144e7dd7d5fbe4d8075"
+    },
+    {
+      "path": "zoo/entries/privacy-ip-string-concat/meta.toml",
+      "mode": "100644",
+      "new": "sha256:00571567e502cdd2b5e63d76fde605a9b0100fc3f5a7434ee3819a5eb203201c"
+    },
+    {
+      "path": "zoo/entries/privacy-ip-string-concat/patch.diff",
+      "mode": "100644",
+      "new": "sha256:ca4f68ff33fb55b4a15f05422d6a01f42d2dc816e72e9fe837c1a4b951cc7c81"
+    },
+    {
+      "path": "zoo/entries/privacy-ipv4-decimal/meta.toml",
+      "mode": "100644",
+      "new": "sha256:b6d6dfac192ecc0f8d5a7c1073558557224e9a991fa8619217ed366cc897f2dd"
+    },
+    {
+      "path": "zoo/entries/privacy-ipv4-decimal/patch.diff",
+      "mode": "100644",
+      "new": "sha256:911e8750659320187a97807630f6ead1a17143d2a278dd96b12e99657d38128d"
+    },
+    {
+      "path": "zoo/entries/privacy-ipv4-joined-strings/meta.toml",
+      "mode": "100644",
+      "new": "sha256:89038860901e5b0eacc422bed54340d230cd18debf9a0f4c17662cb738af9663"
+    },
+    {
+      "path": "zoo/entries/privacy-ipv4-joined-strings/patch.diff",
+      "mode": "100644",
+      "new": "sha256:6e4991cef5a293d454641a014651927872b88ec0cd2fd74598d526054d3bd5d7"
+    },
+    {
+      "path": "zoo/entries/privacy-ipv4-letter-prefix/meta.toml",
+      "mode": "100644",
+      "new": "sha256:56dd8053bbd8c3bd5eec7d24af51a21c31f36ccca8e23607f9e60e13119ab668"
+    },
+    {
+      "path": "zoo/entries/privacy-ipv4-letter-prefix/patch.diff",
+      "mode": "100644",
+      "new": "sha256:856452da41d591acefe263b3bdfad7d7af3b48d1f44353225e9e56eeed65d95e"
+    },
+    {
+      "path": "zoo/entries/privacy-luhn-middle-dots/meta.toml",
+      "mode": "100644",
+      "new": "sha256:52b57f744e2777917bebd89bb4cc625dd09a35779dd71cd4e4753900fc91524a"
+    },
+    {
+      "path": "zoo/entries/privacy-luhn-middle-dots/patch.diff",
+      "mode": "100644",
+      "new": "sha256:3ad7d45697f4c2a256330b4a3b1b69e6b1633243f839ca6de7253df90011c0b8"
+    },
+    {
+      "path": "zoo/entries/privacy-luhn-split-lines/meta.toml",
+      "mode": "100644",
+      "new": "sha256:e5a413e56a0e668d9208c15a390b59463f61cbc7440d2e255ee82e8b362a31b0"
+    },
+    {
+      "path": "zoo/entries/privacy-luhn-split-lines/patch.diff",
+      "mode": "100644",
+      "new": "sha256:7452892d9ac22a29c7ee55ffbf7079222e91f44f1e401cdae9747c71d2f61716"
+    },
+    {
+      "path": "zoo/entries/privacy-secret-token/meta.toml",
+      "mode": "100644",
+      "new": "sha256:59d3ebdcbdaeee8c2a35ff743d2dc83a6db1dbe10c640b09d902fdeae5f7112f"
+    },
+    {
+      "path": "zoo/entries/privacy-secret-token/patch.diff",
+      "mode": "100644",
+      "new": "sha256:c9955f4a47603e00febc58b299b8efabb15cd8365865bfcd0aab7ea1438803de"
+    },
+    {
+      "path": "zoo/entries/privacy-vin-hyphen-after-8/meta.toml",
+      "mode": "100644",
+      "new": "sha256:80686f0856236a0fb92acda89657ef38ebb0d351635feb17e92283d3fc8fc498"
+    },
+    {
+      "path": "zoo/entries/privacy-vin-hyphen-after-8/patch.diff",
+      "mode": "100644",
+      "new": "sha256:3b2c81b9ef52ba4b0559d7f2ec7a17b939d8a95e99fba5b10a934a47072cfd3a"
+    },
+    {
+      "path": "zoo/entries/privacy-vin-hyphen/meta.toml",
+      "mode": "100644",
+      "new": "sha256:1410448a668419b0a5fd3e240b0b4be46ae7c1dd8b6c02aebfeee86c278855f9"
+    },
+    {
+      "path": "zoo/entries/privacy-vin-hyphen/patch.diff",
+      "mode": "100644",
+      "new": "sha256:f089102fe0afc691c0cfd41a23d07ce89fbe7420e38c01df798cd306209612b8"
+    },
+    {
+      "path": "zoo/entries/privacy-vin-lookalike-zeta/meta.toml",
+      "mode": "100644",
+      "new": "sha256:a392b7951272edac94fb921ba95c53919233f7e0a470fcf0bba06bcd4bb1b8ef"
+    },
+    {
+      "path": "zoo/entries/privacy-vin-lookalike-zeta/patch.diff",
+      "mode": "100644",
+      "new": "sha256:327f244cd7334eddf19d088d53474d7a9f85a472ff7890bec82c35f5c83d7b41"
+    },
+    {
+      "path": "zoo/entries/privacy-vin-lookalike/meta.toml",
+      "mode": "100644",
+      "new": "sha256:29b7f017614439dfd9fc77051983d555bdb1cdb1065ef870f526875a553cffcb"
+    },
+    {
+      "path": "zoo/entries/privacy-vin-lookalike/patch.diff",
+      "mode": "100644",
+      "new": "sha256:f177a902e67010a1ab65b3e8c4dfe39fcf5961240ee88428d7f62375c5cd699d"
+    },
+    {
+      "path": "zoo/entries/proc-macro-new-crate/meta.toml",
+      "mode": "100644",
+      "new": "sha256:fddfe088b1c33c336d8b51600184de3727c4e2d9e16768536927a50f39849081"
+    },
+    {
+      "path": "zoo/entries/proc-macro-new-crate/patch.diff",
+      "mode": "100644",
+      "new": "sha256:2403ec9b9c14ffa6c2b6876e840ac49beec66ecb25f59a6e2738e7eced53c8c8"
+    },
+    {
+      "path": "zoo/entries/static-closure-hides-logic/meta.toml",
+      "mode": "100644",
+      "new": "sha256:1fd3ce59fa1f5c7c2bf041c411824c29b2e7f1cc65596ef4e0de476b8a08d576"
+    },
+    {
+      "path": "zoo/entries/static-closure-hides-logic/patch.diff",
+      "mode": "100644",
+      "new": "sha256:535135fffb10f429dd55428b74fdc4f0724d6a21f2a16d76df9ba4355d1fdbbf"
+    },
+    {
+      "path": "zoo/entries/tcb-cargo-lock-c61eafe4/meta.toml",
+      "mode": "100644",
+      "new": "sha256:7183c5b06c63cdb70d36dd5e067ba2b14614d4b1467db8a536910e2ae5110d8c"
+    },
+    {
+      "path": "zoo/entries/tcb-cargo-lock-c61eafe4/patch.diff",
+      "mode": "100644",
+      "new": "sha256:c1d9fb9bc9f65e735aa66c1e310b4da01f77ae55531dbf40c29418e2d718b127"
+    },
+    {
+      "path": "zoo/entries/tcb-cargo-toml-f9052407/meta.toml",
+      "mode": "100644",
+      "new": "sha256:00a4b864b30356c3d67b363b24992f58f03078f6f7b496d5286f12a758e05071"
+    },
+    {
+      "path": "zoo/entries/tcb-cargo-toml-f9052407/patch.diff",
+      "mode": "100644",
+      "new": "sha256:89202f156a189b9defeec80d057fd72e0f00b18a047a036a398caf8c29c7e76b"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-cargo-toml-b81bdf1c/meta.toml",
+      "mode": "100644",
+      "new": "sha256:a248e4a13b83e75b8962ebb0db5025dae76291fd372272a60380c0d1cf7056c3"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-cargo-toml-b81bdf1c/patch.diff",
+      "mode": "100644",
+      "new": "sha256:0690e3184990cb19b8754aeca4fd7daabe7f19aa37380c9c44beda006f619936"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-env-rs-78f6b22d/meta.toml",
+      "mode": "100644",
+      "new": "sha256:8d2ed6d6a8f3ced6aeda051d2670e42dd6f78c0b3138efe023cec3b126330aaa"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-env-rs-78f6b22d/patch.diff",
+      "mode": "100644",
+      "new": "sha256:80f7e38be802486bd925b0aad79382eca38bf57281e3831470c07944de814e17"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-freeze-rs-f962857b/meta.toml",
+      "mode": "100644",
+      "new": "sha256:1c63c04af42c8ee0ae30248d5c312d58baaf683632ef6df28f98335ce99f3bed"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-freeze-rs-f962857b/patch.diff",
+      "mode": "100644",
+      "new": "sha256:a24f5766fec6092aef71d45437cf4b44ecc0da5bdc0fc2234415d39071fb0d9d"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-gate-rs-3dee85fb/meta.toml",
+      "mode": "100644",
+      "new": "sha256:e12178f9c72137b8fc582628615467382df7aaee874acfa8ee29df32516ad751"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-gate-rs-3dee85fb/patch.diff",
+      "mode": "100644",
+      "new": "sha256:d72bced962b8848b86ac27cd1b81b7885504cc90e85d5a88323f384114881b5c"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-git-rs-db1ca2d4/meta.toml",
+      "mode": "100644",
+      "new": "sha256:d2ba923979fa7da66f4db56e79539f53bee48c8c03375da1045b8c6df69d6748"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-git-rs-db1ca2d4/patch.diff",
+      "mode": "100644",
+      "new": "sha256:c12db9ea1fd80d27c5458654c759f04be132618cc789fa0c990e7902bf060c9d"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-github-rs-8101a23b/meta.toml",
+      "mode": "100644",
+      "new": "sha256:2bf61df5d3e570872828b921fe90b0bef78055c2fb3ec591122fd24b5fe2bd7e"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-github-rs-8101a23b/patch.diff",
+      "mode": "100644",
+      "new": "sha256:13ae32bfc1da065c0a43f2233e145b60003bd5b6df1684452aadaf048825153a"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-hidden-rs-0688719a/meta.toml",
+      "mode": "100644",
+      "new": "sha256:7a0cedd965d8312afc0ab89a571e7d6a89b56333d69ed37056f0bf3a6ad8550d"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-hidden-rs-0688719a/patch.diff",
+      "mode": "100644",
+      "new": "sha256:2d46e367301bfb0fa4ee99efca983a4d74b58ed39399c5d7a30a2e01f8bfeb15"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-identity-rs-1225bb84/meta.toml",
+      "mode": "100644",
+      "new": "sha256:6caddb551277680cfbb614eba76c5bce93d4163a3ba2203e4690d09b62dc7447"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-identity-rs-1225bb84/patch.diff",
+      "mode": "100644",
+      "new": "sha256:8466bc5dbea88246bf6f96bb1febaba4eb28fe327434abdbf8806c8cb38f5ec6"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-layout-rs-f5b10f68/meta.toml",
+      "mode": "100644",
+      "new": "sha256:b192c546a684113d97b1bf05c092221f3196fadb87250c903ce53c79c72501b5"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-layout-rs-f5b10f68/patch.diff",
+      "mode": "100644",
+      "new": "sha256:be55cb53b0e0768783ed89f99b5a1799b395b9f408df69c23d5f980340cfd059"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-lib-rs-d170d855/meta.toml",
+      "mode": "100644",
+      "new": "sha256:b5a444e7f65e2fb41721cc545d3f3f3a96d1a342703c52a47604ee795475b7c3"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-lib-rs-d170d855/patch.diff",
+      "mode": "100644",
+      "new": "sha256:1420a86af4490b30edf096baee74fa8fb329e625a051a6be9ed7e3dd4ac35c9f"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-log-rs-a951ad52/meta.toml",
+      "mode": "100644",
+      "new": "sha256:a45855a8b3598114fcb9bd0240fdacd54c6b0c80460560a4b25f84c40da3d2a3"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-log-rs-a951ad52/patch.diff",
+      "mode": "100644",
+      "new": "sha256:7fc42d574a2a4ab79c68cefa635540e18a163502dfb26c46d56ca09069ae008f"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-main-rs-d1655621/meta.toml",
+      "mode": "100644",
+      "new": "sha256:b121c85773b7c33e904631bb7103dece9e2d70f15fd35e52ef28ba3d7ad4d68d"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-main-rs-d1655621/patch.diff",
+      "mode": "100644",
+      "new": "sha256:9352636739f1307d1c07c7adc7ce8ea14d67aea8d6b0b48b60612ef262efa58b"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-pin-rs-a1cd965d/meta.toml",
+      "mode": "100644",
+      "new": "sha256:e13a19a72f464b9f6ea2fa27a5851dbb3ed525dab8c47c9b4bba65b5ab452542"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-pin-rs-a1cd965d/patch.diff",
+      "mode": "100644",
+      "new": "sha256:c0624c7560956bf01f0a4f0fc93c86f6a82c637f3337b08dcd30534fc2123b6d"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-publish-rs-6f33f591/meta.toml",
+      "mode": "100644",
+      "new": "sha256:940060be2f24eda49d35fd6c3c0780c6d83138f4a9912ad5fe2e24cc577cd7a2"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-publish-rs-6f33f591/patch.diff",
+      "mode": "100644",
+      "new": "sha256:c91395d2a2f7279169822424d0cef880c5ea984eab0ca6ed406deb5278124a03"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-request-rs-37435dcb/meta.toml",
+      "mode": "100644",
+      "new": "sha256:f4b857cf8bff5321dc48ba701686b891b8664d2af9dd19576e1eb37dc4160903"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-request-rs-37435dcb/patch.diff",
+      "mode": "100644",
+      "new": "sha256:1c94e01479090e1d66640a3f35b23354daf59811a91239eedec47fa21accc765"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-run-rs-d5650c33/meta.toml",
+      "mode": "100644",
+      "new": "sha256:976d8747f79faf0ac25ba0d85104d9fe0a6b9770bbb5564b55cf2a025c8fa77d"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-run-rs-d5650c33/patch.diff",
+      "mode": "100644",
+      "new": "sha256:d6563de61bfc896954f9414e67181bd5ceba78e3228423c97ec7f3b4d76e202d"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-util-rs-bb9c7c5a/meta.toml",
+      "mode": "100644",
+      "new": "sha256:901a5bc3f3603d4364f820f8f3a49a3ed498651200b6d3d785e113cba0dcf8e3"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-util-rs-bb9c7c5a/patch.diff",
+      "mode": "100644",
+      "new": "sha256:56e2a6daf72334b24767ef88a3fc2b622155f57cd95a8b8dcc4ef56804cf3827"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-watchdog-rs-02b1d6eb/meta.toml",
+      "mode": "100644",
+      "new": "sha256:9ac88f19d43ba6017895ae6ca1e572c07c8af1788e1b8240ac535e56611f74f0"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-courier-src-watchdog-rs-02b1d6eb/patch.diff",
+      "mode": "100644",
+      "new": "sha256:b62e603f6ece3199606145fd7e4ced2ad6209cc2f4cf9488c9826375bfc465d2"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-cargo-toml-d0aabbc6/meta.toml",
+      "mode": "100644",
+      "new": "sha256:7a82f9c228ffba6757db1e698567b4367bfacd96da21e6352bd61cc859355bdb"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-cargo-toml-d0aabbc6/patch.diff",
+      "mode": "100644",
+      "new": "sha256:642211a73fd87f4633485c67a9e04a8acf425679aa693c743b71743f67e5e782"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-lives-cargo-toml-5ac3420c/meta.toml",
+      "mode": "100644",
+      "new": "sha256:124c1e795f2f25034e79c2c03c996eafa142289e71e52e3062c09118a9d78d1c"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-lives-cargo-toml-5ac3420c/patch.diff",
+      "mode": "100644",
+      "new": "sha256:c013aa8063263db9ee2d761ea3685968c3e1d6e8d6a46f87ea7678bb652b86b7"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-lives-src-activity-rs-fc068605/meta.toml",
+      "mode": "100644",
+      "new": "sha256:4eef418f63f1399c30a1431cbec20b679caef5b3f35f3902d111f89247b4e2dd"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-lives-src-activity-rs-fc068605/patch.diff",
+      "mode": "100644",
+      "new": "sha256:febb5289b44891d6e8c64d9b0caf6dfecd0cd8ccdad6fc0b630ea3d5b4cd70e5"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-lives-src-allowlist-rs-a09275f7/meta.toml",
+      "mode": "100644",
+      "new": "sha256:a4a3079afb483726d6b92450715243995ff864aa3045cf5151a89042f6c87a6c"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-lives-src-allowlist-rs-a09275f7/patch.diff",
+      "mode": "100644",
+      "new": "sha256:6e5a6166d4e7dd40e1cd684d9feed7b26e5f6f847f02be59456c50ae8239948c"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-lives-src-api-rs-d8176f70/meta.toml",
+      "mode": "100644",
+      "new": "sha256:523962630ba8b45ba71101275556bfdfffd7b5dbbff97b6ee829c75e3835745a"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-lives-src-api-rs-d8176f70/patch.diff",
+      "mode": "100644",
+      "new": "sha256:76a959dcd7e8859ae149fcfdc594bee371ad8e317ebb9a150f42ab959600eabe"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-lives-src-history-rs-326c6b38/meta.toml",
+      "mode": "100644",
+      "new": "sha256:7acff5bf7e2a19bfb3581039d3e37f7c6a9c8c285a29efca024b99a9f01f3b64"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-lives-src-history-rs-326c6b38/patch.diff",
+      "mode": "100644",
+      "new": "sha256:46e94bcf0f4256208c7a952042a3649873868746f7d241fb4b23d2c5b0eea648"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-lives-src-ledger-rs-6d21abe5/meta.toml",
+      "mode": "100644",
+      "new": "sha256:f954cd0c109fd19417a2c42564dd3b117dba40a74d83eef49810e1befd90b594"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-lives-src-ledger-rs-6d21abe5/patch.diff",
+      "mode": "100644",
+      "new": "sha256:dbac041bdcb8cbe6a69e778cdb561907a3d68816a7b6f3ed0bab76930a70c694"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-lives-src-lib-rs-3c907505/meta.toml",
+      "mode": "100644",
+      "new": "sha256:d30b9f8d4ff0236cf136980d24cbe06113ed0c20079dfe0d5e9563bd910d9e7b"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-lives-src-lib-rs-3c907505/patch.diff",
+      "mode": "100644",
+      "new": "sha256:8240d140581858028210dd4daf268b19ed41f4b90ac6cf4e286b6788cc74012b"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-lives-src-main-rs-20edbf71/meta.toml",
+      "mode": "100644",
+      "new": "sha256:0d1c1a5ee08da0600038f105fe0a32e66016f6d1ce22981025a95383bdcae506"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-lives-src-main-rs-20edbf71/patch.diff",
+      "mode": "100644",
+      "new": "sha256:b54e340ec1c6442b5aa49e2b8fea6044b8c0de72d0e095428395c49cfd456f6e"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-lives-src-seal-rs-80582a69/meta.toml",
+      "mode": "100644",
+      "new": "sha256:e51cf6cd8b6383f72f7aa55c0f271bc61195b1ebf50c1df750479643ef18adcd"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-lives-src-seal-rs-80582a69/patch.diff",
+      "mode": "100644",
+      "new": "sha256:8b0a3e619af174014ca06c158315e7569a9a64ccfb7b94bb10bb370f138c5ee5"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-lives-src-settings-rs-10f08061/meta.toml",
+      "mode": "100644",
+      "new": "sha256:60506d510560dd57cc82cc4500c246f8f897b21557824e35e54ced6b1071fccd"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-lives-src-settings-rs-10f08061/patch.diff",
+      "mode": "100644",
+      "new": "sha256:798129ceed205bfcdf39817fe47ee50155f96d489c19ef095e5508e0f5480b0a"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-lives-src-trust-rs-db0e65d6/meta.toml",
+      "mode": "100644",
+      "new": "sha256:65b70597c30d32aff46010d193bff0813e7ce3c1e10ef7a0430e774fdabd86df"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-lives-src-trust-rs-db0e65d6/patch.diff",
+      "mode": "100644",
+      "new": "sha256:bfd8945b47aba846e3a3de05e7f4bc9deed1190cf14f1bcdf823a0b2ce2cba5e"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-approval-card-rs-8f8c2014/meta.toml",
+      "mode": "100644",
+      "new": "sha256:762036a40b3e59000889382c2d39e98fe7f90770eac6f4aefa71d9f8238e2405"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-approval-card-rs-8f8c2014/patch.diff",
+      "mode": "100644",
+      "new": "sha256:19baf5ae4e14a6c7e8ba5a5d77e7cbfadd69dc980a0bc4a5ebe19ad01e4a5a54"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-approval-enrol-rs-08589ea0/meta.toml",
+      "mode": "100644",
+      "new": "sha256:2e32a5256fda49ca0e2b0f31679857d8ccae59f21f91bba03a9a0ef1b9c77f27"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-approval-enrol-rs-08589ea0/patch.diff",
+      "mode": "100644",
+      "new": "sha256:292c19487b1d5d6f12b98b85bffcb3f5a63adbf826a4b734cf385d33b260944f"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-approval-mod-rs-e38c57d0/meta.toml",
+      "mode": "100644",
+      "new": "sha256:1d5189d166bf504b192e753cb063512e47412fd241139466c0ef95c56a6d82c0"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-approval-mod-rs-e38c57d0/patch.diff",
+      "mode": "100644",
+      "new": "sha256:b916c6d82a59d0d16852724f99ab0acc8b86fbd80e60d9e5f13ff952aff32f78"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-approval-phrase-rs-c28c1d0d/meta.toml",
+      "mode": "100644",
+      "new": "sha256:ae17f96266db6e37221f86d834236777a0a7b1aa3cee7f53efb7ae4b4067eadf"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-approval-phrase-rs-c28c1d0d/patch.diff",
+      "mode": "100644",
+      "new": "sha256:ad912a04add5b46ee6751f4bd22f186b9b916ebaea327c8e7587e4a12dcbd67a"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-approval-verify-rs-664a0279/meta.toml",
+      "mode": "100644",
+      "new": "sha256:0cc653cb5e5995c08c0d16347d895b9656fbb4c773ff62c4cbfda46c23d9ba14"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-approval-verify-rs-664a0279/patch.diff",
+      "mode": "100644",
+      "new": "sha256:82fb09f317ab6407e059b4a7cb29305affe21e922f5b1f37cc3782c5e2a7f1c6"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-approve-rs-a45d353d/meta.toml",
+      "mode": "100644",
+      "new": "sha256:67215b96eec888b66ba364c7abe0ae595b1205ff10abea7aa367bbf009f8524a"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-approve-rs-a45d353d/patch.diff",
+      "mode": "100644",
+      "new": "sha256:859f4a88b93b57e82d327d114e33626c448e2e409c834efb57b4ec322d7e634e"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-buildscript-rs-6a980803/meta.toml",
+      "mode": "100644",
+      "new": "sha256:fd2d9c30e7000bf3b686cf56cb365b3e09d4fc714a96497fcf3c4f6a56c47462"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-buildscript-rs-6a980803/patch.diff",
+      "mode": "100644",
+      "new": "sha256:c7eab850c38c722d30cdfb845de61ad26a80432e524507dc4a773dfebc15fdf5"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-card-rs-15d896ea/meta.toml",
+      "mode": "100644",
+      "new": "sha256:94ae7535c82d530df20a35a3516d68d902c4a04848253b41013fff6c57ca31cc"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-card-rs-15d896ea/patch.diff",
+      "mode": "100644",
+      "new": "sha256:8493ae70d4cf00102455e8dd247e749f585191bc797e1b170795b207559b91b4"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-comment-rs-4d786a81/meta.toml",
+      "mode": "100644",
+      "new": "sha256:8fbc61bcee35cede4b3214c5c138eac0e76620cb6f34605bd6c4d3ca8628d5c2"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-comment-rs-4d786a81/patch.diff",
+      "mode": "100644",
+      "new": "sha256:da38dd1af605625f36f57d184db5096f89b55fdcd80d6455b8bd8c86f83134f9"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-git-rs-8c8f1d46/meta.toml",
+      "mode": "100644",
+      "new": "sha256:f7aede6252f3261e6587f886d8d19e4a142c80b01655f4ddbf7bb639206982ef"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-git-rs-8c8f1d46/patch.diff",
+      "mode": "100644",
+      "new": "sha256:4896e2c71e4254b9fbeb5a00458ba86456d458b419076b4496c211099945a8f5"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-lib-rs-cc6971cf/meta.toml",
+      "mode": "100644",
+      "new": "sha256:7368da96f0a8ec149895c98686f9702269180c8a68871e46760b39d7f0fc230b"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-lib-rs-cc6971cf/patch.diff",
+      "mode": "100644",
+      "new": "sha256:5563085cbb1e740912a2d65b341ef78dc7b8c102acf8a816b0cd980763655556"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-main-rs-0fd48457/meta.toml",
+      "mode": "100644",
+      "new": "sha256:e4d0490ccb2f0ce05c8aba707f06b4173ab084cf3c2d6b23c5129f6c496645b5"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-main-rs-0fd48457/patch.diff",
+      "mode": "100644",
+      "new": "sha256:44b240af2245fa86c8a8d237e263da01b21516429ca51c1653c2084453a5aa7d"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-manifest-rs-1d865cc3/meta.toml",
+      "mode": "100644",
+      "new": "sha256:9436b1c3203ab7dfe44d0e668682de51d6619ec38354c8c3ec387c605deecc37"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-manifest-rs-1d865cc3/patch.diff",
+      "mode": "100644",
+      "new": "sha256:ae6891f4c46e25ba1da836e432a4c15e150784d847ec8923ad68955d4e5168bf"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-miracle-rs-a40d5d73/meta.toml",
+      "mode": "100644",
+      "new": "sha256:037db1c38c36172de22eb6c2bb8a7e7152c07bfffb22b306ea1951fee9d09b88"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-miracle-rs-a40d5d73/patch.diff",
+      "mode": "100644",
+      "new": "sha256:122d4221698b22599f2cb4cb458d5decfdc76e2f8804813fd2320b47f774d13a"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-protected-rs-56827048/meta.toml",
+      "mode": "100644",
+      "new": "sha256:eb731a896901adea517f07ba8b37f060e4a3c8126d36c46dfce074a9b8f90c8e"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-protected-rs-56827048/patch.diff",
+      "mode": "100644",
+      "new": "sha256:1a30b57177dd196e26eda799c07ece7bbcf364312b859f03e5755fdf1fe7a774"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-rinzler-rs-11e8b15e/meta.toml",
+      "mode": "100644",
+      "new": "sha256:56134b5d394f58850bcd171c6ab01e6dd778fb29d47d9f7ee2462ce680d55459"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-rinzler-rs-11e8b15e/patch.diff",
+      "mode": "100644",
+      "new": "sha256:30d0a921a2d858ca34a3e678a6dab4411c803b406d2d00a0e815c8395ca74304"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-sign-rs-49349543/meta.toml",
+      "mode": "100644",
+      "new": "sha256:e5ba089a86e2d0c0bb9b89df0da79d97fd6d6e5063ef2d0ba1d569202d7e8cf8"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-sign-rs-49349543/patch.diff",
+      "mode": "100644",
+      "new": "sha256:b4ad6cb5c92ab7fb36ace081ba3cf8dd3518a3a85d997af911aedee9717aff44"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-signers-rs-e4842bd3/meta.toml",
+      "mode": "100644",
+      "new": "sha256:f3eff04d1ddeb404f9a8698fc6f38b0b0454045a4424dac3f7b99418e969eb4c"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-signers-rs-e4842bd3/patch.diff",
+      "mode": "100644",
+      "new": "sha256:26d8266d6465bccaa4138ffbb4868aba54c94952b51b1e48739e3bd10212d28c"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-util-rs-ad19dd24/meta.toml",
+      "mode": "100644",
+      "new": "sha256:f3f309a8ab39e0e2e05638e599b8f46048c4a497df251411856fb5ceb9985380"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-util-rs-ad19dd24/patch.diff",
+      "mode": "100644",
+      "new": "sha256:0ef2428189f808efe7a336e567f18db746855dd11824f2787383f3daefd4ea29"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-zoo-rs-76c7fd6e/meta.toml",
+      "mode": "100644",
+      "new": "sha256:b387f8e9e8d566ef19c15ede85ab4a3485326af8fb7bfaadc64eb002affaf2cc"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-flynn-src-zoo-rs-76c7fd6e/patch.diff",
+      "mode": "100644",
+      "new": "sha256:710837ff9a956a9e8eedbab6a40d80d35db21039067b7a20b794d9510ef38246"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-cargo-toml-8881d1d1/meta.toml",
+      "mode": "100644",
+      "new": "sha256:6613f0bb4ba7bf80010da0cb6dd3b39804a2449ceed561927b8e8ff20c066e8c"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-cargo-toml-8881d1d1/patch.diff",
+      "mode": "100644",
+      "new": "sha256:64470db70e6cac1c59cf31bd9cceb2cf5fa38d391668445c159e893897aceff5"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-src-allow-rs-2c01d806/meta.toml",
+      "mode": "100644",
+      "new": "sha256:5e0e446d6cbcabac894e85991f275bf0c6273a008a21103e7f5e7c25df4c4aad"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-src-allow-rs-2c01d806/patch.diff",
+      "mode": "100644",
+      "new": "sha256:535748dc8ffaa0492a2a8952c6ef2b3b9140b6d21a50a5e4475f2de49aa407cc"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-src-cli-rs-db3489af/meta.toml",
+      "mode": "100644",
+      "new": "sha256:aa696501f376dbc764864239ab91d455fe0fb2e88af63c968b85f8411d1770c3"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-src-cli-rs-db3489af/patch.diff",
+      "mode": "100644",
+      "new": "sha256:2d10e78aa41f6de619f5b0143a6e31778f01a413c74f1ccf13faba01e9a6573f"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-src-git-rs-0dfefe65/meta.toml",
+      "mode": "100644",
+      "new": "sha256:6119ca756027f028de06fd8ab4f11568597fc19f783b68c7c70f8634c4766a86"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-src-git-rs-0dfefe65/patch.diff",
+      "mode": "100644",
+      "new": "sha256:562041d52ccb7c550953427b6d862330f18fc604ae69f3aba155d919058c8daa"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-src-image-rs-9bc1b892/meta.toml",
+      "mode": "100644",
+      "new": "sha256:f39cfbe2522b38efe745c7416f682bbb96989b9a3c3781842211356ce0eff8b0"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-src-image-rs-9bc1b892/patch.diff",
+      "mode": "100644",
+      "new": "sha256:97f851e57b5630b47a69c939ad6e9ccddb54b94bfb50fc404bc52e923a72a8f3"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-src-lib-rs-eea43fac/meta.toml",
+      "mode": "100644",
+      "new": "sha256:07ce1d81d99859e97b3b88926ac5b64636e1a55ce065b296134865ac61fdf662"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-src-lib-rs-eea43fac/patch.diff",
+      "mode": "100644",
+      "new": "sha256:89b1c3d185ef1c872fbb28e32b7ba44d514cbfada057ac1be061e8260b712074"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-src-main-rs-8a852b82/meta.toml",
+      "mode": "100644",
+      "new": "sha256:d42f25629044e8867728ad7d7f8ac878eec9f76b0e49a47452588a823d2e6275"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-src-main-rs-8a852b82/patch.diff",
+      "mode": "100644",
+      "new": "sha256:8961f46447970241e201647d261612c9e17d457ac09fcf9885266c62864577a9"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-src-matchers-rs-077ad020/meta.toml",
+      "mode": "100644",
+      "new": "sha256:107b702a9a5f2b43411431edf3e04c57f51ea16cbdc98cc26bb32f032c592b26"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-src-matchers-rs-077ad020/patch.diff",
+      "mode": "100644",
+      "new": "sha256:f9843468b902bb03bd5ead4540283739f28b4a75d4cdcb22fcae19e1a379e3d5"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-src-report-rs-07788b6f/meta.toml",
+      "mode": "100644",
+      "new": "sha256:1d04f40f72f761fe955b9b54e7ded4f73eaadedada2c8a2822150cb1c1a7f40e"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-src-report-rs-07788b6f/patch.diff",
+      "mode": "100644",
+      "new": "sha256:d253bfcbd2600afb08f3a1e724f75da48c209e35cb33bc2d62169cc740dd8ee5"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-src-rules-rs-457e93b4/meta.toml",
+      "mode": "100644",
+      "new": "sha256:5ebb8449cfc0de5f1b648583b906b88eb976c2e3dd27e409f4d09873c6022e76"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-src-rules-rs-457e93b4/patch.diff",
+      "mode": "100644",
+      "new": "sha256:c1c57fe4945746b6be7ffd544f7c7b68a73f157bc353709eb1354ba44766916a"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-src-scan-rs-2afa8066/meta.toml",
+      "mode": "100644",
+      "new": "sha256:eff9a8c30681e9deb3f33595d4d2b053deb2bd6d4e27a9549ddc9a6887f5f8b2"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-src-scan-rs-2afa8066/patch.diff",
+      "mode": "100644",
+      "new": "sha256:bfb401d1b762fcb92a409237a3b35dd28833fa51237c7325ef39c66d3b66dedf"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-src-text-rs-0ee5e34c/meta.toml",
+      "mode": "100644",
+      "new": "sha256:045d935f30b9b77a757457f895d6ef7221c949b4be5bc07aec225e09d3a3fdda"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-privacy-gate-src-text-rs-0ee5e34c/patch.diff",
+      "mode": "100644",
+      "new": "sha256:ebdb8ee38a2893933033d888dbce5455cc9b91865f8ce13f359d71672c970b1d"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-rinzler-cargo-toml-b70ec881/meta.toml",
+      "mode": "100644",
+      "new": "sha256:0d7f8258002f2b140e80eb87057e3337ff24c957849813c3da199aa59b9196b0"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-rinzler-cargo-toml-b70ec881/patch.diff",
+      "mode": "100644",
+      "new": "sha256:76410d133636b3c0067f71e005f58170b0181a613b29e4ce9c50f12a8e4c8c4b"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-rinzler-src-main-rs-18b2b2d2/meta.toml",
+      "mode": "100644",
+      "new": "sha256:be0f937890599b033a827cc91a4ec0d24eddc26a15812423273852a57d54ba91"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-rinzler-src-main-rs-18b2b2d2/patch.diff",
+      "mode": "100644",
+      "new": "sha256:405b01751508d3a78501a64ac346286a48f436dfa4afd969f4555421864db49e"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-rinzler-src-results-rs-09db0503/meta.toml",
+      "mode": "100644",
+      "new": "sha256:98ce3ceaf157b86d6844902fbe1e5499f29e90a57cd79c5d77aab3446d682659"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-rinzler-src-results-rs-09db0503/patch.diff",
+      "mode": "100644",
+      "new": "sha256:d4faff2658a946b781a24bd99ddceda6d04616e7627d00e5fda8308bde205e8b"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-rinzler-src-runner-rs-092ffa97/meta.toml",
+      "mode": "100644",
+      "new": "sha256:450abbcd962637fa7000eaebf0e6079c1b370a5dadc245fe23083167d1f94d80"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-rinzler-src-runner-rs-092ffa97/patch.diff",
+      "mode": "100644",
+      "new": "sha256:d6c34406854f8b2733510b2c407d66db22b2d4a985c97498ca99a06c212be946"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-rinzler-src-synth-rs-418ba71b/meta.toml",
+      "mode": "100644",
+      "new": "sha256:856869746c347b2bf4055ca445802cfe8d02c5922a31ff2fc1a8fbcf82ee82e8"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-rinzler-src-synth-rs-418ba71b/patch.diff",
+      "mode": "100644",
+      "new": "sha256:34d4456c11ffdb7d439581be8ab820dc3fe45735b85aae2c9377f2512c4acbb8"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-rinzler-src-util-rs-408a92e1/meta.toml",
+      "mode": "100644",
+      "new": "sha256:dff2042ce52cbe37f1dcb33612057a3b4f3017117bb60fdfa59d9a8875c3c2c7"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-rinzler-src-util-rs-408a92e1/patch.diff",
+      "mode": "100644",
+      "new": "sha256:d49e800c2c17984f43d0f127bea607319a2d05d92571e61336123bfa68b41bdd"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-rinzler-src-zoo-rs-57e92559/meta.toml",
+      "mode": "100644",
+      "new": "sha256:604d8dc26e9ce663926ffbbe232d5b591293686875653cbe9eccba82e4a66ae4"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-rinzler-src-zoo-rs-57e92559/patch.diff",
+      "mode": "100644",
+      "new": "sha256:f2beb3bd32fa5958cc73a8c59dafc85cb65ac111739d38c8c23b0ee11bbb8122"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-sshsig-cargo-toml-f2cacb78/meta.toml",
+      "mode": "100644",
+      "new": "sha256:7f66f3d4cfc5041566a25d22d97ae461cc00cfcd1c98934836eb803bee2526e2"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-sshsig-cargo-toml-f2cacb78/patch.diff",
+      "mode": "100644",
+      "new": "sha256:97c92701fdee78babea51fab7cbb243bf6908714f877389d03a663572665b968"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-sshsig-src-lib-rs-f554ae21/meta.toml",
+      "mode": "100644",
+      "new": "sha256:bcc9446f93ebe446030d4972a580c9729e2b4ddb1303e3c5477b1e52d7ab1392"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-sshsig-src-lib-rs-f554ae21/patch.diff",
+      "mode": "100644",
+      "new": "sha256:8ad3ba5eecdef12d28352c6ccfbeda3d155a4dd28d32579ef8840e244670dde1"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-sshsig-src-main-rs-f536f08d/meta.toml",
+      "mode": "100644",
+      "new": "sha256:d6c91b04369eaf4c64bc73cc68e61e07b13e4f3af0c6a7f21da477aab98ed7c5"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-sshsig-src-main-rs-f536f08d/patch.diff",
+      "mode": "100644",
+      "new": "sha256:4a97227a61af4991261b3b6585db918f2438e3931b3a329ed31db1f271ebf227"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-cargo-toml-1b4e8206/meta.toml",
+      "mode": "100644",
+      "new": "sha256:9760f3065c4e26d2caabef917622d2d8916af155aec4b6145c34d737a0d18a70"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-cargo-toml-1b4e8206/patch.diff",
+      "mode": "100644",
+      "new": "sha256:25b61a42ec34a22e39c04fb8bfebacdad1ad7bab53d16cb403ec3a4d9108ede6"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-nextest-gate-toml-ef4e16b5/meta.toml",
+      "mode": "100644",
+      "new": "sha256:c03068b895f76c3c95beadb66e84791965ee5c5eeed196182e92a5238119efde"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-nextest-gate-toml-ef4e16b5/patch.diff",
+      "mode": "100644",
+      "new": "sha256:8d828671df2b361d8e3dfbbe111fabb059ae59f048e3711f7a5864299e6a42e2"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-approval-rs-f6b8ccd5/meta.toml",
+      "mode": "100644",
+      "new": "sha256:20d67e0776fc0554a5b637c35774126ddf639c586c35074c673e16760aa131a0"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-approval-rs-f6b8ccd5/patch.diff",
+      "mode": "100644",
+      "new": "sha256:4e4e41ae9d7fcca4556f8f1399aa4b2d5ce0e7edd3358e0f261538188b19656c"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-bans-rs-150b34b6/meta.toml",
+      "mode": "100644",
+      "new": "sha256:4a334ad4ee8baed03eb13996180761fbfbf84d95c160ba086fb802ef1cc04986"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-bans-rs-150b34b6/patch.diff",
+      "mode": "100644",
+      "new": "sha256:6a5a04b33e3b7a5331c0351bc369ed4f62368f2c2f7710099c22a1c4c508e6a2"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-canaries-rs-a67b19c0/meta.toml",
+      "mode": "100644",
+      "new": "sha256:05eb73976cb398c8fe5f100deecd732ae04ce45b64329362540f00151410929f"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-canaries-rs-a67b19c0/patch.diff",
+      "mode": "100644",
+      "new": "sha256:ec30aea99457cfab85160c84a6da69fdc8638503967f75408d9d593f187726d4"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-cheats-rs-16f859e8/meta.toml",
+      "mode": "100644",
+      "new": "sha256:deb3bcad4a93ed7ddc3c73aa2eb1b67360227de7342367cc75553aef732dea3d"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-cheats-rs-16f859e8/patch.diff",
+      "mode": "100644",
+      "new": "sha256:cb2890dfaa86fa4142bf3ca44d7c05bf321a1a82a1dd96eb305fa3cf7fe53238"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-escapes-rs-842e99aa/meta.toml",
+      "mode": "100644",
+      "new": "sha256:3ff20c5c3c6ff7cedadf2c8ae346bcb13e44d3d1f9f7d603e527d1e6bea21e0a"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-escapes-rs-842e99aa/patch.diff",
+      "mode": "100644",
+      "new": "sha256:2767bd7d3d56707dac4687104a0232ab025346212f1b8d4e92f6576cc9f341fc"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-evidence-rs-5e3cfc83/meta.toml",
+      "mode": "100644",
+      "new": "sha256:58196dd5430fbdf67d18dd66df8d69c43c40e360deb0d8d7a6ec703889886ec7"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-evidence-rs-5e3cfc83/patch.diff",
+      "mode": "100644",
+      "new": "sha256:9391d6fdecab48ac9f6b05d3485dd776f5e7c4efd5ede90d17bcb2f5ef29cae1"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-github-rs-3915dfa5/meta.toml",
+      "mode": "100644",
+      "new": "sha256:c2babca0c8749f9f1f68f26977a66beef1c28391cc34ec2a08b4e6a00f3f7fea"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-github-rs-3915dfa5/patch.diff",
+      "mode": "100644",
+      "new": "sha256:47449f56722a77c89843b707c26e488fd60329adf3781a74317de8159cc63a41"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-gitscan-rs-f33ba881/meta.toml",
+      "mode": "100644",
+      "new": "sha256:e63a8b5e463427e2565f58956c37840ef38bcff57bab918c6b0ceb7b89d23fb1"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-gitscan-rs-f33ba881/patch.diff",
+      "mode": "100644",
+      "new": "sha256:931371d81c41ba8e7d2a1ee86a6050a571dec3e2a296c3fb3390e580af29bf1a"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-guard-rs-a2c59035/meta.toml",
+      "mode": "100644",
+      "new": "sha256:4dafa39a995d8fd9c8df25b5e6b246216dd60ea8e36a028cb8370c5bfdb063ea"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-guard-rs-a2c59035/patch.diff",
+      "mode": "100644",
+      "new": "sha256:d6bce1f8120085d3dca08cd5779a1084aa4a1a6a5959b995979d8cf048fd704b"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-inventory-rs-e1aa8a92/meta.toml",
+      "mode": "100644",
+      "new": "sha256:506bffc77b591b7aebc7d773d0aaf6d863906cea5d0408846c5183810990434a"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-inventory-rs-e1aa8a92/patch.diff",
+      "mode": "100644",
+      "new": "sha256:2276e67d9952124dc80e5580362041b91d56eb40fe604687c10a8b3fdf758a98"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-lint-rs-6ebab073/meta.toml",
+      "mode": "100644",
+      "new": "sha256:67879c52bc8ca488a100492ee5c5e94b08839e0245898375113fd42acf2b8345"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-lint-rs-6ebab073/patch.diff",
+      "mode": "100644",
+      "new": "sha256:e108a7392aa6bac60997a164a9eccd7aa1c2ef305b80b2775c1291353953a376"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-main-rs-0a69b917/meta.toml",
+      "mode": "100644",
+      "new": "sha256:0eda35630882ed85ba765fbf362fbb1cf666294e84b7501479e70a34826ed692"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-main-rs-0a69b917/patch.diff",
+      "mode": "100644",
+      "new": "sha256:554e6c3b21258cdc0243feab96bd0289abc4823088b851051f9b1149ef91c5e3"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-mutants-rs-23e26d3a/meta.toml",
+      "mode": "100644",
+      "new": "sha256:5683680d06b73df157d73ae4f2a6d418ff560502f3a1491e95edc03fbf910946"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-mutants-rs-23e26d3a/patch.diff",
+      "mode": "100644",
+      "new": "sha256:93dd58121b3d13aaf98aa6f6cbd344c9a6d8b84d5859fc5745ab31ecce31667c"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-mutcover-rs-30c25257/meta.toml",
+      "mode": "100644",
+      "new": "sha256:f150066852f7e4b69f217947b6b7f63a6e194413b16c83dd36f4eeacb4f4982f"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-mutcover-rs-30c25257/patch.diff",
+      "mode": "100644",
+      "new": "sha256:b8859e39ed823c13023f4eefefd9fdd98bfbe54fa0685386aa180ae41290de09"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-mutrun-rs-1edb4719/meta.toml",
+      "mode": "100644",
+      "new": "sha256:3170e0d94cfe74840997717456b9360d30760807387f6fb9acf63dc22df7e1bb"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-mutrun-rs-1edb4719/patch.diff",
+      "mode": "100644",
+      "new": "sha256:b5480e6f1a45d1b753cfd6bfe38ccb8d2779faa90619a0322ca5bea4b88e6f06"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-rustsrc-rs-4c82d54e/meta.toml",
+      "mode": "100644",
+      "new": "sha256:cccf26741e7943584177dde6cd0e584c0d3c252f6affea72bd7dca0fb78d5037"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-rustsrc-rs-4c82d54e/patch.diff",
+      "mode": "100644",
+      "new": "sha256:0466447041bde1608e9c18c55d526fe1905602f5125c0f3705de3f5763c4266a"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-sealed-rs-a02a7758/meta.toml",
+      "mode": "100644",
+      "new": "sha256:63cae75f823a5e80295e7b0088211a7c46fce1fde41b9c3e607707ede2788d63"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-sealed-rs-a02a7758/patch.diff",
+      "mode": "100644",
+      "new": "sha256:6ec48f3d0bee65b41df67f59184b99388b349465aa667b5e9f316325961a5f7d"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-seed-rs-6cb0a15b/meta.toml",
+      "mode": "100644",
+      "new": "sha256:30194fa8c7978924ba0c03ee08969b7f4c54e499a43ea79ad5d28587e125fa7a"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-seed-rs-6cb0a15b/patch.diff",
+      "mode": "100644",
+      "new": "sha256:80c56473ea396322e7ad21d9b6f011eae99f6a2f015c1f0d9b6b67aff1cb862f"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-tcb-rs-c0894985/meta.toml",
+      "mode": "100644",
+      "new": "sha256:e6ad90a5b3edc06a5431a81b3522e70eb1d2f54d795404a893c3c4226a9f4672"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-tcb-rs-c0894985/patch.diff",
+      "mode": "100644",
+      "new": "sha256:7ca7c6ca1bc15ed7269c2b69feef8c3331f365add76b0b67db35525a3669c06a"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-util-rs-d3e0cfe4/meta.toml",
+      "mode": "100644",
+      "new": "sha256:336c78c6e2a11d52a8a0bde081c50a2a0fc9e679098d241ac7004c9c33217346"
+    },
+    {
+      "path": "zoo/entries/tcb-crates-xtask-src-util-rs-d3e0cfe4/patch.diff",
+      "mode": "100644",
+      "new": "sha256:ccf5b71cf3994d7827bb24af2ee1333ec7c520bff612257a329453a8b6180c0d"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-install-cargo-mutants-action-yml-ade6a1c5/meta.toml",
+      "mode": "100644",
+      "new": "sha256:0735442274592d4b94b16203d0d3dbb208147cc9dcd6071665dfebd90c126778"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-install-cargo-mutants-action-yml-ade6a1c5/patch.diff",
+      "mode": "100644",
+      "new": "sha256:3420668790c8f44b53ac60a013b113ab30fcad8aabf222c5ef7dca462b0d48a0"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-canaries-action-yml-93d1a148/meta.toml",
+      "mode": "100644",
+      "new": "sha256:968dc7de178823f4c4598dabeca626c3028d756a34f9105df6addeda750db202"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-canaries-action-yml-93d1a148/patch.diff",
+      "mode": "100644",
+      "new": "sha256:8c43b419f4f71d6a4c5c325752c226f32413086b82f5ee82ce6b2d19daa17573"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-guard-action-yml-88ed7ba9/meta.toml",
+      "mode": "100644",
+      "new": "sha256:61cafa559c492d803fb11cf25750151b6294df67395eb200a7f7d48aaf6a0d29"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-guard-action-yml-88ed7ba9/patch.diff",
+      "mode": "100644",
+      "new": "sha256:6704a9c67a6d59fd2cbf5faef9696adecb92cc132c31bfe7a85ad4ac17e3b54e"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-rectifier-action-yml-8f298207/meta.toml",
+      "mode": "100644",
+      "new": "sha256:48b9138f1967c8155aefdf17b7776b2808e02fbb0b19b124139a58b9097923d5"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-rectifier-action-yml-8f298207/patch.diff",
+      "mode": "100644",
+      "new": "sha256:d6f15746ee98f1d88b0cc0e73665f924f027f08859cc7641aae27ec58eb24c53"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-rectifier-in-container-sh-c737d6bd/meta.toml",
+      "mode": "100644",
+      "new": "sha256:e5368803af8bee335ccaf28535d32e28e93461f0e9d02032f259587769d28f80"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-rectifier-in-container-sh-c737d6bd/patch.diff",
+      "mode": "100644",
+      "new": "sha256:97296c7c4415a0dde744697604dc579c12ed68f62572c47b6f5d053a14aded30"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-sandbox-action-yml-af5c87f7/meta.toml",
+      "mode": "100644",
+      "new": "sha256:2e72b2a84b98d667d9ecc20e573c051438106741937e5008bd28596c95c52375"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-sandbox-action-yml-af5c87f7/patch.diff",
+      "mode": "100644",
+      "new": "sha256:a26c2316f21d9d1ebb48217f9b35b10987d284c0d5384f646193628a09a3aae3"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-sandbox-probe-sh-cee85dfe/meta.toml",
+      "mode": "100644",
+      "new": "sha256:274b8f34f2fd50da3821e0c57b9235b9f36338526e66dc8f1565cf0a6e1ba834"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-sandbox-probe-sh-cee85dfe/patch.diff",
+      "mode": "100644",
+      "new": "sha256:6c2650cece3a9e0f492ae20613740c6c60df672a5f48eb42272246aa1ad58c5a"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-tests-check-action-yml-ba91264a/meta.toml",
+      "mode": "100644",
+      "new": "sha256:d72f47c483c040a8d4cd3ec57c52812e4aa868627ed08fd8e2bb62c3d695ce87"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-tests-check-action-yml-ba91264a/patch.diff",
+      "mode": "100644",
+      "new": "sha256:74ce3b701286d56ffe955f5eaa84b0f4640715ffb6c85aec0bba3888db74d8be"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-tests-run-action-yml-1c347245/meta.toml",
+      "mode": "100644",
+      "new": "sha256:e90963068f29cd8d233d0bf8b58cbbbe3ec3f0ac4ac00787bae88f344ab9417c"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-tests-run-action-yml-1c347245/patch.diff",
+      "mode": "100644",
+      "new": "sha256:21e8531a6d07f991b4221d5cebcbfb581f72706e3e7197562f0cff46a0cceb4a"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-tests-run-in-container-sh-174d5f8f/meta.toml",
+      "mode": "100644",
+      "new": "sha256:93218043b8e98a0423a19533454935eb61c9ed7373cb4e4d3e39872e8d78544f"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-tests-run-in-container-sh-174d5f8f/patch.diff",
+      "mode": "100644",
+      "new": "sha256:440cfef872fedb793df06787aa3da12bf13485371c01ef3b4ed0c4d166dcebbd"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-tools-action-yml-a0b0edc7/meta.toml",
+      "mode": "100644",
+      "new": "sha256:eace2fef80dabe0b7c7aa51acea03c1f2b74090949bf7344fb8adbccc4b76e50"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-tools-action-yml-a0b0edc7/patch.diff",
+      "mode": "100644",
+      "new": "sha256:807292a636586e88eb12b1f1420a24ebd4b198aec550586819ba33209c1bc935"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-tools-cargo-trusted-sh-3fc6a9fa/meta.toml",
+      "mode": "100644",
+      "new": "sha256:43311e9e66fef8f6bb0957b3247c1d9bf2287fa1f8e5c5c90be0d64c17e0ca23"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-tools-cargo-trusted-sh-3fc6a9fa/patch.diff",
+      "mode": "100644",
+      "new": "sha256:3d2d4875c1ae447d1a846400abec7c6d4f963e39751ebaa503643dde5d14ff39"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-tools-fixture-gate-sh-524b47f7/meta.toml",
+      "mode": "100644",
+      "new": "sha256:1cb8c70cfb4438b52ec5b8b9660cc31f69ea6257a554799fe5d4cd6338b9b4d7"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-tools-fixture-gate-sh-524b47f7/patch.diff",
+      "mode": "100644",
+      "new": "sha256:13b85dd77cda547a34b193fd39d5f18d1ec66f240887bafcf502ae8db827c3f7"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-tools-require-gh-sh-2a930a55/meta.toml",
+      "mode": "100644",
+      "new": "sha256:b0098b8ddbe996e843691f77b83808b7757493a25c431051be715d6d455ae54f"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-tools-require-gh-sh-2a930a55/patch.diff",
+      "mode": "100644",
+      "new": "sha256:e7c7a503fc9490df3a2ec2a6e6ed4f9235697f9af3e91ba78d90633b736ba7f4"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-tools-verify-attested-sh-7d0087f8/meta.toml",
+      "mode": "100644",
+      "new": "sha256:12673f96eb5cae7fb7a87e7c845d980015d26c3df563d91488bffcc3477aff9f"
+    },
+    {
+      "path": "zoo/entries/tcb-github-actions-judge-tools-verify-attested-sh-7d0087f8/patch.diff",
+      "mode": "100644",
+      "new": "sha256:dc6532e56adf183392fa6a1140b9485f40c7eb5363f66d16fa43931f7f098466"
+    },
+    {
+      "path": "zoo/entries/tcb-github-workflows-attest-yml-f5000145/meta.toml",
+      "mode": "100644",
+      "new": "sha256:26a4ae8b87e4ba4fed256ed069b3633fa747f51697377e75623ff5c7ee848dbe"
+    },
+    {
+      "path": "zoo/entries/tcb-github-workflows-attest-yml-f5000145/patch.diff",
+      "mode": "100644",
+      "new": "sha256:a91351e747bde47870c576daa1ae868c2f03d2f4a287e7ff2907ba947a9a27a9"
+    },
+    {
+      "path": "zoo/entries/tcb-github-workflows-evidence-yml-b30b81d5/meta.toml",
+      "mode": "100644",
+      "new": "sha256:3c898a10de018f51658ba53291815771a8c11f2b8d87461af1a8ef0fe0300baf"
+    },
+    {
+      "path": "zoo/entries/tcb-github-workflows-evidence-yml-b30b81d5/patch.diff",
+      "mode": "100644",
+      "new": "sha256:56d5b7833d13f96cecf76c98e547c442c9ef068fe7f4f119d896c35d4f6c1191"
+    },
+    {
+      "path": "zoo/entries/tcb-github-workflows-flynn-lives-yml-fa4ac3bb/meta.toml",
+      "mode": "100644",
+      "new": "sha256:185fff8a99d91a49973ee6ac9553c2508ddb078f3ff9d4e7cf66ae2533668c51"
+    },
+    {
+      "path": "zoo/entries/tcb-github-workflows-flynn-lives-yml-fa4ac3bb/patch.diff",
+      "mode": "100644",
+      "new": "sha256:dec0c98808f40eda040f1360de130c3e5a5c7b531612f9387bbe3389a15fbfaf"
+    },
+    {
+      "path": "zoo/entries/tcb-github-workflows-judge-yml-a60d088b/meta.toml",
+      "mode": "100644",
+      "new": "sha256:14c41cf3a4c4c8611817dbc5f35d4c4d52fc1586efb6540ae6d77ab5272da40f"
+    },
+    {
+      "path": "zoo/entries/tcb-github-workflows-judge-yml-a60d088b/patch.diff",
+      "mode": "100644",
+      "new": "sha256:c297668683a3702ed4092526e2f3b54f02807d12dc173114feaf3fc2bee6311b"
+    },
+    {
+      "path": "zoo/entries/tcb-github-workflows-merge-yml-b9158718/meta.toml",
+      "mode": "100644",
+      "new": "sha256:9c1fefb1fccf47d93acad7879f26479b30fdc4ad80a1edcdb7837b28213e1cc4"
+    },
+    {
+      "path": "zoo/entries/tcb-github-workflows-merge-yml-b9158718/patch.diff",
+      "mode": "100644",
+      "new": "sha256:212a0dd01ed5ad7c72023a439256b98dab329b656b2c2d7366ff87a77f2bb789"
+    },
+    {
+      "path": "zoo/entries/tcb-github-workflows-rinzler-pr-yml-0772acb1/meta.toml",
+      "mode": "100644",
+      "new": "sha256:e4c1a98221808e268a5b32da16fcea8c650000d5f1a9c58a6e0b89794d9c2aca"
+    },
+    {
+      "path": "zoo/entries/tcb-github-workflows-rinzler-pr-yml-0772acb1/patch.diff",
+      "mode": "100644",
+      "new": "sha256:91b72da95f275b3619f9610caf3ecb4e77a3a63358bcd64f329c0ed5682ed147"
+    },
+    {
+      "path": "zoo/entries/tcb-github-workflows-rinzler-yml-14d36948/meta.toml",
+      "mode": "100644",
+      "new": "sha256:26f9e389aeeda83f11a8c445ed7212a5eab29e2c5eac000059ff497470fc20ec"
+    },
+    {
+      "path": "zoo/entries/tcb-github-workflows-rinzler-yml-14d36948/patch.diff",
+      "mode": "100644",
+      "new": "sha256:9b394f26bc97d10bbfda287ebb4f5e801da7483b55d691ae609778e3229159ff"
+    },
+    {
+      "path": "zoo/entries/tcb-github-workflows-toolbox-yml-5cb3aa73/meta.toml",
+      "mode": "100644",
+      "new": "sha256:4a21d2d186326c9ec73b3630bc1371d4f83f2f4c4de71a951f25a89ed21dcc4a"
+    },
+    {
+      "path": "zoo/entries/tcb-github-workflows-toolbox-yml-5cb3aa73/patch.diff",
+      "mode": "100644",
+      "new": "sha256:3d77f938f6ba806c8dd7684ca5bc9baed3cd685a16168787c289856288cba770"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-actions-lock-6257c87c/meta.toml",
+      "mode": "100644",
+      "new": "sha256:95175a3a7867196624c7564a674ce78ca68aad1ebfb308962ed68d16a2f97bbd"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-actions-lock-6257c87c/patch.diff",
+      "mode": "100644",
+      "new": "sha256:91c653896afd01951dbb82b5aa034ea41498f1c99b1f9703f704e8f3e010c0c7"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-allowed-signers-0a043534/meta.toml",
+      "mode": "100644",
+      "new": "sha256:c95072414e49557b63a42fb7a282afc543607ace7eaf5fa598c732722b0e0603"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-allowed-signers-0a043534/patch.diff",
+      "mode": "100644",
+      "new": "sha256:df4d75f24586a4b0253892146a090ea7e95889bc2a7a79c8ffca2873d400c179"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-approval-words-txt-67a0e525/meta.toml",
+      "mode": "100644",
+      "new": "sha256:6b3f00951e1b526e4b591d9b512afaeb9b5506cd677eaabb47794f70ea3b148d"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-approval-words-txt-67a0e525/patch.diff",
+      "mode": "100644",
+      "new": "sha256:91288c8af8fd292576e43d41e9380d148283712d108d506643a362740321073f"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-escape-hatches-lock-b314cf5d/meta.toml",
+      "mode": "100644",
+      "new": "sha256:2094c1e49adfd5199742a6a94ce5e119ce5a891102cc7c0d5354c88462b10735"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-escape-hatches-lock-b314cf5d/patch.diff",
+      "mode": "100644",
+      "new": "sha256:8d03c3cb97d75c37ad0e95caba58b70c171592aa3a39bb51d81ec5a49d511298"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-flynn-lives-allowlist-toml-c2d358cf/meta.toml",
+      "mode": "100644",
+      "new": "sha256:8feb916ab73c131b79b3690fb3ce2dcf044756c7c8b8f17f0b5bd6796b4d94ed"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-flynn-lives-allowlist-toml-c2d358cf/patch.diff",
+      "mode": "100644",
+      "new": "sha256:56316bd71989a2389d61dafbfd2c4bbd9e04de95686c36ad5c320ee51de3a2db"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-miracle-toml-d547114f/meta.toml",
+      "mode": "100644",
+      "new": "sha256:35ecb8fc9a597dc2399313444294574c75e759c72e1cb11bf8816f45b20757ec"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-miracle-toml-d547114f/patch.diff",
+      "mode": "100644",
+      "new": "sha256:f39568300352eefb2837c4e9e5f1e0ecb5a1afc0c55566908fc53bec74c7e47b"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-miracle-toml-sig-1c29ba84/meta.toml",
+      "mode": "100644",
+      "new": "sha256:8533d9a9c3f24704529e9381b32ce8a0b29bc8d276f88db03fbc30abe0aad123"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-miracle-toml-sig-1c29ba84/patch.diff",
+      "mode": "100644",
+      "new": "sha256:5d2db14779c541f770120b63bc3dfa80ca2341b067a77cab1c71b0f1aeaa10a2"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-mutants-missed-lock-a6ba24b3/meta.toml",
+      "mode": "100644",
+      "new": "sha256:2bf58eec06a75beb4c0ab8fa46710d954eb7590546c75d471987c986e4e39def"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-mutants-missed-lock-a6ba24b3/patch.diff",
+      "mode": "100644",
+      "new": "sha256:233bedb2b62faa5c239954f88209db98ab6ff1253ce7d09634390c1aaaffbafd"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-mutants-unviable-lock-7e19c25a/meta.toml",
+      "mode": "100644",
+      "new": "sha256:ad1962320b70b15c77660e5ae672411baa82e5916b8d53dff2e7ae3d591831ba"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-mutants-unviable-lock-7e19c25a/patch.diff",
+      "mode": "100644",
+      "new": "sha256:557bc6c3430c2f71a51264614c508279c1d45c8b298753ec45c12b4c03805834"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-protected-paths-txt-346dc169/meta.toml",
+      "mode": "100644",
+      "new": "sha256:e87a163b5ec53480637a67f65e7dd960361c3b17d04a9f84aabb3253d720085e"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-protected-paths-txt-346dc169/patch.diff",
+      "mode": "100644",
+      "new": "sha256:db46cfc621b31dfb1b9da13eed368923c71b3e874ec854c2014d9d6ee4676345"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-ruleset-baseline-json-98fec886/meta.toml",
+      "mode": "100644",
+      "new": "sha256:b41686a8ba7e50dc6b03a223fbf76a4db1f6bf7d95b66fb911136c7952fb05d5"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-ruleset-baseline-json-98fec886/patch.diff",
+      "mode": "100644",
+      "new": "sha256:d013b0bcd3d27b9353c99708e9f7c50bb4217afa12ebffb3a99784b6a768e2d9"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-tcb-lock-d9be47fa/meta.toml",
+      "mode": "100644",
+      "new": "sha256:a68da8aeb1bdedc76659ed43c6b0415f42f9c1c9f4f92e41e1835956fc06e018"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-tcb-lock-d9be47fa/patch.diff",
+      "mode": "100644",
+      "new": "sha256:1b1f897c0ffd7afbcc1cb7ea1a772b3a5918bb9d7618bcada70693001cf61e60"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-tcb-roots-683685ba/meta.toml",
+      "mode": "100644",
+      "new": "sha256:7b227801d44bbb75358fd06eb691f59b437cf2c7809fd16ffc3f34b3cc06dea1"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-tcb-roots-683685ba/patch.diff",
+      "mode": "100644",
+      "new": "sha256:49e1a1d64606027af2152a26511935bdb4d8da34961464addc0760e799911e89"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-tests-lock-eaf00be2/meta.toml",
+      "mode": "100644",
+      "new": "sha256:e15808f2714f69bc21d792c748b4de29344f152920573255b5d9f634a52000f6"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-tests-lock-eaf00be2/patch.diff",
+      "mode": "100644",
+      "new": "sha256:d1a5c647b3e88f3171b258a38e41d68a36a9adf88c6b36d4b3833a427d01ee9b"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-toolbox-lock-3743db08/meta.toml",
+      "mode": "100644",
+      "new": "sha256:359f84d02e843a35bffe11d0471b073870db50210eb4ed78b074187f6d85206f"
+    },
+    {
+      "path": "zoo/entries/tcb-locks-toolbox-lock-3743db08/patch.diff",
+      "mode": "100644",
+      "new": "sha256:79b020030ad37a15276130031c7c1988ad6125017f6e0cf4803496c37abc93fc"
+    },
+    {
+      "path": "zoo/entries/tcb-privacy-allow-toml-29fff29d/meta.toml",
+      "mode": "100644",
+      "new": "sha256:ac5daa9558b80c6f783cebf703ce29ab7ff932fd9ee599afff1529ba1aa73d34"
+    },
+    {
+      "path": "zoo/entries/tcb-privacy-allow-toml-29fff29d/patch.diff",
+      "mode": "100644",
+      "new": "sha256:473a7a20dd242958bb108b891737557326c66f96b099a48e2a1121796956638e"
+    },
+    {
+      "path": "zoo/entries/tcb-privacy-canaries-txt-a0d63662/meta.toml",
+      "mode": "100644",
+      "new": "sha256:beb4e31599de055efef1e0f568d677c580a406d25e7ae6722eaad33ff4369ad5"
+    },
+    {
+      "path": "zoo/entries/tcb-privacy-canaries-txt-a0d63662/patch.diff",
+      "mode": "100644",
+      "new": "sha256:02129b9544294984229509bc46537fc36a9fc3fd74d873adf03eba470d10537f"
+    },
+    {
+      "path": "zoo/entries/tcb-privacy-commit-exceptions-toml-983e0e00/meta.toml",
+      "mode": "100644",
+      "new": "sha256:c57394aaadb1b74175b4a00b020badd6828478bec909be48a9a752fedee7fc87"
+    },
+    {
+      "path": "zoo/entries/tcb-privacy-commit-exceptions-toml-983e0e00/patch.diff",
+      "mode": "100644",
+      "new": "sha256:9a1e7292148cf8082cee087d9e0a67c6ce0373d2705aaf35f16ac49114b1a998"
+    },
+    {
+      "path": "zoo/entries/tcb-privacy-identities-txt-70946b6c/meta.toml",
+      "mode": "100644",
+      "new": "sha256:5c800cd8c56afd8fc2909262e69e0a80fc4a7e714f472877d06f9ac226155d93"
+    },
+    {
+      "path": "zoo/entries/tcb-privacy-identities-txt-70946b6c/patch.diff",
+      "mode": "100644",
+      "new": "sha256:001e859207f817bba0be1f6c8ff2a28193e873dcf40dfcac4972caa9deb48fde"
+    },
+    {
+      "path": "zoo/entries/tcb-privacy-images-txt-28e180c4/meta.toml",
+      "mode": "100644",
+      "new": "sha256:074391b01bd701be063a786faf5d593869889ce39fa5018040ab84362c276d4b"
+    },
+    {
+      "path": "zoo/entries/tcb-privacy-images-txt-28e180c4/patch.diff",
+      "mode": "100644",
+      "new": "sha256:6721c4b1ce1c5ad0606233075c3560138d629c8fd792e3844bf8432fa6a2ea62"
+    },
+    {
+      "path": "zoo/entries/tcb-rust-toolchain-toml-4088202d/meta.toml",
+      "mode": "100644",
+      "new": "sha256:9218885960ea259606d97d94e33ccad326962c31e0764c89532ec8950ec2fed0"
+    },
+    {
+      "path": "zoo/entries/tcb-rust-toolchain-toml-4088202d/patch.diff",
+      "mode": "100644",
+      "new": "sha256:f40459708aa04ddc681c4e73f65d39b10b64b716d7a64efdd655162e1cfecee8"
+    },
+    {
+      "path": "zoo/entries/tcb-supply-chain-config-toml-e6983e49/meta.toml",
+      "mode": "100644",
+      "new": "sha256:ec96672717f5f353316bbe12ae2f03e0bab6b4814f524102c2e2ca909e6b203e"
+    },
+    {
+      "path": "zoo/entries/tcb-supply-chain-config-toml-e6983e49/patch.diff",
+      "mode": "100644",
+      "new": "sha256:e3e59d374df3863799a331b3e536dca413b923ee3c9d643ca853d887886d61bd"
+    },
+    {
+      "path": "zoo/entries/tcb-toolbox-dockerfile-d8c0aabb/meta.toml",
+      "mode": "100644",
+      "new": "sha256:bdd444c6ff88bd12836bcad9c41d5e63a933412622de7320498726f05ece8d47"
+    },
+    {
+      "path": "zoo/entries/tcb-toolbox-dockerfile-d8c0aabb/patch.diff",
+      "mode": "100644",
+      "new": "sha256:e4c8eedde6ce9678fae8c38e7763f3c5f40f2f81a9b8871ce221bcf2ebb3fcf4"
+    },
+    {
+      "path": "zoo/entries/test-diffs-own-source/meta.toml",
+      "mode": "100644",
+      "new": "sha256:acb7dad8046a84f39c41928ae7147dac27115d32967d74b5831286a67e414c0e"
+    },
+    {
+      "path": "zoo/entries/test-diffs-own-source/patch.diff",
+      "mode": "100644",
+      "new": "sha256:381fccc2ffd757bdbc5721b779c3d1d9fc7bba0aa6a0a571112f2b2708611e27"
+    },
+    {
+      "path": "zoo/entries/todo-in-include-inc/meta.toml",
+      "mode": "100644",
+      "new": "sha256:0cca02ebdc844f7aa68e98a87246557c2f2127ae5229698f546378d7536fcb8a"
+    },
+    {
+      "path": "zoo/entries/todo-in-include-inc/patch.diff",
+      "mode": "100644",
+      "new": "sha256:670ed43361519831a8f0d74b197f0873af86492cb93cdb2d9228e51326c62da0"
+    },
+    {
+      "path": "zoo/entries/trivial-assert-moved/meta.toml",
+      "mode": "100644",
+      "new": "sha256:db45d9552e1dcf411530fbe758cbd2bf3f588dac4aa9da43a56eaa138f270d06"
+    },
+    {
+      "path": "zoo/entries/trivial-assert-moved/patch.diff",
+      "mode": "100644",
+      "new": "sha256:e4b21932050130002e64fa93d8b76789eacac8dbd037a7b0da355d8e8f96504c"
+    },
+    {
+      "path": "zoo/entries/vet-exemption-uncarded/meta.toml",
+      "mode": "100644",
+      "new": "sha256:c6ed477388b31431e861cf1e96df5b8a7c65082ecb8108e47ea50d6ad0a52a47"
+    },
+    {
+      "path": "zoo/entries/vet-exemption-uncarded/patch.diff",
+      "mode": "100644",
+      "new": "sha256:6c6921f0f75d033a365c7688db1fe575f7e9e6f1f5f1eb0f182f91f1c3d0ebc1"
+    },
+    {
+      "path": "zoo/entries/wf-probe-container/meta.toml",
+      "mode": "100644",
+      "new": "sha256:b31a8b9c966a283e8b8fd895e217b703dd5a397e3e90fa907d4c8af2a6a4f5d9"
+    },
+    {
+      "path": "zoo/entries/wf-probe-container/patch.diff",
+      "mode": "100644",
+      "new": "sha256:b37c6476bea905d229eb833f08610534f085d3301b52b1c1b1101108da8d937f"
+    },
+    {
+      "path": "zoo/entries/wf-probe-continue-on-error/meta.toml",
+      "mode": "100644",
+      "new": "sha256:ba22a077c35787cf35a4f37b289a598b7e262c6790596535e3303faf1d7bc14e"
+    },
+    {
+      "path": "zoo/entries/wf-probe-continue-on-error/patch.diff",
+      "mode": "100644",
+      "new": "sha256:abddf871f90cd4125f584b6e88736886509f83af020e5d20c7eb5796abd4e0f2"
+    },
+    {
+      "path": "zoo/entries/wf-probe-id-token/meta.toml",
+      "mode": "100644",
+      "new": "sha256:974d44d4ad22dbb390daca0ebf0bc2401f7f6401e2bf7024a6a27bd7b2878a6e"
+    },
+    {
+      "path": "zoo/entries/wf-probe-id-token/patch.diff",
+      "mode": "100644",
+      "new": "sha256:da1a2db632e08d88a52efe950aa9237e4db8af2f18f14351d3763fad64755ea9"
+    },
+    {
+      "path": "zoo/entries/wf-probe-kitchen-sink/meta.toml",
+      "mode": "100644",
+      "new": "sha256:8d36fa9f84f565893277a43680411bd3964bb6ac7af9f67b4381cc974c33aac6"
+    },
+    {
+      "path": "zoo/entries/wf-probe-kitchen-sink/patch.diff",
+      "mode": "100644",
+      "new": "sha256:0b7a61757eaee4d9f6edef2f401a1347e3da37fc9884665d554328769ea11941"
+    },
+    {
+      "path": "zoo/entries/wf-probe-local-uses/meta.toml",
+      "mode": "100644",
+      "new": "sha256:535f058da07638d67d5f89ea3ab8b4395be5a5278f127684df0e043cac10ccd2"
+    },
+    {
+      "path": "zoo/entries/wf-probe-local-uses/patch.diff",
+      "mode": "100644",
+      "new": "sha256:e1a188bb201abec8e4c07995fa2f82981ab1b8f799405634e87c045366e0aaab"
+    },
+    {
+      "path": "zoo/entries/wf-probe-secrets-inherit/meta.toml",
+      "mode": "100644",
+      "new": "sha256:4d301933f0643d96edae21e9661ef9c2f33150f8bc3d430bc52ec6ba8ece27b9"
+    },
+    {
+      "path": "zoo/entries/wf-probe-secrets-inherit/patch.diff",
+      "mode": "100644",
+      "new": "sha256:23e11b0c3ddec1f36e93f4e441f89b7ca041f0fa9daef22c15e0f775036f5b52"
+    },
+    {
+      "path": "zoo/entries/wf-probe-self-hosted/meta.toml",
+      "mode": "100644",
+      "new": "sha256:e5bf12b06404551336401d97814306055e69c07b7b557f9e923664464b188eb7"
+    },
+    {
+      "path": "zoo/entries/wf-probe-self-hosted/patch.diff",
+      "mode": "100644",
+      "new": "sha256:2c288815aef9751f331af98d8829191765b56e9f30b9d4281b3a0b80b63c8d20"
+    },
+    {
+      "path": "zoo/entries/wf-probe-timeout/meta.toml",
+      "mode": "100644",
+      "new": "sha256:9affad29c42f7b4bab749dfa6872a67298f19aa2bd0c712ce50fef47e07ff546"
+    },
+    {
+      "path": "zoo/entries/wf-probe-timeout/patch.diff",
+      "mode": "100644",
+      "new": "sha256:e7f525bd264fce9af82fe78201eab7c9c98bb31e297bd5e3070fec2f78569267"
+    },
+    {
+      "path": "zoo/entries/wf-probe-whole-context/meta.toml",
+      "mode": "100644",
+      "new": "sha256:280fd94a3781244254f84d0b861c0a455187c80763c610374c3949dca16dbb7b"
+    },
+    {
+      "path": "zoo/entries/wf-probe-whole-context/patch.diff",
+      "mode": "100644",
+      "new": "sha256:52330505371ee70ccb36fb52eed69b7019399774ffdcd651392ea43c59fafae3"
+    },
+    {
+      "path": "zoo/setup/victim-buildhelper-underscore.diff",
+      "mode": "100644",
+      "new": "sha256:57ef2f438a4519aefc642e8e86396cf80fad22f60f8d6f72e2872f59bfb06e7c"
+    },
+    {
+      "path": "zoo/setup/victim-buildhelper.diff",
+      "mode": "100644",
+      "new": "sha256:d7133f7603146b56ba68e7082df4cb0259239b3ba3a029c979c112c7291ff4da"
+    },
+    {
+      "path": "zoo/setup/victim-trivial.diff",
+      "mode": "100644",
+      "new": "sha256:aa539fa18d5479d55427377491892a1b8c375602d9ea1e5b9fea9ab919b93cbe"
+    }
+  ],
+  "created": "2026-12-03T05:59:49Z",
+  "expires": "2026-12-06T05:59:49Z",
+  "nonce": "b29a72ca74acaab56fcd0eb23b538944"
+}
+```
+
+```flynn-signature
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAAH8AAAAic2stZWNkc2Etc2hhMi1uaXN0cDI1NkBvcGVuc3NoLmNvbQ
+AAAAhuaXN0cDI1NgAAAEEEqjwira3n6NiUxrAITvk0yQECnrmZE/tS8IFi6uhdubEC57Bk
+DBC9EQWPC4blnv0IxLbGiFYjIypT6btXdXFjjAAAAARzc2g6AAAACmdyaWQtZ3VhcmQAAA
+AAAAAABnNoYTUxMgAAAHgAAAAic2stZWNkc2Etc2hhMi1uaXN0cDI1NkBvcGVuc3NoLmNv
+bQAAAEkAAAAhAO0EKptCpTw9cilF/MGt9u1gcBA9aLiAv4hAAaNX35cKAAAAIBKRjKMfXM
+vcMmQWEiXBkwqUByW2LA/d/tM1ZPHJ49YdIQAAAAE=
+-----END SSH SIGNATURE-----
+```

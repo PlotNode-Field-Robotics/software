@@ -98,6 +98,12 @@ every command fails.
   a normal guard card for the exact `base..head` range (`flynn approve` as for
   a PR) and it is committed as `locks/overrides/<name>.card` (comment format)
   through a carded PR. The walk then accepts the commits in that range.
+  The card is read with the same parser as PR comments, so a packed card
+  (D-113) works too; the walk checks its signature (signers and FLYNN KEY
+  pin at the tip) and that it matches `base..head` exactly, not its expiry.
+  The first one is `locks/overrides/pr6-a769a07.card` (D-112): PR #6's
+  signed card for `68fa22f..a769a07`, the range main was fast-forwarded by,
+  byte for byte as signed.
   Limit: the existing card format needs protected-path changes in the range;
   a break-glass that touched only unprotected files cannot be carded and
   goes in the allowlist by a reviewed change.
