@@ -7,6 +7,19 @@
 
 pub const PATH: &str = "locks/protected-paths.txt";
 
+/// The FlynnOS product workspace (D-147): its own Cargo workspace under this
+/// top-level directory. Gate rules that treat product code differently name
+/// it through this constant only.
+pub const PRODUCT_ROOT: &str = "flynnos";
+
+/// Whether `path` is inside the product workspace: the exact first path
+/// component, never a look-alike (`flynnos-x/`, `flynnosx/`) and never a
+/// deeper directory of the same name (`crates/flynnos/`).
+pub fn in_product(path: &str) -> bool {
+    path.strip_prefix(PRODUCT_ROOT)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
 pub fn parse(text: &str) -> Vec<String> {
     text.lines()
         .map(str::trim)
@@ -126,6 +139,23 @@ pub fn hits(changed: &[&str], protected: &[String]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn in_product_is_the_exact_first_component() {
+        assert!(in_product("flynnos/Cargo.toml"));
+        assert!(in_product("flynnos/crates/a/build.rs"));
+        for no in [
+            "flynnos",
+            "flynnos-evil/build.rs",
+            "flynnosx/a",
+            "crates/flynnos/build.rs",
+            "crates/xtask/tests/fixtures/x/flynnos/a",
+            "Flynnos/Cargo.toml",
+            "",
+        ] {
+            assert!(!in_product(no), "{no}");
+        }
+    }
     use super::*;
 
     #[test]
