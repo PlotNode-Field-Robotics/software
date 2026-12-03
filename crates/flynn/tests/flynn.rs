@@ -1383,10 +1383,7 @@ fn selftest_fixture_is_consistent() {
         now,
     )
     .unwrap();
-    assert!(
-        ok.contains("run 2002") && ok.contains("code changed since"),
-        "{ok}"
-    );
+    assert!(ok.contains("run 2002") && ok.contains("full run"), "{ok}");
     // Night shift (D-146): the guard's
     // check; the fixture's runs are green and completed 5 h before its clock.
     for (dir, want, run) in [

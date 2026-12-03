@@ -1,0 +1,5 @@
+id = "night-dead-man-old-run-rerun"
+class = "nightly-marker"
+expected = "mutants-fresh"
+expect_rule = "mutants-stale"
+why = "D-146 review B2: the only runs are 8 days old, and the older one was re-run today (attempt 2, updated now): a re-run must not revive the dead-man switch."

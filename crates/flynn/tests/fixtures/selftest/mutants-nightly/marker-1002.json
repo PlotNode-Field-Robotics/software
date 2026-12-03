@@ -6,7 +6,7 @@
  "event": "schedule",
  "ref": "refs/heads/main",
  "finished_at": 1796155200,
- "anchor": "80f1b9ae64d82be016bff95f0e36f5753b9dad61",
+ "anchor": null,
  "shards": 24,
  "tested": 120,
  "caught": 120,

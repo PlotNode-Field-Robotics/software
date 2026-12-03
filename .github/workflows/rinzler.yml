@@ -39,8 +39,11 @@
 # deny.toml, the root manifests and toolchain pin), the tcb locks themselves
 # (locks/), `builds_judge` (.cargo, .config, any Cargo.toml or build.rs,
 # Cargo.lock, rust-toolchain*) and `reads_judge_input` (.github/, deny.toml,
-# supply-chain/, .gitmodules, any .gitattributes). A new judge crate also
-# changes locks/tcb.lock, so it is covered. Several merges in a row queue
+# supply-chain/, .gitmodules, any .gitattributes), plus tools/, which the
+# zoo's scratch tree uses. A new judge crate also changes locks/tcb.lock, so
+# it is covered. Left to the nightly on purpose: docs/ (entries only add
+# docs files) and crates/exp-zoo (naming it here would make it part of the
+# trusted base, `xtask tcb`). Several merges in a row queue
 # (cancel-in-progress: false; GitHub keeps one pending run, the newest).
 #
 # The unsealed path (tests and cargo-mutants on the runner, as rinzler-pr.yml
@@ -57,7 +60,7 @@ name: RINZLER zoo
 
 on:
   schedule:
-    - cron: "23 7 * * *"
+    - cron: "17 6 * * *" # D-146: clear of the 08:00 mutation window
   workflow_dispatch:
   push:
     branches: [main]
@@ -83,6 +86,7 @@ on:
       - "**/.gitattributes"
       - "locks/**"
       - "privacy/**"
+      - "tools/**"
       - "toolbox/**"
       - "supply-chain/**"
       - "deny.toml"

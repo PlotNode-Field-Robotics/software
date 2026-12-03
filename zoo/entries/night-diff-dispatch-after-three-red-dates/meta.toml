@@ -1,0 +1,5 @@
+id = "night-diff-dispatch-after-three-red-dates"
+class = "nightly-marker"
+expected = "mutants-fresh"
+expect_rule = "mutants-stale"
+why = "D-146 review B1: red full nights on 3 distinct dates, then a green dispatch that was not a full run (an anchor, 0 mutants): it must not end the streak, so PRs without a card stay stopped."

@@ -2344,7 +2344,18 @@ mod tests {
             assert!(paths.iter().any(|x| x == p), "{p}");
         }
         assert!(!paths.iter().any(|x| x.starts_with("docs")));
+        assert!(paths.iter().any(|x| x == "tools/**"));
+        assert!(!paths.iter().any(|x| x.contains("exp-zoo")));
         let c = key(&r, "concurrency").unwrap();
+        assert!(key(c, "cancel-in-progress").is_some_and(is_false));
+        // RINZLER's nightly runs clear of the 08:00 mutation window.
+        assert!(read("rinzler.yml").contains("    - cron: \"17 6 * * *\""));
+        // A dispatch can never replace a pending scheduled mutation run.
+        let c = key(&n, "concurrency").unwrap();
+        assert_eq!(
+            key(c, "group").and_then(Yaml::as_str),
+            Some("mutants-nightly-${{ github.ref }}-${{ github.event_name }}")
+        );
         assert!(key(c, "cancel-in-progress").is_some_and(is_false));
     }
 
