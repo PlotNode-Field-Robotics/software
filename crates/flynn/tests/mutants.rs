@@ -2592,3 +2592,29 @@ fn the_retire_file_is_append_only() {
     let e = pr_check(&main, |d| write(d, "zoo/retired.toml", "retire = [")).unwrap_err();
     assert!(e.contains("the PR's zoo is malformed"), "{e}");
 }
+
+/// D-115: zoo-diff knows RINZLER's `mutants-fresh` check and its
+/// `mutants.json.tmpl` (read as UTF-8, size-capped like the other templates).
+#[test]
+fn zoo_layout_knows_mutants_fresh_entries() {
+    let meta = meta_with(
+        "e1",
+        "class = \"nightly-marker\"\nexpected = \"mutants-fresh\"\nexpect_rule = \"mutants-stale\"\n",
+    );
+    let (d, head) = zoo_commit(&[
+        ("zoo/entries/e1/meta.toml", meta.clone()),
+        ("zoo/entries/e1/patch.diff", PATCH.to_string()),
+        (
+            "zoo/entries/e1/mutants.json.tmpl",
+            "{\"api\": {}}".to_string(),
+        ),
+    ]);
+    let l = flynn::zoo::layout(&g(&d), &head).unwrap();
+    assert_eq!(l.entries["e1"].len(), 3);
+    assert!(l.entries["e1"].contains_key("mutants.json.tmpl"));
+    assert!(flynn::zoo::CHECKS.contains(&"mutants-fresh"));
+    std::fs::write(d.join("zoo/entries/e1/mutants.json.tmpl"), [0xffu8, 0xfe]).unwrap();
+    let head = commit(&d, "bad tmpl");
+    let e = flynn::zoo::layout(&g(&d), &head).unwrap_err();
+    assert!(e.contains("mutants.json.tmpl: not UTF-8"), "{e}");
+}
