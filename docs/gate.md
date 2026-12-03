@@ -872,10 +872,14 @@ is merged once by a human; after that, protected changes go through cards.
     (server time). If a branch is force-pushed back to an older sha, the older
     time is used.
   - The merge job's concurrency group sets `queue: max` (GitHub, since
-    2026-05-07), so up to 100 merges wait in line, first in first out. Without
-    it GitHub keeps only one *pending* run per group and a third merge queued
-    behind a running one would silently replace the pending one. Beyond 100
-    waiting runs the extra ones are cancelled, so the bot must ask again.
+    2026-05-07, [changelog](https://github.blog/changelog/2026-05-07-github-actions-concurrency-groups-now-allow-larger-queues)),
+    so up to 100 merges wait in line, first in first out. Without it GitHub
+    keeps only one *pending* run per group and a third merge queued behind a
+    running one would silently replace the pending one. When the queue is full
+    the extra runs are cancelled
+    ([concurrency docs](https://docs.github.com/en/actions/using-jobs/using-concurrency)),
+    so the bot must ask again. (The changelog gives the date and the limit of
+    100; the cancellation is stated in the docs.)
 - **Bootstrap.**
   - GAMES also runs on pushes to `wip/**` (stage-0 only). DUMONT ignores those
     runs.
