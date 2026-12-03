@@ -158,6 +158,63 @@ fn plan_note(plan: &mutants::Plan) -> String {
     }
 }
 
+/// What a mutation run at `rev` must redo after a green run at `anchor` (a
+/// commit on main, an ancestor of `rev`). Owner decision 2026-12-03
+/// (on-merge-checks): the mutation run's plan job (`xtask mutants-anchor`)
+/// and the judge (`xtask mutants-fresh`) both ask this, so "nothing to
+/// mutate since the last green run" and "that green run still speaks for
+/// main" are one answer.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Redo {
+    /// Nothing the mutation verdict depends on changed.
+    Nothing,
+    /// Rust code, tests or package files changed: the plan's runs.
+    Diff(Vec<&'static str>),
+    /// The mutants locks or a file that steers the build changed (why):
+    /// every mutant's verdict may differ, so a full run.
+    Full(String),
+}
+
+pub fn redo(git_dir: &str, anchor: &str, rev: &str) -> Result<Redo, String> {
+    if anchor == rev {
+        return Ok(Redo::Nothing);
+    }
+    let steering: Vec<String> = flynn::git::Git::git_dir(git_dir)
+        .raw_diff(anchor, rev)?
+        .into_iter()
+        .map(|c| c.path)
+        .filter(|p| {
+            p == mutants::MISSED_LOCK || p == mutants::UNVIABLE_LOCK || flynn::zoo::builds_judge(p)
+        })
+        .collect();
+    if !steering.is_empty() {
+        return Ok(Redo::Full(format!(
+            "{} changed since {anchor}",
+            flynn::rinzler::name_paths(&steering)
+        )));
+    }
+    let base = load(git_dir, anchor)?;
+    let head = load(git_dir, rev)?;
+    let p = mutants::plan(&base.tree, &head.tree, &base.scan, &head.scan);
+    Ok(if p.is_empty() {
+        Redo::Nothing
+    } else {
+        Redo::Diff(p.runs())
+    })
+}
+
+/// [`Redo`] as the judge's freshness note: None when nothing changed.
+pub fn redo_note(r: &Redo) -> Option<String> {
+    match r {
+        Redo::Nothing => None,
+        Redo::Diff(runs) => Some(format!(
+            "Rust code or tests changed (mutation runs: {})",
+            runs.join(", ")
+        )),
+        Redo::Full(why) => Some(format!("{why}, so a full mutation run")),
+    }
+}
+
 /// The nightly mutation run's verdict (D-115).
 #[derive(Debug)]
 pub struct Nightly {
@@ -320,6 +377,75 @@ mod tests {
             json!({"outcomes": all, "end_time": "2026-12-01T00:00:00Z"}).to_string(),
         )
         .unwrap();
+    }
+
+    /// Owner decision 2026-12-03 (on-merge-checks): one answer for the
+    /// mutation run's plan and the judge's freshness: nothing, the plan's
+    /// runs, or a full run when the locks or the build changed.
+    #[test]
+    fn redo_follows_code_tests_locks_and_the_build() {
+        let r = Repo::new("bans-redo");
+        let gd = r.git_dir();
+        let man = r.blob(b"[package]\nname = \"v\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+        let src = r.blob(SRC.as_bytes());
+        let base = r.tree(&[
+            ("100644", &man, "crates/v/Cargo.toml"),
+            ("100644", &src, "crates/v/src/lib.rs"),
+        ]);
+        assert_eq!(redo(&gd, &base, &base), Ok(Redo::Nothing));
+        let doc = r.blob(b"notes\n");
+        let docs = r.tree(&[("100644", &doc, "docs/notes.md")]);
+        assert_eq!(redo(&gd, &base, &docs), Ok(Redo::Nothing));
+        let src2 = r.blob(b"pub fn add(a: u32, b: u32) -> u32 {\n    b + a\n}\n");
+        let code = r.tree(&[("100644", &src2, "crates/v/src/lib.rs")]);
+        match redo(&gd, &docs, &code) {
+            Ok(Redo::Diff(runs)) => assert!(runs.contains(&"diff"), "{runs:?}"),
+            other => panic!("{other:?}"),
+        }
+        let x = r.blob(b"x\n");
+        for p in [
+            mutants::MISSED_LOCK,
+            mutants::UNVIABLE_LOCK,
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            ".cargo/config.toml",
+            "crates/v/build.rs",
+        ] {
+            r.git(&["read-tree", &docs]);
+            let to = r.tree(&[("100644", &x, p)]);
+            assert_eq!(
+                redo(&gd, &docs, &to),
+                Ok(Redo::Full(format!("{p} changed since {docs}"))),
+                "{p}"
+            );
+        }
+        // A lock change and code: still a full run.
+        r.git(&["read-tree", &docs]);
+        let both = r.tree(&[
+            ("100644", &x, mutants::MISSED_LOCK),
+            ("100644", &src2, "crates/v/src/lib.rs"),
+        ]);
+        assert_eq!(
+            redo(&gd, &docs, &both),
+            Ok(Redo::Full(format!(
+                "{} changed since {docs}",
+                mutants::MISSED_LOCK
+            )))
+        );
+        assert!(redo(&gd, &"0".repeat(40), &docs).is_err());
+    }
+
+    #[test]
+    fn redo_note_says_what_changed() {
+        assert_eq!(redo_note(&Redo::Nothing), None);
+        assert_eq!(
+            redo_note(&Redo::Diff(vec!["diff", "packages"])),
+            Some("Rust code or tests changed (mutation runs: diff, packages)".into())
+        );
+        assert_eq!(
+            redo_note(&Redo::Full("Cargo.lock changed since x".into())),
+            Some("Cargo.lock changed since x, so a full mutation run".into())
+        );
     }
 
     #[test]

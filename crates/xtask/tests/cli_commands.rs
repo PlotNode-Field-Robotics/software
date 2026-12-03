@@ -2157,11 +2157,11 @@ fn mutants_marker_anchor_and_fresh_round_trip() {
         o.stdout
     );
 
-    // A forged green (a push run) is no anchor: a full run.
+    // A forged green (a pull_request run) is no anchor: a full run.
     let forged = mutants_api(
         &temp("anchor-forged"),
         &fx.base,
-        "push",
+        "pull_request",
         "success",
         "2026-12-01T08:00:00Z",
         &green,
@@ -2273,10 +2273,41 @@ fn mutants_marker_anchor_and_fresh_round_trip() {
         "2026-11-29T08:00:00Z",
         &green,
     );
-    assert_error(
-        &fresh(&stale_api, &[]),
+    // Owner decision 2026-12-03 (on-merge-checks): 50 h old but run at
+    // main's tip passes; once main's code changed since, it blocks.
+    let o = fresh(&stale_api, &[]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.trim_end().ends_with("; it ran at main's tip"),
+        "{}",
+        o.stdout
+    );
+    let o = xtask(&[
         "mutants-fresh",
-        "mutants-stale: the nightly mutants run on main: run 41: 50h old (max 36h)",
+        "--mutants-api",
+        &stale_api,
+        "--now",
+        now,
+        "--rev",
+        &fx.head,
+        "--git-dir",
+        &g,
+    ]);
+    assert_error(
+        &o,
+        "mutants-fresh",
+        &format!(
+            "mutants-stale: the nightly mutants run on main: run 41: it ran at {}, and main changed since (Rust code or tests changed (mutation runs: diff",
+            fx.base
+        ),
+    );
+    assert!(
+        o.stdout.contains(&format!(
+            "no run of .github/workflows/mutants-nightly.yml on main's tip {} is queued or running",
+            fx.head
+        )),
+        "{}",
+        o.stdout
     );
     assert_error(
         &fresh(&forged, &[]),
@@ -2385,5 +2416,92 @@ fn check_tests_no_mutants_leaves_mutation_to_the_nightly() {
             .contains("--no-mutants excludes --mutants and --mutants-shards"),
         "{}",
         o.stderr
+    );
+}
+
+/// Owner decision 2026-12-03 (on-merge-checks): `rinzler-fresh` passes a
+/// green main run while nothing the zoo verdict depends on changed since its
+/// commit, however old, and blocks once a trusted-base file changed.
+#[test]
+fn rinzler_fresh_judges_main_runs_by_content() {
+    let repo = temp("rinzler-content");
+    git(&repo, &["init", "-q"]);
+    put(&repo, "locks/tcb.lock", "# synthetic\ntools/judge.sh\n");
+    put(&repo, "locks/protected-paths.txt", "locks/\ntools/\n");
+    put(&repo, "tools/judge.sh", "echo j\n");
+    put(&repo, "docs/a.md", "a\n");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "m"]);
+    let m = git(&repo, &["rev-parse", "HEAD"]);
+    put(&repo, "docs/a.md", "b\n");
+    git(&repo, &["commit", "-q", "-am", "docs"]);
+    let docs = git(&repo, &["rev-parse", "HEAD"]);
+    put(&repo, "tools/judge.sh", "echo k\n");
+    git(&repo, &["commit", "-q", "-am", "judge"]);
+    let judge = git(&repo, &["rev-parse", "HEAD"]);
+    // A green run at m, finished and uploaded 50 h before now.
+    let a = temp("rinzler-content-api").join("api");
+    put(
+        &a,
+        "artifacts.json",
+        &serde_json::json!({"artifacts": [{"id": 31, "name": "rinzler-last-run", "expired": false,
+            "created_at": "2026-11-29T08:00:00Z", "workflow_run": {"id": 41, "repository_id": 5,
+            "head_repository_id": 5, "head_branch": "main", "head_sha": m}}]})
+        .to_string(),
+    );
+    let run = serde_json::json!({"id": 41, "path": ".github/workflows/rinzler.yml",
+        "event": "push", "head_branch": "main", "head_sha": m, "status": "completed",
+        "conclusion": "success", "run_attempt": 1, "repository": {"id": 5},
+        "head_repository": {"id": 5}});
+    put(&a, "run-41.json", &run.to_string());
+    put(
+        &a,
+        "runs.json",
+        &serde_json::json!({"workflow_runs": [run]}).to_string(),
+    );
+    put(
+        &a,
+        "run-41-artifacts.json",
+        r#"{"artifacts": [{"name": "rinzler-last-run"}]}"#,
+    );
+    put(
+        &a,
+        "marker-31.json",
+        &serde_json::json!({"format": "rinzler-last-run/2", "sha": m, "run_id": 41,
+            "run_attempt": 1, "event": "push", "ref": "refs/heads/main",
+            "finished_at": 1_795_939_200i64,
+            "score": {"entries": 4, "caught": 4, "escaped": 0, "errors": 0, "controls": 1,
+                "controls_ok": 1}, "zoo_diff_ok": true, "ok": true})
+        .to_string(),
+    );
+    let api = a.to_str().unwrap().to_string();
+    let g = repo.join(".git").to_str().unwrap().to_string();
+    let run = |rev: &str| {
+        xtask(&[
+            "rinzler-fresh",
+            "--rinzler-api",
+            &api,
+            "--git-dir",
+            &g,
+            "--rev",
+            rev,
+            "--now",
+            "1796119200",
+        ])
+    };
+    let o = run(&docs);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert_eq!(
+        o.stdout.trim(),
+        format!(
+            "rinzler-fresh: the nightly RINZLER run on main: run 41: last RINZLER run 50h old, 4 entries, 4 caught; nothing it depends on changed from {m} to main's tip {docs}"
+        )
+    );
+    assert_error(
+        &run(&judge),
+        "rinzler-fresh",
+        &format!(
+            "rinzler-stale: the nightly RINZLER run on main: run 41: it ran at {m}, and main changed since (1 path(s) the zoo verdict depends on changed: tools/judge.sh); no run of .github/workflows/rinzler.yml on main's tip {judge} is queued or running"
+        ),
     );
 }

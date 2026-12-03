@@ -1387,6 +1387,30 @@ fn selftest_fixture_is_consistent() {
         ok.contains("run 2002") && ok.contains("code changed since"),
         "{ok}"
     );
+    // Owner decision 2026-12-03: the guard's check by content; the
+    // fixture's runs are for its target commit, main's tip there.
+    let unasked = |_: &str| -> Result<Option<String>, String> { panic!("ran at the tip") };
+    let content = flynn::rinzler::Content {
+        tip: target,
+        changed_since: &unasked,
+    };
+    for (dir, want, run) in [
+        ("rinzler-nightly", flynn::rinzler::Want::Nightly, "run 2001"),
+        ("mutants-nightly", flynn::rinzler::Want::Mutants, "run 2002"),
+    ] {
+        let ok = flynn::rinzler::verify_main(
+            &fx.join(dir),
+            want,
+            &|sha| Ok(sha == target),
+            &content,
+            now,
+        )
+        .unwrap();
+        assert!(
+            ok.contains(run) && ok.ends_with("; it ran at main's tip"),
+            "{ok}"
+        );
+    }
     let a = AllowedSigners::parse(&rd("locks/allowed_signers")).unwrap();
     assert_eq!(
         a.verify(text.as_bytes(), &sig, NAMESPACE).unwrap().flags,
@@ -1979,4 +2003,188 @@ fn comment_packs_a_card_too_big_for_a_github_comment() {
     );
     assert!(comment::fits(&out) && !comment::fits(card));
     assert_eq!(comment::parse(&out).unwrap(), (m, s));
+}
+
+// Owner decision 2026-12-03 (on-merge-checks): a RINZLER run of main speaks
+// for main's tip while nothing its verdict depends on changed since.
+
+/// A main with a trusted base (`locks/tcb.lock`, if given) and a protected
+/// list covering `crates/`; returns the repo and main's sha.
+fn verdict_repo(lock: Option<&str>) -> (PathBuf, String) {
+    let (d, _, _) = zoo_repo();
+    write(
+        &d,
+        "locks/protected-paths.txt",
+        ".github/\nlocks/\ntools/\ncrates/\n.cargo/\nCargo.toml\n",
+    );
+    write(&d, "crates/judge/src/lib.rs", "pub fn f() {}\n");
+    write(&d, "crates/judge/tests/t.rs", "// t\n");
+    write(&d, "tools/judge.sh", "echo j\n");
+    if let Some(l) = lock {
+        write(&d, "locks/tcb.lock", l);
+    }
+    let main = commit(&d, "verdict base");
+    (d, main)
+}
+
+/// Commit `edits` on top of `from` (`None` deletes); returns the paths
+/// `verdict_paths_changed(from, new)` reports.
+fn verdict_changed(d: &Path, from: &str, edits: &[(&str, Option<&str>)]) -> Vec<String> {
+    git(d, &["checkout", "-q", "--detach", from]);
+    for (p, c) in edits {
+        match c {
+            Some(c) => write(d, p, c),
+            None => std::fs::remove_file(d.join(p)).unwrap(),
+        }
+    }
+    let to = commit(d, "later on main");
+    flynn::zoo::verdict_paths_changed(&g(d), from, &to).unwrap()
+}
+
+const VERDICT_TCB: &str = "# synthetic\ncrates/judge/src/lib.rs\ntools/judge.sh\n";
+
+#[test]
+fn verdict_paths_are_the_trusted_base_the_zoo_and_the_build() {
+    let (d, main) = verdict_repo(Some(VERDICT_TCB));
+    let git = g(&d);
+    assert_eq!(
+        flynn::zoo::verdict_paths_changed(&git, &main, &main).unwrap(),
+        Vec::<String>::new()
+    );
+    // Unrelated changes, protected or not: the run still speaks for main.
+    assert_eq!(
+        verdict_changed(
+            &d,
+            &main,
+            &[
+                ("docs/a.md", Some("a\n")),
+                ("crates/judge/tests/t.rs", Some("// t2\n")),
+                ("src/lib.rs", Some("pub fn g() {}\n")),
+            ]
+        ),
+        Vec::<String>::new()
+    );
+    // A trusted-base file, edited or deleted.
+    assert_eq!(
+        verdict_changed(
+            &d,
+            &main,
+            &[("crates/judge/src/lib.rs", Some("pub fn h() {}\n"))]
+        ),
+        ["crates/judge/src/lib.rs"]
+    );
+    assert_eq!(
+        verdict_changed(&d, &main, &[("tools/judge.sh", None)]),
+        ["tools/judge.sh"]
+    );
+    // The zoo (a new entry was never run), the tcb locks, the build.
+    assert_eq!(
+        verdict_changed(&d, &main, &[("zoo/entries/e3/patch.diff", Some("x\n"))]),
+        ["zoo/entries/e3/patch.diff"]
+    );
+    assert_eq!(
+        verdict_changed(
+            &d,
+            &main,
+            &[("locks/tcb.lock", Some(&format!("{VERDICT_TCB}# note\n")))]
+        ),
+        ["locks/tcb.lock"]
+    );
+    assert_eq!(
+        verdict_changed(&d, &main, &[("locks/tcb.roots", Some("a.yml  # why\n"))]),
+        ["locks/tcb.roots"]
+    );
+    assert_eq!(
+        verdict_changed(
+            &d,
+            &main,
+            &[
+                (".cargo/config.toml", Some("x\n")),
+                ("Cargo.lock", Some("x\n")),
+                ("rust-toolchain.toml", Some("x\n")),
+                ("crates/judge/build.rs", Some("fn main() {}\n")),
+                (".config/nextest.toml", Some("x\n")),
+            ]
+        ),
+        [
+            ".cargo/config.toml",
+            ".config/nextest.toml",
+            "Cargo.lock",
+            "crates/judge/build.rs",
+            "rust-toolchain.toml",
+        ]
+    );
+    // A file the later lock adds to the trusted base counts (the union).
+    assert_eq!(
+        verdict_changed(
+            &d,
+            &main,
+            &[
+                (
+                    "locks/tcb.lock",
+                    Some("crates/judge/src/lib.rs\ncrates/judge/tests/t.rs\ntools/judge.sh\n")
+                ),
+                ("crates/judge/tests/t.rs", Some("// t3\n")),
+            ]
+        ),
+        ["crates/judge/tests/t.rs", "locks/tcb.lock"]
+    );
+    // So does one the later lock drops (it is in the earlier one).
+    assert_eq!(
+        verdict_changed(
+            &d,
+            &main,
+            &[
+                ("locks/tcb.lock", Some("crates/judge/src/lib.rs\n")),
+                ("tools/judge.sh", Some("echo k\n")),
+            ]
+        ),
+        ["locks/tcb.lock", "tools/judge.sh"]
+    );
+}
+
+#[test]
+fn verdict_paths_fail_closed_without_a_readable_trusted_base() {
+    let edits = [
+        ("crates/judge/tests/t.rs", Some("// t2\n")),
+        ("docs/a.md", Some("a\n")),
+        ("zoo/README.md", Some("zoo 2\n")),
+    ];
+    // Missing, empty and malformed locks: every protected path counts (and
+    // the zoo); an unprotected one still does not.
+    for lock in [None, Some("# only a comment\n"), Some("a/../b\n")] {
+        let (d, main) = verdict_repo(lock);
+        assert_eq!(
+            verdict_changed(&d, &main, &edits),
+            ["crates/judge/tests/t.rs", "zoo/README.md"],
+            "{lock:?}"
+        );
+    }
+    // A good lock earlier, a broken one later: the same fallback.
+    let (d, main) = verdict_repo(Some(VERDICT_TCB));
+    let mut broken = edits.to_vec();
+    broken.push(("locks/tcb.lock", Some("/abs\n")));
+    assert_eq!(
+        verdict_changed(&d, &main, &broken),
+        ["crates/judge/tests/t.rs", "locks/tcb.lock", "zoo/README.md"]
+    );
+    // No protected list either: every changed path counts.
+    let (d, main) = verdict_repo(None);
+    let mut all = edits.to_vec();
+    all.push(("locks/protected-paths.txt", None));
+    assert_eq!(
+        verdict_changed(&d, &main, &all),
+        [
+            "crates/judge/tests/t.rs",
+            "docs/a.md",
+            "locks/protected-paths.txt",
+            "zoo/README.md"
+        ]
+    );
+    let (d, main) = verdict_repo(None);
+    let mut empty = edits.to_vec();
+    empty.push(("locks/protected-paths.txt", Some("# none\n")));
+    assert_eq!(verdict_changed(&d, &main, &empty).len(), 4);
+    // An unknown commit is an error, never "nothing changed".
+    assert!(flynn::zoo::verdict_paths_changed(&g(&d), &"0".repeat(40), &main).is_err());
 }

@@ -704,3 +704,36 @@ fn check_counted(git: &Git, main: &str, pr: Option<&str>) -> Result<(String, usi
     };
     Ok((summary, judge_paths))
 }
+
+/// Owner decision 2026-12-03 (on-merge-checks): the paths changed from
+/// `from` to `to` (main's tip; `from` a commit on main) that can change a
+/// zoo verdict, so that a RINZLER run of main at `from` no longer speaks
+/// for `to`: everything under `zoo/` (new entries were never run) and every
+/// judge path ([`is_judge_path`] over the union of both commits' trusted
+/// base, as the zoo-diff trigger reads it). If `locks/tcb.lock` is missing,
+/// unreadable, empty or malformed at either commit, every path protected at
+/// `to` counts, and every changed path if that list is missing or empty too
+/// (fail closed). Empty: the run at `from` still speaks for `to`.
+pub fn verdict_paths_changed(git: &Git, from: &str, to: &str) -> Result<Vec<String>, String> {
+    let changed = git.raw_diff(from, to)?.into_iter().map(|c| c.path);
+    let counts: Box<dyn Fn(&str) -> bool> = match (tcb_at(git, from), tcb_at(git, to)) {
+        (Some(a), Some(b)) => {
+            let tcb: BTreeSet<String> = a.union(&b).cloned().collect();
+            Box::new(move |p| is_judge_path(p, &tcb))
+        }
+        _ => {
+            let prot = git
+                .file_at(to, PROTECTED)?
+                .map(|b| protected::parse(&String::from_utf8_lossy(&b)))
+                .unwrap_or_default();
+            if prot.is_empty() {
+                Box::new(|_| true)
+            } else {
+                Box::new(move |p| protected::is_protected(p, &prot))
+            }
+        }
+    };
+    Ok(changed
+        .filter(|p| p.starts_with(DIR) || counts(p))
+        .collect())
+}

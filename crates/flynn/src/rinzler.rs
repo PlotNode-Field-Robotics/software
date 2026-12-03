@@ -4,18 +4,20 @@
 //! RINZLER (`crates/rinzler`, `.github/workflows/rinzler.yml`) writes a
 //! marker (`last-run.json`) at the end of every run, as an artifact kept 3
 //! days:
-//! - `rinzler-last-run`: a run of main's judge on main (nightly, or
-//!   dispatched on main). The judge requires the newest one to be at most
-//!   36 h old and green, else every PR is blocked: a dead or red nightly
-//!   cannot age silently.
+//! - `rinzler-last-run`: a run of main's judge on main (push, nightly, or
+//!   dispatched on main). The judge requires the newest one to be green and
+//!   to speak for main's tip ([`verify_main`]: nothing its verdict depends
+//!   on changed since its commit; owner decision 2026-12-03), else every PR
+//!   is blocked: a dead or red run cannot age silently.
 //! - `rinzler-pr-marker`: main's `rinzler-pr.yml`, dispatched on main with
 //!   `pr_sha=<PR head>`, ran the zoo with main's judge and with the PR's
 //!   judge (`zoo-diff`; the PR's judge only inside the sandbox). A PR that changes judge paths needs a green one for
 //!   exactly its head, at most 36 h old.
 //!
 //! - `mutants-nightly-marker` (D-115): the nightly mutation run on main
-//!   (`.github/workflows/mutants-nightly.yml`, schedule or dispatch). The
-//!   judge requires the newest one to be at most 36 h old and green, else
+//!   (`.github/workflows/mutants-nightly.yml`, push, schedule or dispatch).
+//!   The judge requires the newest one to be green and to speak for main's
+//!   tip ([`verify_main`]), else
 //!   every PR is blocked (a valid FLYNN card for exactly the PR head lets
 //!   it pass with a warning, as D-087 does for RINZLER). The nightly itself
 //!   mutates from the newest green one ([`last_green`]); with none it runs
@@ -61,10 +63,10 @@ pub const MAX_AGE_SECS: i64 = 36 * 3600;
 /// How long the workflows keep a marker artifact (`retention-days`; the
 /// workflow lint caps every artifact at 3 days).
 pub const MARKER_RETENTION_DAYS: i64 = 3;
-/// Oldest green night the nightly mutates from ([`last_green`]): never
-/// older than a marker is kept, so the anchor never assumes a marker that
-/// may have expired (B1). Older, or none: a full run, with rule 1 from the
-/// floor.
+/// Oldest green night the nightly mutates from ([`last_green`]), and the
+/// oldest main marker the judge reads by content ([`verify_main`]): never
+/// older than a marker is kept, so neither assumes a marker that may have
+/// expired (B1). Older, or none: a full run, with rule 1 from the floor.
 /// (A literal, not `MARKER_RETENTION_DAYS * 86400`: arithmetic in a const
 /// is logic no mutant reaches, rule static-logic; a test ties the two.)
 pub const ANCHOR_MAX_AGE_SECS: i64 = 259_200;
@@ -297,16 +299,19 @@ pub enum Want<'a> {
 /// Where a wanted marker comes from: artifact name, workflow file, events.
 fn source(want: Want) -> (&'static str, &'static str, &'static [&'static str]) {
     match want {
+        // A push run on main runs main's code at that commit (owner decision
+        // 2026-12-03, on-merge-checks); branch main and ref refs/heads/main
+        // are checked per run and per marker.
         Want::Nightly => (
             NIGHTLY_ARTIFACT,
             WORKFLOW,
-            &["schedule", "workflow_dispatch"],
+            &["push", "schedule", "workflow_dispatch"],
         ),
         Want::PrHead(_) => (PR_ARTIFACT, PR_WORKFLOW, &["workflow_dispatch"]),
         Want::Mutants => (
             MUTANTS_ARTIFACT,
             MUTANTS_WORKFLOW,
-            &["schedule", "workflow_dispatch"],
+            &["push", "schedule", "workflow_dispatch"],
         ),
     }
 }
@@ -366,10 +371,100 @@ pub fn verify_api_dir(
     now: i64,
 ) -> Result<String, String> {
     let r = match want {
-        Want::Mutants => scan::<MutantsMarker>(dir, want, on_main, same_zoo, now, Pick::Newest),
-        _ => scan::<Marker>(dir, want, on_main, same_zoo, now, Pick::Newest),
+        Want::Mutants => {
+            scan::<MutantsMarker>(dir, want, on_main, same_zoo, None, now, Pick::Newest)
+        }
+        _ => scan::<Marker>(dir, want, on_main, same_zoo, None, now, Pick::Newest),
     };
     r.and_then(|v| v).map(|(summary, _)| summary)
+}
+
+/// Freshness by content (owner decision 2026-12-03, on-merge-checks): main
+/// now, and what changed on it since a run's commit.
+pub struct Content<'a> {
+    /// Main's tip now.
+    pub tip: &'a str,
+    /// For a commit on main: Some(what) when main changed, from it to
+    /// `tip`, something that run's verdict depends on; None when nothing did.
+    pub changed_since: &'a dyn Fn(&str) -> Result<Option<String>, String>,
+}
+
+/// The judge's check of a main marker ([`Want::Nightly`], [`Want::Mutants`]):
+/// [`verify_api_dir`]'s provenance and marker checks for the run that
+/// decides (the newest completed genuine run, S1), which must be green and
+/// speak for main's tip: it ran at the tip, or nothing its verdict depends
+/// on changed since its commit (`content`), at most
+/// [`ANCHOR_MAX_AGE_SECS`] old (as long as a marker is kept). A run whose
+/// commit main has moved past in a way that matters blocks, naming the run
+/// of the tip that is queued or running (`runs-live.json`, information
+/// only) or saying that none is.
+///
+/// Transition: a marker at most [`MAX_AGE_SECS`] old also passes when main
+/// changed since (the age rule this replaces), until rinzler.yml and
+/// mutants-nightly.yml run on every push to main.
+pub fn verify_main(
+    dir: &Path,
+    want: Want,
+    on_main: &dyn Fn(&str) -> Result<bool, String>,
+    content: &Content,
+    now: i64,
+) -> Result<String, String> {
+    let any = &|_: &str| Ok(true);
+    let c = Some(content);
+    let r = match want {
+        Want::Nightly => scan::<Marker>(dir, want, on_main, any, c, now, Pick::Newest),
+        Want::Mutants => scan::<MutantsMarker>(dir, want, on_main, any, c, now, Pick::Newest),
+        Want::PrHead(_) => return Err("a PR marker is not judged by content".into()),
+    };
+    r.and_then(|v| v).map(|(summary, _)| summary)
+}
+
+/// Up to five paths by name, then how many more: `a, b (+3 more)`.
+pub fn name_paths(paths: &[String]) -> String {
+    let shown = paths
+        .iter()
+        .take(5)
+        .map(|p| clean(p, 120))
+        .collect::<Vec<_>>()
+        .join(", ");
+    match paths.len().saturating_sub(5) {
+        0 => shown,
+        more => format!("{shown} (+{more} more)"),
+    }
+}
+
+/// What an unsigned PR waits for when main's marker does not speak for its
+/// tip: a queued or running run of `workflow` on main at `tip`, from
+/// `runs-live.json` (the workflow's newest runs of any status; information
+/// only, it never lets anything pass).
+fn waiting(dir: &Path, workflow: &str, tip: &str) -> String {
+    let runs = read_capped(&dir.join("runs-live.json"), 1 << 20)
+        .ok()
+        .flatten()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let run = runs
+        .as_ref()
+        .and_then(|v| v.get("workflow_runs"))
+        .and_then(Value::as_array)
+        .and_then(|a| {
+            a.iter().find(|r| {
+                s(r, &["path"]) == Some(workflow)
+                    && s(r, &["head_branch"]) == Some("main")
+                    && s(r, &["head_sha"]) == Some(tip)
+                    && s(r, &["status"]).is_some_and(|x| x != "completed")
+                    && n(r, &["repository", "id"]).is_some()
+                    && n(r, &["repository", "id"]) == n(r, &["head_repository", "id"])
+            })
+        });
+    match run.and_then(|r| Some((n(r, &["id"])?, s(r, &["status"])?))) {
+        Some((id, status)) => format!(
+            "waiting for run {id} of {workflow} on main's tip {tip} ({})",
+            clean(status, 20)
+        ),
+        None => format!(
+            "no run of {workflow} on main's tip {tip} is queued or running: it starts on every push to main, else dispatch it on main"
+        ),
+    }
 }
 
 /// The nightly mutation run's anchor (D-115): main's commit of the newest
@@ -390,6 +485,7 @@ pub fn last_green(
         Want::Mutants,
         on_main,
         &|_| Ok(true),
+        None,
         now,
         Pick::NewestGreen,
     )
@@ -474,6 +570,7 @@ fn scan<M: RunMarker>(
     want: Want,
     on_main: &dyn Fn(&str) -> Result<bool, String>,
     same_zoo: &dyn Fn(&str) -> Result<bool, String>,
+    content: Option<&Content>,
     now: i64,
     pick: Pick,
 ) -> Result<Result<(String, String), String>, String> {
@@ -483,9 +580,9 @@ fn scan<M: RunMarker>(
         Want::PrHead(sha) => format!("a RINZLER run for this PR head {sha}"),
         Want::Mutants => "the nightly mutants run on main".to_string(),
     };
-    let max_age = match pick {
-        Pick::Newest => MAX_AGE_SECS,
-        Pick::NewestGreen => ANCHOR_MAX_AGE_SECS,
+    let max_age = match (pick, content) {
+        (Pick::Newest, None) => MAX_AGE_SECS,
+        (Pick::Newest, Some(_)) | (Pick::NewestGreen, _) => ANCHOR_MAX_AGE_SECS,
     };
     let text = read_capped(&dir.join("artifacts.json"), 8 << 20)?
         .ok_or(format!("{what}: no artifact list; failing closed"))?;
@@ -612,7 +709,35 @@ fn scan<M: RunMarker>(
                     max_age / 3600
                 )));
             }
-            Ok(m.check(now, max_age, Some(want_sha)))
+            let ok = match m.check(now, max_age, Some(want_sha)) {
+                Ok(ok) => ok,
+                Err(e) => return Ok(Err(e)),
+            };
+            let Some(c) = content else {
+                return Ok(Ok(ok));
+            };
+            if head == c.tip {
+                return Ok(Ok(format!("{ok}; it ran at main's tip")));
+            }
+            Ok(match (c.changed_since)(head)? {
+                None => Ok(format!(
+                    "{ok}; nothing it depends on changed from {head} to main's tip {}",
+                    c.tip
+                )),
+                Some(what)
+                    if now - created <= MAX_AGE_SECS
+                        && m.check(now, MAX_AGE_SECS, Some(want_sha)).is_ok() =>
+                {
+                    Ok(format!(
+                        "{ok}; since {head}: {what}; passed by the {}h rule until this workflow runs on every push to main",
+                        MAX_AGE_SECS / 3600
+                    ))
+                }
+                Some(what) => Err(format!(
+                    "it ran at {head}, and main changed since ({what}); {}",
+                    waiting(dir, workflow, c.tip)
+                )),
+            })
         })()?;
         match (verdict, pick) {
             (Ok(ok), _) => {
@@ -635,8 +760,12 @@ fn scan<M: RunMarker>(
             "{what}: no green run ({red} red or unusable, {skipped} not from a completed run of main's {workflow})"
         )));
     }
+    let wait = match content {
+        Some(c) => format!("; {}", waiting(dir, workflow, c.tip)),
+        None => String::new(),
+    };
     Ok(Err(format!(
-        "{what}: none found ({skipped} artifact(s) not from a completed run of main's {workflow}); failing closed"
+        "{what}: none found ({skipped} artifact(s) not from a completed run of main's {workflow}){wait}; failing closed"
     )))
 }
 
@@ -767,10 +896,10 @@ mod tests {
         assert!(api.check(Want::Mutants).unwrap().starts_with(
             "the nightly mutants run on main: run 1002: last nightly mutants run 1h old"
         ));
-        // Forged look-alikes are not candidates: a push or pull_request run,
+        // Forged look-alikes are not candidates: a workflow_run or pull_request run,
         // RINZLER's workflow, the PR RINZLER workflow, a fork.
         for (id, event, path, fork) in [
-            (3, "push", MUTANTS_WORKFLOW, false),
+            (3, "workflow_run", MUTANTS_WORKFLOW, false),
             (4, "pull_request", MUTANTS_WORKFLOW, false),
             (5, "schedule", WORKFLOW, false),
             (6, "workflow_dispatch", PR_WORKFLOW, false),
@@ -885,14 +1014,14 @@ mod tests {
         );
         x.conclusion = "failure";
         api.add(x);
-        // A newer forged green one (a push run) is not a candidate.
+        // A newer forged green one (a workflow_run run) is not a candidate.
         let mut x = art(
             4,
             MUTANTS_ARTIFACT,
             "2026-12-01T08:20:00Z",
             Some((MAIN, NOW - 3000, true)),
         );
-        x.event = "push";
+        x.event = "workflow_run";
         api.add(x);
         assert!(
             last_green(&api.dir, &on_main, NOW)
@@ -1121,7 +1250,7 @@ mod tests {
             let mut runs = api.runs.clone();
             for edit in [
                 &(|r: &mut Value| r["head_repository"]["id"] = json!(99)) as &dyn Fn(&mut Value),
-                &|r: &mut Value| r["event"] = json!("push"),
+                &|r: &mut Value| r["event"] = json!("workflow_run"),
                 &|r: &mut Value| r["path"] = json!(PR_WORKFLOW),
                 &|r: &mut Value| r["head_branch"] = json!("wip/x"),
                 &|r: &mut Value| r["status"] = json!("in_progress"),
@@ -1429,11 +1558,11 @@ mod tests {
             Some((MAIN, NOW - 4800, true)),
         ));
         assert!(api.check(Want::Nightly).is_ok());
-        // Newer look-alikes are not candidates: a push run (a wip push of
-        // rinzler.yml, or PR code), a pull_request run, another workflow
-        // (rinzler-pr.yml included), a fork.
+        // Newer look-alikes are not candidates: a workflow_run run, a
+        // pull_request run, another workflow (rinzler-pr.yml included), a
+        // fork. (A push run of another branch fails the branch filters.)
         for (id, event, path, fork) in [
-            (3, "push", WORKFLOW, false),
+            (3, "workflow_run", WORKFLOW, false),
             (4, "pull_request", WORKFLOW, false),
             (5, "workflow_dispatch", PR_WORKFLOW, false),
             (6, "schedule", ".github/workflows/evidence.yml", false),
@@ -1615,7 +1744,7 @@ mod tests {
         api.add(art(2, NIGHTLY_ARTIFACT, FRESH, None));
         std::fs::remove_file(api.dir.join("run-1002.json")).unwrap();
         let mut x = art(3, NIGHTLY_ARTIFACT, FRESH, None);
-        x.event = "push";
+        x.event = "workflow_run";
         api.add(x);
         // (No genuine run listed: S1 has no newest run to name.)
         api.write("runs.json", &json!({"workflow_runs": []}));
@@ -1735,5 +1864,250 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e, "git");
+    }
+
+    const TIP: &str = "cccccccccccccccccccccccccccccccccccccccc";
+
+    /// [`verify_main`] over `api` with main at `tip`; `changed` is what
+    /// main changed since MAIN (the only marker commit in these tests).
+    fn by_content(
+        api: &Api,
+        want: Want,
+        tip: &str,
+        changed: Option<&str>,
+    ) -> Result<String, String> {
+        let ch = |sha: &str| -> Result<Option<String>, String> {
+            assert_eq!(sha, MAIN, "asked about the marker's commit only");
+            Ok(changed.map(String::from))
+        };
+        let content = Content {
+            tip,
+            changed_since: &ch,
+        };
+        verify_main(&api.dir, want, &|sha| Ok(sha == MAIN), &content, NOW)
+    }
+
+    fn green_at(api: &mut Api, name: &str, at: i64) {
+        api.add(art(
+            1,
+            name,
+            &crate::util::format_utc(at),
+            Some((MAIN, at, true)),
+        ));
+    }
+
+    /// Owner decision 2026-12-03 (on-merge-checks): a main marker passes when
+    /// it ran at main's tip or nothing it depends on changed since, however
+    /// old (up to as long as a marker is kept); a change that matters
+    /// blocks, naming the run of the tip to wait for.
+    #[test]
+    fn main_markers_are_fresh_by_content_not_by_age() {
+        for (want, name, wf) in [
+            (Want::Nightly, NIGHTLY_ARTIFACT, WORKFLOW),
+            (Want::Mutants, MUTANTS_ARTIFACT, MUTANTS_WORKFLOW),
+        ] {
+            let mut api = Api::new("content");
+            api.write("artifacts.json", &json!({"artifacts": []}));
+            let e = by_content(&api, want, TIP, None).unwrap_err();
+            assert!(
+                e.ends_with(&format!(
+                    "none found (0 artifact(s) not from a completed run of main's {wf}); no run of {wf} on main's tip {TIP} is queued or running: it starts on every push to main, else dispatch it on main; failing closed"
+                )),
+                "{e}"
+            );
+            // 49 h old: the age rule refused it; by content it passes.
+            green_at(&mut api, name, NOW - 49 * 3600);
+            assert!(api.check(want).unwrap_err().contains("old (max 36h)"));
+            let ok = by_content(&api, want, MAIN, Some("x changed")).unwrap();
+            assert!(
+                ok.starts_with(&format!(
+                    "{} run 1001: ",
+                    match want {
+                        Want::Nightly => "the nightly RINZLER run on main:",
+                        _ => "the nightly mutants run on main:",
+                    }
+                )),
+                "{ok}"
+            );
+            assert!(ok.ends_with("; it ran at main's tip"), "{ok}");
+            let ok = by_content(&api, want, TIP, None).unwrap();
+            assert!(
+                ok.ends_with(&format!(
+                    "; nothing it depends on changed from {MAIN} to main's tip {TIP}"
+                )),
+                "{ok}"
+            );
+            // Main changed something it depends on: blocked.
+            let e = by_content(&api, want, TIP, Some("2 path(s) changed")).unwrap_err();
+            assert!(
+                e.contains(&format!(
+                    "run 1001: it ran at {MAIN}, and main changed since (2 path(s) changed); no run of {wf} on main's tip {TIP} is queued or running"
+                )) && e.ends_with("; failing closed"),
+                "{e}"
+            );
+            // ... naming the run of the tip that is running.
+            api.write(
+                "runs-live.json",
+                &json!({"workflow_runs": [{"id": 77, "path": wf, "head_branch": "main",
+                    "head_sha": TIP, "status": "in_progress",
+                    "repository": {"id": 5}, "head_repository": {"id": 5}}]}),
+            );
+            let e = by_content(&api, want, TIP, Some("y")).unwrap_err();
+            assert!(
+                e.contains(&format!(
+                    "(y); waiting for run 77 of {wf} on main's tip {TIP} (in_progress); failing closed"
+                )),
+                "{e}"
+            );
+            // A git error is an error, never "fresh".
+            let err = |_: &str| -> Result<Option<String>, String> { Err("git".into()) };
+            let c = Content {
+                tip: TIP,
+                changed_since: &err,
+            };
+            assert_eq!(
+                verify_main(&api.dir, want, &|sha| Ok(sha == MAIN), &c, NOW),
+                Err("git".into())
+            );
+            // A red marker blocks even at the tip.
+            let mut red = Api::new("content-red");
+            red.add(art(1, name, FRESH, Some((MAIN, NOW - 4800, false))));
+            assert!(
+                by_content(&red, want, MAIN, None)
+                    .unwrap_err()
+                    .contains("did not pass")
+            );
+        }
+        assert_eq!(
+            by_content(&Api::new("content-pr"), Want::PrHead(PR), MAIN, None),
+            Err("a PR marker is not judged by content".into())
+        );
+    }
+
+    /// The age bound (artifact and marker clock), and the transition:
+    /// a marker at most 36 h old passes although main changed since, until
+    /// the push-to-main runs are on main.
+    #[test]
+    fn main_marker_bounds_are_exact() {
+        assert_eq!(ANCHOR_MAX_AGE_SECS, 259_200);
+        for (at, ok) in [
+            (NOW - ANCHOR_MAX_AGE_SECS, true),
+            (NOW - ANCHOR_MAX_AGE_SECS - 1, false),
+        ] {
+            let mut api = Api::new("keep");
+            green_at(&mut api, MUTANTS_ARTIFACT, at);
+            assert_eq!(
+                by_content(&api, Want::Mutants, MAIN, None).is_ok(),
+                ok,
+                "{at}"
+            );
+        }
+        // Artifact clock and marker clock, each on its own.
+        for (created, finished, ok) in [
+            (NOW - MAX_AGE_SECS, NOW - MAX_AGE_SECS, true),
+            (NOW - MAX_AGE_SECS - 1, NOW - 60, false),
+            (NOW - 60, NOW - MAX_AGE_SECS - 1, false),
+        ] {
+            let mut api = Api::new("transition");
+            api.add(art(
+                1,
+                NIGHTLY_ARTIFACT,
+                &crate::util::format_utc(created),
+                Some((MAIN, finished, true)),
+            ));
+            let r = by_content(&api, Want::Nightly, TIP, Some("z"));
+            assert_eq!(r.is_ok(), ok, "{created} {finished}: {r:?}");
+            if let Ok(s) = r {
+                assert!(
+                    s.ends_with(&format!(
+                        "; since {MAIN}: z; passed by the 36h rule until this workflow runs on every push to main"
+                    )),
+                    "{s}"
+                );
+            }
+        }
+    }
+
+    /// A push run on main runs main's code: accepted for both main markers,
+    /// never for the PR marker; a push run of another branch never counts.
+    #[test]
+    fn push_runs_on_main_count_for_main_markers_only() {
+        for (want, name) in [
+            (Want::Nightly, NIGHTLY_ARTIFACT),
+            (Want::Mutants, MUTANTS_ARTIFACT),
+        ] {
+            let mut api = Api::new("push");
+            let mut x = art(1, name, FRESH, Some((MAIN, NOW - 600, true)));
+            x.event = "push";
+            api.add(x);
+            assert!(api.check(want).is_ok());
+            assert!(by_content(&api, want, MAIN, None).is_ok());
+            // The run itself on another branch: not genuine (and not in
+            // the S1 list either).
+            api.runs[0]["head_branch"] = json!("wip/x");
+            api.write("run-1001.json", &api.runs[0]);
+            api.write("runs.json", &json!({"workflow_runs": api.runs}));
+            assert!(
+                by_content(&api, want, MAIN, None)
+                    .unwrap_err()
+                    .contains("none found (1 artifact(s)")
+            );
+        }
+        let mut api = Api::new("push-pr");
+        let mut x = art(1, PR_ARTIFACT, FRESH, Some((PR, NOW - 600, true)));
+        x.event = "push";
+        api.add(x);
+        assert!(api.check(Want::PrHead(PR)).is_err());
+    }
+
+    /// `runs.json` only names a run: the newest queued or running run of
+    /// this workflow on main at the tip, from this repository.
+    #[test]
+    fn waiting_names_only_a_live_run_of_the_tip() {
+        let api = Api::new("waiting");
+        let none = format!(
+            "no run of {WORKFLOW} on main's tip {TIP} is queued or running: it starts on every push to main, else dispatch it on main"
+        );
+        assert_eq!(waiting(&api.dir, WORKFLOW, TIP), none);
+        api.write("runs-live.json", &json!("not runs"));
+        assert_eq!(waiting(&api.dir, WORKFLOW, TIP), none);
+        let run = json!({"id": 9, "path": WORKFLOW, "head_branch": "main", "head_sha": TIP,
+            "status": "queued", "repository": {"id": 5}, "head_repository": {"id": 5}});
+        let edits: [(&str, Value); 8] = [
+            ("path", json!(MUTANTS_WORKFLOW)),
+            ("head_branch", json!("dev")),
+            ("head_sha", json!(MAIN)),
+            ("status", json!("completed")),
+            ("status", Value::Null),
+            ("repository", json!({})),
+            ("head_repository", json!({"id": 99})),
+            ("id", Value::Null),
+        ];
+        for (k, v) in edits {
+            let mut r = run.clone();
+            r[k] = v;
+            api.write("runs-live.json", &json!({"workflow_runs": [r]}));
+            assert_eq!(waiting(&api.dir, WORKFLOW, TIP), none, "{k}");
+        }
+        let mut done = run.clone();
+        done["id"] = json!(8);
+        done["status"] = json!("completed");
+        api.write("runs-live.json", &json!({"workflow_runs": [done, run]}));
+        assert_eq!(
+            waiting(&api.dir, WORKFLOW, TIP),
+            format!("waiting for run 9 of {WORKFLOW} on main's tip {TIP} (queued)")
+        );
+    }
+
+    #[test]
+    fn name_paths_shows_five_then_a_count() {
+        let p = |n: usize| (0..n).map(|i| format!("p{i}")).collect::<Vec<_>>();
+        assert_eq!(name_paths(&[]), "");
+        assert_eq!(name_paths(&p(1)), "p0");
+        assert_eq!(name_paths(&p(5)), "p0, p1, p2, p3, p4");
+        assert_eq!(name_paths(&p(6)), "p0, p1, p2, p3, p4 (+1 more)");
+        assert_eq!(name_paths(&p(8)), "p0, p1, p2, p3, p4 (+3 more)");
+        let long = "a".repeat(121);
+        assert_eq!(name_paths(&[long]), format!("{}…", "a".repeat(120)));
     }
 }

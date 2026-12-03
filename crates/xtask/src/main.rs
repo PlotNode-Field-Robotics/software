@@ -60,7 +60,8 @@ const USAGE: &str = "usage: xtask <command> [options]
                  PRs are blocked)
   rinzler-fresh --rinzler-api DIR --git-dir DIR --rev MAIN_SHA --now UNIX [--guard GUARD.json --head SHA]
                 (D-035 B: the newest RINZLER run of main's judge on main, from API data in
-                 DIR, is at most 36 h old and green; rule rinzler-stale. D-087: with
+                 DIR, is green and speaks for MAIN_SHA: nothing the zoo verdict depends on
+                 changed since its commit (owner decision 2026-12-03); rule rinzler-stale. D-087: with
                  guard-check's --out for this job, a valid FLYNN card for exactly --head
                  lets a red or stale nightly pass, with a warning)
   export-tree --git-dir DIR --rev SHA --paths \"P1 P2\" --out DIR
@@ -87,13 +88,15 @@ const USAGE: &str = "usage: xtask <command> [options]
   mutants-plan --git-dir DIR --base SHA --head SHA --out-dir DIR
                 (packages.txt and diff-files.txt: what the sandbox must mutate)
   mutants-fresh --mutants-api DIR --git-dir DIR --rev MAIN_SHA --now UNIX [--guard GUARD.json --head SHA]
-                (D-115: the newest nightly mutants run on main, from API data in DIR, is at
-                 most 36 h old and green, by RINZLER's provenance checks; rule mutants-stale.
+                (D-115: the newest mutants run on main, from API data in DIR, is green and
+                 speaks for MAIN_SHA: its plan would mutate nothing since its commit (owner
+                 decision 2026-12-03), by RINZLER's provenance checks; rule mutants-stale.
                  With guard-check's --out, a valid FLYNN card for exactly --head lets a red or
                  stale night pass, with a warning (D-087 pattern))
   mutants-anchor --mutants-api DIR --git-dir DIR --rev SHA --now UNIX --floor-lock F [--full]
                 (D-115: prints mode=full|diff|none, anchor=SHA and floor=SHA: the newest green
-                 night the nightly mutates from, by the same checks; none found, or --full = a
+                 night the nightly mutates from, by the same checks; none found, --full, or a
+                 mutants lock or build-steering file changed since it = a
                  full run with rule 1 since the floor (locks/mutants-floor.lock); unreadable
                  API data fails)
   mutants-nightly --git-dir DIR --rev SHA (--anchor SHA | --full --floor SHA) --mutants DIR
@@ -134,9 +137,11 @@ const USAGE: &str = "usage: xtask <command> [options]
 
 /// Where `.github/actions/judge-guard` fetches the judged head.
 const ZOO_PR_REF: &str = "refs/remotes/guard-target";
-/// Rule id: the newest RINZLER run on main is missing, stale or red (D-035 B).
+/// Rule id: the newest RINZLER run on main is missing, red, or no longer
+/// speaks for main's tip (D-035 B, owner decision 2026-12-03).
 const RINZLER_STALE: &str = "rinzler-stale";
-/// Rule id: the newest nightly mutants run on main is missing, stale or red (D-115).
+/// Rule id: the newest mutants run on main is missing, red, or no longer
+/// speaks for main's tip (D-115, owner decision 2026-12-03).
 const MUTANTS_STALE: &str = "mutants-stale";
 
 struct Args {
@@ -664,11 +669,27 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             let git = flynn::git::Git::git_dir(a.get("git-dir")?);
             let main = a.sha("rev")?.to_string();
             let on_main = |sha: &str| git.is_ancestor(sha, &main);
-            let ok = flynn::rinzler::verify_api_dir(
+            // Owner decision 2026-12-03 (on-merge-checks): fresh means nothing
+            // the zoo verdict depends on changed since the run's commit.
+            let changed = |sha: &str| -> Result<Option<String>, String> {
+                let p = flynn::zoo::verdict_paths_changed(&git, sha, &main)?;
+                Ok((!p.is_empty()).then(|| {
+                    format!(
+                        "{} path(s) the zoo verdict depends on changed: {}",
+                        p.len(),
+                        flynn::rinzler::name_paths(&p)
+                    )
+                }))
+            };
+            let content = flynn::rinzler::Content {
+                tip: &main,
+                changed_since: &changed,
+            };
+            let ok = flynn::rinzler::verify_main(
                 Path::new(a.get("rinzler-api")?),
                 flynn::rinzler::Want::Nightly,
                 &on_main,
-                &|_| Ok(true),
+                &content,
                 a.num("now")?,
             )
             .map_err(|e| format!("{RINZLER_STALE}: {e}"));
@@ -685,14 +706,22 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 &["mutants-api", "git-dir", "rev", "now", "guard", "head"],
                 0,
             ))?;
-            let git = flynn::git::Git::git_dir(a.get("git-dir")?);
+            let git_dir = a.get("git-dir")?;
+            let git = flynn::git::Git::git_dir(git_dir);
             let main = a.sha("rev")?.to_string();
             let on_main = |sha: &str| git.is_ancestor(sha, &main);
-            let ok = flynn::rinzler::verify_api_dir(
+            // Owner decision 2026-12-03 (on-merge-checks): fresh means the
+            // mutation run's own plan would mutate nothing since its commit.
+            let changed = |sha: &str| bans::redo(git_dir, sha, &main).map(|r| bans::redo_note(&r));
+            let content = flynn::rinzler::Content {
+                tip: &main,
+                changed_since: &changed,
+            };
+            let ok = flynn::rinzler::verify_main(
                 Path::new(a.get("mutants-api")?),
                 flynn::rinzler::Want::Mutants,
                 &on_main,
-                &|_| Ok(true),
+                &content,
                 a.num("now")?,
             )
             .map_err(|e| format!("{MUTANTS_STALE}: {e}"));
@@ -743,17 +772,21 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 Ok((summary, sha)) if sha == rev => {
                     ("none", sha, format!("{summary}; main has not moved since"))
                 }
-                Ok((summary, sha)) => {
-                    let base = bans::load(git_dir, &sha)?;
-                    let head = bans::load(git_dir, &rev)?;
-                    let p = mutants::plan(&base.tree, &head.tree, &base.scan, &head.scan);
-                    let mode = if p.is_empty() { "none" } else { "diff" };
-                    (
-                        mode,
+                // The judge's mutants-fresh asks the same question (owner
+                // decision 2026-12-03): a lock or build change is a full run.
+                Ok((summary, sha)) => match bans::redo(git_dir, &sha, &rev)? {
+                    bans::Redo::Nothing => ("none", sha, format!("{summary}; runs []")),
+                    bans::Redo::Diff(runs) => (
+                        "diff",
                         sha,
-                        format!("{summary}; runs [{}]", p.runs().join(", ")),
-                    )
-                }
+                        format!("{summary}; runs [{}]", runs.join(", ")),
+                    ),
+                    bans::Redo::Full(why) => (
+                        "full",
+                        String::new(),
+                        format!("{summary}; {why}: a full run (rule 1 from the floor)"),
+                    ),
+                },
             };
             println!("mutants-anchor: {why}");
             println!("mode={mode}");

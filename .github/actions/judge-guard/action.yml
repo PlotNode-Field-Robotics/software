@@ -9,16 +9,20 @@
 #   - Protected paths changed and no valid guard card for exactly this head:
 #     fail (closed).
 #   - RINZLER (D-035 B, review-2 J-12.a): the newest completed run of main's
-#     own rinzler.yml on main (schedule or dispatch; by run id, from the
-#     workflow's run list, so a run without a marker blocks too) must have succeeded,
-#     hold exactly one `rinzler-last-run` artifact whose marker names that
-#     run and event, and be at most 36 h old and green (`xtask
-#     rinzler-fresh`), else fail closed. This step only downloads API data
-#     (fetch-markers.sh); crates/flynn/src/rinzler.rs decides.
-#   - nightly mutants (D-115): the same checks for the newest completed run
-#     of main's mutants-nightly.yml and its `mutants-nightly-marker`
-#     (`xtask mutants-fresh`, rule mutants-stale). Mutation testing runs
-#     there, not per PR, so a red or stale night blocks every PR.
+#     own rinzler.yml on main (push, schedule or dispatch; by run id, from
+#     the workflow's run list, so a run without a marker blocks too) must
+#     have succeeded, hold exactly one `rinzler-last-run` artifact whose
+#     marker names that run and event, be green, and speak for main's tip:
+#     nothing the zoo verdict depends on changed since its commit (owner
+#     decision 2026-12-03, on-merge-checks; `xtask rinzler-fresh`), else
+#     fail closed, naming the queued or running run of the tip. This step
+#     only downloads API data (fetch-markers.sh); crates/flynn/src/rinzler.rs
+#     decides.
+#   - mutants (D-115): the same checks for the newest completed run of
+#     main's mutants-nightly.yml and its `mutants-nightly-marker` (`xtask
+#     mutants-fresh`, rule mutants-stale; fresh: its plan would mutate
+#     nothing since its commit). Mutation testing runs there, not per PR,
+#     so a red or stale run blocks every PR.
 #   - D-087 (and D-115 for the mutants night): a valid FLYNN card for
 #     exactly this head lets a red or stale night pass, with a warning.
 #   - zoo-diff (B): "zoo empty: B not active" while zoo/ is empty; the zoo

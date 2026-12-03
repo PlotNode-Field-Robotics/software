@@ -11,6 +11,10 @@
 # completed runs of that workflow on main (runs.json): for a nightly the
 # newest completed RUN decides, so a night that uploaded no marker blocks
 # instead of being invisible (S1 of the part-C review).
+# Also its newest 5 runs on main of any status (runs-live.json): the judge
+# names a queued or running run of main's tip from it when the newest
+# completed run no longer speaks for the tip (owner decision 2026-12-03),
+# as information only.
 # Needs GH_TOKEN (actions: read) and REPO in the environment.
 # (Shell: glue around the gh CLI, jq and unzip.)
 # Usage: fetch-markers.sh NAME DIR [WORKFLOW]
@@ -23,6 +27,8 @@ mkdir -p "$dir"
 if [ -n "$workflow" ]; then
   gh api "repos/$REPO/actions/workflows/$workflow/runs?branch=main&status=completed&exclude_pull_requests=true&per_page=20" \
     > "$dir/runs.json"
+  gh api "repos/$REPO/actions/workflows/$workflow/runs?branch=main&exclude_pull_requests=true&per_page=5" \
+    > "$dir/runs-live.json"
 fi
 gh api "repos/$REPO/actions/artifacts?name=$name&per_page=100" > "$dir/artifacts.json"
 jq -r '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main"
