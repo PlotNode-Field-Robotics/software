@@ -166,37 +166,56 @@ pub struct Nightly {
     pub counts: mutants::Counts,
 }
 
+/// What a night mutates, and since when rule 1 applies (B1 of the part-C
+/// review: there is no night without rule 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Since<'a> {
+    /// The newest green night's commit: the code changed since it.
+    Anchor(&'a str),
+    /// The full run over the whole workspace; rule 1 and D-058 for the code
+    /// changed since this floor (`locks/mutants-floor.lock`).
+    Floor(&'a str),
+}
+
 /// D-115: judge the nightly mutation run over main's commit `rev` with the
 /// PR judge's rules (`mutants::judge`: missed and timed-out mutants (D-058)
 /// not in `locks/mutants-missed.lock`, unviable ones not in
 /// `locks/mutants-unviable.lock` whose unit has no caught mutant, missing or
-/// unfinished evidence, rule 1). With `anchor` (the newest green night; it
-/// must be an ancestor of `rev`) the plan is the code changed since it;
-/// without, the full run over the whole workspace (`mutants-run --full`).
+/// unfinished evidence, rule 1). `Since::Anchor` (the newest green night)
+/// plans the code changed since it; `Since::Floor` is the full run (`mutants-run
+/// --full`) with rule 1 and D-058 for the code changed since the floor. Either
+/// commit must be an ancestor of `rev`, else the verdict fails closed.
 pub fn nightly(
     git_dir: &str,
     rev: &str,
-    anchor: Option<&str>,
+    since: Since,
     dir: &Path,
     shards: usize,
 ) -> Result<Nightly, String> {
+    let (a, what) = match since {
+        Since::Anchor(a) => (a, "anchor"),
+        Since::Floor(f) => (f, "floor"),
+    };
+    if !flynn::git::Git::git_dir(git_dir).is_ancestor(a, rev)? {
+        return Err(format!(
+            "mutants-nightly: {what} {a} is not an ancestor of {rev}; failing closed"
+        ));
+    }
     let head = load(git_dir, rev)?;
-    let plan = match anchor {
-        Some(a) => {
-            if !flynn::git::Git::git_dir(git_dir).is_ancestor(a, rev)? {
-                return Err(format!(
-                    "mutants-nightly: anchor {a} is not an ancestor of {rev}; failing closed"
-                ));
-            }
-            let base = load(git_dir, a)?;
-            mutants::plan(&base.tree, &head.tree, &base.scan, &head.scan)
-        }
-        None => mutants::Plan::full(&head.scan),
+    let base = load(git_dir, a)?;
+    let changed = mutants::plan(&base.tree, &head.tree, &base.scan, &head.scan);
+    let plan = match since {
+        Since::Anchor(_) => changed,
+        Since::Floor(_) => mutants::Plan::full_since(changed, &head.scan),
     };
     let (errors, counts) = mutants::judge_counted(&plan, Some(dir), shards, &head.tree)?;
-    let mut notes = vec![match anchor {
-        Some(a) => format!("mutants-nightly: code changed since the last green night {a}"),
-        None => "mutants-nightly: full run (no green night to mutate from)".to_string(),
+    let mut notes = vec![match since {
+        Since::Anchor(a) => format!("mutants-nightly: code changed since the last green night {a}"),
+        Since::Floor(f) => format!(
+            "mutants-nightly: full run; rule 1 for the {} unit(s) changed since the floor {f} ({})",
+            plan.changed_units.len(),
+            mutants::FLOOR_LOCK
+        ),
     }];
     notes.push(plan_note(&plan));
     notes.push(format!(
