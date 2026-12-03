@@ -385,6 +385,9 @@ mod tests {
             "crates/a/.cargo/config.toml",
             ".gitattributes",
             "crates/a/.gitattributes",
+            ".config/nextest.toml",
+            ".config",
+            "crates/a/.config/nextest.toml",
             "rust-toolchain.toml",
             "rust-toolchain",
             "crates/a/rust-toolchain.toml",
@@ -407,6 +410,23 @@ mod tests {
         ] {
             assert_eq!(classify(&p, &prot), Class::Protected, "{p}");
         }
+        // Review N1: a nested `.config` (nextest reads it from the
+        // workspace root it is given) is carded at any depth, and only a
+        // directory of exactly that name.
+        for p in ["crates/exp-zoo/.config/nextest.toml", "docs/.config"] {
+            assert_eq!(classify(p, &prot), Class::Protected, "{p}");
+        }
+        for p in [
+            format!("{root}/.configx/nextest.toml"),
+            format!("{root}/x.config/nextest.toml"),
+            format!("{root}/config/nextest.toml"),
+        ] {
+            assert_eq!(classify(&p, &prot), Class::Free, "{p}");
+        }
+        assert_eq!(
+            classify(&format!("{root}/.Config/nextest.toml"), &prot),
+            Class::CaseVariant
+        );
         assert_eq!(
             classify("Crates/exp-zoo/Build.rs", &prot),
             Class::CaseVariant
