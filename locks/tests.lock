@@ -207,6 +207,7 @@ flynn util::tests::nonce_is_random_hex
 flynn util::tests::now_is_the_system_clock
 flynn util::tests::shape_is_checked_at_every_separator_and_length
 flynn util::tests::utc_round_trip
+flynn-lives activity::tests::an_activity_entry_never_accepts_a_commit_main_no_longer_reaches
 flynn-lives activity::tests::attest_runs
 flynn-lives activity::tests::audit_reads_all_three_and_fails_closed
 flynn-lives activity::tests::ledger_activity
