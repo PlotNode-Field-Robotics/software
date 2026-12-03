@@ -107,6 +107,19 @@ impl Plan {
         }
     }
 
+    /// B1 (part-C review): the nightly's full run that still judges rule 1
+    /// and D-058 for every change since the floor (`locks/mutants-floor.lock`):
+    /// `since_floor` is [`plan`] from the floor to the head; its changed
+    /// units and planned packages are kept, its diff and packages runs are
+    /// replaced by the one `full` run (which mutates a superset of them).
+    pub fn full_since(since_floor: Plan, head: &Scan) -> Plan {
+        let mut p = Plan::full(head);
+        p.changed_units = since_floor.changed_units;
+        p.packages = since_floor.packages;
+        p.package_dirs = since_floor.package_dirs;
+        p
+    }
+
     /// The runs the evidence must hold.
     pub fn runs(&self) -> Vec<&'static str> {
         if self.full {
@@ -425,6 +438,29 @@ pub fn judge_run(run: &str, ev: Option<&RunEvidence>) -> RunVerdict {
 
 pub const MISSED_LOCK: &str = "locks/mutants-missed.lock";
 pub const UNVIABLE_LOCK: &str = "locks/mutants-unviable.lock";
+/// B1 (part-C review): the commit since which a full night still judges
+/// rule 1 (changed units, macro-wrapped units, static logic) and D-058. All
+/// of main up to it was judged by a per-PR mutation judge, and every night
+/// after D-115 judges from a green night or from it, so no change can be
+/// anchored past without rule 1. It may only move forward (to a commit
+/// whose code was judged) with a FLYNN card: `locks/` is protected.
+pub const FLOOR_LOCK: &str = "locks/mutants-floor.lock";
+
+/// The floor commit in [`FLOOR_LOCK`]: exactly one line that is a full
+/// commit sha, besides `#` comments and blank lines.
+pub fn parse_floor(text: &str) -> Result<String, String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    match lines.as_slice() {
+        [one] if flynn::util::is_commit(one) => Ok(one.to_string()),
+        _ => Err(format!(
+            "{FLOOR_LOCK}: want exactly one full commit sha besides comments"
+        )),
+    }
+}
 
 /// A missed mutant, keyed so that it survives line moves but not code
 /// changes: file, enclosing function, the mutation (cargo-mutants'
@@ -798,7 +834,10 @@ pub fn judge_counted(
             Some(d) => read_shards(d, run, shards)?,
             None => (0..shards).map(|_| None).collect(),
         };
-        if run == "packages" {
+        // The full run mutates every package whole: it is the packages run
+        // of a full night (B1).
+        let whole = run == "packages" || run == "full";
+        if whole {
             packages_complete = evs.iter().all(Option::is_some);
         }
         for (k, ev) in evs.iter().enumerate() {
@@ -809,7 +848,7 @@ pub fn judge_counted(
             };
             let v = judge_run(&label, ev.as_ref());
             errs.extend(v.errors);
-            if run == "packages" {
+            if whole {
                 in_packages_run.extend(v.tested.iter().cloned());
             }
             tested.extend(v.tested);
@@ -1422,6 +1461,48 @@ pub mod tests {
         let e = judge(&p, Some(&d), 1, &hl).unwrap();
         assert_eq!(e.len(), 1, "{e:?}");
         assert!(e[0].starts_with(MUTANT_UNVIABLE), "{e:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// B1 (part-C review): on a full night the full run is the packages
+    /// run, so D-058 still holds for packages whose tests changed since the
+    /// floor: no tested mutant in the full run under the package is "nothing
+    /// to test", one is enough, and a missing full shard skips the judgement
+    /// (it is its own error).
+    #[test]
+    fn b1_a_full_night_judges_d058_from_the_full_run() {
+        let d = unit_dir("full-d058");
+        let head = tree(&[("crates/v/src/lib.rs", SRC)]);
+        let p = Plan {
+            packages: ["v".to_string()].into(),
+            package_dirs: [("v".to_string(), "crates/v".to_string())].into(),
+            full: true,
+            ..Plan::default()
+        };
+        let empty = || RunEvidence {
+            exit: Some(0),
+            list: Some(json!([])),
+            outcomes: None,
+        };
+        write_shard(&d.join("shard-0"), "full", empty());
+        let e = judge(&p, Some(&d), 1, &head).unwrap();
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(
+            e[0].starts_with(&format!("{MUTANTS_MISSING}: nothing to test"))
+                && e[0].contains("package `v`"),
+            "{e:?}"
+        );
+        let m = located("replace + with * in add");
+        write_shard(
+            &d.join("shard-0"),
+            "full",
+            evidence_of(&[(m, "CaughtMutant")]),
+        );
+        assert!(judge(&p, Some(&d), 1, &head).unwrap().is_empty());
+        // Shard 1 of 2 missing: only that error, no "nothing to test".
+        let e = judge(&p, Some(&d), 2, &head).unwrap();
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("`full shard 1/2` left no evidence"), "{e:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

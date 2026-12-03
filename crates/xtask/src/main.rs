@@ -91,13 +91,16 @@ const USAGE: &str = "usage: xtask <command> [options]
                  most 36 h old and green, by RINZLER's provenance checks; rule mutants-stale.
                  With guard-check's --out, a valid FLYNN card for exactly --head lets a red or
                  stale night pass, with a warning (D-087 pattern))
-  mutants-anchor --mutants-api DIR --git-dir DIR --rev SHA --now UNIX [--full]
-                (D-115: prints mode=full|diff|none and anchor=SHA: the newest green night the
-                 nightly mutates from, by the same checks; none found = a full run)
-  mutants-nightly --git-dir DIR --rev SHA (--anchor SHA | --full) --mutants DIR --shards N
-              [--stats-out F]
+  mutants-anchor --mutants-api DIR --git-dir DIR --rev SHA --now UNIX --floor-lock F [--full]
+                (D-115: prints mode=full|diff|none, anchor=SHA and floor=SHA: the newest green
+                 night the nightly mutates from, by the same checks; none found, or --full = a
+                 full run with rule 1 since the floor (locks/mutants-floor.lock); unreadable
+                 API data fails)
+  mutants-nightly --git-dir DIR --rev SHA (--anchor SHA | --full --floor SHA) --mutants DIR
+              --shards N [--stats-out F]
                 (D-115: the nightly's verdict: the judge's mutants rules over the code changed
-                 since the anchor, or the full run, against locks/mutants-*.lock)
+                 since the anchor, or the full run with rule 1 since the floor, against
+                 locks/mutants-*.lock)
   mutants-marker --sha SHA --run-id N --run-attempt N --event E --ref GITHUB_REF --now UNIX
               --anchor SHA|\"\" --shards N --ok true|false [--stats F] --out F
                 (D-115: the nightly's last-run.json, artifact mutants-nightly-marker)
@@ -701,56 +704,89 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             );
         }
         "mutants-anchor" => {
-            usage(a.only(&["mutants-api", "git-dir", "rev", "now"], 0))?;
+            usage(a.only(&["mutants-api", "git-dir", "rev", "now", "floor-lock"], 0))?;
             let git_dir = a.get("git-dir")?;
             let rev = a.sha("rev")?.to_string();
             let now: i64 = a.num("now")?;
             let api = a.get("mutants-api")?;
-            let (mode, anchor, why) = if a.flags.iter().any(|f| f == "full") {
-                (
+            let git = flynn::git::Git::git_dir(git_dir);
+            // B1: every night judges rule 1, a full one from the floor; a
+            // floor that is not on this commit's history fails the plan.
+            let floor = mutants::parse_floor(&read(a.get("floor-lock")?)?)?;
+            if !git.is_ancestor(&floor, &rev)? {
+                return Err(format!(
+                    "mutants-anchor: the floor {floor} ({}) is not an ancestor of {rev}; failing closed",
+                    mutants::FLOOR_LOCK
+                )
+                .into());
+            }
+            let on_main = |sha: &str| git.is_ancestor(sha, &rev);
+            // B1: unreadable API data is a hard error (the plan fails and
+            // the night is red), never a quiet full run.
+            let green = flynn::rinzler::last_green(Path::new(api), &on_main, now)?;
+            let full = a.flags.iter().any(|f| f == "full");
+            let (mode, anchor, why) = match green {
+                _ if full => (
                     "full",
                     String::new(),
-                    "a full run was asked for".to_string(),
-                )
-            } else {
-                let git = flynn::git::Git::git_dir(git_dir);
-                let on_main = |sha: &str| git.is_ancestor(sha, &rev);
-                match flynn::rinzler::last_green(Path::new(api), &on_main, now) {
-                    Err(e) => (
-                        "full",
-                        String::new(),
-                        format!("no green night to mutate from ({})", truncate(&e, 300)),
+                    "a full run was asked for (rule 1 from the floor)".to_string(),
+                ),
+                Err(e) => (
+                    "full",
+                    String::new(),
+                    format!(
+                        "no green night to mutate from ({}); rule 1 from the floor",
+                        truncate(&e, 300)
                     ),
-                    Ok((summary, sha)) if sha == rev => {
-                        ("none", sha, format!("{summary}; main has not moved since"))
-                    }
-                    Ok((summary, sha)) => {
-                        let base = bans::load(git_dir, &sha)?;
-                        let head = bans::load(git_dir, &rev)?;
-                        let p = mutants::plan(&base.tree, &head.tree, &base.scan, &head.scan);
-                        let mode = if p.is_empty() { "none" } else { "diff" };
-                        (
-                            mode,
-                            sha,
-                            format!("{summary}; runs [{}]", p.runs().join(", ")),
-                        )
-                    }
+                ),
+                Ok((summary, sha)) if sha == rev => {
+                    ("none", sha, format!("{summary}; main has not moved since"))
+                }
+                Ok((summary, sha)) => {
+                    let base = bans::load(git_dir, &sha)?;
+                    let head = bans::load(git_dir, &rev)?;
+                    let p = mutants::plan(&base.tree, &head.tree, &base.scan, &head.scan);
+                    let mode = if p.is_empty() { "none" } else { "diff" };
+                    (
+                        mode,
+                        sha,
+                        format!("{summary}; runs [{}]", p.runs().join(", ")),
+                    )
                 }
             };
             println!("mutants-anchor: {why}");
             println!("mode={mode}");
             println!("anchor={anchor}");
+            println!("floor={floor}");
         }
         "mutants-nightly" => {
             usage(a.only(
-                &["git-dir", "rev", "anchor", "mutants", "shards", "stats-out"],
+                &[
+                    "git-dir",
+                    "rev",
+                    "anchor",
+                    "floor",
+                    "mutants",
+                    "shards",
+                    "stats-out",
+                ],
                 0,
             ))?;
             let full = a.flags.iter().any(|f| f == "full");
-            let anchor = match (a.opts.get("anchor"), full) {
-                (Some(_), false) => Some(a.sha("anchor")?.to_string()),
-                (None, true) => None,
-                _ => return Err(Fail::Usage("give exactly one of --anchor, --full".into())),
+            // B1: a full night names its floor (rule 1 since it).
+            let (sha, is_floor) = match (a.opts.get("anchor"), a.opts.get("floor"), full) {
+                (Some(_), None, false) => (a.sha("anchor")?.to_string(), false),
+                (None, Some(_), true) => (a.sha("floor")?.to_string(), true),
+                _ => {
+                    return Err(Fail::Usage(
+                        "give exactly one of --anchor SHA, --full --floor SHA".into(),
+                    ));
+                }
+            };
+            let since = if is_floor {
+                bans::Since::Floor(&sha)
+            } else {
+                bans::Since::Anchor(&sha)
             };
             let shards: usize = a.num("shards")?;
             if shards == 0 {
@@ -759,7 +795,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             let n = bans::nightly(
                 a.get("git-dir")?,
                 a.sha("rev")?.as_str(),
-                anchor.as_deref(),
+                since,
                 Path::new(a.get("mutants")?),
                 shards,
             )?;

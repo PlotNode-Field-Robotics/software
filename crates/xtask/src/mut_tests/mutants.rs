@@ -1,6 +1,7 @@
 use crate::mutants::{
-    MISSED_LOCK, MUTANT_MISSED, MissedKey, Plan, RunEvidence, format_missed_lock, judge, judge_run,
-    missed_key, parse_key_lock, plan, read_run, read_shards, write_plan,
+    FLOOR_LOCK, MISSED_LOCK, MUTANT_MISSED, MissedKey, Plan, RunEvidence, format_missed_lock,
+    judge, judge_run, missed_key, parse_floor, parse_key_lock, plan, read_run, read_shards,
+    write_plan,
 };
 use crate::rustsrc::{Tree, hash_str, scan};
 use serde_json::{Value, json};
@@ -70,6 +71,67 @@ fn full_plan_is_the_full_run_over_every_unit() {
         errs.iter()
             .all(|e| e.starts_with("mutants-missing: planned mutants run `full shard "))
     );
+}
+
+/// B1: a full night keeps the changed units, packages and their
+/// directories of the plan since the floor (rule 1 and D-058), and runs only
+/// the full run.
+#[test]
+fn full_since_keeps_rule_1_and_d058_from_the_floor() {
+    let base = tree(&[
+        ("crates/v/Cargo.toml", MANIFEST),
+        ("crates/v/src/lib.rs", LIB),
+    ]);
+    let changed = LIB.replace("a + b", "a.wrapping_add(b)").replace(
+        "assert_eq!(super::add(2, 3), 5);",
+        "assert_eq!(super::add(2, 4), 6);",
+    );
+    let head = tree(&[
+        ("crates/v/Cargo.toml", MANIFEST),
+        ("crates/v/src/lib.rs", &changed),
+    ]);
+    let (bs, hs) = (scan(&base).unwrap(), scan(&head).unwrap());
+    let since = plan(&base, &head, &bs, &hs);
+    assert_eq!(since.changed_units.len(), 1);
+    assert_eq!(since.packages, ["v".to_string()].into());
+    let (units, dirs) = (since.changed_units.clone(), since.package_dirs.clone());
+    assert_eq!(dirs.get("v").map(String::as_str), Some("crates/v"));
+    let p = Plan::full_since(since, &hs);
+    assert!(p.full);
+    assert_eq!(p.runs(), vec!["full"]);
+    assert_eq!(p.changed_units, units);
+    assert_eq!(p.packages, ["v".to_string()].into());
+    assert_eq!(p.package_dirs, dirs);
+    assert_eq!(p.head_units, hs.units);
+    assert!(p.diff_files.is_empty() && p.cover_diff.is_empty() && p.whole_packages.is_empty());
+}
+
+/// B1: the floor lock holds exactly one full commit sha besides comments
+/// and blank lines (surrounding blanks trimmed).
+#[test]
+fn floor_lock_is_exactly_one_commit() {
+    let sha = "4781d7aab28f2a2f090e825196b6f80386c56327";
+    assert_eq!(FLOOR_LOCK, "locks/mutants-floor.lock");
+    assert_eq!(
+        parse_floor(&format!("# c\n\n  {sha}  \n# d\n")).unwrap(),
+        sha
+    );
+    assert_eq!(parse_floor(sha).unwrap(), sha);
+    let want = "locks/mutants-floor.lock: want exactly one full commit sha besides comments";
+    for bad in [
+        String::new(),
+        "# only\n".to_string(),
+        sha[..39].to_string(),
+        sha.to_uppercase(),
+        format!("{sha}\n{sha}\n"),
+        format!("{sha} x"),
+    ] {
+        assert_eq!(parse_floor(&bad).unwrap_err(), want, "{bad:?}");
+    }
+    // The checked-in floor parses and is main's commit before D-115.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(root.join(FLOOR_LOCK)).unwrap();
+    assert_eq!(parse_floor(&text).unwrap(), sha);
 }
 
 #[test]

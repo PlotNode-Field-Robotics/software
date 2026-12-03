@@ -15,8 +15,13 @@
 #            RINZLER's (crates/flynn/src/rinzler.rs, `xtask mutants-anchor`).
 #            mode=diff: mutate the code changed since it (the judge's plan:
 #            `xtask mutants-plan --base <anchor>`, diff and packages runs);
-#            mode=full: no green night, or dispatched with full=true: the whole
-#            workspace (`mutants-run --full`); mode=none: nothing changed.
+#            mode=full: no green night (none, red, or older than the 3 days a
+#            marker is kept), or dispatched with full=true: the whole
+#            workspace (`mutants-run --full`), and rule 1 and D-058 still
+#            judged for every change since the floor (locks/mutants-floor.lock,
+#            B1 of the part-C review), so no change is ever anchored past
+#            without rule 1; mode=none: nothing changed. Unreadable API data,
+#            or a floor off main's history, fails the plan (a red night).
 #   shard    a matrix of SHARDS runners, each one `--shard k/N` of that plan,
 #            through the sealed mutants path (`xtask mutants-run`, D-053), as
 #            mutants-baseline.yml does. Sized like the baseline (24 shards, a
@@ -32,7 +37,8 @@
 #            the anchor). Any of them makes the run red. The marker
 #            `mutants-nightly-marker` (last-run.json: sha, run id, event,
 #            finished_at, anchor, counts, ok) is written whatever happened,
-#            kept 3 days; past that, the next night runs in full.
+#            kept 3 days (flynn::rinzler::MARKER_RETENTION_DAYS, the anchor's
+#            age limit); past that, the next night runs in full from the floor.
 #
 # Only this repository's code at the dispatched commit runs here, never PR
 # code: schedule and manual dispatch only. The judge accepts a marker only
@@ -49,7 +55,7 @@ on:
   workflow_dispatch:
     inputs:
       full:
-        description: "true = mutate the whole workspace, ignoring the last green night."
+        description: "true = mutate the whole workspace (rule 1 still judged since the floor, locks/mutants-floor.lock)."
         required: false
         default: "false"
 
@@ -80,6 +86,7 @@ jobs:
     outputs:
       mode: ${{ steps.anchor.outputs.mode }}
       anchor: ${{ steps.anchor.outputs.anchor }}
+      floor: ${{ steps.anchor.outputs.floor }}
     steps:
       # B2: only the branch main (a tag named `main` has the same bare
       # head_branch in the API; the judge also refuses its marker by `ref`).
@@ -110,16 +117,18 @@ jobs:
           flag=()
           if [ "$FULL" = true ]; then flag=(--full); fi
           target/release/xtask mutants-anchor --mutants-api "$A" --git-dir .git --rev "$GITHUB_SHA" \
-            --now "$(date -u +%s)" "${flag[@]}" | tee "$RUNNER_TEMP/anchor.txt"
+            --now "$(date -u +%s)" --floor-lock locks/mutants-floor.lock "${flag[@]}" | tee "$RUNNER_TEMP/anchor.txt"
           mode=$(sed -n 's/^mode=//p' "$RUNNER_TEMP/anchor.txt")
           anchor=$(sed -n 's/^anchor=//p' "$RUNNER_TEMP/anchor.txt")
+          floor=$(sed -n 's/^floor=//p' "$RUNNER_TEMP/anchor.txt")
           [[ "$mode" =~ ^(full|diff|none)$ ]] || { echo "::error::bad mode"; exit 1; }
+          [[ "$floor" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad floor"; exit 1; }
           if [ "$mode" = full ]; then
             anchor=""
           else
             [[ "$anchor" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::mode $mode needs an anchor"; exit 1; }
           fi
-          { echo "mode=$mode"; echo "anchor=$anchor"; } >> "$GITHUB_OUTPUT"
+          { echo "mode=$mode"; echo "anchor=$anchor"; echo "floor=$floor"; } >> "$GITHUB_OUTPUT"
           head -n 1 "$RUNNER_TEMP/anchor.txt" >> "$GITHUB_STEP_SUMMARY"
 
   shard:
@@ -241,10 +250,11 @@ jobs:
     env:
       MODE: ${{ needs.plan.outputs.mode }}
       ANCHOR: ${{ needs.plan.outputs.anchor }}
+      FLOOR: ${{ needs.plan.outputs.floor }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # the anchor commit, for the plan
+          fetch-depth: 0 # the anchor or floor commit, for the plan
           persist-credentials: false
 
       - name: Build xtask
@@ -277,7 +287,11 @@ jobs:
             mv -- "$d" "$M/shard-$k"
           done
           case "$MODE" in
-            full) from=(--full) ;;
+            full)
+              # B1: rule 1 and D-058 for every change since the floor.
+              [[ "$FLOOR" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad floor"; exit 1; }
+              from=(--full --floor "$FLOOR")
+              ;;
             diff|none)
               [[ "$ANCHOR" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad anchor"; exit 1; }
               from=(--anchor "$ANCHOR")

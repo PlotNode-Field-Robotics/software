@@ -1823,42 +1823,119 @@ fn mutants_nightly_judges_the_anchor_diff_and_the_full_run() {
         "mutants-nightly",
         "mutants-missing: planned mutants run `diff` left no evidence",
     );
-    // The full run (no green night): run `full`, every unit.
+    // The full run (no green night): run `full`, every unit; rule 1 for
+    // the code changed since the floor (B1).
     let d = temp("nightly-full");
     let o = run(&[
         "--full",
+        "--floor",
+        &fx.base,
         "--mutants",
         &mutants_evidence(&d, "full", "CaughtMutant"),
     ]);
     assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
     assert!(
+        o.stdout.contains(&format!(
+            "mutants-nightly: full run; rule 1 for the 1 unit(s) changed since the floor {} (locks/mutants-floor.lock)",
+            fx.base
+        )),
+        "{}",
         o.stdout
-            .contains("mutants-nightly: full run (no green night to mutate from)")
     );
     assert!(o.stdout.contains("mutants: runs full"), "{}", o.stdout);
     let d = temp("nightly-full-missed");
     let o = run(&[
         "--full",
+        "--floor",
+        &fx.base,
         "--mutants",
         &mutants_evidence(&d, "full", "MissedMutant"),
     ]);
     assert_error(&o, "mutants-nightly", "mutant-missed:");
+    // B1: a full night with no mutant in a unit changed since the floor is
+    // red (rule 1); the same evidence with the floor at the head (nothing
+    // changed since) is green, so the floor is what judges it.
+    let d = temp("nightly-full-rule1");
+    let e = d.join("shard-0");
+    put(&e, "mutants-full.exit", "0\n");
+    put(&e, "mutants-full-list.json", "[]");
+    put(
+        &e,
+        "mutants-full.json",
+        r#"{"end_time": "2026-01-01T00:00:00Z", "outcomes": [{"scenario": "Baseline", "summary": "Success"}]}"#,
+    );
+    let empty = p(&d, "");
+    let o = run(&["--full", "--floor", &fx.base, "--mutants", &empty]);
+    assert_error(
+        &o,
+        "mutants-nightly",
+        "mutants-missing: changed code with no mutant in the evidence: crates/demo/src/lib.rs:",
+    );
+    let o = run(&["--full", "--floor", &fx.head, "--mutants", &empty]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout
+            .contains("rule 1 for the 0 unit(s) changed since the floor"),
+        "{}",
+        o.stdout
+    );
     // The diff run's evidence is not the full run's.
-    let o = run(&["--full", "--mutants", &ok]);
+    let o = run(&["--full", "--floor", &fx.base, "--mutants", &ok]);
     assert_error(
         &o,
         "mutants-nightly",
         "mutants-missing: planned mutants run `full` left no evidence",
     );
-    // An anchor that is not an ancestor of main is refused.
+    // An anchor, or a floor, that is not an ancestor of main is refused.
     let o = run(&["--anchor", &fx.todo_head, "--mutants", &ok]);
-    assert_error(&o, "mutants-nightly", "is not an ancestor of");
-    // Exactly one of --anchor and --full.
-    assert_eq!(
-        run(&["--anchor", &fx.base, "--full", "--mutants", &ok]).code,
-        Some(2)
+    assert_error(
+        &o,
+        "mutants-nightly",
+        &format!(
+            "mutants-nightly: anchor {} is not an ancestor of",
+            fx.todo_head
+        ),
     );
-    assert_eq!(run(&["--mutants", &ok]).code, Some(2));
+    let o = run(&["--full", "--floor", &fx.todo_head, "--mutants", &ok]);
+    assert_error(
+        &o,
+        "mutants-nightly",
+        &format!(
+            "mutants-nightly: floor {} is not an ancestor of",
+            fx.todo_head
+        ),
+    );
+    // Exactly one of --anchor and --full --floor.
+    for bad in [
+        &["--anchor", &fx.base, "--full", "--mutants", &ok][..],
+        &["--anchor", &fx.base, "--floor", &fx.base, "--mutants", &ok],
+        &["--full", "--mutants", &ok],
+        &["--floor", &fx.base, "--mutants", &ok],
+        &["--mutants", &ok],
+    ] {
+        assert_eq!(run(bad).code, Some(2), "{bad:?}");
+    }
+    // Zero shards is a usage error (not a vacuous verdict).
+    let g = gd(fx);
+    let o = xtask(&[
+        "mutants-nightly",
+        "--git-dir",
+        &g,
+        "--rev",
+        &fx.head,
+        "--shards",
+        "0",
+        "--anchor",
+        &fx.base,
+        "--mutants",
+        &ok,
+    ]);
+    assert_eq!(o.code, Some(2), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stderr.contains("--shards must be at least 1"),
+        "{}",
+        o.stderr
+    );
 }
 
 /// The API data of one nightly mutants run, as judge-guard and the nightly
@@ -1975,6 +2052,8 @@ fn mutants_marker_anchor_and_fresh_round_trip() {
         "2026-12-01T08:00:00Z",
         &green,
     );
+    // B1: the floor every night judges rule 1 from, at most.
+    let floor = put(&d, "floor.lock", &format!("# the floor\n{}\n", fx.base));
     let anchor = |rev: &str, extra: &[&str]| {
         let mut a = vec![
             "mutants-anchor",
@@ -1984,6 +2063,8 @@ fn mutants_marker_anchor_and_fresh_round_trip() {
             now,
             "--rev",
             rev,
+            "--floor-lock",
+            &floor,
         ];
         let g = gd(fx);
         a.extend(["--git-dir", g.as_str()]);
@@ -1994,7 +2075,8 @@ fn mutants_marker_anchor_and_fresh_round_trip() {
     };
     let out = anchor(&fx.head, &[]);
     assert!(
-        out.contains("\nmode=diff\n") && out.ends_with(&format!("anchor={}\n", fx.base)),
+        out.contains("\nmode=diff\n")
+            && out.ends_with(&format!("anchor={}\nfloor={}\n", fx.base, fx.base)),
         "{out}"
     );
     let out = anchor(&fx.base, &[]);
@@ -2002,8 +2084,13 @@ fn mutants_marker_anchor_and_fresh_round_trip() {
         out.contains("main has not moved since") && out.contains("\nmode=none\n"),
         "{out}"
     );
+    // full=true is additive (B1): the full run, rule 1 from the floor.
     let out = anchor(&fx.head, &["--full"]);
-    assert!(out.ends_with("mode=full\nanchor=\n"), "{out}");
+    assert!(
+        out.starts_with("mutants-anchor: a full run was asked for (rule 1 from the floor)\n")
+            && out.ends_with(&format!("mode=full\nanchor=\nfloor={}\n", fx.base)),
+        "{out}"
+    );
     // A forged green (a push run) is no anchor: a full run.
     let forged = mutants_api(
         &temp("anchor-forged"),
@@ -2014,23 +2101,70 @@ fn mutants_marker_anchor_and_fresh_round_trip() {
         &green,
     );
     let g = gd(fx);
-    let o = xtask(&[
-        "mutants-anchor",
-        "--mutants-api",
-        &forged,
-        "--now",
-        now,
-        "--rev",
-        &fx.head,
-        "--git-dir",
-        &g,
-    ]);
+    let anchor_of = |api: &str, floor: &str| {
+        xtask(&[
+            "mutants-anchor",
+            "--mutants-api",
+            api,
+            "--now",
+            now,
+            "--rev",
+            &fx.head,
+            "--git-dir",
+            &g,
+            "--floor-lock",
+            floor,
+        ])
+    };
+    let o = anchor_of(&forged, &floor);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
     assert!(
         o.stdout.contains("no green night to mutate from")
-            && o.stdout.ends_with("mode=full\nanchor=\n"),
+            && o.stdout.contains("; rule 1 from the floor\n")
+            && o.stdout
+                .ends_with(&format!("mode=full\nanchor=\nfloor={}\n", fx.base)),
         "{}",
         o.stdout
     );
+    // B1: hard errors fail the plan (no mode at all), never a quiet full
+    // run: no artifact list, a broken one, a floor off main's history, a
+    // floor lock that is not exactly one sha.
+    let broken = temp("anchor-broken");
+    let o = anchor_of(&p(&broken, ""), &floor);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    assert!(!o.stdout.contains("mode="), "{}", o.stdout);
+    assert!(o.stdout.contains("no artifact list"), "{}", o.stdout);
+    put(&broken, "artifacts.json", "{");
+    let o = anchor_of(&p(&broken, ""), &floor);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("bad artifact list"), "{}", o.stdout);
+    let off = put(&d, "floor-off.lock", &format!("{}\n", fx.todo_head));
+    let o = anchor_of(&api, &off);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains(&format!(
+            "mutants-anchor: the floor {} (locks/mutants-floor.lock) is not an ancestor of",
+            fx.todo_head
+        )),
+        "{}",
+        o.stdout
+    );
+    for text in [
+        "",
+        "# only a comment\n",
+        "abc\n",
+        &format!("{}\n{}\n", fx.base, fx.head),
+    ] {
+        let bad = put(&d, "floor-bad.lock", text);
+        let o = anchor_of(&api, &bad);
+        assert_eq!(o.code, Some(1), "{text:?}: {}{}", o.stdout, o.stderr);
+        assert!(
+            o.stdout
+                .contains("locks/mutants-floor.lock: want exactly one full commit sha"),
+            "{}",
+            o.stdout
+        );
+    }
 
     // The judge's check: green and fresh passes.
     let fresh = |api: &str, extra: &[&str]| {

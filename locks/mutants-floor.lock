@@ -1,0 +1,9 @@
+# The floor of the nightly mutation run (D-115; B1 of the part-C review),
+# read by `xtask mutants-anchor` and passed to `xtask mutants-nightly --full`.
+# A full night (no green night to mutate from, or dispatched with full=true)
+# still judges rule 1 (changed units, macro-wrapped units, static logic) and
+# D-058 for every change since this commit, so no change reaches main
+# without rule 1. Everything on main up to it was judged by a per-PR
+# mutation judge (main before D-115). Move it only forward, to a commit
+# whose changes were judged, with a FLYNN card (locks/ is protected).
+4781d7aab28f2a2f090e825196b6f80386c56327

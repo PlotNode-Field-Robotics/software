@@ -19,7 +19,8 @@
 //!   every PR is blocked (a valid FLYNN card for exactly the PR head lets
 //!   it pass with a warning, as D-087 does for RINZLER). The nightly itself
 //!   mutates from the newest green one ([`last_green`]); with none it runs
-//!   the full workspace.
+//!   the full workspace, still judging rule 1 since the floor
+//!   (`locks/mutants-floor.lock`, xtask).
 //!
 //! The judge's shell only downloads data (`artifacts.json`, `run-<id>.json`,
 //! `marker-<artifact id>.json` into one directory); everything is decided
@@ -57,9 +58,14 @@ pub const MUTANTS_FORMAT: &str = "mutants-nightly/2";
 pub const MAIN_REF: &str = "refs/heads/main";
 /// Oldest marker the judge accepts.
 pub const MAX_AGE_SECS: i64 = 36 * 3600;
-/// Oldest green night the nightly mutates from ([`last_green`]); older
-/// (artifacts expire after 3 days anyway) means a full run.
-pub const ANCHOR_MAX_AGE_SECS: i64 = 7 * 24 * 3600;
+/// How long the workflows keep a marker artifact (`retention-days`; the
+/// workflow lint caps every artifact at 3 days).
+pub const MARKER_RETENTION_DAYS: i64 = 3;
+/// Oldest green night the nightly mutates from ([`last_green`]): never
+/// older than a marker is kept, so the anchor never assumes a marker that
+/// may have expired (B1). Older, or none: a full run, with rule 1 from the
+/// floor.
+pub const ANCHOR_MAX_AGE_SECS: i64 = MARKER_RETENTION_DAYS * 24 * 3600;
 /// Largest marker file read.
 pub const MAX_MARKER: u64 = 64 * 1024;
 
@@ -361,19 +367,22 @@ pub fn verify_api_dir(
         Want::Mutants => scan::<MutantsMarker>(dir, want, on_main, same_zoo, now, Pick::Newest),
         _ => scan::<Marker>(dir, want, on_main, same_zoo, now, Pick::Newest),
     };
-    r.map(|(summary, _)| summary)
+    r.and_then(|v| v).map(|(summary, _)| summary)
 }
 
 /// The nightly mutation run's anchor (D-115): main's commit of the newest
 /// green night, by exactly [`verify_api_dir`]'s provenance and marker
 /// checks (a red, failed, forged or foreign run is passed over), at most
-/// [`ANCHOR_MAX_AGE_SECS`] old. Ok((summary, commit)); Err(why) when there
-/// is none (or the data cannot be read): the nightly then runs in full.
+/// [`ANCHOR_MAX_AGE_SECS`] old. Ok(Ok((summary, commit))); Ok(Err(why))
+/// when there is none: the nightly then runs in full, with rule 1 from the
+/// floor (B1). Err: the data cannot be read (no or a bad artifact list, a
+/// git or I/O error): a hard error that must fail the plan, never a quiet
+/// full run (B1).
 pub fn last_green(
     dir: &Path,
     on_main: &dyn Fn(&str) -> Result<bool, String>,
     now: i64,
-) -> Result<(String, String), String> {
+) -> Result<Result<(String, String), String>, String> {
     scan::<MutantsMarker>(
         dir,
         Want::Mutants,
@@ -408,7 +417,8 @@ fn provenance<M: RunMarker>(m: &M, run: &Value) -> Option<String> {
 }
 
 /// The one provenance check behind [`verify_api_dir`] and [`last_green`].
-/// Ok((summary, the marker's commit)).
+/// Ok(Ok((summary, the marker's commit))); Ok(Err(why)): no acceptable
+/// marker; Err: the data cannot be read (hard).
 fn scan<M: RunMarker>(
     dir: &Path,
     want: Want,
@@ -416,7 +426,7 @@ fn scan<M: RunMarker>(
     same_zoo: &dyn Fn(&str) -> Result<bool, String>,
     now: i64,
     pick: Pick,
-) -> Result<(String, String), String> {
+) -> Result<Result<(String, String), String>, String> {
     let (name, workflow, events) = source(want);
     let what = match want {
         Want::Nightly => "the nightly RINZLER run on main".to_string(),
@@ -541,21 +551,26 @@ fn scan<M: RunMarker>(
             Ok(m.check(now, max_age, Some(want_sha)))
         })()?;
         match (verdict, pick) {
-            (Ok(ok), _) => return Ok((format!("{what}: run {rid}: {ok}"), want_sha.to_string())),
+            (Ok(ok), _) => {
+                return Ok(Ok((
+                    format!("{what}: run {rid}: {ok}"),
+                    want_sha.to_string(),
+                )));
+            }
             (Err(why), Pick::Newest) => {
-                return Err(format!("{what}: run {rid}: {why}; failing closed"));
+                return Ok(Err(format!("{what}: run {rid}: {why}; failing closed")));
             }
             (Err(_), Pick::NewestGreen) => red += 1,
         }
     }
     if pick == Pick::NewestGreen && red > 0 {
-        return Err(format!(
+        return Ok(Err(format!(
             "{what}: no green run ({red} red or unusable, {skipped} not from a completed run of main's {workflow})"
-        ));
+        )));
     }
-    Err(format!(
+    Ok(Err(format!(
         "{what}: none found ({skipped} artifact(s) not from a completed run of main's {workflow}); failing closed"
-    ))
+    )))
 }
 
 #[cfg(test)]
@@ -774,17 +789,18 @@ mod tests {
         api.write("artifacts.json", &json!({"artifacts": []}));
         assert!(
             last_green(&api.dir, &on_main, NOW)
+                .unwrap()
                 .unwrap_err()
                 .contains("none found")
         );
-        // A two-day-old green night is still an anchor (7 days max).
+        // A two-day-old green night is still an anchor (3 days max).
         api.add(art(
             1,
             MUTANTS_ARTIFACT,
             OLD,
             Some((MAIN, NOW - 49 * 3600, true)),
         ));
-        let (summary, sha) = last_green(&api.dir, &on_main, NOW).unwrap();
+        let (summary, sha) = last_green(&api.dir, &on_main, NOW).unwrap().unwrap();
         assert_eq!(sha, MAIN);
         assert!(summary.contains("run 1001"), "{summary}");
         // A newer red night is passed over, so is a newer failed one.
@@ -814,6 +830,7 @@ mod tests {
         assert!(
             last_green(&api.dir, &on_main, NOW)
                 .unwrap()
+                .unwrap()
                 .0
                 .contains("run 1001")
         );
@@ -827,10 +844,11 @@ mod tests {
         assert!(
             last_green(&api.dir, &on_main, NOW)
                 .unwrap()
+                .unwrap()
                 .0
                 .contains("run 1005")
         );
-        // Older than 7 days: no anchor (a full run).
+        // Older than 3 days: no anchor (a full run).
         let mut api = Api::new("anchor-old");
         api.add(art(
             1,
@@ -838,7 +856,7 @@ mod tests {
             "2026-11-20T08:00:00Z",
             Some((MAIN, NOW - 8 * 86400, true)),
         ));
-        let e = last_green(&api.dir, &on_main, NOW).unwrap_err();
+        let e = last_green(&api.dir, &on_main, NOW).unwrap().unwrap_err();
         assert!(e.contains("no green run (1 red or unusable"), "{e}");
         // A commit not on main is never an anchor.
         let mut api = Api::new("anchor-off-main");
@@ -848,7 +866,45 @@ mod tests {
             FRESH,
             Some((MAIN, NOW - 600, true)),
         ));
-        assert!(last_green(&api.dir, &|_| Ok(false), NOW).is_err());
+        assert!(last_green(&api.dir, &|_| Ok(false), NOW).unwrap().is_err());
+        // B1: unreadable data is a hard error (the plan fails), never a
+        // quiet full run: a git error, no artifact list, a bad one.
+        assert_eq!(
+            last_green(&api.dir, &|_| Err("git broke".into()), NOW).unwrap_err(),
+            "git broke"
+        );
+        std::fs::remove_file(api.dir.join("artifacts.json")).unwrap();
+        assert!(
+            last_green(&api.dir, &on_main, NOW)
+                .unwrap_err()
+                .contains("no artifact list")
+        );
+        std::fs::write(api.dir.join("artifacts.json"), "{").unwrap();
+        assert!(
+            last_green(&api.dir, &on_main, NOW)
+                .unwrap_err()
+                .contains("bad artifact list")
+        );
+        // The anchor's age limit is the markers' retention (B1): exactly
+        // 72 h is an anchor, one second more is not.
+        assert_eq!(ANCHOR_MAX_AGE_SECS, 72 * 3600);
+        for (at, ok) in [
+            (NOW - ANCHOR_MAX_AGE_SECS, true),
+            (NOW - ANCHOR_MAX_AGE_SECS - 1, false),
+        ] {
+            let mut api = Api::new("anchor-age");
+            api.add(art(
+                1,
+                MUTANTS_ARTIFACT,
+                &crate::util::format_utc(at),
+                Some((MAIN, at, true)),
+            ));
+            assert_eq!(
+                last_green(&api.dir, &on_main, NOW).unwrap().is_ok(),
+                ok,
+                "{at}"
+            );
+        }
     }
 
     /// B2 (part-C review): a tag named `main` and a re-run both look like
@@ -972,6 +1028,32 @@ mod tests {
             Some((MAIN, NOW - 60, true)),
         ));
         assert!(api.check(Want::Mutants).unwrap().contains("run 1005"));
+    }
+
+    /// B1: the anchor never assumes a marker older than the workflows keep
+    /// it: every marker artifact is kept exactly MARKER_RETENTION_DAYS.
+    #[test]
+    fn marker_retention_matches_the_anchor_age() {
+        assert_eq!(ANCHOR_MAX_AGE_SECS, MARKER_RETENTION_DAYS * 86400);
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for (wf, name) in [
+            (MUTANTS_WORKFLOW, MUTANTS_ARTIFACT),
+            (WORKFLOW, NIGHTLY_ARTIFACT),
+            (PR_WORKFLOW, PR_ARTIFACT),
+        ] {
+            let text = std::fs::read_to_string(root.join(wf)).unwrap();
+            let at = text.find(&format!("name: {name}\n")).unwrap();
+            let rest = &text[at..];
+            let line = rest
+                .lines()
+                .find(|l| l.trim_start().starts_with("retention-days:"))
+                .unwrap();
+            assert_eq!(
+                line.trim(),
+                format!("retention-days: {MARKER_RETENTION_DAYS}"),
+                "{wf}"
+            );
+        }
     }
 
     #[test]
