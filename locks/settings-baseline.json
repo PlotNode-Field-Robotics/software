@@ -1,0 +1,258 @@
+{
+  "accepted_gaps": [],
+  "format": "flynn-settings-baseline/2",
+  "sections": {
+    "actions_permissions": {
+      "allowed_actions": "all",
+      "can_approve_pull_request_reviews": false,
+      "default_workflow_permissions": "read",
+      "enabled": true,
+      "sha_pinning_required": true
+    },
+    "branch_main": {
+      "name": "main",
+      "protected": true
+    },
+    "branch_protection": "none",
+    "effective_rules_ledger": [
+      "deletion@PlotNode-Field-Robotics/software/flynn-ledger-append-only",
+      "non_fast_forward@PlotNode-Field-Robotics/software/flynn-ledger-append-only"
+    ],
+    "effective_rules_main": [
+      "deletion@PlotNode-Field-Robotics/software/main-tower",
+      "non_fast_forward@PlotNode-Field-Robotics/software/main-tower",
+      "required_status_checks@PlotNode-Field-Robotics/software/main-tower",
+      "update@PlotNode-Field-Robotics/software/main-tower"
+    ],
+    "environment_branch_policies": {
+      "e2-test": [
+        "branch:main"
+      ],
+      "flynn-audit": [
+        "branch:main"
+      ],
+      "guard-approve": [
+        "branch:main"
+      ],
+      "sailer": [
+        "branch:main"
+      ]
+    },
+    "environment_variables": {
+      "e2-test": {},
+      "flynn-audit": {
+        "FLYNN_AUDIT_APP_ID": {
+          "sha256": "de30d81238050241ff560b4e1f82ab58fc5b10706bf59a698a292788d9fff2d6"
+        }
+      },
+      "guard-approve": {},
+      "sailer": {}
+    },
+    "environments": {
+      "e2-test": {
+        "branch_policy_rule": true,
+        "can_admins_bypass": false,
+        "deployment_branch_policy": {
+          "custom_branch_policies": true,
+          "protected_branches": false
+        },
+        "prevent_self_review": false,
+        "reviewers": [],
+        "wait_timer": 0
+      },
+      "flynn-audit": {
+        "branch_policy_rule": true,
+        "can_admins_bypass": false,
+        "deployment_branch_policy": {
+          "custom_branch_policies": true,
+          "protected_branches": false
+        },
+        "prevent_self_review": false,
+        "reviewers": [],
+        "wait_timer": 0
+      },
+      "guard-approve": {
+        "branch_policy_rule": true,
+        "can_admins_bypass": false,
+        "deployment_branch_policy": {
+          "custom_branch_policies": true,
+          "protected_branches": false
+        },
+        "prevent_self_review": false,
+        "reviewers": [
+          "User:1bf5fbea0687"
+        ],
+        "wait_timer": 0
+      },
+      "sailer": {
+        "branch_policy_rule": true,
+        "can_admins_bypass": false,
+        "deployment_branch_policy": {
+          "custom_branch_policies": true,
+          "protected_branches": false
+        },
+        "prevent_self_review": false,
+        "reviewers": [],
+        "wait_timer": 0
+      }
+    },
+    "installed_apps": [
+      {
+        "app_id": 1236702,
+        "app_slug": "claude",
+        "events": [
+          "branch_protection_rule",
+          "check_run",
+          "check_suite",
+          "commit_comment",
+          "discussion",
+          "discussion_comment",
+          "issue_comment",
+          "issues",
+          "merge_group",
+          "merge_queue_entry",
+          "pull_request",
+          "pull_request_review",
+          "pull_request_review_comment",
+          "pull_request_review_thread",
+          "push",
+          "release",
+          "repository_ruleset",
+          "status",
+          "sub_issues"
+        ],
+        "permissions": {
+          "actions": "write",
+          "administration": "read",
+          "checks": "write",
+          "contents": "write",
+          "discussions": "write",
+          "issues": "write",
+          "members": "read",
+          "merge_queues": "read",
+          "metadata": "read",
+          "pull_requests": "write",
+          "repository_creation": "write",
+          "repository_hooks": "write",
+          "statuses": "read",
+          "vulnerability_alerts": "read",
+          "workflows": "write"
+        },
+        "repository_selection": "all",
+        "suspended": false
+      },
+      {
+        "app_id": 6035468,
+        "app_slug": "plotnode-flynn-audit",
+        "events": [],
+        "permissions": {
+          "actions": "read",
+          "actions_variables": "read",
+          "administration": "read",
+          "environments": "read",
+          "metadata": "read",
+          "organization_administration": "read"
+        },
+        "repository_selection": "selected",
+        "suspended": false
+      },
+      {
+        "app_id": 6012624,
+        "app_slug": "plotnode-sailer",
+        "events": [],
+        "permissions": {
+          "checks": "write",
+          "contents": "write",
+          "metadata": "read",
+          "pull_requests": "write",
+          "workflows": "write"
+        },
+        "repository_selection": "selected",
+        "suspended": false
+      }
+    ],
+    "repo": {
+      "default_branch": "main",
+      "visibility": "public"
+    },
+    "repo_vars": {
+      "FLYNN_AUDIT_APP_ID": {
+        "sha256": "de30d81238050241ff560b4e1f82ab58fc5b10706bf59a698a292788d9fff2d6"
+      },
+      "FLYNN_KEY_FP": {
+        "value": "SHA256:QIGh07EgV1qYB8r9VfX7MrxgMB9cQVsAHDhnEwm3HAk"
+      },
+      "GUARD_APPROVER_ID": {
+        "sha256": "1bf5fbea0687f771a416c31f76a90173e6a1b1fea9b49feb97929b37b0f5599d"
+      },
+      "MCP_BOT_ID": {
+        "sha256": "6d5ae6561e954707eca0c4c081cd1550bde8e7e38f9b0fb7fdfc377e3b922c81"
+      },
+      "MCP_BOT_LOGIN": {
+        "sha256": "04643814bd49e27823779f1d826801bda64656287d470d4f43c983489edd1c36"
+      },
+      "SAILER_APP_ID": {
+        "value": "6012624"
+      }
+    },
+    "rulesets": {
+      "flynn-ledger-append-only": {
+        "conditions": {
+          "ref_name": {
+            "exclude": [],
+            "include": [
+              "refs/heads/flynn-ledger"
+            ]
+          }
+        },
+        "enforcement": "active",
+        "rules": [
+          {
+            "type": "deletion"
+          },
+          {
+            "type": "non_fast_forward"
+          }
+        ],
+        "target": "branch"
+      },
+      "main-tower": {
+        "conditions": {
+          "ref_name": {
+            "exclude": [],
+            "include": [
+              "~DEFAULT_BRANCH"
+            ]
+          }
+        },
+        "enforcement": "active",
+        "rules": [
+          {
+            "type": "deletion"
+          },
+          {
+            "type": "non_fast_forward"
+          },
+          {
+            "type": "update"
+          },
+          {
+            "parameters": {
+              "do_not_enforce_on_create": false,
+              "required_status_checks": [
+                {
+                  "context": "ci-ok",
+                  "integration_id": 6012624
+                }
+              ],
+              "strict_required_status_checks_policy": false
+            },
+            "type": "required_status_checks"
+          }
+        ],
+        "target": "branch"
+      }
+    }
+  },
+  "serial": 1
+}
