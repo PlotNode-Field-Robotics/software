@@ -72,12 +72,15 @@
 //! and the package it describes, the build-script and proc-macro rules above
 //! do not ask for a card where they point inside the product root:
 //!
-//! - of its build key exactly these parts are dropped: `[package] build`,
-//!   `[workspace.package] build`, every `[build-dependencies]` table and
-//!   the proc-macro switch (`[lib] proc-macro` / `proc_macro`). The target
-//!   tables (`[lib]`, `[[bin]]`, `[[test]]`, `[[bench]]`, `[[example]]`,
-//!   with `harness`, `test`, `path`, `crate-type` and every other key) and
-//!   the `[package]` target switches stay build keys (review S3);
+//! - of its build key these parts are dropped: `[package] build`,
+//!   `[workspace.package] build`, every `[build-dependencies]` table, and
+//!   in the target tables (`[lib]`, `[[bin]]`, `[[test]]`, `[[bench]]`,
+//!   `[[example]]`) every key but `harness`, `test`, `doctest`, `bench`,
+//!   `required-features` and `path` ([`PRODUCT_TARGET_KEYS`]). So `name`,
+//!   `edition` and `crate-type` are free, and a proc macro is free in both
+//!   spellings (`proc-macro = true`, `crate-type = ["proc-macro"]`). The
+//!   `[package]` target switches stay build keys when set to anything but
+//!   `true` (design note v4; review S3);
 //! - its build scripts, and what its build scripts and proc macros reach,
 //!   need no card **inside the product root**. Outside the product root
 //!   they count as before.
@@ -240,37 +243,57 @@ fn key_text(v: Option<&toml::Value>) -> String {
     v.map_or_else(|| "absent".to_string(), |v| v.to_string())
 }
 
-/// The target part of a product manifest's build key (D-149, review S3):
-/// every target table and `[package]` target switch, as in the key of any
-/// other manifest, except the two `[lib]` keys that only say "this is a
-/// proc macro" (`proc-macro`, `proc_macro`). A `[lib]` table that holds
-/// nothing else reads as no table, so a new product proc-macro crate has
-/// the key of a crate without target tables. `crate-type` is not dropped.
+/// The target keys that stay build keys under the product root (D-149 as
+/// amended in design note v4): the ones that switch tests off or redirect
+/// a target. Every other key of a target table (`name`, `crate-type`,
+/// `proc-macro`, `edition`, ...) is free there.
+pub const PRODUCT_TARGET_KEYS: [&str; 6] = [
+    "harness",
+    "test",
+    "doctest",
+    "bench",
+    "required-features",
+    "path",
+];
+
+/// One target table, cut to [`PRODUCT_TARGET_KEYS`]; `None` if none is
+/// set. A value of another shape than a table is kept whole (conservative).
+fn product_target(v: &toml::Value) -> Option<toml::Value> {
+    let Some(t) = v.as_table() else {
+        return Some(v.clone());
+    };
+    let kept: toml::Table = t
+        .iter()
+        .filter(|(k, _)| PRODUCT_TARGET_KEYS.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    (!kept.is_empty()).then_some(toml::Value::Table(kept))
+}
+
+/// The target part of a product manifest's build key (D-149, design note
+/// v4): per target table, only [`PRODUCT_TARGET_KEYS`] (a `[[test]]` entry
+/// that sets none of them is left out; the others keep their order), and
+/// each `[package]` target switch only when it is not `true` (Cargo's
+/// default: `autolib = false` drops the lib target and its unit tests).
 fn product_targets(doc: &toml::Table) -> Vec<String> {
-    let lib = match doc.get("lib") {
-        Some(toml::Value::Table(t)) => {
-            let mut t = t.clone();
-            t.remove("proc-macro");
-            t.remove("proc_macro");
-            Some(toml::Value::Table(t)).filter(|t| t.as_table().is_some_and(|t| !t.is_empty()))
+    let cut = |v: Option<&toml::Value>| -> Option<toml::Value> {
+        match v? {
+            toml::Value::Array(a) => {
+                let kept: Vec<toml::Value> = a.iter().filter_map(product_target).collect();
+                (!kept.is_empty()).then_some(toml::Value::Array(kept))
+            }
+            other => product_target(other),
         }
-        other => other.cloned(),
     };
     TARGET_TABLES
         .iter()
-        .map(|k| {
-            let v = if *k == "lib" {
-                lib.as_ref()
-            } else {
-                doc.get(*k)
-            };
-            format!("{k}={}", key_text(v))
-        })
+        .map(|k| format!("{k}={}", key_text(cut(doc.get(*k)).as_ref())))
         .chain(TARGET_SWITCHES.iter().map(|k| {
-            format!(
-                "package.{k}={}",
-                key_text(doc.get("package").and_then(|p| p.get(*k)))
-            )
+            let v = doc
+                .get("package")
+                .and_then(|p| p.get(*k))
+                .filter(|v| v.as_bool() != Some(true));
+            format!("package.{k}={}", key_text(v))
         }))
         .collect()
 }
@@ -1237,6 +1260,17 @@ mod tests {
                 vec!["crates/m/Cargo.toml", "crates/m/src/lib.rs"],
             ),
             (
+                "newpm-ctype",
+                vec![
+                    (
+                        "crates/m2/Cargo.toml",
+                        "[package]\nname = \"m2\"\n[lib]\ncrate-type = [\"proc-macro\"]\n",
+                    ),
+                    ("crates/m2/src/lib.rs", "// m2\n"),
+                ],
+                vec!["crates/m2/Cargo.toml", "crates/m2/src/lib.rs"],
+            ),
+            (
                 "lib",
                 vec![
                     (
@@ -1318,7 +1352,7 @@ mod tests {
     fn product_build_scripts_and_proc_macros_need_no_card() {
         let root = protected::PRODUCT_ROOT;
         // Review S3: target tables and switches stay build keys.
-        let kept = ["lib", "switch", "targets"];
+        let kept = ["switch", "targets"];
         let mut all_kept = vec![];
         for (tag, files, carded) in ws_changes() {
             let h = case_in(&format!("prod-{tag}"), &ws_files(root), |d| {
@@ -1338,9 +1372,9 @@ mod tests {
         assert_eq!(h, all_kept);
         assert_eq!(
             h,
-            ["t1", "t4", "t5"].map(|c| format!("{root}/crates/{c}/Cargo.toml"))
+            ["t4", "t5"].map(|c| format!("{root}/crates/{c}/Cargo.toml"))
         );
-        assert_eq!(carded.len(), 21);
+        assert_eq!(carded.len(), 23);
         // A whole new product workspace (PR 2 of D-147).
         let h = case("prod-new", |d| {
             for (p, t) in ws_files(root) {
@@ -1383,7 +1417,7 @@ mod tests {
         for (n, r) in roots.iter().enumerate() {
             let (h, carded) = all_changes(r, &format!("alike-{n}"));
             assert_eq!(h, carded, "{r}");
-            assert_eq!(h.len(), 21, "{r}");
+            assert_eq!(h.len(), 23, "{r}");
         }
         // Each trigger alone, under the closest look-alike.
         let r = &roots[0];
@@ -1835,33 +1869,107 @@ mod tests {
         assert!(i.product && !i.custom_harness && i.scripts.is_empty());
     }
 
-    /// Review S3: the product key drops exactly the `build` keys, the
-    /// `[build-dependencies]` tables and the proc-macro switch. Target
-    /// tables and switches stay; a look-alike path keeps the full key.
+    /// Design note v4: the product key keeps exactly the target keys that
+    /// switch tests off or redirect a target, and the target switches when
+    /// not `true`; build keys, build dependencies, proc macros (both
+    /// spellings) and every other target key are dropped. A look-alike
+    /// path keeps the full key.
     #[test]
     fn product_manifest_key() {
         let root = protected::PRODUCT_ROOT;
         let at = format!("{root}/crates/k/Cargo.toml");
+        let key = |t: &str| info(&at, t.as_bytes()).key;
         let none = "product;targets=lib=absent;bin=absent;test=absent;bench=absent;example=absent;package.autolib=absent;package.autobins=absent;package.autotests=absent;package.autobenches=absent;package.autoexamples=absent";
-        assert_eq!(info(&at, b"").key, none);
-        assert_eq!(info(&at, b"[package]\nname = \"k\"\n").key, none);
-        // Dropped: build keys, build dependencies, the proc-macro switch.
-        let text = b"[package]\nname = \"k\"\nbuild = \"gen.rs\"\n[lib]\nproc-macro = true\n[build-dependencies]\nh = { path = \"../h\" }\n[target.x.build_dependencies]\ng = { path = \"../g\" }\n";
-        let p = info(&at, text);
-        assert!(p.product);
-        assert_eq!(p.key, none);
-        for free in [
-            "[lib]\nproc_macro = true\n",
-            "[lib]\nproc-macro = false\n",
-            "[lib]\n",
-            "[workspace.package]\nbuild = \"w.rs\"\n",
-            "[package]\nbuild = false\n",
-        ] {
-            assert_eq!(info(&at, free.as_bytes()).key, none, "{free}");
+        assert_eq!(key(""), none);
+        assert_eq!(key("[package]\nname = \"k\"\n"), none);
+        // Free: build keys, build dependencies, proc macros in both
+        // spellings, and every target key off the list, in every table.
+        let text = "[package]\nname = \"k\"\nbuild = \"gen.rs\"\n[lib]\nproc-macro = true\n[build-dependencies]\nh = { path = \"../h\" }\n[target.x.build_dependencies]\ng = { path = \"../g\" }\n";
+        assert_eq!(key(text), none);
+        for t in ["lib", "bin", "test", "bench", "example"] {
+            let (open, close) = if t == "lib" {
+                ("[lib]", "")
+            } else {
+                ("[[", "]]")
+            };
+            let head = if t == "lib" {
+                open.to_string()
+            } else {
+                format!("{open}{t}{close}")
+            };
+            for free in [
+                "name = \"x\"",
+                "edition = \"2021\"",
+                "crate-type = [\"cdylib\"]",
+                "crate-type = [\"proc-macro\"]",
+                "crate_type = [\"proc_macro\"]",
+                "proc-macro = true",
+                "proc_macro = true",
+                "plugin = false",
+                "unknown-key = 1",
+            ] {
+                assert_eq!(key(&format!("{head}\n{free}\n")), none, "{head} {free}");
+            }
+            // Carded: each listed key, both values, in every table.
+            for kept in PRODUCT_TARGET_KEYS {
+                for v in ["false", "true", "[\"f\"]", "\"x.rs\""] {
+                    let k = key(&format!("{head}\n{kept} = {v}\nname = \"x\"\n"));
+                    assert_ne!(k, none, "{head} {kept} = {v}");
+                    // The free keys beside it are not part of the key.
+                    assert_eq!(k, key(&format!("{head}\n{kept} = {v}\n")), "{head} {kept}");
+                }
+            }
+        }
+        assert_eq!(
+            key("[[test]]\nname = \"t\"\nharness = false\nedition = \"2021\"\n"),
+            none.replacen("test=absent", "test=[{ harness = false }]", 1)
+        );
+        // `[[test]]` entries that set no listed key are left out; the
+        // others keep their order.
+        assert_eq!(
+            key(
+                "[[test]]\nname = \"a\"\n[[test]]\nname = \"b\"\npath = \"t/b.rs\"\n[[test]]\nname = \"c\"\n"
+            ),
+            none.replacen("test=absent", "test=[{ path = \"t/b.rs\" }]", 1)
+        );
+        assert_ne!(
+            key("[[test]]\npath = \"a.rs\"\n[[test]]\ntest = false\n"),
+            key("[[test]]\ntest = false\n[[test]]\npath = \"a.rs\"\n")
+        );
+        // Another shape than a table is kept whole.
+        assert_eq!(key("lib = 1\n"), none.replacen("lib=absent", "lib=1", 1));
+        assert_eq!(
+            key("test = [1]\n"),
+            none.replacen("test=absent", "test=[1]", 1)
+        );
+        // Switches: carded when set to anything but `true`.
+        for sw in TARGET_SWITCHES {
+            assert_eq!(key(&format!("[package]\n{sw} = true\n")), none, "{sw}");
+            assert_eq!(
+                key(&format!("[package]\n{sw} = false\n")),
+                none.replacen(
+                    &format!("package.{sw}=absent"),
+                    &format!("package.{sw}=false"),
+                    1
+                ),
+                "{sw}"
+            );
+            assert_eq!(
+                key(&format!("[package]\n{sw} = \"no\"\n")),
+                none.replacen(
+                    &format!("package.{sw}=absent"),
+                    &format!("package.{sw}=\"no\""),
+                    1
+                ),
+                "{sw}"
+            );
         }
         // The facts the reach uses are read as anywhere else.
+        let p = info(&at, text.as_bytes());
+        assert!(p.product);
         assert_eq!(p.scripts, [format!("{root}/crates/k/gen.rs")]);
         assert!(p.is_package && p.proc_macro && !p.custom_harness);
+        assert!(info(&at, b"[package]\n[lib]\ncrate-type = [\"proc-macro\"]\n").proc_macro);
         assert_eq!(
             p.build_deps,
             [
@@ -1869,47 +1977,8 @@ mod tests {
                 Dep::Path(format!("{root}/crates/g"))
             ]
         );
-        // Kept: every other target key, in every table, and the switches.
-        let mut keys = std::collections::BTreeSet::new();
-        for kept in [
-            "[lib]\nname = \"x\"\n",
-            "[lib]\npath = \"../../../crates/xtask/src/lib.rs\"\n",
-            "[lib]\ncrate-type = [\"proc-macro\"]\n",
-            "[lib]\ntest = false\n",
-            "[lib]\nharness = false\n",
-            "[lib]\nharness = true\n",
-            "lib = 1\n",
-            "[[bin]]\nname = \"b\"\n",
-            "[[test]]\nname = \"t\"\n",
-            "[[test]]\nname = \"t\"\npath = \"../t.rs\"\n",
-            "[[test]]\nname = \"t\"\nharness = false\n",
-            "[[bench]]\nname = \"t\"\n",
-            "[[example]]\nname = \"t\"\n",
-            "[package]\nautolib = false\n",
-            "[package]\nautobins = false\n",
-            "[package]\nautotests = false\n",
-            "[package]\nautobenches = false\n",
-            "[package]\nautoexamples = false\n",
-        ] {
-            let k = info(&at, kept.as_bytes()).key;
-            assert_ne!(k, none, "{kept}");
-            assert!(k.starts_with("product;targets=lib="), "{k}");
-            assert!(keys.insert(k), "{kept}: same key as another");
-        }
-        assert_eq!(
-            info(&at, b"[lib]\nproc-macro = true\nname = \"x\"\n").key,
-            none.replacen("lib=absent", "lib={ name = \"x\" }", 1)
-        );
-        assert_eq!(
-            info(&at, b"[[test]]\nname = \"t\"\nharness = false\n").key,
-            none.replacen("test=absent", "test=[{ harness = false, name = \"t\" }]", 1)
-        );
-        assert_eq!(
-            info(&at, b"[package]\nautotests = false\n").key,
-            none.replace("package.autotests=absent", "package.autotests=false")
-        );
         // A look-alike path keeps the whole key.
-        let gate = info("crates/k/Cargo.toml", text);
+        let gate = info("crates/k/Cargo.toml", text.as_bytes());
         assert!(!gate.product);
         assert!(
             gate.key
@@ -1924,13 +1993,96 @@ mod tests {
             format!("crates/xtask/tests/fixtures/ws/{root}/Cargo.toml"),
             format!("{}/crates/k/Cargo.toml", root.to_ascii_uppercase()),
         ] {
-            let i = info(&look_alike, text);
+            let i = info(&look_alike, text.as_bytes());
             assert!(!i.product, "{look_alike}");
             assert_eq!(i.key, gate.key, "{look_alike}");
+            // Off the product root, a target name is a build key as before.
+            assert_ne!(
+                info(&look_alike, b"[lib]\nname = \"x\"\n").key,
+                info(&look_alike, b"").key,
+                "{look_alike}"
+            );
         }
         // The harness scope needs a `[package]`, as anywhere.
         assert!(info(&at, b"[package]\n[[test]]\nname = \"t\"\nharness = false\n").custom_harness);
         assert!(!info(&at, b"[[test]]\nname = \"t\"\nharness = false\n").custom_harness);
+    }
+
+    /// Design note v4, through `hits`: each listed target key and each
+    /// switch set to false cards the product manifest; a target name,
+    /// edition or crate type (proc macro in both spellings) does not.
+    #[test]
+    fn product_target_keys_through_hits() {
+        let root = protected::PRODUCT_ROOT;
+        let f = |p: &str| format!("{root}/{p}");
+        let mut base = ws_files(root);
+        base.push((
+            f("crates/free/Cargo.toml"),
+            "[package]\nname = \"free\"\n[lib]\nname = \"free\"\n".to_string(),
+        ));
+        base.retain(|(p, t)| !(p == &f("crates/free/Cargo.toml") && !t.contains("[lib]")));
+        let edit = |tag: &str, extra: &str| {
+            let text = format!("[package]\nname = \"free\"\n{extra}");
+            case_in(&format!("ptk-{tag}"), &base, |d| {
+                put(d, &f("crates/free/Cargo.toml"), &text);
+                put(d, &f("crates/free/src/lib.rs"), "// changed\n");
+            })
+        };
+        let carded = [f("crates/free/Cargo.toml")];
+        for (n, extra) in [
+            "[lib]\nname = \"free\"\nharness = true\n",
+            "[lib]\nname = \"free\"\ntest = false\n",
+            "[lib]\nname = \"free\"\ndoctest = false\n",
+            "[lib]\nname = \"free\"\nbench = false\n",
+            "[lib]\nname = \"free\"\nrequired-features = [\"x\"]\n",
+            "[lib]\nname = \"free\"\npath = \"src/other.rs\"\n",
+            "[[test]]\nname = \"t\"\npath = \"tests/t.rs\"\n",
+            "[[bin]]\nname = \"b\"\ntest = false\n",
+            "autolib = false\n[lib]\nname = \"free\"\n",
+            "autotests = false\n[lib]\nname = \"free\"\n",
+            "autobenches = false\n[lib]\nname = \"free\"\n",
+            "autoexamples = false\n[lib]\nname = \"free\"\n",
+            "autobins = false\n[lib]\nname = \"free\"\n",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(edit(&format!("c{n}"), extra), carded, "{extra}");
+        }
+        for (n, extra) in [
+            "[lib]\nname = \"other\"\n",
+            "",
+            "[lib]\nname = \"free\"\nedition = \"2021\"\n",
+            "[lib]\nname = \"free\"\ncrate-type = [\"rlib\", \"cdylib\"]\n",
+            "[lib]\nname = \"free\"\nproc-macro = true\n",
+            "[lib]\nname = \"free\"\ncrate-type = [\"proc-macro\"]\n",
+            "[[test]]\nname = \"t\"\n[[bin]]\nname = \"b\"\n[[example]]\nname = \"e\"\n",
+            "autolib = true\nautotests = true\n[lib]\nname = \"free\"\n",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let h = edit(&format!("f{n}"), extra);
+            assert!(h.is_empty(), "{extra}: {h:?}");
+        }
+        // The same edits outside the product root are carded, as before.
+        let gate: Vec<(String, String)> = base
+            .iter()
+            .map(|(p, t)| (p.replacen(&format!("{root}/"), "crates/ws/", 1), t.clone()))
+            .collect();
+        for (n, extra) in [
+            "[lib]\nname = \"other\"\n",
+            "[lib]\nname = \"free\"\ncrate-type = [\"proc-macro\"]\n",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let text = format!("[package]\nname = \"free\"\n{extra}");
+            let h = case_in(&format!("ptk-gate{n}"), &gate, |d| {
+                put(d, "crates/ws/crates/free/Cargo.toml", &text)
+            });
+            assert_eq!(h, ["crates/ws/crates/free/Cargo.toml"], "{extra}");
+        }
     }
 
     /// Judge round 1: every path-like word, literal or not; no word whose

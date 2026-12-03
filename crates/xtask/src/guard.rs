@@ -1038,8 +1038,9 @@ mod tests {
     const PKG: &str = "[package]\nname = \"p\"\n";
     const PM: &str = "[package]\nname = \"pm\"\n[lib]\nproc-macro = true\n";
 
-    /// D-147, D-149: a product crate with a build script, a build
-    /// dependency, a proc macro and its Cargo files needs no card.
+    /// D-147, D-149: product crates with a build script, a build
+    /// dependency, proc macros in both spellings, target names and their
+    /// Cargo files need no card.
     #[test]
     fn product_workspace_needs_no_card() {
         let (out, _) = judge(&[
@@ -1057,6 +1058,18 @@ mod tests {
             ("flynnos/crates/p/src/lib.rs", "#[test]\nfn t() {}\n"),
             ("flynnos/crates/pm/Cargo.toml", PM),
             ("flynnos/crates/pm/src/lib.rs", "// pm\n"),
+            // Design note v4: the other proc-macro spelling, a target name,
+            // edition and crate type are free too.
+            (
+                "flynnos/crates/pm2/Cargo.toml",
+                "[package]\nname = \"pm2\"\n[lib]\nname = \"pm_two\"\nedition = \"2021\"\ncrate-type = [\"proc-macro\"]\n",
+            ),
+            ("flynnos/crates/pm2/src/lib.rs", "// pm2\n"),
+            (
+                "flynnos/crates/b/Cargo.toml",
+                "[package]\nname = \"b\"\nautolib = true\n[[bin]]\nname = \"tool\"\n",
+            ),
+            ("flynnos/crates/b/src/main.rs", "fn main() {}\n"),
         ]);
         assert_eq!(out, Ok(Outcome::unguarded()));
     }
@@ -1134,6 +1147,16 @@ mod tests {
             (
                 "flynnos/crates/p/Cargo.toml",
                 "[package]\nname = \"p\"\n[lib]\npath = \"../../../crates/xtask/src/main.rs\"\n",
+            ),
+            ("flynnos/crates/p/src/lib.rs", "// p\n"),
+        ]);
+        assert_eq!(out, Err(no_card(&head, &["flynnos/crates/p/Cargo.toml"])));
+        // Design note v4: `autolib = false` drops the lib target and its
+        // unit tests.
+        let (out, head) = judge(&[
+            (
+                "flynnos/crates/p/Cargo.toml",
+                "[package]\nname = \"p\"\nautolib = false\n",
             ),
             ("flynnos/crates/p/src/lib.rs", "// p\n"),
         ]);
