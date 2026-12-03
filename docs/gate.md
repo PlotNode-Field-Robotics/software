@@ -755,17 +755,29 @@ escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge'
   `rinzler-pr.yml`, run on a main commit whose `zoo/` is identical to main's
   `zoo/` now (review F9: a marker made before main gained entries never ran
   the PR's judge over them), else rule `zoo-diff-not-run`. A judge path is a
-  changed gate-protected path outside `zoo/` that can change a verdict: a file
-  listed in `locks/tcb.lock` at the merge base or in the PR head's copy (the
-  union, so a file the PR adds to, removes from or edits in the trusted base
-  counts, D-078), `locks/tcb.lock` and `locks/tcb.roots` themselves, and the
-  files that steer how the judge is built (`.cargo/` and `.config/` at the
-  root; `Cargo.toml`, `Cargo.lock`, `build.rs`, `rust-toolchain` and
-  `rust-toolchain.toml` at any depth). A protected file outside that set, such
-  as a gate crate's `tests/`, needs no run: main's judge judges those tests.
-  If `locks/tcb.lock` is missing, unreadable, empty or malformed at either
-  side, every protected path outside `zoo/` counts (fail closed). The summary
-  line says which rule applied. The bot (or the owner)
+  changed gate-protected path outside `zoo/` (the PR's own change, merge base
+  to PR head) that can change a verdict. It is one of:
+  - a file listed in `locks/tcb.lock` in any of three copies: the merge base's,
+    the PR head's and main's tip (the union, D-078), so a file the PR adds to,
+    removes from or edits in the trusted base counts, and so does a file main
+    added to its lock after the PR branched (PRs need not be up to date);
+  - `locks/tcb.lock` and `locks/tcb.roots` themselves;
+  - build-steering files: `.cargo/` and `.config/` at the root; `Cargo.toml`,
+    `Cargo.lock`, `build.rs`, `rust-toolchain` and `rust-toolchain.toml` at any
+    depth;
+  - judge inputs the lock derivation cannot be trusted to see, listed whether
+    or not the lock lists them: anything under `.github/workflows/` or
+    `.github/actions/` (workflows are found by the literal text `ci-ok`, so a
+    new one that does not name it would be missed), anything under
+    `supply-chain/` and `deny.toml` (the rectifier copies main's whole
+    `supply-chain/` as the cargo-vet store), a `.gitattributes` at any depth (it
+    can change the bytes git hands the judge) and `.gitmodules`.
+
+  A protected file outside that set, such as a gate crate's `tests/`, needs no
+  run: main's judge judges those tests. If `locks/tcb.lock` cannot be read at
+  any of the three revisions (missing, not UTF-8, empty, unsorted, duplicated
+  or malformed, as `xtask tcb` would refuse it), every protected path outside
+  `zoo/` counts (fail closed). The summary line says which rule applied. The bot (or the owner)
   dispatches it on main: `gh workflow run rinzler-pr.yml --ref main -f
   pr_sha=<head>`. A trusted job checks that the sha is the head of an open
   PR into main; main's judge runs main's zoo over main's tree with no PR

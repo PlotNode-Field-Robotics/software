@@ -28,12 +28,14 @@
 //! - if the PR changes no judge path, its judge is main's judge: equal
 //!   catches, B passes. A judge path is a changed gate-protected path outside
 //!   `zoo/` that can change a verdict: listed in `locks/tcb.lock` at the
-//!   merge base or at the PR head (D-078; the union, so a file the PR adds
-//!   to, removes from or edits in the trusted base all count), the two
-//!   tcb locks themselves, or a file that steers how the judge is built
-//!   (see [`builds_judge`]). If `locks/tcb.lock` is missing, unreadable,
-//!   empty or malformed at either side, every protected path outside `zoo/`
-//!   counts (fail closed);
+//!   merge base, at the PR head or at main's tip (D-078; the union, so a file
+//!   the PR adds to, removes from or edits in the trusted base, or that main
+//!   added after the PR branched, all count), the two tcb locks themselves,
+//!   a file that steers how the judge is built (see [`builds_judge`]) or a
+//!   file the judge reads that the lock derivation cannot see (see
+//!   [`reads_judge_input`]). If `locks/tcb.lock` is missing, unreadable,
+//!   empty, unsorted, duplicated or malformed at any of the three, every
+//!   protected path outside `zoo/` counts (fail closed);
 //! - if it changes the judge, the guard job cannot run the PR's judge, so B
 //!   needs a fresh green RINZLER run of main's workflow over exactly the PR
 //!   head (`rinzler-pr.yml` dispatched on main with `pr_sha`, marker checked by
@@ -429,10 +431,12 @@ pub fn check(git: &Git, main: &str, pr: Option<&str>) -> Result<String, String> 
 
 /// Parse `locks/tcb.lock` the way `xtask tcb` does (`parse_lock`): trimmed
 /// lines, blank lines and `#` comments skipped, one repo-relative path per
-/// line, no annotation. `None` (fail closed) if a path is malformed or the
-/// list is empty. `flynn` cannot depend on `xtask`, so the format is mirrored.
+/// line, no annotation, strictly sorted (so unique). `None` (fail closed) if
+/// a path is malformed, the list is unsorted or has a duplicate, or it is
+/// empty. `flynn` cannot depend on `xtask`, so the format is mirrored.
 pub fn parse_tcb_lock(text: &str) -> Option<BTreeSet<String>> {
     let mut set = BTreeSet::new();
+    let mut prev: Option<&str> = None;
     for l in text
         .lines()
         .map(str::trim)
@@ -444,6 +448,10 @@ pub fn parse_tcb_lock(text: &str) -> Option<BTreeSet<String>> {
         if !safe {
             return None;
         }
+        if prev.is_some_and(|p| p >= l) {
+            return None;
+        }
+        prev = Some(l);
         set.insert(l.to_string());
     }
     if set.is_empty() { None } else { Some(set) }
@@ -471,10 +479,32 @@ pub fn builds_judge(path: &str) -> bool {
         )
 }
 
+/// Files the judge reads from the PR's tree, or copies from main's tree into
+/// a sandbox, that the reference-following derivation of `locks/tcb.lock`
+/// cannot be relied on to list: any workflow or action (`xtask tcb` finds
+/// workflows by the literal text `ci-ok`, so a new one that affects a verdict
+/// without naming it would be missed), everything under `supply-chain/` and
+/// `deny.toml` (the rectifier copies main's whole `supply-chain/` as the
+/// cargo-vet store), a `.gitattributes` at any depth (it can change the bytes
+/// git hands the judge) and a `.gitmodules` at any depth.
+pub fn reads_judge_input(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    path.starts_with(".github/workflows/")
+        || path.starts_with(".github/actions/")
+        || path.starts_with("supply-chain/")
+        || path == "deny.toml"
+        || matches!(name, ".gitattributes" | ".gitmodules")
+}
+
 /// Can this changed, protected path outside `zoo/` change a verdict?
-/// `tcb` is the union of both sides' trusted base.
+/// `tcb` is the union of the trusted base at the merge base, the PR head and
+/// main's tip.
 fn is_judge_path(path: &str, tcb: &BTreeSet<String>) -> bool {
-    path == TCB_LOCK || path == TCB_ROOTS || tcb.contains(path) || builds_judge(path)
+    path == TCB_LOCK
+        || path == TCB_ROOTS
+        || tcb.contains(path)
+        || builds_judge(path)
+        || reads_judge_input(path)
 }
 
 fn check_counted(git: &Git, main: &str, pr: Option<&str>) -> Result<(String, usize), String> {
@@ -565,15 +595,19 @@ fn check_counted(git: &Git, main: &str, pr: Option<&str>) -> Result<(String, usi
     if prot.is_empty() {
         return Err(format!("{PROTECTED} is empty at main; failing closed"));
     }
+    // The PR's own change is merge base .. PR head. Main may have moved since
+    // the PR branched; those commits are main's and already judged, so a diff
+    // against main's tip would count them as the PR's. What main's newer
+    // trusted base lists is still honoured, below, via the lock at main's tip.
     let changed: Vec<String> = git
         .raw_diff(&mb, pr)?
         .into_iter()
         .filter(|c| !c.path.starts_with(DIR) && protected::is_protected(&c.path, &prot))
         .map(|c| c.path)
         .collect();
-    let (judge_paths, rule) = match (tcb_at(git, &mb), tcb_at(git, pr)) {
-        (Some(a), Some(b)) => {
-            let tcb: BTreeSet<String> = a.union(&b).cloned().collect();
+    let (judge_paths, rule) = match (tcb_at(git, &mb), tcb_at(git, pr), tcb_at(git, main)) {
+        (Some(a), Some(b), Some(c)) => {
+            let tcb: BTreeSet<String> = a.union(&b).chain(c.iter()).cloned().collect();
             let n = changed.iter().filter(|p| is_judge_path(p, &tcb)).count();
             (
                 n,
@@ -586,7 +620,7 @@ fn check_counted(git: &Git, main: &str, pr: Option<&str>) -> Result<(String, usi
         _ => (
             changed.len(),
             format!(
-                "trigger: every protected path outside zoo/ ({TCB_LOCK} is missing, unreadable, empty or malformed at the merge base or the PR head; failing closed)"
+                "trigger: every protected path outside zoo/ ({TCB_LOCK} is missing, unreadable, empty, unsorted, duplicated or malformed at the merge base, the PR head or main's tip; failing closed)"
             ),
         ),
     };
