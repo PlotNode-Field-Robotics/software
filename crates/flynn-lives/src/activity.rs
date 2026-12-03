@@ -8,14 +8,21 @@
 //! 1. GitHub's repository activity for `refs/heads/main` and
 //!    `refs/heads/flynn-ledger` (all of it, cursor-paged). On `main`, a
 //!    force-push or deletion is flagged, and so is any push whose `after`
-//!    commit is not on main's first-parent chain, or that is neither a
-//!    SAILER merge (by the SAILER App) nor reviewed history (allowlist or a
-//!    signed override). On `flynn-ledger`, a force-push or deletion is
-//!    flagged, and any push not made by the workflow's `github-actions[bot]`.
-//! 2. Every `attest.yml` run on `main`: its head commit must be on main's
-//!    first-parent chain and be a verified SAILER merge (or reviewed
+//!    commit main no longer reaches, or that is neither a SAILER merge (by
+//!    the SAILER App) nor reviewed history (allowlist or a signed override).
+//!    On `flynn-ledger`, a force-push or deletion is flagged, and any push
+//!    not made by the workflow's `github-actions[bot]`.
+//! 2. Every `attest.yml` run on `main`: main must still reach its head
+//!    commit, and that commit must be a verified SAILER merge (or reviewed
 //!    history). Anything else is an attested build of a commit main never
 //!    accepted.
+//!
+//! A commit on main's first-parent chain is judged by the walk. A commit off
+//! that chain that main still reaches (a SAILER merge that a later
+//! fast-forward put under a second parent) is judged the same way, by
+//! [`Known::off_chain`]. A commit main does not reach (pushed, then
+//! force-pushed away) is always flagged: no allowlist entry by commit and no
+//! override card can accept it.
 //!
 //! A reviewed exception is listed by activity id in the allowlist
 //! (`[[activity]]`), itself a signed `locks/` file.
@@ -36,6 +43,19 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or("")
 }
 
+/// How a commit named by the activity feed or an attest run stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// Main does not reach it: pushed, then removed (or never on main).
+    Gone,
+    /// Main reaches it and it is a verified SAILER merge.
+    SailerMerge,
+    /// Main reaches it and it is reviewed history (allowlist, override card).
+    Reviewed,
+    /// Main reaches it, but it is neither.
+    Unaccepted,
+}
+
 /// What main's walk established.
 pub struct Known<'a> {
     /// Main's first-parent chain.
@@ -44,8 +64,26 @@ pub struct Known<'a> {
     pub sailer_merges: &'a BTreeSet<String>,
     /// Chain commits accepted as reviewed history (allowlist, override cards).
     pub reviewed: &'a BTreeSet<String>,
+    /// How a commit off the chain stands (`history::off_chain`).
+    pub off_chain: &'a dyn Fn(&str) -> Result<Standing, String>,
     pub allow: &'a Allowlist,
     pub sailer_login: &'a str,
+}
+
+impl Known<'_> {
+    /// How `c` stands: from the walk for a chain commit, else `off_chain`.
+    pub fn standing(&self, c: &str) -> Result<Standing, String> {
+        if !self.chain.contains(c) {
+            return (self.off_chain)(c);
+        }
+        Ok(if self.reviewed.contains(c) {
+            Standing::Reviewed
+        } else if self.sailer_merges.contains(c) {
+            Standing::SailerMerge
+        } else {
+            Standing::Unaccepted
+        })
+    }
 }
 
 fn line(a: &Value, what: &str) -> String {
@@ -75,14 +113,17 @@ pub fn check_main(acts: &[Value], k: &Known) -> Vec<String> {
                 a,
                 "main was rewritten or deleted (force-push or deletion)",
             ));
-        } else if !k.chain.contains(after) {
-            out.push(line(
+            continue;
+        }
+        match k.standing(after) {
+            Err(e) => out.push(line(a, &format!("cannot judge this commit: {e}"))),
+            Ok(Standing::Gone) => out.push(line(
                 a,
                 "main pointed at a commit that is not on its first-parent chain now (pushed, then removed)",
-            ));
-        } else if k.reviewed.contains(after) {
-        } else if s(&a["actor"], "login") != k.sailer_login || !k.sailer_merges.contains(after) {
-            out.push(line(a, "not a SAILER merge"));
+            )),
+            Ok(Standing::Reviewed) => {}
+            Ok(Standing::SailerMerge) if s(&a["actor"], "login") == k.sailer_login => {}
+            Ok(_) => out.push(line(a, "not a SAILER merge")),
         }
     }
     out
@@ -115,15 +156,16 @@ pub fn check_attest(runs: &[Value], k: &Known) -> Vec<String> {
     for r in runs {
         let head = s(r, "head_sha");
         let id = r.get("id").and_then(Value::as_u64).unwrap_or(0);
-        let what = if !k.chain.contains(head) {
-            "is not on main's first-parent chain"
-        } else if k.sailer_merges.contains(head) || k.reviewed.contains(head) {
-            continue;
-        } else {
-            "is on main but did not arrive as a SAILER merge"
+        let what = match k.standing(head) {
+            Err(e) => format!("which cannot be judged: {e}"),
+            Ok(Standing::Gone) => "which is not on main's first-parent chain".to_string(),
+            Ok(Standing::SailerMerge | Standing::Reviewed) => continue,
+            Ok(Standing::Unaccepted) => {
+                "which is on main but did not arrive as a SAILER merge".to_string()
+            }
         };
         out.push(format!(
-            "attest.yml run {id} ({}) built {} which {what}",
+            "attest.yml run {id} ({}) built {} {what}",
             flynn::util::clean(s(r, "event"), 30),
             flynn::util::clean(head, 64)
         ));
@@ -179,11 +221,28 @@ mod tests {
         }
     }
 
+    /// Off the chain: nothing is reached (the behaviour before W-2's reach rule).
+    fn gone(_: &str) -> Result<Standing, String> {
+        Ok(Standing::Gone)
+    }
+
+    /// Off the chain, by the commit's first letter.
+    fn judge(c: &str) -> Result<Standing, String> {
+        match c.as_bytes().first() {
+            Some(b'g') => Ok(Standing::Gone),
+            Some(b's') => Ok(Standing::SailerMerge),
+            Some(b'r') => Ok(Standing::Reviewed),
+            Some(b'u') => Ok(Standing::Unaccepted),
+            _ => Err(format!("no answer for {c}")),
+        }
+    }
+
     fn known(x: &Sets) -> Known<'_> {
         Known {
             chain: &x.chain,
             sailer_merges: &x.merges,
             reviewed: &x.reviewed,
+            off_chain: &gone,
             allow: &x.allow,
             sailer_login: SAILER,
         }
@@ -231,6 +290,91 @@ mod tests {
         let mut z = sets();
         z.allow.activities.insert(10, "D-1".into());
         assert!(check_main(&[act(10, "force_push", SAILER, &c('m'))], &known(&z)).is_empty());
+    }
+
+    #[test]
+    fn standing_comes_from_the_walk_on_the_chain_and_from_off_chain_elsewhere() {
+        let mut x = sets();
+        x.chain.insert(c('q'));
+        // A chain commit that is both reviewed and a merge counts as reviewed.
+        x.chain.insert(c('d'));
+        x.merges.insert(c('d'));
+        x.reviewed.insert(c('d'));
+        let k = Known {
+            off_chain: &judge,
+            ..known(&x)
+        };
+        assert_eq!(k.standing(&c('a')), Ok(Standing::Reviewed));
+        assert_eq!(k.standing(&c('d')), Ok(Standing::Reviewed));
+        assert_eq!(k.standing(&c('m')), Ok(Standing::SailerMerge));
+        assert_eq!(k.standing(&c('q')), Ok(Standing::Unaccepted));
+        // Off the chain, only `off_chain` decides.
+        assert_eq!(k.standing(&c('g')), Ok(Standing::Gone));
+        assert_eq!(k.standing(&c('s')), Ok(Standing::SailerMerge));
+        assert_eq!(k.standing(&c('r')), Ok(Standing::Reviewed));
+        assert_eq!(k.standing(&c('u')), Ok(Standing::Unaccepted));
+        assert_eq!(
+            k.standing(&c('e')),
+            Err(format!("no answer for {}", c('e')))
+        );
+    }
+
+    #[test]
+    fn off_chain_commits_main_reaches_are_judged_like_chain_commits() {
+        let x = sets();
+        let k = Known {
+            off_chain: &judge,
+            ..known(&x)
+        };
+        let acts = [
+            act(20, "pr_merge", SAILER, &c('s')),
+            act(21, "push", "someone", &c('r')),
+            act(22, "push", "someone", &c('s')),
+            act(23, "pr_merge", SAILER, &c('u')),
+            act(24, "pr_merge", SAILER, &c('g')),
+            act(25, "push", SAILER, &c('e')),
+        ];
+        assert_eq!(
+            check_main(&acts, &k),
+            vec![
+                line(&acts[2], "not a SAILER merge"),
+                line(&acts[3], "not a SAILER merge"),
+                line(
+                    &acts[4],
+                    "main pointed at a commit that is not on its first-parent chain now (pushed, then removed)"
+                ),
+                line(
+                    &acts[5],
+                    &format!("cannot judge this commit: no answer for {}", c('e'))
+                ),
+            ]
+        );
+        let run = |id: u64, head: &str| json!({ "id": id, "head_sha": head, "event": "push" });
+        let runs = [
+            run(30, &c('s')),
+            run(31, &c('r')),
+            run(32, &c('u')),
+            run(33, &c('g')),
+            run(34, &c('e')),
+        ];
+        assert_eq!(
+            check_attest(&runs, &k),
+            vec![
+                format!(
+                    "attest.yml run 32 (push) built {} which is on main but did not arrive as a SAILER merge",
+                    c('u')
+                ),
+                format!(
+                    "attest.yml run 33 (push) built {} which is not on main's first-parent chain",
+                    c('g')
+                ),
+                format!(
+                    "attest.yml run 34 (push) built {} which cannot be judged: no answer for {}",
+                    c('e'),
+                    c('e')
+                ),
+            ]
+        );
     }
 
     #[test]

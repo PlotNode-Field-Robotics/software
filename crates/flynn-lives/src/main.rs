@@ -289,10 +289,12 @@ fn run(cmd: &str, rest: &[String]) -> Result<(), Fail> {
             };
             let (mut rep, mut notes) = history::audit(&inp, &overrides)?;
             let reviewed = rep.reviewed();
+            let off_chain = |c: &str| history::off_chain(&inp, &rep.covered, c);
             let known = activity::Known {
                 chain: &rep.chain,
                 sailer_merges: &rep.sailer_merges,
                 reviewed: &reviewed,
+                off_chain: &off_chain,
                 allow: &allow,
                 sailer_login: a.get("sailer-login")?,
             };

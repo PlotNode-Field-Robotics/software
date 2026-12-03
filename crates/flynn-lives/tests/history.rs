@@ -3,13 +3,14 @@
 
 use flynn::git::Git;
 use flynn::manifest::{self, Manifest, NAMESPACE};
+use flynn_lives::activity::{self, Known, Standing};
 use flynn_lives::allowlist::Allowlist;
 use flynn_lives::history::{self, Inputs, Repo};
 use flynn_lives::ledger::{self, Payload, Record};
 use flynn_lives::seal;
 use flynn_testkit::{TestKey, git, tempdir};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 const SAILER: &str = "sailer-test[bot]";
@@ -156,6 +157,19 @@ fn run(
     allow_extra: &[&str],
     overrides: &[(String, String)],
 ) -> history::Report {
+    with_inputs(fx, items, ledger, allow_extra, |inp| {
+        history::audit(inp, overrides).unwrap().0
+    })
+}
+
+/// The walk's inputs for the fixture at its tip, handed to `f`.
+fn with_inputs<T>(
+    fx: &Fx,
+    items: &[Value],
+    ledger: &[Record],
+    allow_extra: &[&str],
+    f: impl FnOnce(&Inputs) -> T,
+) -> T {
     let repo = Repo::open(fx.dir.to_str().unwrap());
     let mut commits = vec![fx.root.clone()];
     commits.extend(allow_extra.iter().map(|s| s.to_string()));
@@ -177,7 +191,7 @@ fn run(
         sailer_login: SAILER,
         flynn_key_fp: &fx.pin,
     };
-    history::audit(&inp, overrides).unwrap().0
+    f(&inp)
 }
 
 fn problems(r: &history::Report) -> String {
@@ -688,4 +702,257 @@ fn seal_ledger_collects_signed_cards_from_the_pr_comments() {
     };
     let (_, st2) = seal::seal_ledger(&api, &cfg2, "").unwrap();
     assert_eq!((st2.verdicts_added, st2.cards_added), (1, 0));
+}
+
+/// The shape of PR #5's merge after D-112: a SAILER merge `m` was main's tip;
+/// a hand branch forked before it merged main into itself, and main was
+/// fast-forwarded onto that branch. `m` is off main's first-parent chain now,
+/// but main still reaches it. Returns (PR head, m, hand commit, hand merge).
+fn displaced(fx: &Fx) -> (String, String, String, String) {
+    let h = fx.pr_head("src/lib.rs", "pub fn b() {}\n");
+    let m = fx.merge(5, &h);
+    git(&fx.dir, &["checkout", "-q", "-b", "hand", &fx.root]);
+    write(&fx.dir, "src/hand.rs", "pub fn hand() {}\n");
+    let b = commit(&fx.dir, "hand work");
+    git(
+        &fx.dir,
+        &[
+            "merge",
+            "--no-ff",
+            "-q",
+            "-m",
+            "Merge main into the hand branch",
+            &m,
+        ],
+    );
+    let x = fx.tip();
+    git(&fx.dir, &["checkout", "-q", "main"]);
+    git(&fx.dir, &["merge", "--ff-only", "-q", "hand"]);
+    git(&fx.dir, &["branch", "-q", "-D", "hand"]);
+    assert_eq!(fx.tip(), x);
+    (h, m, b, x)
+}
+
+/// The commit metadata GitHub lists for `displaced`'s commits.
+fn displaced_metas(h: &str, m: &str, b: &str, x: &str) -> Vec<Value> {
+    vec![
+        good_meta(m, 5, h),
+        api_commit(h, "pr work", "dev", "dev", false, T_BEFORE),
+        api_commit(b, "hand work", "dev", "dev", false, T_MERGE),
+        api_commit(
+            x,
+            "Merge main into the hand branch",
+            "dev",
+            "dev",
+            false,
+            T_AFTER,
+        ),
+    ]
+}
+
+/// The activity checks as the `history` command runs them: on the walk's
+/// report, with `history::off_chain` for commits off the chain.
+fn activity_findings(inp: &Inputs, acts: &[Value], runs: &[Value]) -> Vec<String> {
+    let (rep, _) = history::audit(inp, &[]).unwrap();
+    let reviewed = rep.reviewed();
+    let off = |c: &str| history::off_chain(inp, &rep.covered, c);
+    let k = Known {
+        chain: &rep.chain,
+        sailer_merges: &rep.sailer_merges,
+        reviewed: &reviewed,
+        off_chain: &off,
+        allow: inp.allow,
+        sailer_login: SAILER,
+    };
+    let mut out = activity::check_main(acts, &k);
+    out.extend(activity::check_attest(runs, &k));
+    out
+}
+
+fn pr_merge(id: u64, after: &str) -> Value {
+    json!({ "id": id, "activity_type": "pr_merge", "ref": "refs/heads/main",
+            "actor": { "login": SAILER }, "after": after, "timestamp": T_MERGE })
+}
+
+fn attest_run(id: u64, head: &str) -> Value {
+    json!({ "id": id, "head_sha": head, "event": "push" })
+}
+
+#[test]
+fn a_displaced_sailer_merge_main_still_reaches_passes() {
+    let fx = fx();
+    let (h, m, b, x) = displaced(&fx);
+    let chain = git(&fx.dir, &["rev-list", "--first-parent", "HEAD"]);
+    assert!(!chain.contains(&m), "the merge must be off the chain");
+    let l = ledger_of(vec![verdict(&h, 1, "success", T_BEFORE)]);
+    let metas = displaced_metas(&h, &m, &b, &x);
+    with_inputs(&fx, &metas, &l, &[&b, &x], |inp| {
+        assert_eq!(
+            history::off_chain(inp, &BTreeSet::new(), &m),
+            Ok(Standing::SailerMerge)
+        );
+        // SAILER's pr_merge of it and its attested build are accounted for.
+        assert_eq!(
+            activity_findings(inp, &[pr_merge(1, &m)], &[attest_run(2, &m)]),
+            Vec::<String>::new()
+        );
+    });
+}
+
+#[test]
+fn a_displaced_sailer_looking_merge_without_a_sealed_verdict_still_fails() {
+    let fx = fx();
+    let (h, m, b, x) = displaced(&fx);
+    let metas = displaced_metas(&h, &m, &b, &x);
+    with_inputs(&fx, &metas, &[], &[&b, &x], |inp| {
+        assert_eq!(
+            history::off_chain(inp, &BTreeSet::new(), &m),
+            Ok(Standing::Unaccepted)
+        );
+        assert_eq!(
+            activity_findings(inp, &[pr_merge(1, &m)], &[attest_run(2, &m)]),
+            vec![
+                format!(
+                    "activity 1 (pr_merge on refs/heads/main by \"{SAILER}\" at {T_MERGE}, after {m}): not a SAILER merge"
+                ),
+                format!(
+                    "attest.yml run 2 (push) built {m} which is on main but did not arrive as a SAILER merge"
+                ),
+            ]
+        );
+    });
+    // GitHub's commit list has no record of it: not accepted either.
+    let l = ledger_of(vec![verdict(&h, 1, "success", T_BEFORE)]);
+    with_inputs(&fx, &metas[1..], &l, &[&b, &x], |inp| {
+        assert_eq!(
+            history::off_chain(inp, &BTreeSet::new(), &m),
+            Ok(Standing::Unaccepted)
+        );
+    });
+}
+
+#[test]
+fn a_non_sailer_commit_main_reaches_still_fails_unless_reviewed() {
+    let fx = fx();
+    let (h, m, b, x) = displaced(&fx);
+    let l = ledger_of(vec![verdict(&h, 1, "success", T_BEFORE)]);
+    let metas = displaced_metas(&h, &m, &b, &x);
+    with_inputs(&fx, &metas, &l, &[&b, &x], |inp| {
+        assert_eq!(
+            history::off_chain(inp, &BTreeSet::new(), &h),
+            Ok(Standing::Unaccepted)
+        );
+        assert_eq!(
+            activity_findings(inp, &[pr_merge(1, &h)], &[attest_run(2, &h)]),
+            vec![
+                format!(
+                    "activity 1 (pr_merge on refs/heads/main by \"{SAILER}\" at {T_MERGE}, after {h}): not a SAILER merge"
+                ),
+                format!(
+                    "attest.yml run 2 (push) built {h} which is on main but did not arrive as a SAILER merge"
+                ),
+            ]
+        );
+        // Covered by a valid override card: reviewed.
+        let covered: BTreeSet<String> = [h.clone()].into();
+        assert_eq!(
+            history::off_chain(inp, &covered, &h),
+            Ok(Standing::Reviewed)
+        );
+    });
+    // Allowlisted by commit: reviewed, and not reported as stale.
+    with_inputs(&fx, &metas, &l, &[&b, &x, &h], |inp| {
+        assert_eq!(
+            history::off_chain(inp, &BTreeSet::new(), &h),
+            Ok(Standing::Reviewed)
+        );
+        assert_eq!(
+            activity_findings(inp, &[pr_merge(1, &h)], &[attest_run(2, &h)]),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            history::audit(inp, &[]).unwrap().0.stale,
+            Vec::<String>::new()
+        );
+    });
+}
+
+#[test]
+fn a_force_pushed_away_commit_fails_whatever_the_allowlist_says() {
+    let fx = fx();
+    let (h, m, b, x) = displaced(&fx);
+    // Pushed, then force-pushed away: the object is still in the clone (a
+    // branch keeps it), but main does not reach it.
+    git(&fx.dir, &["checkout", "-q", "-b", "gone", &m]);
+    write(&fx.dir, "src/gone.rs", "pub fn gone() {}\n");
+    let g = commit(&fx.dir, "pushed, then removed");
+    git(&fx.dir, &["checkout", "-q", "main"]);
+    let mut metas = displaced_metas(&h, &m, &b, &x);
+    metas.push(api_commit(
+        &g,
+        "pushed, then removed",
+        "dev",
+        "dev",
+        false,
+        T_MERGE,
+    ));
+    let l = ledger_of(vec![verdict(&h, 1, "success", T_BEFORE)]);
+    let unknown = "e".repeat(40);
+    let short = h[..12].to_string();
+    with_inputs(&fx, &metas, &l, &[&b, &x, &g, &h], |inp| {
+        let covered: BTreeSet<String> = [g.clone()].into();
+        // Allowlisted and covered by a card, still gone; so is a commit the
+        // clone does not have, and an abbreviated id of a reached commit.
+        assert_eq!(history::off_chain(inp, &covered, &g), Ok(Standing::Gone));
+        assert_eq!(
+            history::off_chain(inp, &covered, &unknown),
+            Ok(Standing::Gone)
+        );
+        assert_eq!(
+            history::off_chain(inp, &covered, &short),
+            Ok(Standing::Gone)
+        );
+        assert_eq!(
+            activity_findings(inp, &[pr_merge(1, &g)], &[attest_run(2, &g)]),
+            vec![
+                format!(
+                    "activity 1 (pr_merge on refs/heads/main by \"{SAILER}\" at {T_MERGE}, after {g}): main pointed at a commit that is not on its first-parent chain now (pushed, then removed)"
+                ),
+                format!(
+                    "attest.yml run 2 (push) built {g} which is not on main's first-parent chain"
+                ),
+            ]
+        );
+        // Its allowlist entry is stale; the reached one (h) is not.
+        assert_eq!(history::audit(inp, &[]).unwrap().0.stale, vec![g.clone()]);
+    });
+}
+
+#[test]
+fn the_report_keeps_every_commit_an_override_card_covers() {
+    let fx = fx();
+    write(&fx.dir, "locks/new.lock", "x\n");
+    let d = commit(&fx.dir, "break-glass push");
+    let Payload::Card {
+        manifest,
+        signature,
+        ..
+    } = fx.card(&fx.root, &d, 3600)
+    else {
+        unreachable!()
+    };
+    write(
+        &fx.dir,
+        "locks/overrides/one.card",
+        &flynn::comment::render(&manifest, &signature),
+    );
+    let o = commit(&fx.dir, "record the override card");
+    let metas = [
+        api_commit(&d, "break-glass push", "dev", "dev", false, T_MERGE),
+        api_commit(&o, "record the override card", "dev", "dev", false, T_MERGE),
+    ];
+    let overrides = history::load_overrides(&Repo::open(fx.dir.to_str().unwrap()), &o).unwrap();
+    let r = run(&fx, &metas, &[], &[&o], &overrides);
+    assert_eq!(r.covered, [d.clone()].into());
+    assert_eq!(run(&fx, &metas, &[], &[&o], &[]).covered, BTreeSet::new());
 }

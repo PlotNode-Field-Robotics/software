@@ -685,6 +685,37 @@ fn seal_then_history_end_to_end_with_a_fake_gh() {
         t.contains("attest.yml run 6 (push) built") && t.contains("3 push or build problem(s)"),
         "{t}"
     );
+    // W-2: a commit off main's first-parent chain that main still reaches
+    // (here the PR's head) is judged like a chain commit: flagged while it is
+    // neither a SAILER merge nor reviewed, accepted once allowlisted.
+    let mut reached = main_ok.as_array().unwrap().clone();
+    reached.push(act(7, "push", "someone", &head));
+    answer(
+        &d,
+        "repos/o/r/activity?ref=refs/heads/main&per_page=100",
+        &serde_json::Value::Array(reached).to_string(),
+    );
+    answer(
+        &d,
+        "repos/o/r/actions/workflows/attest.yml/runs?branch=main&per_page=100&page=1",
+        &serde_json::json!({ "workflow_runs": [{ "id": 8, "head_sha": head, "event": "push" }] })
+            .to_string(),
+    );
+    let o = history(&out);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    let t = text(&o);
+    assert!(
+        t.contains(&format!("after {head}): not a SAILER merge"))
+            && t.contains(&format!(
+                "attest.yml run 8 (push) built {head} which is on main but did not arrive as a SAILER merge"
+            ))
+            && t.contains("2 push or build problem(s)"),
+        "{t}"
+    );
+    std::fs::write(&allow, format!("format = \"flynn-lives-allowlist/1\"\n[[window]]\nid = \"w\"\ndecision = \"D\"\nreason = \"r\"\ncommits = [\"{root}\", \"{head}\"]\n")).unwrap();
+    let o = history(&out);
+    assert!(o.status.success(), "{}", text(&o));
+    std::fs::write(&allow, format!("format = \"flynn-lives-allowlist/1\"\n[[window]]\nid = \"w\"\ndecision = \"D\"\nreason = \"r\"\ncommits = [\"{root}\"]\n")).unwrap();
     // An unreadable feed fails too, named.
     std::fs::remove_file(
         d.join("answers")
