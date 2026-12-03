@@ -394,7 +394,11 @@ pub fn diff_lines(a: &[&str], b: &[&str]) -> Vec<String> {
             ops.push((' ', a[i]));
             i += 1;
             j += 1;
-        } else if j < m && (i == n || lcs[i][j + 1] > lcs[i + 1][j]) {
+        } else if j < m && (i == n || lcs[i][j] > lcs[i + 1][j]) {
+            // Where both sides still have a line, the two differ, so
+            // `lcs[i][j]` is the larger of `lcs[i + 1][j]` (remove `a[i]`)
+            // and `lcs[i][j + 1]` (add `b[j]`): it beats the first exactly
+            // when adding keeps more common lines than removing.
             ops.push(('+', b[j]));
             j += 1;
         } else {
