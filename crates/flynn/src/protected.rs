@@ -1,9 +1,10 @@
 //! Gate-protected paths (`locks/protected-paths.txt`). One pattern per line:
 //! `dir/` = everything under that directory and the bare path `dir` itself
 //! (a file or symlink in its place); a pattern with `*` is a glob
-//! where `*` matches any characters *including* `/` (so `*/build.rs` matches
-//! a build script at any depth); otherwise an exact path. `#` comments and
-//! blank lines are ignored. Shared by `flynn` and the judge (`xtask`).
+//! where `*` matches any characters *including* `/` (so `crates/*/build.rs`
+//! matches a build script at any depth under `crates/`); otherwise an exact
+//! path. `#` comments and blank lines are ignored. Shared by `flynn` and the
+//! judge (`xtask`).
 
 pub const PATH: &str = "locks/protected-paths.txt";
 
@@ -343,6 +344,95 @@ mod tests {
         );
         assert!(refusals(&["flynnos/Cargo.toml", "locks/b", "src/c.rs"], &prot).is_empty());
         assert_eq!(PRODUCT_ROOT_CASE, "product-root-case");
+    }
+
+    /// D-147, section 4: the repository's list, pinned against
+    /// [`PRODUCT_ROOT`]. Product code and its Cargo files are free; what
+    /// steers the product build from outside Cargo's own files is carded;
+    /// the conventional build script name is carded in the gate's package
+    /// roots only.
+    #[test]
+    fn repo_list_and_the_product_root() {
+        let prot = parse(include_str!("../../../locks/protected-paths.txt"));
+        let root = PRODUCT_ROOT;
+        // No line names the product root: its cover comes from the globs.
+        for line in &prot {
+            assert!(
+                !line.to_ascii_lowercase().contains(root),
+                "{line} names the product root"
+            );
+        }
+        assert!(!prot.iter().any(|l| l == "*/build.rs"));
+        for free in [
+            "Cargo.toml",
+            "Cargo.lock",
+            "supply-chain/exemptions.toml",
+            "crates/a/Cargo.toml",
+            "crates/a/src/lib.rs",
+            "crates/a/build.rs",
+            "crates/a/tests/t.rs",
+            "build.rs",
+            "rustfmt.toml",
+            "locks/x",
+            ".github/workflows/a.yml",
+        ] {
+            let p = format!("{root}/{free}");
+            assert_eq!(classify(&p, &prot), Class::Free, "{p}");
+        }
+        for carded in [
+            ".cargo/config.toml",
+            ".cargo",
+            "crates/a/.cargo/config.toml",
+            ".gitattributes",
+            "crates/a/.gitattributes",
+            "rust-toolchain.toml",
+            "rust-toolchain",
+            "crates/a/rust-toolchain.toml",
+            "crates/a/rust-toolchain",
+        ] {
+            let p = format!("{root}/{carded}");
+            assert_eq!(classify(&p, &prot), Class::Protected, "{p}");
+        }
+        // The exemption for `build.rs` is the product root only.
+        for p in [
+            "build.rs".to_string(),
+            "crates/exp-zoo/build.rs".to_string(),
+            "crates/exp-zoo/sub/build.rs".to_string(),
+            format!("crates/{root}/build.rs"),
+            format!("crates/xtask/tests/fixtures/x/{root}/build.rs"),
+            "experiments/e9/build.rs".to_string(),
+            "rust-toolchain.toml".to_string(),
+            "rust-toolchain".to_string(),
+            "docs/rust-toolchain.toml".to_string(),
+        ] {
+            assert_eq!(classify(&p, &prot), Class::Protected, "{p}");
+        }
+        assert_eq!(
+            classify("Crates/exp-zoo/Build.rs", &prot),
+            Class::CaseVariant
+        );
+        assert_eq!(
+            classify(&format!("{root}/crates/a/Rust-Toolchain.toml"), &prot),
+            Class::CaseVariant
+        );
+        // Look-alikes of the root are not the root: their build.rs is no
+        // longer on the list (`buildscript::hits` cards a real one), and
+        // their case variants are not the product-root refusal.
+        for p in [
+            format!("{root}-evil/build.rs"),
+            format!("{root}x/build.rs"),
+            "docs/build.rs".to_string(),
+        ] {
+            assert_eq!(classify(&p, &prot), Class::Free, "{p}");
+        }
+        assert_eq!(
+            classify(&format!("{root}x/rust-toolchain.toml"), &prot),
+            Class::Protected
+        );
+        assert_eq!(
+            classify(&format!("{}/Cargo.toml", root.to_ascii_uppercase()), &prot),
+            Class::ProductRootCase
+        );
     }
 
     #[test]
