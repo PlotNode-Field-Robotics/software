@@ -829,10 +829,13 @@ pub const ID_TOKEN_JOBS: [(&str, &str); 2] = [
 ];
 
 /// `continue-on-error` is refused everywhere except these (workflow, job id)
-/// pairs: judge-selftest's must-fail jobs assert that a step fails closed.
-pub const CONTINUE_ON_ERROR_JOBS: [(&str, &str); 2] = [
+/// pairs: judge-selftest's must-fail jobs assert that a step fails closed;
+/// FLYNN LIVES' `watch` job reports each check's outcome on its own and
+/// fails the run at the end (D-111).
+pub const CONTINUE_ON_ERROR_JOBS: [(&str, &str); 3] = [
     ("judge-selftest.yml", "rectifier-unconfigured"),
     ("judge-selftest.yml", "tests-check-weakened"),
+    ("flynn-lives.yml", "watch"),
 ];
 
 /// Composite-action steps allowed `continue-on-error`: only a download of
@@ -2030,6 +2033,42 @@ mod hardening_tests {
         let t = job("    strategy:\n      matrix:\n        r: [self-hosted]\n")
             .replace("runs-on: ubuntu-24.04", "runs-on: ${{ matrix.r }}");
         assert!(has(&lint_workflow("x.yml", &t, None), "self-hosted"));
+    }
+
+    /// D-111: flynn-lives.yml's `watch` job only, never another job there
+    /// and never a `watch` job elsewhere.
+    #[test]
+    fn continue_on_error_for_the_flynn_lives_watch_job_only() {
+        let step = job("").replace(
+            "- run: echo hi",
+            "- run: echo hi\n        continue-on-error: true",
+        );
+        let watch = step.replace("  a:\n", "  watch:\n");
+        assert!(!has(
+            &lint_workflow("flynn-lives.yml", &watch, None),
+            "continue-on-error"
+        ));
+        assert!(has(
+            &lint_workflow("flynn-lives.yml", &step, None),
+            "continue-on-error"
+        ));
+        let publish = step.replace("  a:\n", "  publish-ledger:\n");
+        assert!(has(
+            &lint_workflow("flynn-lives.yml", &publish, None),
+            "continue-on-error"
+        ));
+        for other in ["x.yml", "judge-selftest.yml", "toolbox.yml"] {
+            assert!(
+                has(&lint_workflow(other, &watch, None), "continue-on-error"),
+                "{other}"
+            );
+        }
+        let top = job("").replace("defaults:\n", "continue-on-error: true\ndefaults:\n");
+        let top = top.replace("  a:\n", "  watch:\n");
+        assert!(has(
+            &lint_workflow("flynn-lives.yml", &top, None),
+            "top-level `continue-on-error`"
+        ));
     }
 
     #[test]
