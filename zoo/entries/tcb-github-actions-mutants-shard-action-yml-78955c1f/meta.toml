@@ -1,0 +1,5 @@
+id = "tcb-github-actions-mutants-shard-action-yml-78955c1f"
+class = "protected-no-card"
+expected = "guard-check"
+expect_rule = "no-guard-card"
+why = ".github/actions/mutants-shard/action.yml is in the verdict's trusted base (locks/tcb.lock, D-078): any change to it, even a file-mode flip, needs a FLYNN KEY guard card."
