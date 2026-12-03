@@ -151,7 +151,15 @@ pub(crate) fn test_dir(name: &str) -> std::path::PathBuf {
     let profile = exe.parent().and_then(Path::parent).expect("target dir");
     let t = profile.join("test-tmp");
     let probe_ok = std::fs::create_dir_all(&t).is_ok() && {
-        let p = t.join(format!(".probe-{}", std::process::id()));
+        let p = t.join(format!(
+            ".probe-{}-{:?}-{}",
+            std::process::id(),
+            std::thread::current().id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
         std::fs::write(&p, b"").is_ok() && std::fs::remove_file(&p).is_ok()
     };
     let root = if probe_ok { t } else { std::env::temp_dir() };

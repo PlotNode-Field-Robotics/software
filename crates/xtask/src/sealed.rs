@@ -952,7 +952,15 @@ mod tests {
         let profile = exe.parent().and_then(Path::parent).unwrap();
         let tt = profile.join("test-tmp");
         let tt_ok = std::fs::create_dir_all(&tt).is_ok() && {
-            let p = tt.join(format!(".probe-{}", std::process::id()));
+            let p = tt.join(format!(
+                ".probe-{}-{:?}-{}",
+                std::process::id(),
+                std::thread::current().id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
             std::fs::write(&p, b"").is_ok() && std::fs::remove_file(&p).is_ok()
         };
         let d = (if tt_ok { tt } else { std::env::temp_dir() })

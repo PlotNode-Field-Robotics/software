@@ -671,7 +671,15 @@ fn room_exec_exits_with_the_status_of_docker() {
     use std::os::unix::fs::PermissionsExt;
     let t = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     let t_ok = std::fs::create_dir_all(&t).is_ok() && {
-        let p = t.join(format!(".probe-{}", std::process::id()));
+        let p = t.join(format!(
+            ".probe-{}-{:?}-{}",
+            std::process::id(),
+            std::thread::current().id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
         std::fs::write(&p, b"").is_ok() && std::fs::remove_file(&p).is_ok()
     };
     let root = if t_ok { t } else { std::env::temp_dir() };

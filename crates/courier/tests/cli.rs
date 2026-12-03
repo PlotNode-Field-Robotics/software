@@ -15,7 +15,15 @@ fn writable(d: &std::path::Path) -> bool {
     if std::fs::create_dir_all(d).is_err() {
         return false;
     }
-    let probe = d.join(format!(".probe-{}", std::process::id()));
+    let probe = d.join(format!(
+        ".probe-{}-{:?}-{}",
+        std::process::id(),
+        std::thread::current().id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
     std::fs::write(&probe, b"").is_ok() && std::fs::remove_file(&probe).is_ok()
 }
 
