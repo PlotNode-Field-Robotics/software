@@ -56,6 +56,23 @@ on:
     branches: ["wip/**"]
   pull_request:
     branches: [main]
+    # Only PRs that touch what these jobs exercise: the workflows and
+    # composite actions, the judge's crates, its locks, policy and toolchain.
+    # Other PRs cannot change the result and would only take runners.
+    paths:
+      - ".github/**"
+      - "crates/xtask/**"
+      - "crates/flynn/**"
+      - "crates/sshsig/**"
+      - "crates/privacy-gate/**"
+      - "locks/**"
+      - "privacy/**"
+      - "toolbox/**"
+      - "supply-chain/**"
+      - "deny.toml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
   workflow_dispatch:
 
 permissions: {}
@@ -253,7 +270,12 @@ jobs:
           bash "$V" "$T/xtask" "$sha"
           printf '\0' >> "$T/xtask"
           if bash "$V" "$T/xtask" "$sha"; then echo "::error::tampered binary accepted"; exit 1; fi
-          other=$(git rev-parse HEAD) # this checkout's commit (branch or PR merge): never attested
+          # A fixed commit id that cannot exist. Not this checkout's HEAD:
+          # dispatched on a commit equal to main's attested head, HEAD is
+          # $sha itself and the check would test nothing (and fail). Not
+          # HEAD^ either: with reproducible builds a parent can share the
+          # digest and be attested too.
+          other=$(printf '%039d1' 0)
           if bash "$V" "$J/xtask" "$other"; then echo "::error::binary accepted for another commit"; exit 1; fi
           echo "attested-tools: verified for $sha; tampered binary and wrong commit rejected" | tee -a "$GITHUB_STEP_SUMMARY"
 
