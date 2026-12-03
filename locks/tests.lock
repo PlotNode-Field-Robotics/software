@@ -714,9 +714,9 @@ rinzler::bin/rinzler runner::tests::checks_fail_closed_when_prepare_scan_fails_o
 rinzler::bin/rinzler runner::tests::checks_hand_the_bundle_and_the_judge_results_to_verify_evidence
 rinzler::bin/rinzler runner::tests::checks_record_outcome_exit_and_the_note_for_the_expected_check_only
 rinzler::bin/rinzler runner::tests::checks_runs_the_four_base_checks_with_the_judge_arguments
+rinzler::bin/rinzler runner::tests::containers_lists_every_container_or_says_why_not
 rinzler::bin/rinzler runner::tests::d115_check_tests_runs_as_the_judge_and_the_nightly_verdict_beside_it
 rinzler::bin/rinzler runner::tests::d115_mutation_entries_are_judged_by_the_nightly_verdict
-rinzler::bin/rinzler runner::tests::containers_lists_every_container_or_says_why_not
 rinzler::bin/rinzler runner::tests::describe_names_pid_and_command
 rinzler::bin/rinzler runner::tests::each_command_leads_its_own_process_group
 rinzler::bin/rinzler runner::tests::every_command_gets_the_entry_s_tmpdir_when_it_has_one
@@ -763,11 +763,11 @@ rinzler::bin/rinzler runner::tests::source_state_judge_reads_the_usage_text
 rinzler::bin/rinzler runner::tests::stamps_walk_to_the_given_depth_without_following_links
 rinzler::bin/rinzler runner::tests::stat_fields_count_from_the_last_parenthesis
 rinzler::bin/rinzler runner::tests::status_uid_reads_the_real_uid
+rinzler::bin/rinzler runner::tests::subdirs_lists_only_directories_sorted
 rinzler::bin/rinzler runner::tests::table_patch_flips_the_mode_of_one_path
 rinzler::bin/rinzler runner::tests::table_paths_are_plain_relative_paths
 rinzler::bin/rinzler runner::tests::table_targets_fails_closed
 rinzler::bin/rinzler runner::tests::table_targets_reads_every_listed_path_with_its_mode
-rinzler::bin/rinzler runner::tests::subdirs_lists_only_directories_sorted
 rinzler::bin/rinzler runner::tests::the_guard_names_what_started_after_it_and_returns_what_it_cannot_kill
 rinzler::bin/rinzler runner::tests::the_guard_sees_a_cargo_config_written_changed_or_removed
 rinzler::bin/rinzler runner::tests::the_guard_sees_a_new_docker_container
@@ -821,6 +821,7 @@ rinzler::bin/rinzler tests::num_parses_or_names_the_option
 rinzler::bin/rinzler tests::options_parse_strictly
 rinzler::bin/rinzler tests::read_and_write_round_trip
 rinzler::bin/rinzler tests::run_command_checks_its_options
+rinzler::bin/rinzler tests::run_command_needs_an_isolation_mode
 rinzler::bin/rinzler tests::run_command_needs_both_gate_binaries
 rinzler::bin/rinzler tests::scoreboard_fails_closed_on_an_escape
 rinzler::bin/rinzler tests::scoreboard_needs_readable_results
