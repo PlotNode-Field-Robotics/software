@@ -1,6 +1,6 @@
 # RINZLER: the gate attacks itself (issue #60, D-035 B).
 #
-# Nightly, on demand, and on pushes to its own branch. Job `zoo` applies
+# On every push to main, nightly, and on demand. Job `zoo` applies
 # every zoo/ entry (known-bad PR fixtures) to a scratch copy of a tree and
 # runs the gate's real check entry points on it (crates/rinzler), twice:
 #   - side `main`: main's tree, main's xtask + privacy-gate;
@@ -14,20 +14,28 @@
 #   - scoreboard: any entry its expected check lets through is a GRID BUG
 #     and fails the run with an R7 message;
 #   - last-run marker `rinzler-last-run` (last-run.json: sha, run id, run
-#     attempt, event, ref, finished_at, score, ok), kept 3 days, written even
-#     when the steps above fail (the run then fails too); uploaded only by a
+#     attempt, event, ref, finished_at, score, ok), kept 90 days (lint
+#     LONG_RETENTION), written even when the steps above fail (the run then fails too); uploaded only by a
 #     run on refs/heads/main.
 #
 # The judge (D-035 B, review-2 J-12.a; crates/flynn/src/rinzler.rs,
 # .github/actions/judge-guard) blocks every PR unless the newest completed
-# run of this workflow on main succeeded and its `rinzler-last-run` is at
-# most 36 h old and green (`xtask rinzler-fresh`). A PR that changes judge
+# run of this workflow on main succeeded, its `rinzler-last-run` is green,
+# and nothing the zoo verdict depends on changed on main since its commit
+# (`xtask rinzler-fresh`; owner decision 2026-12-03, on-merge-checks). So
+# every merge starts a run here (push to main, no path filter: a merge that
+# changes nothing relevant still refreshes the marker), and merges never
+# depend on the schedule, which is only a drift alarm. Several merges in a
+# row never cancel the run in progress (cancel-in-progress: false); GitHub
+# keeps one pending run per group and replaces it with the newest, so at
+# most one run and one pending run exist on main. A PR that changes judge
 # paths also needs a green `rinzler-pr-marker` from rinzler-pr.yml for
 # exactly its head (`xtask zoo-diff`, rule zoo-diff-not-run).
 #
 # PR runs (a PR's judge) are `rinzler-pr.yml`, never this file: here only
 # this repository's own commit runs. The judge accepts a `rinzler-last-run`
-# only from this file, on main, from a schedule or dispatch event.
+# only from this file, on refs/heads/main, from a push, schedule or dispatch
+# event.
 #
 # The unsealed path (tests and cargo-mutants on the runner, as rinzler-pr.yml
 # runs them) is `rinzler-native.yml`, a separate workflow on purpose: nothing
@@ -46,7 +54,7 @@ on:
     - cron: "23 7 * * *"
   workflow_dispatch:
   push:
-    branches: ["wip/s1-rinzler", "wip/s1-bundle"]
+    branches: [main]
 
 permissions: {}
 
@@ -56,7 +64,7 @@ defaults:
 
 concurrency:
   group: rinzler-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   zoo:
@@ -223,4 +231,4 @@ jobs:
           name: rinzler-last-run
           path: ${{ runner.temp }}/marker/last-run.json
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 90 # owner decision 2026-12-03: valid while main's content allows

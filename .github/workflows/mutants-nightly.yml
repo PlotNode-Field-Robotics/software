@@ -1,9 +1,14 @@
-# Nightly mutation testing on main (D-115).
+# Mutation testing on main (D-115), on every push to main.
 #
 # PRs run no mutation testing (the judge passes `check-tests --no-mutants`).
 # This workflow runs it on main instead, and the judge's guard job (shared
 # with SAILER's merge) blocks every PR while the newest completed run here is
-# red, or older than 36 h (`xtask mutants-fresh`, rule mutants-stale). A
+# red, or main changed since its commit what its plan would mutate (`xtask
+# mutants-fresh`, rule mutants-stale; owner decision 2026-12-03,
+# on-merge-checks). Every merge starts a run (push to main, no path filter:
+# a merge with nothing to mutate is a cheap mode=none run that refreshes the
+# marker); the schedule is only a drift alarm, nothing depends on it. Merges
+# in a row queue (cancel-in-progress: false; one pending run, the newest). A
 # valid FLYNN card for exactly a PR's head lets that PR pass with a warning
 # (the D-087 rule for RINZLER's nightly). Accepted trade-off (D-115): a weak
 # test can sit on main for up to a day.
@@ -15,8 +20,9 @@
 #            RINZLER's (crates/flynn/src/rinzler.rs, `xtask mutants-anchor`).
 #            mode=diff: mutate the code changed since it (the judge's plan:
 #            `xtask mutants-plan --base <anchor>`, diff and packages runs);
-#            mode=full: no green night (none, red, or older than the 3 days a
-#            marker is kept), or dispatched with full=true: the whole
+#            mode=full: no green night (none, red, or older than the 90 days a
+#            marker is kept), a mutants lock or build-steering file changed
+#            since it, or dispatched with full=true: the whole
 #            workspace (`mutants-run --full`), and rule 1 and D-058 still
 #            judged for every change since the floor (locks/mutants-floor.lock,
 #            B1 of the part-C review), so no change is ever anchored past
@@ -37,12 +43,14 @@
 #            the anchor). Any of them makes the run red. The marker
 #            `mutants-nightly-marker` (last-run.json: sha, run id, event,
 #            finished_at, anchor, counts, ok) is written whatever happened,
-#            kept 3 days (flynn::rinzler::MARKER_RETENTION_DAYS, the anchor's
-#            age limit); past that, the next night runs in full from the floor.
+#            kept 90 days (flynn::rinzler::MARKER_RETENTION_DAYS, the anchor's
+#            age limit; lint LONG_RETENTION); past that, the next run is a full
+#            one from the floor.
 #
-# Only this repository's code at the dispatched commit runs here, never PR
-# code: schedule and manual dispatch only. The judge accepts a marker only
-# from a run of this file on main (schedule or dispatch). No secrets; every
+# Only this repository's code at the pushed or dispatched commit runs here,
+# never PR code: push to main, schedule and manual dispatch only. The judge
+# accepts a marker only from a run of this file on refs/heads/main (push,
+# schedule or dispatch). No secrets; every
 # job has a read-only token.
 #
 # YAML because GitHub Actions requires it; the logic is crates/xtask
@@ -50,6 +58,8 @@
 name: mutants nightly
 
 on:
+  push:
+    branches: [main]
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:
@@ -257,4 +267,4 @@ jobs:
           name: mutants-nightly-marker
           path: ${{ runner.temp }}/marker/last-run.json
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 90 # owner decision 2026-12-03: valid while main's content allows
