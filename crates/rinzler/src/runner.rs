@@ -1462,6 +1462,13 @@ fn record_mutants_run(code: Option<i32>, out: &Path, ev: &Path, run: &str) -> Re
     Ok(())
 }
 
+/// `p` when it is a directory, else `alt` (an empty one of the entry's own,
+/// made by the caller): mounting cargo's directories never creates one in
+/// CARGO_HOME, which the isolation guard watches.
+fn dir_or(p: PathBuf, alt: PathBuf) -> PathBuf {
+    if p.is_dir() { p } else { alt }
+}
+
 /// As the judge's mutants-run does it (D-053): the judge's `xtask
 /// mutants-run` runs cargo-mutants (`cm`) here, every cargo call in a fresh
 /// container of the room image, and writes the evidence into `ev`.
@@ -1511,9 +1518,9 @@ fn sealed_mutants(
             "--state",
             &canon(&s.dir.join("mut-state"))?,
             "--registry",
-            &canon(&home.join("registry"))?,
+            &canon(&dir_or(home.join("registry"), s.dir.join("mut-registry")))?,
             "--git",
-            &canon(&home.join("git"))?,
+            &canon(&dir_or(home.join("git"), s.dir.join("mut-git")))?,
             "--name",
             &name,
             "--toolchain",
@@ -1933,12 +1940,20 @@ fn run_all_in(
             Some(g) => isolated(cfg, zoo, e, g, n),
             None => run_entry(cfg, zoo, e),
         };
-        eprintln!("rinzler: {} -> {:?}", r.id, r.status);
+        if r.status == Status::Error {
+            eprintln!("rinzler: {} -> Error: {}", r.id, truncate(&r.detail, 400));
+        } else {
+            eprintln!("rinzler: {} -> {:?}", r.id, r.status);
+        }
         rs.push(r);
     }
     if let Some(g) = &guard {
-        g.check()
-            .map_err(|err| format!("isolation, after the last entry: {err}"))?;
+        g.check().map_err(|err| {
+            // Also on stderr: callers send stdout (the annotations) elsewhere.
+            let m = format!("isolation, after the last entry: {err}");
+            eprintln!("rinzler: {m}");
+            m
+        })?;
     }
     Ok(rs)
 }
@@ -2147,14 +2162,15 @@ fn tree_changes(
         .collect()
 }
 
-/// The docker containers (`docker ps -aq`, all states) as one line, or why
-/// there is no list (no docker, or not reachable from this user).
+/// The running docker containers (`docker ps -q`; a stopped one runs
+/// nothing) as one line, or why there is no list (no docker, or not
+/// reachable from this user).
 fn containers(docker: Option<&Path>) -> String {
     let Some(d) = docker else {
         return "no docker".into();
     };
     let o = Command::new(d)
-        .args(["ps", "-aq", "--no-trunc"])
+        .args(["ps", "-q", "--no-trunc"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output();
@@ -5048,7 +5064,7 @@ exit $c
         let d = dir.join("docker");
         std::fs::write(
             &d,
-            "#!/bin/sh\n[ \"$*\" = 'ps -aq --no-trunc' ] || exit 9\nD=$(dirname \"$0\")\n[ -f \"$D/down\" ] && exit 1\ncat \"$D/ids\"\n",
+            "#!/bin/sh\n[ \"$*\" = 'ps -q --no-trunc' ] || exit 9\nD=$(dirname \"$0\")\n[ -f \"$D/down\" ] && exit 1\ncat \"$D/ids\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -5165,6 +5181,18 @@ exit $c
             Isolation::Cgroup(PathBuf::from("/c")).text(),
             "isolation: cgroup /c (cgroup.kill per entry) and process sweep"
         );
+    }
+
+    #[test]
+    fn dir_or_keeps_an_existing_directory_only() {
+        let root = iso_root("dir-or");
+        std::fs::write(root.join("f"), "").unwrap();
+        let alt = root.join("alt");
+        assert_eq!(dir_or(root.clone(), alt.clone()), root);
+        assert_eq!(dir_or(root.join("f"), alt.clone()), alt);
+        assert_eq!(dir_or(root.join("none"), alt.clone()), alt);
+        assert!(!root.join("none").exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
