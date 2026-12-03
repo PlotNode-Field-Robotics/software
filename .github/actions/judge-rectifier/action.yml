@@ -1,28 +1,45 @@
 # RECTIFIER hook (supply-chain policy). Shared by judge.yml (job rectifier)
 # and judge-selftest.yml, so the two cannot drift (`xtask lint-workflows`).
 #
-# Only when the PR changes a Cargo.toml or Cargo.lock (anywhere): runs
-# `cargo deny check` with main's policy (deny.toml at the repository root)
-# in the pinned toolbox image on the judge-sandbox network. The PR is read as
-# data: its files are checked out (never built or run), every `.cargo/`
-# directory, rust-toolchain file and deny.toml of the PR is removed, the
-# toolchain is pinned to main's, and the policy is passed by explicit path.
-# Fails closed: Cargo files changed but main has no deny.toml ("RECTIFIER not
-# configured"), a timeout, or cargo deny failing. Without Cargo changes it
-# passes and says so. `cargo vet --locked` runs in the same container with main's
-# supply-chain/ (config, audits, imports.lock) as the store, so a PR cannot add
-# exemptions to itself (supply-chain/ is a protected path; it needs a FLYNN card).
-# Until locks/toolbox.lock points at an image that ships cargo-vet, the step fails
-# closed with a message saying so. The self-test runs cargo vet too, with the
-# fixture's store (selftest-fixture/supply-chain/) in place of main's.
+# Two passes, each `cargo deny check` and `cargo vet --locked` in the pinned
+# toolbox image on the judge-sandbox network, each in its own container:
 #
-# Policy files are written by the RECTIFIER work package; this hook only
-# references them. selftest-fixture != "" (judge-selftest.yml only) reads the
-# base commit and the policy from that fixture directory instead of main.
+#   gate     when the PR changes a Cargo.toml or Cargo.lock (anywhere): the
+#            root manifest, with main's deny.toml and main's supply-chain/.
+#   product  (D-147) when the PR changes a Cargo.toml or Cargo.lock under the
+#            product root, or anything under its supply-chain/ directory: the
+#            product manifest, with main's locks/product/deny.toml and a
+#            cargo-vet store that main's `xtask vet-store` builds from main's
+#            locks/product/vet/ plus the exemptions the PR lists in the
+#            product's supply-chain/exemptions.toml (D-148). That file is the
+#            only policy input a PR has; xtask refuses anything in it but
+#            exemptions (rule product-vet-shape) and lists every exemption in
+#            the job summary. The target has no product root: the pass is
+#            skipped. It has one without Cargo.toml or Cargo.lock: it fails.
+#
+# The PR is read as data: its files are checked out (never built or run),
+# every `.cargo/` directory, rust-toolchain file and deny.toml of the PR is
+# removed, the toolchain is pinned to main's, and manifest, policy and store
+# are passed by explicit path. The product manifest's path is fixed here; no
+# file of the PR can name another. Main's policy is copied to a read-only
+# mount; cargo vet runs on a private copy of the store (it opens config.toml
+# read-write). What the containers print goes to the log between
+# `::stop-commands::` markers with a random token, so no text of the PR can
+# act as a workflow command.
+#
+# Fails closed: a pass is needed but main has no policy for it ("RECTIFIER
+# not configured"), a timeout, cargo deny or cargo vet failing. Without a
+# change that needs a pass it passes and says so.
+#
+# selftest-fixture != "" (judge-selftest.yml only): the base commit and the
+# policy are read from that fixture directory instead of main. A fixture
+# directory without a `base` file is a case of its parent directory: base and
+# policy come from the parent, and the case directory is copied over the
+# target's files (it counts as changed; `X.fixture` is laid down as `X`).
 #
 # Needs: main checked out with fetch-depth 0, `contents: read`.
 name: judge-rectifier
-description: cargo deny with main's policy when a PR changes Cargo manifests or the lockfile.
+description: cargo deny and cargo vet with main's policy when a PR changes Cargo manifests, a lockfile or the product's exemptions.
 inputs:
   fetch-ref:
     description: What to fetch from this repo, e.g. refs/pull/<n>/head or a full commit sha.
@@ -31,12 +48,12 @@ inputs:
     description: The full commit sha the fetched ref must resolve to.
     required: true
   selftest-fixture:
-    description: Empty in production. Fixture directory (base, policy) for judge-selftest.yml only.
+    description: Empty in production. Fixture directory (base, policy, optional case overlay) for judge-selftest.yml only.
     required: true
 runs:
   using: composite
   steps:
-    - name: Which Cargo files does the target change?
+    - name: Which dependency files does the target change?
       id: scope
       shell: bash
       env:
@@ -46,6 +63,9 @@ runs:
         REPO: ${{ github.repository }}
       run: |
         set -euo pipefail
+        # The product workspace root (flynn::protected::PRODUCT_ROOT; xtask
+        # vet-store refuses another word). Paths below it are joined at run time.
+        PRODUCT=flynnos
         [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad expected sha"; exit 1; }
         [[ "$FETCH_REF" =~ ^(refs/pull/[0-9]+/head|[0-9a-f]{40})$ ]] || { echo "::error::bad fetch ref"; exit 1; }
         export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
@@ -54,9 +74,15 @@ runs:
           "+$FETCH_REF:refs/remotes/rectifier-target"
         [ "$(git rev-parse refs/remotes/rectifier-target)" = "$EXPECTED_SHA" ] || { echo "::error::target moved"; exit 1; }
         bash "$GITHUB_ACTION_PATH/../judge-tools/fixture-gate.sh" "$GITHUB_WORKFLOW_REF" "$FIXTURE" "$GITHUB_REPOSITORY"
+        overlay=""
         if [ -n "$FIXTURE" ]; then
           [[ "$FIXTURE" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ && "$FIXTURE" != *..* ]] || { echo "::error::bad fixture path"; exit 1; }
           P="$GITHUB_WORKSPACE/$FIXTURE"
+          if [ ! -f "$P/base" ]; then
+            # A case of its parent fixture: files laid over the target.
+            overlay="$P"; P=$(dirname "$P")
+            [ -d "$overlay" ] || { echo "::error::no such fixture case"; exit 1; }
+          fi
           base=$(head -c 40 "$P/base")
         else
           P="$GITHUB_WORKSPACE"
@@ -65,37 +91,121 @@ runs:
           base=$(git merge-base refs/remotes/origin/main "$EXPECTED_SHA")
         fi
         [[ "$base" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no merge base"; exit 1; }
-        git -c core.quotePath=true diff --no-ext-diff --no-renames --name-only "$base" "$EXPECTED_SHA" -- \
-          | { grep -E '(^|/)Cargo\.(toml|lock)$' || true; } > "$W/cargo-files.txt"
-        if [ ! -s "$W/cargo-files.txt" ]; then
+        git -c core.quotePath=true diff --no-ext-diff --no-renames --name-only "$base" "$EXPECTED_SHA" -- > "$W/changed.txt"
+        if [ -n "$overlay" ]; then
+          (cd "$overlay" && find . -type f | sed 's|^\./||; s|\.fixture$||' | LC_ALL=C sort) >> "$W/changed.txt"
+        fi
+        { grep -E '(^|/)Cargo\.(toml|lock)$' "$W/changed.txt" || true; } > "$W/cargo-files.txt"
+        # Product pass: a Cargo file at any depth under the product root, or
+        # anything under its supply-chain/ (git quotes an unusual path: `"`).
+        { grep -E "^\"?$PRODUCT/((.*/)?Cargo\.(toml|lock)|supply-chain/.*)\"?\$" "$W/changed.txt" || true; } > "$W/product-files.txt"
+        gate=false; product=false
+        [ ! -s "$W/cargo-files.txt" ] || gate=true
+        [ ! -s "$W/product-files.txt" ] || product=true
+        if [ "$gate" = false ] && [ "$product" = false ]; then
           {
-            echo "RECTIFIER: no Cargo.toml or Cargo.lock change; dependency policy not needed"
-            echo "cargo vet: not needed either (no Cargo change)"
+            echo "RECTIFIER: no Cargo.toml, Cargo.lock or product exemption change; dependency policy not needed"
+            echo "cargo vet: not needed either (no such change)"
           } | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "needed=false" >> "$GITHUB_OUTPUT"
+          {
+            echo "needed=false"
+            echo "gate=false"
+            echo "product=false"
+          } >> "$GITHUB_OUTPUT"
           exit 0
         fi
-        { echo "RECTIFIER: Cargo files changed:"; sed 's/^/- /' "$W/cargo-files.txt" | head -50; } | tee -a "$GITHUB_STEP_SUMMARY"
-        if [ ! -f "$P/deny.toml" ] || [ -L "$P/deny.toml" ]; then
-          echo "::error title=RECTIFIER not configured::Cargo files changed, but main has no deny.toml, so the dependency policy cannot be checked (fail closed)"
-          exit 1
+        if [ "$gate" = true ]; then
+          { echo "RECTIFIER: Cargo files changed:"; sed 's/^/- /' "$W/cargo-files.txt" | head -50; } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ ! -f "$P/deny.toml" ] || [ -L "$P/deny.toml" ]; then
+            echo "::error title=RECTIFIER not configured::Cargo files changed, but main has no deny.toml, so the dependency policy cannot be checked (fail closed)"
+            exit 1
+          fi
+          cp -- "$P/deny.toml" "$W/policy/deny.toml"
+          { [ -f "$P/supply-chain/config.toml" ] && [ ! -L "$P/supply-chain" ] && [ ! -L "$P/supply-chain/config.toml" ]; } \
+            || { echo "::error title=RECTIFIER not configured::Cargo files changed, but main has no supply-chain/config.toml, so cargo vet cannot run (fail closed)"; exit 1; }
+          cp -R -P -- "$P/supply-chain" "$W/policy/supply-chain"
         fi
-        cp -- "$P/deny.toml" "$W/policy/deny.toml"
-        { [ -f "$P/supply-chain/config.toml" ] && [ ! -L "$P/supply-chain" ] && [ ! -L "$P/supply-chain/config.toml" ]; } \
-          || { echo "::error title=RECTIFIER not configured::Cargo files changed, but main has no supply-chain/config.toml, so cargo vet cannot run (fail closed)"; exit 1; }
-        cp -R -P -- "$P/supply-chain" "$W/policy/supply-chain"
         toolchain=$(sed -n 's/^channel *= *"\([0-9A-Za-z.-]*\)".*/\1/p' rust-toolchain.toml | head -1)
         [ -n "$toolchain" ] || { echo "::error::cannot read main's toolchain"; exit 1; }
         # The target as plain files, minus everything that could steer cargo or the policy.
         git -c core.hooksPath=/dev/null worktree add -q --detach "$W/src" "$EXPECTED_SHA"
         rm -f "$W/src/.git"
+        if [ -n "$overlay" ]; then
+          cp -a "$overlay/." "$W/src/"
+          # A fixture keeps a crate's manifest as Cargo.toml.fixture: under its real
+          # name the judge's source scan would take the fixture for a package.
+          (cd "$overlay" && find . -type f -name '*.fixture') | while IFS= read -r f; do
+            mv -- "$W/src/$f" "$W/src/${f%.fixture}"
+          done
+        fi
         find "$W/src" -name .cargo -prune -exec rm -rf {} +
         find "$W/src" \( -name 'rust-toolchain' -o -name 'rust-toolchain.toml' -o -name 'deny.toml' -o -name '.deny.toml' \) -delete
+        if [ "$product" = true ]; then
+          echo "RECTIFIER: $(wc -l < "$W/product-files.txt") product dependency file(s) changed" | tee -a "$GITHUB_STEP_SUMMARY"
+          sed 's/^/- /' "$W/product-files.txt" | head -50
+          if [ ! -e "$W/src/$PRODUCT" ] && [ ! -L "$W/src/$PRODUCT" ]; then
+            echo "RECTIFIER: the target has no product workspace; product pass not needed" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo skipped > "$W/product-status"
+            product=false
+          else
+            # Main's product policy, copied exactly as the gate's is.
+            D="$P/locks/product"
+            { [ -f "$D/deny.toml" ] && [ -f "$D/vet/config.toml" ] \
+                && [ ! -L "$P/locks" ] && [ ! -L "$D" ] && [ ! -L "$D/deny.toml" ] && [ ! -L "$D/vet" ] && [ ! -L "$D/vet/config.toml" ]; } \
+              || {
+                echo unconfigured > "$W/product-status"
+                echo "::error title=RECTIFIER not configured::product dependency files changed, but main has no locks/product/deny.toml and locks/product/vet/config.toml, so the product's dependencies cannot be checked (fail closed)"
+                exit 1
+              }
+            mkdir "$W/policy/product"
+            cp -- "$D/deny.toml" "$W/policy/product/deny.toml"
+            cp -R -P -- "$D/vet" "$W/policy/product/vet"
+          fi
+        fi
         chmod -R a+rX "$W/src" "$W/policy"
+        needed=false
+        if [ "$gate" = true ] || [ "$product" = true ]; then needed=true; fi
         {
-          echo "needed=true"
+          echo "needed=$needed"
+          echo "gate=$gate"
+          echo "product=$product"
+          echo "product-root=$PRODUCT"
           echo "toolchain=$toolchain"
         } >> "$GITHUB_OUTPUT"
+
+    # Main's xtask (attested build, or built here) for the product's vet store.
+    - id: tools
+      if: steps.scope.outputs.product == 'true'
+      uses: ./.github/actions/judge-tools
+      with:
+        packages: xtask
+
+    - name: The product's cargo vet store (main's policy plus the PR's exemptions)
+      if: steps.scope.outputs.product == 'true'
+      shell: bash
+      env:
+        J: ${{ steps.tools.outputs.dir }}
+        DIGESTS: ${{ steps.tools.outputs.digests }}
+        PRODUCT: ${{ steps.scope.outputs.product-root }}
+      run: |
+        set -uo pipefail
+        set +e # the step's shell is `bash -e`; the status file and the verdict come after the failure
+        W="$RUNNER_TEMP/rectifier"
+        (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) || { echo "::error::xtask changed since build"; exit 1; }
+        # The PR's exemptions file is read as data; the store is written by
+        # xtask alone. Its output lists every exemption between stop-commands
+        # markers (a note cannot act as a workflow command).
+        "$J/xtask" vet-store --base "$W/policy/product/vet" --src "$W/src" --product-root "$PRODUCT" \
+          --out "$W/policy/product/store" --summary "$W/product-exemptions.md" > "$W/product-store.log"
+        rc=$?
+        cat "$W/product-store.log"
+        if [ "$rc" -ne 0 ]; then
+          echo store-refused > "$W/product-status"
+          echo "::error title=RECTIFIER::the product's cargo vet store could not be built (exit $rc; the reason is above)"
+          exit 1
+        fi
+        cat "$W/product-exemptions.md" >> "$GITHUB_STEP_SUMMARY"
+        chmod -R a+rX "$W/policy"
 
     - id: sandbox
       if: steps.scope.outputs.needed == 'true'
@@ -110,6 +220,9 @@ runs:
         NETWORK: ${{ steps.sandbox.outputs.network }}
         DNS_ARGS: ${{ steps.sandbox.outputs.dns-args }}
         TOOLCHAIN: ${{ steps.scope.outputs.toolchain }}
+        GATE: ${{ steps.scope.outputs.gate }}
+        PRODUCT_PASS: ${{ steps.scope.outputs.product }}
+        PRODUCT: ${{ steps.scope.outputs.product-root }}
       run: |
         set -uo pipefail
         set +e # the step's shell is `bash -e`; keep going to the hard kill and the verdict
@@ -117,27 +230,56 @@ runs:
         [[ "$IMAGE" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ && "$NETWORK" =~ ^[a-z0-9-]+$ && "$TOOLCHAIN" =~ ^[0-9A-Za-z.-]+$ ]] \
           || { echo "::error::bad inputs"; exit 1; }
         [[ "$DNS_ARGS" =~ ^(--dns\ [0-9.]+\ ?)+$ ]] || { echo "::error::bad sandbox dns"; exit 1; }
+        [[ "$PRODUCT" =~ ^[a-z0-9]+$ ]] || { echo "::error::bad product root"; exit 1; }
         read -ra dns <<< "$DNS_ARGS"
-        n="judge-rectifier-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-        timeout --signal TERM --kill-after 20s 15m \
-          docker run --rm --init --name "$n" --network "$NETWORK" "${dns[@]}" --user 10001:10001 \
-          --cap-drop ALL --security-opt no-new-privileges \
-          --pids-limit 1024 --memory 4g --memory-swap 4g --cpus "$(nproc)" \
-          --tmpfs /tmp:rw,nosuid,nodev,size=512m \
-          -e "RUSTUP_TOOLCHAIN=$TOOLCHAIN" -e CARGO_TERM_COLOR=never \
-          -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= \
-          -e CARGO_BUILD_RUSTC_WRAPPER= -e CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER= \
-          -e CARGO_BUILD_RUSTC=rustc \
-          --mount "type=bind,src=$W/src,dst=/src,readonly" \
-          --mount "type=bind,src=$W/policy,dst=/policy,readonly" \
-          --mount "type=bind,src=$ACTION_DIR/in-container.sh,dst=/judge/rectifier.sh,readonly" \
-          --entrypoint bash "$IMAGE" /judge/rectifier.sh
-        rc=$?
-        docker rm -f "$n" > /dev/null 2>&1 || true
-        if [ "$rc" -ne 0 ]; then
-          echo "::error title=RECTIFIER::dependency policy check failed (exit $rc)"
-          exit 1
+        # One pass in one container. cargo's and the tools' output names the
+        # PR's crates and quotes its manifests: it is printed between
+        # stop-commands markers (stderr folded into stdout, so the order holds).
+        run_pass() {
+          local pass=$1 n="judge-rectifier-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$1" tok rc
+          tok=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+          [[ "$tok" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::no stop-commands token"; return 1; }
+          echo "::stop-commands::$tok"
+          timeout --signal TERM --kill-after 20s 15m \
+            docker run --rm --init --name "$n" --network "$NETWORK" "${dns[@]}" --user 10001:10001 \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --pids-limit 1024 --memory 4g --memory-swap 4g --cpus "$(nproc)" \
+            --tmpfs /tmp:rw,nosuid,nodev,size=512m \
+            -e "RUSTUP_TOOLCHAIN=$TOOLCHAIN" -e CARGO_TERM_COLOR=never \
+            -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= \
+            -e CARGO_BUILD_RUSTC_WRAPPER= -e CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER= \
+            -e CARGO_BUILD_RUSTC=rustc \
+            --mount "type=bind,src=$W/src,dst=/src,readonly" \
+            --mount "type=bind,src=$W/policy,dst=/policy,readonly" \
+            --mount "type=bind,src=$ACTION_DIR/in-container.sh,dst=/judge/rectifier.sh,readonly" \
+            --entrypoint bash "$IMAGE" /judge/rectifier.sh "$pass" "$PRODUCT" 2>&1 | tee "$W/$pass.log"
+          rc=${PIPESTATUS[0]}
+          echo
+          echo "::$tok::"
+          docker rm -f "$n" > /dev/null 2>&1 || true
+          return "$rc"
+        }
+        if [ "$GATE" = true ]; then
+          run_pass gate
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "::error title=RECTIFIER::dependency policy check failed (exit $rc)"
+            exit 1
+          fi
+          echo "RECTIFIER: cargo deny and cargo vet --locked passed with main's policy" | tee -a "$GITHUB_STEP_SUMMARY"
         fi
-        {
-          echo "RECTIFIER: cargo deny and cargo vet --locked passed with main's policy"
-        } | tee -a "$GITHUB_STEP_SUMMARY"
+        if [ "$PRODUCT_PASS" = true ]; then
+          run_pass product
+          rc=$?
+          case "$rc" in
+            0) echo passed > "$W/product-status" ;;
+            21) echo deny-failed > "$W/product-status" ;;
+            25) echo vet-failed > "$W/product-status" ;;
+            *) echo failed > "$W/product-status" ;;
+          esac
+          if [ "$rc" -ne 0 ]; then
+            echo "::error title=RECTIFIER::product dependency policy check failed (exit $rc)"
+            exit 1
+          fi
+          echo "RECTIFIER: product workspace: cargo deny and cargo vet --locked passed with main's product policy and the exemptions listed above" | tee -a "$GITHUB_STEP_SUMMARY"
+        fi
