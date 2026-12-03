@@ -27,7 +27,11 @@
 //! which `guard-check` prints into the run summary.
 //!
 //! Paths that differ from a protected path only by letter case, and
-//! non-ASCII paths, are refused outright: no card can approve them.
+//! non-ASCII paths, are refused outright: no card can approve them. So is
+//! a path whose first component is the product root (`flynn::protected::
+//! PRODUCT_ROOT`, D-147) in another letter case, under its own rule id
+//! `product-root-case`: on a case-folding file system it would land in the
+//! product workspace, where code needs no card.
 //!
 //! The block is lifted for exactly that head sha. A new commit changes the
 //! head, so the card no longer matches (void). `weakening` is reported for
@@ -213,12 +217,31 @@ pub fn fresh_or_carded(
 /// Rule id of the "protected change without a valid card" refusal.
 pub const NO_GUARD_CARD: &str = "no-guard-card";
 
+/// The error lines for paths no card can approve: the heading, then at most
+/// 20 paths. A refusal with a rule id of its own (`product-root-case`,
+/// D-147) comes first and flush left, so that its annotation carries that
+/// id (`main.rs` reads the id from the start of a line); tree refusals and
+/// the older path refusals follow, indented.
+fn refusal_errors(tree: Vec<String>, paths: Vec<(protected::Class, String)>) -> Vec<String> {
+    let (ruled, plain): (Vec<_>, Vec<_>) = paths
+        .into_iter()
+        .partition(|(class, _)| *class == protected::Class::ProductRootCase);
+    let ruled = ruled.into_iter().map(|(_, reason)| reason);
+    let plain = tree
+        .into_iter()
+        .chain(plain.into_iter().map(|(_, reason)| reason))
+        .map(|r| format!("  {r}"));
+    let mut errs = vec!["PR adds paths that no guard card can approve:".to_string()];
+    errs.extend(ruled.chain(plain).take(20));
+    errs
+}
+
 pub fn check(i: &Input) -> Result<Outcome, Vec<String>> {
     let prot = protected::parse(i.protected_text);
     if prot.is_empty() {
         return Err(vec!["protected-paths list is empty".into()]);
     }
-    let mut refused = match i.git.tree_entries(i.head.as_str()) {
+    let tree_refused = match i.git.tree_entries(i.head.as_str()) {
         Ok(entries) => tree_refusals(&entries),
         // flynn's tree listing refuses non-blob entries (a gitlink).
         Err(e) => vec![format!(
@@ -226,15 +249,15 @@ pub fn check(i: &Input) -> Result<Outcome, Vec<String>> {
             truncate(&e, 200)
         )],
     };
-    refused.extend(protected::refused(i.changed, &prot));
-    if !refused.is_empty() {
-        let mut errs = vec!["PR adds paths that no guard card can approve:".to_string()];
-        errs.extend(refused.into_iter().take(20).map(|r| format!("  {r}")));
-        return Err(errs);
+    let path_refused = protected::refusals(i.changed, &prot);
+    if !tree_refused.is_empty() || !path_refused.is_empty() {
+        return Err(refusal_errors(tree_refused, path_refused));
     }
     let mut hits = protected::hits(i.changed, &prot);
     // D-061/D-101: new or changed build scripts, manifest `build` keys and
-    // proc-macro crates (with what they reach), anywhere.
+    // proc-macro crates (with what they reach), anywhere. D-147: under the
+    // product root only a custom test harness and a build script that names
+    // a link argument (D-153) count; see `flynn::buildscript`.
     match flynn::buildscript::hits(i.git, i.base.as_str(), i.head.as_str(), i.changed) {
         Ok(extra) => {
             let seen: std::collections::BTreeSet<String> = hits.iter().cloned().collect();
@@ -955,6 +978,298 @@ mod tests {
         let o = check(&inp).unwrap();
         assert!(o.guarded);
         assert_eq!(o.protected_paths, 2);
+    }
+
+    // ---- D-147: the product workspace -------------------------------
+
+    /// The repository's own protected list.
+    const LIST: &str = include_str!("../../../locks/protected-paths.txt");
+
+    /// guard-check with no card over a change that writes `files` on top of
+    /// a base that holds [`LIST`]. Returns the verdict and the head sha.
+    fn judge(files: &[(&str, &str)]) -> (Result<Outcome, Vec<String>>, String) {
+        let dir = tempdir("guard-product");
+        git(&dir, &["init", "-q"]);
+        write(&dir, "locks/protected-paths.txt", LIST);
+        write(&dir, "docs/a.md", "a\n");
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "base"]);
+        let base = git(&dir, &["rev-parse", "HEAD"]);
+        for (p, t) in files {
+            write(&dir, p, t);
+        }
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "head"]);
+        let head = git(&dir, &["rev-parse", "HEAD"]);
+        let changed_raw = git(&dir, &["diff", "--no-renames", "--name-only", &base, &head]);
+        let changed: Vec<&str> = changed_raw.lines().collect();
+        let g = Git::work_tree(dir.to_str().unwrap());
+        let (b, h) = (Sha::parse(&base).unwrap(), Sha::parse(&head).unwrap());
+        let k = TestKey::sk(3);
+        let out = check(&Input {
+            git: &g,
+            base: &b,
+            head: &h,
+            protected_text: LIST,
+            changed: &changed,
+            pr: 7,
+            comments: &[],
+            repo_comments: &[],
+            repo_comments_since: 0,
+            bot_id: BOT,
+            allowed: &signers(&k),
+            pinned_fp: "",
+            now: T0,
+        });
+        (out, head)
+    }
+
+    /// The whole no-card refusal for exactly `paths`, in this order.
+    fn no_card(head: &str, paths: &[&str]) -> Vec<String> {
+        let mut v = vec![format!(
+            "no-guard-card: PR changes {} gate-protected path(s) and has no valid FLYNN KEY guard card for head {head}:",
+            paths.len()
+        )];
+        v.extend(paths.iter().map(|p| format!("  {p}")));
+        v.push("no guard card comment on this PR (see docs/gate.md, FLYNN KEY)".into());
+        v
+    }
+
+    const PKG: &str = "[package]\nname = \"p\"\n";
+    const PM: &str = "[package]\nname = \"pm\"\n[lib]\nproc-macro = true\n";
+
+    /// D-147, D-149: a product crate with a build script, a proc macro, a
+    /// `[lib]` table and its Cargo files needs no card (PR 2 of D-147).
+    #[test]
+    fn product_workspace_needs_no_card() {
+        let (out, _) = judge(&[
+            (
+                "flynnos/Cargo.toml",
+                "[workspace]\nmembers = [\"crates/*\"]\n",
+            ),
+            ("flynnos/Cargo.lock", "version = 4\n"),
+            ("flynnos/supply-chain/exemptions.toml", "\n"),
+            (
+                "flynnos/crates/p/Cargo.toml",
+                "[package]\nname = \"p\"\nbuild = \"build.rs\"\n[lib]\nname = \"p\"\n[build-dependencies]\npm = { path = \"../pm\" }\n",
+            ),
+            ("flynnos/crates/p/build.rs", "fn main() {}\n"),
+            ("flynnos/crates/p/src/lib.rs", "#[test]\nfn t() {}\n"),
+            ("flynnos/crates/pm/Cargo.toml", PM),
+            ("flynnos/crates/pm/src/lib.rs", "// pm\n"),
+        ]);
+        assert_eq!(out, Ok(Outcome::unguarded()));
+    }
+
+    /// S2: the same crate anywhere that only looks like the product root
+    /// is refused without a card, with the stable rule id.
+    #[test]
+    fn product_exemption_does_not_leak() {
+        // (root, its `build.rs` is on the list: listed paths come first).
+        for (root, listed) in [
+            ("flynnos-evil", false),
+            ("flynnosx", false),
+            ("x/flynnos", false),
+            ("crates/flynnos", true),
+            ("crates/exp-zoo", true),
+        ] {
+            let f = |p: &str| format!("{root}/{p}");
+            let (out, head) = judge(&[
+                (&f("p/Cargo.toml"), PKG),
+                (&f("p/build.rs"), "fn main() {}\n"),
+                (&f("pm/Cargo.toml"), PM),
+                (&f("pm/src/lib.rs"), "// pm\n"),
+            ]);
+            let (manifest, script) = (f("p/Cargo.toml"), f("p/build.rs"));
+            let first: [&str; 2] = if listed {
+                [&script, &manifest]
+            } else {
+                [&manifest, &script]
+            };
+            assert_eq!(
+                out,
+                Err(no_card(
+                    &head,
+                    &[first[0], first[1], &f("pm/Cargo.toml"), &f("pm/src/lib.rs")]
+                )),
+                "{root}"
+            );
+        }
+        // A fixture directory of the same name is inside a protected crate.
+        let (out, head) = judge(&[(
+            "crates/xtask/tests/fixtures/ws/flynnos/crates/p/build.rs",
+            "fn main() {}\n",
+        )]);
+        assert_eq!(
+            out,
+            Err(no_card(
+                &head,
+                &["crates/xtask/tests/fixtures/ws/flynnos/crates/p/build.rs"]
+            ))
+        );
+    }
+
+    /// Section 4: the list still cards what steers the product build from
+    /// outside Cargo's own files.
+    #[test]
+    fn product_cargo_config_gitattributes_and_toolchain_need_a_card() {
+        for p in [
+            "flynnos/.cargo/config.toml",
+            "flynnos/.gitattributes",
+            "flynnos/crates/p/.gitattributes",
+            "flynnos/rust-toolchain.toml",
+            "flynnos/rust-toolchain",
+        ] {
+            let (out, head) = judge(&[(p, "x\n"), ("flynnos/crates/p/src/lib.rs", "// p\n")]);
+            assert_eq!(out, Err(no_card(&head, &[p])), "{p}");
+        }
+    }
+
+    /// Review B2, D-153: a custom test harness and a link argument in a
+    /// build script keep their card under the product root.
+    #[test]
+    fn product_custom_harness_and_link_arg_need_a_card() {
+        let (out, head) = judge(&[
+            (
+                "flynnos/crates/p/Cargo.toml",
+                "[package]\nname = \"p\"\n[[test]]\nname = \"it\"\nharness = false\n",
+            ),
+            ("flynnos/crates/p/tests/it.rs", "fn main() {}\n"),
+            ("flynnos/crates/q/Cargo.toml", "[package]\nname = \"q\"\n"),
+            ("flynnos/crates/q/src/lib.rs", "// q\n"),
+        ]);
+        assert_eq!(
+            out,
+            Err(no_card(
+                &head,
+                &[
+                    "flynnos/crates/p/Cargo.toml",
+                    "flynnos/crates/p/tests/it.rs"
+                ]
+            ))
+        );
+        for directive in ["cargo::rustc-link-arg", "cargo:rustc-link-arg-tests"] {
+            let script = format!("fn main() {{ println!(\"{directive}=-nostartfiles\"); }}\n");
+            let (out, head) = judge(&[
+                ("flynnos/crates/p/Cargo.toml", PKG),
+                ("flynnos/crates/p/build.rs", &script),
+                ("flynnos/crates/p/src/lib.rs", "// p\n"),
+            ]);
+            assert_eq!(
+                out,
+                Err(no_card(
+                    &head,
+                    &["flynnos/crates/p/Cargo.toml", "flynnos/crates/p/build.rs"]
+                )),
+                "{directive}"
+            );
+        }
+    }
+
+    /// D-147: a first component that is the product root in another letter
+    /// case is refused under rule `product-root-case`; no card can approve
+    /// it, and flynn refuses to make one.
+    #[test]
+    fn product_root_case_variant_is_refused_with_its_rule_id() {
+        for p in [
+            "Flynnos/Cargo.toml",
+            "FLYNNOS/crates/p/src/lib.rs",
+            "Flynnos/.cargo/config.toml",
+        ] {
+            let (out, _) = judge(&[(p, "x\n"), ("docs/b.md", "b\n")]);
+            assert_eq!(
+                out,
+                Err(vec![
+                    "PR adds paths that no guard card can approve:".to_string(),
+                    format!(
+                        "product-root-case: {p}: its first component differs from the product root `flynnos` only by letter case (refused)"
+                    ),
+                ]),
+                "{p}"
+            );
+        }
+        assert_eq!(protected::PRODUCT_ROOT_CASE, "product-root-case");
+        // The exact root, and a look-alike in another case, are not this rule.
+        let (out, _) = judge(&[
+            ("flynnos/crates/p/src/lib.rs", "// p\n"),
+            ("Flynnos-evil/a.md", "a\n"),
+            ("crates/exp-zoo/Flynnos/a.md", "a\n"),
+        ]);
+        assert_eq!(out, Ok(Outcome::unguarded()));
+        // flynn cannot compute a card for it.
+        let dir = tempdir("guard-product-card");
+        git(&dir, &["init", "-q"]);
+        write(&dir, "locks/protected-paths.txt", LIST);
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "base"]);
+        let base = git(&dir, &["rev-parse", "HEAD"]);
+        write(&dir, "Flynnos/Cargo.toml", "[workspace]\n");
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "head"]);
+        let head = git(&dir, &["rev-parse", "HEAD"]);
+        let g = Git::work_tree(dir.to_str().unwrap());
+        assert_eq!(
+            manifest::compute(&g, &base, &head).unwrap_err(),
+            "refused paths: product-root-case: Flynnos/Cargo.toml: its first component differs from the product root `flynnos` only by letter case (refused)"
+        );
+    }
+
+    /// The rule-id line comes first and flush left; the others keep their
+    /// order and indent; 20 path lines at most.
+    #[test]
+    fn refusal_errors_put_rule_id_lines_first() {
+        use protected::Class;
+        let tree = vec!["a: symlink (refused anywhere)".to_string()];
+        let paths = vec![
+            (Class::CaseVariant, "LOCKS/x: case".to_string()),
+            (
+                Class::ProductRootCase,
+                "product-root-case: Flynnos/a: why".to_string(),
+            ),
+            (Class::NonAscii, "b: non-ASCII".to_string()),
+            (
+                Class::ProductRootCase,
+                "product-root-case: FLYNNOS/b: why".to_string(),
+            ),
+        ];
+        assert_eq!(
+            refusal_errors(tree.clone(), paths),
+            [
+                "PR adds paths that no guard card can approve:",
+                "product-root-case: Flynnos/a: why",
+                "product-root-case: FLYNNOS/b: why",
+                "  a: symlink (refused anywhere)",
+                "  LOCKS/x: case",
+                "  b: non-ASCII",
+            ]
+        );
+        // Without a rule-id line: exactly the old shape.
+        assert_eq!(
+            refusal_errors(
+                tree,
+                vec![(Class::CaseVariant, "LOCKS/x: case".to_string())]
+            ),
+            [
+                "PR adds paths that no guard card can approve:",
+                "  a: symlink (refused anywhere)",
+                "  LOCKS/x: case",
+            ]
+        );
+        // A tree refusal whose path looks like a rule id stays indented.
+        let spoof = vec!["product-root-case: x: symlink (refused anywhere)".to_string()];
+        assert_eq!(
+            refusal_errors(spoof, vec![])[1],
+            "  product-root-case: x: symlink (refused anywhere)"
+        );
+        let many: Vec<String> = (0..30).map(|n| format!("t{n}: symlink")).collect();
+        let e = refusal_errors(
+            many,
+            vec![(Class::ProductRootCase, "product-root-case: F/a: why".into())],
+        );
+        assert_eq!(e.len(), 21);
+        assert_eq!(e[1], "product-root-case: F/a: why");
+        assert_eq!(e[2], "  t0: symlink");
+        assert_eq!(e[20], "  t18: symlink");
     }
 
     #[test]
