@@ -9,10 +9,14 @@
 //!   only from what this card computes from git ([`manifest::compute`]),
 //!   never from the manifest it was handed. The manifest supplies only
 //!   `base`/`head` (to compute from) and the validated `created`, `expires`
-//!   and `nonce`.
+//!   and `nonce`;
+//! - a `flynn-guard/2` card that waives checks opens with a boxed
+//!   "THIS CARD WAIVES CHECKS" block: its ids (validated against the fixed
+//!   vocabulary) with their texts from code, and the check table it binds,
+//!   compared with `locks/checks.toml` at base read from git.
 
 use crate::git::Git;
-use crate::manifest::{self, Approval, Computed, DELETED, Manifest};
+use crate::manifest::{self, Approval, Computed, DELETED, Manifest, Waive};
 use crate::util::{self, needs_escape};
 
 /// Files bigger than this (either side) are summarized, not shown.
@@ -32,6 +36,55 @@ pub const NOT_FOR_APPROVAL: &str =
 pub const VERDICT_OK: &str = "Sign only if every line above is what you expect.";
 pub const VERDICT_NO: &str =
     "DO NOT SIGN: this card could not be checked against the repository, or it differs.";
+
+/// Owner decision 2026-12-03 d087-automatic: every card says so.
+pub const D087_LINE: &str =
+    "D-087: this card also passes a red or stale nightly for this head (automatic for every card).";
+
+/// The table a waiver card binds, read from git at `base`: problems for
+/// the card's check, and whether waivers are only in shadow on main.
+fn waiver_table(g: &Git, base: &str, w: &Waive) -> (Vec<String>, bool) {
+    match crate::checks::at(g, base) {
+        Err(e) => (vec![format!("waiver: {e}")], false),
+        Ok((_, d)) if d != w.checks => (
+            vec![format!(
+                "waiver: the card's check table is not {} at base ({d})",
+                crate::checks::PATH
+            )],
+            false,
+        ),
+        Ok((t, _)) => (vec![], t.waivers == crate::checks::State::Shadow),
+    }
+}
+
+/// The boxed block at the top of a card that waives checks.
+pub fn waive_box(w: &Waive, head: &str, shadow: bool) -> Vec<String> {
+    let mut body = vec![
+        "THIS CARD WAIVES CHECKS".to_string(),
+        format!(
+            "The judge passes these checks for head {} even when they fail:",
+            short(head)
+        ),
+    ];
+    for id in &w.ids {
+        let what = crate::checks::lookup(id).map_or("(unknown check)", |d| d.what);
+        body.push(format!("  {id:<14} {what}"));
+    }
+    body.push(format!(
+        "check table {} ({} at base)",
+        w.checks,
+        crate::checks::PATH
+    ));
+    if shadow {
+        body.push("Waivers are in shadow on main: the judge only reports them.".into());
+    }
+    let width = body.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    let rule = format!("+{}+", "-".repeat(width + 2));
+    let mut out = vec![rule.clone()];
+    out.extend(body.iter().map(|l| format!("| {l:<width$} |")));
+    out.push(rule);
+    out
+}
 
 fn short(sha: &str) -> &str {
     &sha[..sha.len().min(12)]
@@ -61,17 +114,26 @@ pub fn render_with(m: &Manifest, g: &Git, pr: Option<u64>, phrase: Option<&str>)
         o.push_str(&cap(s).0);
         o.push('\n');
     };
-    let (c, problems): (Option<Computed>, Vec<String>) =
-        match manifest::compute(g, &m.base, &m.head) {
-            Ok(c) => {
-                let mm = manifest::mismatches(m, &c);
-                (Some(c), mm)
-            }
-            Err(e) => (
-                None,
-                vec![format!("could not compute the change from git: {e}")],
-            ),
-        };
+    let compute = match m.waive {
+        Some(_) => manifest::compute_any,
+        None => manifest::compute,
+    };
+    let (c, mut problems): (Option<Computed>, Vec<String>) = match compute(g, &m.base, &m.head) {
+        Ok(c) => {
+            let mm = manifest::mismatches(m, &c);
+            (Some(c), mm)
+        }
+        Err(e) => (
+            None,
+            vec![format!("could not compute the change from git: {e}")],
+        ),
+    };
+    let mut shadow = false;
+    if let Some(w) = &m.waive {
+        let (p, s) = waiver_table(g, &m.base, w);
+        problems.extend(p);
+        shadow = s;
+    }
     let ok = c.is_some() && problems.is_empty();
 
     let title = match c.as_ref().map(|c| c.approval) {
@@ -81,6 +143,11 @@ pub fn render_with(m: &Manifest, g: &Git, pr: Option<u64>, phrase: Option<&str>)
     };
     line(title);
     line(&"=".repeat(title.chars().count()));
+    if let Some(w) = &m.waive {
+        for l in waive_box(w, &m.head, shadow) {
+            line(&l);
+        }
+    }
     match &c {
         Some(c) => {
             line(&format!(
@@ -190,10 +257,14 @@ pub fn render_with(m: &Manifest, g: &Git, pr: Option<u64>, phrase: Option<&str>)
     line("");
     line("After you sign, SAILER still needs your approval in the `guard-approve`");
     line("environment (GitHub Mobile) before it merges.");
+    line(D087_LINE);
     line("");
     match &c {
         Some(c) => {
             line("Protected files changed:");
+            if c.files.is_empty() {
+                line("  none (this card only waives checks)");
+            }
             for f in &c.files {
                 let what = if f.new == DELETED {
                     "DELETED".to_string()
@@ -205,6 +276,12 @@ pub fn render_with(m: &Manifest, g: &Git, pr: Option<u64>, phrase: Option<&str>)
         }
         None => {
             line("Protected files the manifest claims (NOT checked against git):");
+            if let Some(ch) = &m.change {
+                line(&format!(
+                    "  {} file(s), fingerprint {}",
+                    ch.files, ch.fingerprint
+                ));
+            }
             for f in &m.files {
                 line(&format!("  {}", f.path));
             }
@@ -277,6 +354,9 @@ pub fn render_with(m: &Manifest, g: &Git, pr: Option<u64>, phrase: Option<&str>)
             c.files.len()
         )),
         None => line("  files        unknown (not computed)"),
+    }
+    if let Some(w) = &m.waive {
+        line(&format!("  waives       {}", w.ids.join(", ")));
     }
     match pr {
         Some(n) => line(&format!("  PR           #{n}")),

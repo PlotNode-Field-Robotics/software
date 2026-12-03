@@ -110,6 +110,7 @@ BEHAVIOUR (zoo-diff): zoo empty: B not active\n\
 \n\
 After you sign, SAILER still needs your approval in the `guard-approve`\n\
 environment (GitHub Mobile) before it merges.\n\
+D-087: this card also passes a red or stale nightly for this head (automatic for every card).\n\
 \n\
 Protected files changed:\n\
 \x20 locks/a.lock  (mode 100644  {digest})\n\

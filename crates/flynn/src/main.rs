@@ -3,7 +3,7 @@
 
 use flynn::approval::{self, Envelope};
 use flynn::git::Git;
-use flynn::manifest::{self, DEFAULT_TTL, MAX_TTL, Manifest, NAMESPACE};
+use flynn::manifest::{self, DEFAULT_TTL, Manifest, NAMESPACE, WAIVER_DEFAULT_TTL};
 use flynn::signers::AllowedSigners;
 use flynn::{approve, card, comment, miracle, sign, util};
 use std::collections::BTreeMap;
@@ -12,11 +12,14 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: flynn <command>
   approve PR-NUMBER|HEAD-SHA [--key KEY.pub] [--out FILE] [--expires-hours 72] [--remote URL]
-          [--format flynn-guard/1|grid-approval/1]
+          [--format flynn-guard/1|flynn-guard/2|grid-approval/1] [--waive ID,ID]
                                     fetch main and the PR from GitHub into a fresh
                                     repository, compute the manifest, show the card,
                                     then (with --key) sign it with Touch ID;
-                                    grid-approval/1 (the envelope) needs --key
+                                    grid-approval/1 (the envelope) needs --key;
+                                    flynn-guard/2 signs one fingerprint of the change;
+                                    --waive (flynn-guard/2) names waivable checks the
+                                    judge passes for this head (24 h default, 72 h max)
   manifest --base REV --head REV [--repo .] [--expires-hours 72] [--out FILE]
            base = the merge base with main: $(git merge-base origin/main HEAD)
   card MANIFEST [--repo .]          the card, for inspection only (NOT FOR APPROVAL)
@@ -96,7 +99,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
     match cmd {
         "manifest" => {
             let a = args(raw, &["base", "head", "repo", "expires-hours", "out"], 0)?;
-            let ttl = ttl(&a)?;
+            let ttl = ttl(&a, false)?;
             let git = Git::work_tree(a.get_or("repo", "."));
             let c = manifest::compute(&git, a.get("base")?, a.get("head")?)?;
             let m = Manifest::new(c, util::now_unix()?, ttl, util::random_nonce()?)?;
@@ -123,10 +126,14 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             println!("{}", card::NOT_FOR_APPROVAL);
         }
         "approve" => {
-            let a = args(raw, &["key", "out", "expires-hours", "remote", "format"], 1)?;
+            let a = args(
+                raw,
+                &["key", "out", "expires-hours", "remote", "format", "waive"],
+                1,
+            )?;
             let target = approve::parse_target(&a.pos[0]).map_err(Fail::Usage)?;
             let envelope = approve_format(&a)?;
-            let ttl = ttl(&a)?;
+            let ttl = ttl(&a, a.opts.contains_key("waive"))?;
             let remote = a.get_or("remote", approve::OFFICIAL_REMOTE);
             approve::check_signing_remote(remote, a.opts.contains_key("key"))
                 .map_err(Fail::Usage)?;
@@ -183,6 +190,9 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     m.head,
                     m.expires
                 );
+                if let Some(w) = &m.waive {
+                    println!("  waives: {}", w.ids.join(", "));
+                }
             }
             if let Ok(e) = Envelope::parse(&text) {
                 println!(
@@ -222,7 +232,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     )
                 })?;
             }
-            println!("{}", approval::phrase::code_phrase(text.as_bytes()));
+            println!("{}", approval::phrase::phrase_for(&text));
         }
         "recovery-enrolment" => {
             let a = args(raw, &["pub"], 0)?;
@@ -290,20 +300,42 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
     Ok(())
 }
 
-/// `--format`: true for `grid-approval/1` (the envelope), false for
-/// `flynn-guard/1` (the default until the migration card, MIGRATION.md).
-/// The envelope's `who` is the signing key, so it needs `--key`.
-fn approve_format(a: &Args) -> Result<bool, Fail> {
-    match a.opts.get("format").map(String::as_str) {
-        None | Some(manifest::FORMAT) => Ok(false),
-        Some(approval::FORMAT) if a.opts.contains_key("key") => Ok(true),
-        Some(approval::FORMAT) => Err(Fail::Usage(format!(
+/// What `flynn approve` signs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Format {
+    /// `flynn-guard/1` (the default until the migration card, MIGRATION.md).
+    V1,
+    /// `flynn-guard/2`: the fingerprint, with these waived checks (maybe none).
+    V2(Vec<String>),
+    /// `grid-approval/1`, the envelope.
+    Envelope,
+}
+
+/// `--format` and `--waive`. The envelope's `who` is the signing key, so it
+/// needs `--key`. `--waive` means `flynn-guard/2`, and refuses unknown and
+/// never-waivable check ids.
+fn approve_format(a: &Args) -> Result<Format, Fail> {
+    let waive = match a.opts.get("waive") {
+        Some(w) => Some(flynn::checks::parse_waive_arg(w).map_err(Fail::Usage)?),
+        None => None,
+    };
+    match (a.opts.get("format").map(String::as_str), waive) {
+        (None | Some(manifest::FORMAT_V2), Some(ids)) => Ok(Format::V2(ids)),
+        (Some(_), Some(_)) => Err(Fail::Usage(format!(
+            "--waive needs --format {}",
+            manifest::FORMAT_V2
+        ))),
+        (None | Some(manifest::FORMAT), None) => Ok(Format::V1),
+        (Some(manifest::FORMAT_V2), None) => Ok(Format::V2(vec![])),
+        (Some(approval::FORMAT), None) if a.opts.contains_key("key") => Ok(Format::Envelope),
+        (Some(approval::FORMAT), None) => Err(Fail::Usage(format!(
             "--format {} needs --key (the envelope names its signer)",
             approval::FORMAT
         ))),
-        Some(other) => Err(Fail::Usage(format!(
-            "--format must be {} or {}, not {:?}",
+        (Some(other), None) => Err(Fail::Usage(format!(
+            "--format must be {}, {} or {}, not {:?}",
             manifest::FORMAT,
+            manifest::FORMAT_V2,
             approval::FORMAT,
             util::escape(other)
         ))),
@@ -319,19 +351,25 @@ fn pub_path(key: &Path) -> PathBuf {
     }
 }
 
-/// `--expires-hours` (default 72 h), bounded by `MAX_TTL`.
-fn ttl(a: &Args) -> Result<i64, Fail> {
+/// `--expires-hours`: default 72 h, at most 7 days; for a card that waives
+/// checks default 24 h, at most 72 h (owner decision 2026-12-03
+/// waiver-lifetime).
+fn ttl(a: &Args, waives: bool) -> Result<i64, Fail> {
+    let (default, max) = match waives {
+        true => (WAIVER_DEFAULT_TTL, manifest::WAIVER_MAX_TTL),
+        false => (DEFAULT_TTL, manifest::MAX_TTL),
+    };
     let Some(h) = a.opts.get("expires-hours") else {
-        return Ok(DEFAULT_TTL);
+        return Ok(default);
     };
     let hours: i64 = h
         .parse()
         .map_err(|_| Fail::Usage("--expires-hours: not a number".into()))?;
     let ttl = hours.saturating_mul(3600);
-    if ttl <= 0 || ttl > MAX_TTL {
+    if ttl <= 0 || ttl > max {
         return Err(Fail::Usage(format!(
             "--expires-hours must be 1..={}",
-            MAX_TTL / 3600
+            max / 3600
         )));
     }
     Ok(ttl)
@@ -346,28 +384,45 @@ fn approve_in(
     ttl: i64,
     work: &Path,
     tty: Option<std::fs::File>,
-    envelope: bool,
+    format: Format,
 ) -> Result<(), Fail> {
     let f = approve::fetch(work, remote, target)?;
-    let c = manifest::compute(&f.git, &f.base, &f.head)?;
-    // An envelope names its signer: the FLYNN KEY given with --key.
-    let signer = match envelope {
-        true => Some(miracle::flynn_fingerprint(&read(
-            &pub_path(Path::new(a.get("key")?)).to_string_lossy(),
-        )?)?),
-        false => None,
+    let (created, nonce) = (util::now_unix()?, util::random_nonce()?);
+    let (text, m, ns) = match &format {
+        Format::V2(ids) if ids.is_empty() => {
+            let c = manifest::compute(&f.git, &f.base, &f.head)?;
+            let m = Manifest::new_v2(c, None, created, ttl, nonce)?;
+            (m.to_canonical(), m, NAMESPACE)
+        }
+        // A waiver card binds the check table at the merge base, and may
+        // cover a change with no protected path.
+        Format::V2(ids) => {
+            let (_, checks) = flynn::checks::at(&f.git, &f.base)
+                .map_err(|e| format!("cannot waive checks: {e}"))?;
+            let c = manifest::compute_any(&f.git, &f.base, &f.head)?;
+            let waive = manifest::Waive {
+                checks,
+                ids: ids.clone(),
+            };
+            let m = Manifest::new_v2(c, Some(waive), created, ttl, nonce)?;
+            (m.to_canonical(), m, NAMESPACE)
+        }
+        _ => {
+            // An envelope names its signer: the FLYNN KEY given with --key.
+            let signer = match format {
+                Format::Envelope => Some(miracle::flynn_fingerprint(&read(
+                    &pub_path(Path::new(a.get("key")?)).to_string_lossy(),
+                )?)?),
+                _ => None,
+            };
+            let c = manifest::compute(&f.git, &f.base, &f.head)?;
+            approval::card::approval_text(c, signer.as_deref(), created, ttl, nonce)?
+        }
     };
-    let (text, m, ns) = approval::card::approval_text(
-        c,
-        signer.as_deref(),
-        util::now_unix()?,
-        ttl,
-        util::random_nonce()?,
-    )?;
     let default_out = format!("flynn-pr-{}.json", f.pr);
     let out = a.get_or("out", &default_out).to_string();
     std::fs::write(&out, &text).map_err(|e| format!("{out}: {e}"))?;
-    let phrase = approval::phrase::code_phrase(text.as_bytes());
+    let phrase = approval::phrase::phrase_for(&text);
     let card = card::render_with(&m, &f.git, Some(f.pr), Some(&phrase));
     let mut head = String::new();
     head.push_str(&format!(
@@ -396,11 +451,7 @@ fn approve_in(
         );
         return Ok(());
     };
-    if !card.trim_end().ends_with(card::VERDICT_OK) {
-        return Err(Fail::Check(
-            "the card does not match the repository; refusing to sign".into(),
-        ));
-    }
+    signable(&card)?;
     approve::confirm(tty, f.pr)?;
     // Sign the exact bytes the card was drawn from (in memory, on stdin),
     // never the file on disk.
@@ -411,6 +462,16 @@ fn approve_in(
         util::escape(&out),
         util::escape(&sig)
     );
+    Ok(())
+}
+
+/// Sign only a card that ends in the OK verdict.
+fn signable(card: &str) -> Result<(), Fail> {
+    if !card.trim_end().ends_with(card::VERDICT_OK) {
+        return Err(Fail::Check(
+            "the card does not match the repository; refusing to sign".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -526,20 +587,20 @@ mod tests {
     fn approve_format_choices() {
         let fmt = |v: &[&str]| {
             let raw: Vec<String> = v.iter().map(|s| s.to_string()).collect();
-            match args(&raw, &["format", "key"], 0).and_then(|a| approve_format(&a)) {
+            match args(&raw, &["format", "key", "waive"], 0).and_then(|a| approve_format(&a)) {
                 Ok(b) => Ok(b),
                 Err(Fail::Usage(m)) | Err(Fail::Check(m)) => Err(m),
             }
         };
-        assert_eq!(fmt(&[]), Ok(false));
-        assert_eq!(fmt(&["--format", "flynn-guard/1"]), Ok(false));
+        assert_eq!(fmt(&[]), Ok(Format::V1));
+        assert_eq!(fmt(&["--format", "flynn-guard/1"]), Ok(Format::V1));
         assert_eq!(
             fmt(&["--format", "flynn-guard/1", "--key", "k.pub"]),
-            Ok(false)
+            Ok(Format::V1)
         );
         assert_eq!(
             fmt(&["--format", "grid-approval/1", "--key", "k.pub"]),
-            Ok(true)
+            Ok(Format::Envelope)
         );
         assert!(
             fmt(&["--format", "grid-approval/1"])
@@ -547,5 +608,93 @@ mod tests {
                 .contains("needs --key")
         );
         assert!(fmt(&["--format", "x"]).unwrap_err().contains("not \"x\""));
+    }
+
+    fn opts(v: &[&str]) -> Args {
+        let raw: Vec<String> = v.iter().map(|s| s.to_string()).collect();
+        match args(&raw, &["format", "key", "waive", "expires-hours"], 0) {
+            Ok(a) => a,
+            Err(_) => panic!("bad test args"),
+        }
+    }
+
+    fn msg(r: Result<impl std::fmt::Debug, Fail>) -> String {
+        match r {
+            Ok(v) => panic!("expected an error, got {v:?}"),
+            Err(Fail::Usage(m)) | Err(Fail::Check(m)) => m,
+        }
+    }
+
+    #[test]
+    fn approve_format_v2_and_waivers() {
+        let f = |v: &[&str]| approve_format(&opts(v));
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            f(&["--format", "flynn-guard/2"]).ok(),
+            Some(Format::V2(vec![]))
+        );
+        assert_eq!(
+            f(&["--waive", "zoo-diff,tests"]).ok(),
+            Some(Format::V2(ids(&["tests", "zoo-diff"])))
+        );
+        assert_eq!(
+            f(&["--waive", "lint", "--format", "flynn-guard/2"]).ok(),
+            Some(Format::V2(ids(&["lint"])))
+        );
+        for other in ["flynn-guard/1", "grid-approval/1"] {
+            assert_eq!(
+                msg(f(&["--waive", "lint", "--format", other, "--key", "k"])),
+                "--waive needs --format flynn-guard/2"
+            );
+        }
+        assert_eq!(
+            msg(f(&["--waive", "privacy"])),
+            "--waive: waive.ids: privacy is never waivable"
+        );
+        assert_eq!(
+            msg(f(&["--waive", "nope"])),
+            "--waive: waive.ids: unknown check \"nope\""
+        );
+        assert_eq!(
+            msg(f(&["--format", "x"])),
+            "--format must be flynn-guard/1, flynn-guard/2 or grid-approval/1, not \"x\""
+        );
+    }
+
+    #[test]
+    fn ttl_defaults_and_limits() {
+        let t = |v: &[&str], w: bool| ttl(&opts(v), w);
+        assert_eq!(t(&[], false).ok(), Some(72 * 3600));
+        assert_eq!(t(&[], true).ok(), Some(24 * 3600));
+        assert_eq!(t(&["--expires-hours", "168"], false).ok(), Some(168 * 3600));
+        assert_eq!(t(&["--expires-hours", "72"], true).ok(), Some(72 * 3600));
+        assert_eq!(t(&["--expires-hours", "1"], true).ok(), Some(3600));
+        assert_eq!(
+            msg(t(&["--expires-hours", "169"], false)),
+            "--expires-hours must be 1..=168"
+        );
+        assert_eq!(
+            msg(t(&["--expires-hours", "73"], true)),
+            "--expires-hours must be 1..=72"
+        );
+        assert_eq!(
+            msg(t(&["--expires-hours", "0"], true)),
+            "--expires-hours must be 1..=72"
+        );
+        assert_eq!(
+            msg(t(&["--expires-hours", "x"], false)),
+            "--expires-hours: not a number"
+        );
+    }
+
+    #[test]
+    fn only_a_matching_card_is_signable() {
+        assert!(signable(&format!("x\n{}\n", card::VERDICT_OK)).is_ok());
+        assert!(signable(card::VERDICT_OK).is_ok());
+        assert_eq!(
+            msg(signable(&format!("x\n{}\n", card::VERDICT_NO))),
+            "the card does not match the repository; refusing to sign"
+        );
+        assert!(signable("").is_err());
     }
 }

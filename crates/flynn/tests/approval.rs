@@ -2017,10 +2017,12 @@ fn cli_recovery_enrolment_and_approve_format() {
         err.contains("--format grid-approval/1 needs --key"),
         "{err}"
     );
-    let (c, _, err) = flynn(&["approve", "7", "--format", "flynn-guard/2"], &d);
+    let (c, _, err) = flynn(&["approve", "7", "--format", "flynn-guard/3"], &d);
     assert_eq!(c, 2);
     assert!(
-        err.contains("--format must be flynn-guard/1 or grid-approval/1, not \"flynn-guard/2\""),
+        err.contains(
+            "--format must be flynn-guard/1, flynn-guard/2 or grid-approval/1, not \"flynn-guard/3\""
+        ),
         "{err}"
     );
     // Accepted formats go on to the remote check (here: a fetch from nowhere).
