@@ -404,31 +404,52 @@ impl Scanner {
     }
 
     /// A raw commit object: every header and the message get every rule, except
-    /// the random base64 body of a signature header's armor
-    /// (`git::split_signature_armor`), which the structural rules would misread
-    /// (a VIN-shaped run in an SSH signature). That body still gets the literal
-    /// lists (canaries, private ids), raw and decoded; if it decodes to text (no
-    /// real signature does), that text gets every rule.
+    /// the base64 body of a signature header's armor
+    /// (`git::split_signature_armor_blocks`), which the structural rules would
+    /// misread (a VIN-shaped run in an SSH signature), and then only when the
+    /// body decodes to a well-formed signature of the kind its BEGIN line
+    /// claims (review-final F7: an SSHSIG blob or OpenPGP signature packets,
+    /// every length field using exactly the bytes there are). Such a body
+    /// still gets the literal lists (canaries, private ids), raw and decoded,
+    /// and every rule over the printable runs of its decoded bytes (text in
+    /// an opaque field). Any other body gets every rule, raw and decoded.
     fn scan_commit(&mut self, label: &str, raw: &str) {
-        let (rest, armor) = git::split_signature_armor(raw);
+        let (rest, blocks) = git::split_signature_armor_blocks(raw);
         self.scan_text(label, &rest, false, true);
-        if armor.trim().is_empty() {
-            return;
-        }
-        self.scan_text(label, &armor, false, false);
-        // The base64 body without an OpenPGP checksum line (`=XXXX`) or padding.
-        let body: String = armor
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.starts_with('='))
-            .collect::<String>();
-        match text::base64_decode(body.trim_end_matches('=').as_bytes()) {
-            Some(b) => match text::texty(&b) {
-                Some(t) => self.scan_text(label, &t, false, true),
-                None => self.scan_text(label, &String::from_utf8_lossy(&b), false, false),
-            },
-            // Not one base64 body: not a real signature, so every rule applies.
-            None => self.scan_text(label, &armor, false, true),
+        for b in blocks {
+            self.scan_text(label, &b.body, false, false);
+            // The base64 body without an OpenPGP checksum line (`=XXXX`) or padding.
+            let body: String = b
+                .body
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.starts_with('='))
+                .collect::<String>();
+            match text::base64_decode(body.trim_end_matches('=').as_bytes()) {
+                Some(d) if git::well_formed_signature(&b.begin, &d) => {
+                    let runs = text::printable_runs(&d, text::MIN_RUN).join("\n");
+                    self.scan_text(label, &runs, false, true);
+                    self.scan_text(label, &String::from_utf8_lossy(&d), false, false);
+                }
+                Some(d) => {
+                    // Not a real signature: every rule, on the armor and on
+                    // what it decodes to.
+                    self.scan_text(label, &b.body, false, true);
+                    match text::texty(&d) {
+                        Some(t) => self.scan_text(label, &t, false, true),
+                        None => self.scan_text(label, &String::from_utf8_lossy(&d), false, true),
+                    }
+                    if d.len() >= text::MIN_EMBEDDED
+                        && (image::sniff(&d, "").is_some() || text::compressed_magic(&d))
+                    {
+                        for h in self.embedded(&d) {
+                            self.push(label, 0, &body, h);
+                        }
+                    }
+                }
+                // Not one base64 body: not a real signature, so every rule applies.
+                None => self.scan_text(label, &b.body, false, true),
+            }
         }
     }
 

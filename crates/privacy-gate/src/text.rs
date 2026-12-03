@@ -466,6 +466,41 @@ pub fn texty(b: &[u8]) -> Option<String> {
 /// constant is code, a real embedded file is longer.
 pub const MIN_EMBEDDED: usize = 16;
 
+/// Shortest printable run in decoded binary that is scanned as text (an
+/// email can be this short).
+pub const MIN_RUN: usize = 6;
+
+/// The domain of SSH's vendor algorithm names (`<name>` at openssh.com, RFC 4251
+/// 4.2). Kept apart from the names so this file holds no address shape.
+pub const OPENSSH_DOMAIN: &str = "@openssh.com";
+/// SSH algorithm names that keys and signatures carry in clear, before
+/// [`OPENSSH_DOMAIN`]: protocol constants, never an address.
+pub const OPENSSH_NAMES: [&str; 6] = [
+    "sk-ecdsa-sha2-nistp256",
+    "sk-ssh-ed25519",
+    "webauthn-sk-ecdsa-sha2-nistp256",
+    "ssh-ed25519-cert-v01",
+    "ecdsa-sha2-nistp256-cert-v01",
+    "sk-ecdsa-sha2-nistp256-cert-v01",
+];
+
+/// Runs of at least `min` printable ASCII characters in `bytes`, with the
+/// SSH algorithm names of [`OPENSSH_NAMES`] cut back to the bare name (a
+/// security key's public key blob holds one; it is not an address).
+pub fn printable_runs(bytes: &[u8], min: usize) -> Vec<String> {
+    bytes
+        .split(|b| !(0x20..=0x7e).contains(b))
+        .filter(|r| r.len() >= min)
+        .map(|r| {
+            let mut s = String::from_utf8_lossy(r).into_owned();
+            for n in OPENSSH_NAMES {
+                s = s.replace(&format!("{n}{OPENSSH_DOMAIN}"), n);
+            }
+            s
+        })
+        .collect()
+}
+
 fn classify(b: Vec<u8>) -> Option<View> {
     if let Some(t) = texty(&b) {
         Some(View::Text(t))
@@ -474,7 +509,11 @@ fn classify(b: Vec<u8>) -> Option<View> {
     {
         Some(View::Binary(b))
     } else {
-        None
+        // Review-final F7: text between binary bytes (`\xff\x00` before an
+        // email) is still text. The runs are joined with a separator no
+        // rule matches across.
+        let runs = printable_runs(&b, MIN_RUN);
+        (!runs.is_empty()).then(|| View::Text(runs.join(" | ")))
     }
 }
 
@@ -1059,8 +1098,29 @@ mod tests {
         );
         // A bare magic number (short byte array) is not an embedded file.
         assert!(decode_views("[0xFF, 0xD8, 0xFF, 0xE1]").is_empty());
-        // Random-looking key material is neither.
-        assert!(decode_views("AAAAC3NzaC1lZDI1NTE5AAAAIOf3kQ9").is_empty());
+        // Key material is no embedded file; its printable runs (here the
+        // algorithm name) are text to scan (review-final F7).
+        let v = decode_views("AAAAC3NzaC1lZDI1NTE5AAAAIOf3kQ9");
+        assert!(
+            !v.is_empty()
+                && v.iter()
+                    .all(|x| matches!(x, View::Text(t) if t == "ssh-ed25519")),
+            "{}",
+            v.len()
+        );
+        // Binary bytes around text: the runs, joined so no rule spans two.
+        let wrapped = [
+            &b"\xff\x00"[..],
+            b"hello world",
+            b"\x01",
+            b"second run",
+            b"\xfe",
+        ]
+        .concat();
+        assert!(
+            matches!(classify(wrapped), Some(View::Text(t)) if t == "hello world | second run")
+        );
+        assert!(classify(vec![0xff, 0, b'a', b'b', 1]).is_none());
         assert_eq!(base64_decode(b"YWJj").as_deref(), Some(&b"abc"[..]));
         assert_eq!(base64_decode(b"YW_-").map(|v| v.len()), Some(3));
         assert!(base64_decode(b"YW!j").is_none());

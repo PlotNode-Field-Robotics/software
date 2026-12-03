@@ -312,6 +312,16 @@ fn armor_edge(content: &str, edge: &str) -> bool {
     content.starts_with(edge) && content.ends_with("-----") && content.contains("SIGNATURE")
 }
 
+/// One armored signature in a commit header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArmorBlock {
+    /// The `-----BEGIN ...-----` text (which kind of signature it claims).
+    pub begin: String,
+    /// Its base64 body lines, line for line with the object (every other
+    /// line blank), so findings keep the object's line numbers.
+    pub body: String,
+}
+
 /// Split a raw commit object into `(rest, armor)`, line for line (both keep the
 /// object's line count; each line is in exactly one, the other has it blank).
 ///
@@ -326,8 +336,30 @@ fn armor_edge(content: &str, edge: &str) -> bool {
 /// Fails closed: armor that does not end inside its header puts the whole
 /// object back in `rest`.
 pub fn split_signature_armor(commit: &str) -> (String, String) {
+    let (rest, blocks) = split_signature_armor_blocks(commit);
+    let n = rest.split('\n').count();
+    let mut lines = vec![""; n];
+    for b in &blocks {
+        for (i, l) in b.body.split('\n').enumerate() {
+            if !l.is_empty() {
+                lines[i] = l;
+            }
+        }
+    }
+    let armor = if blocks.is_empty() {
+        String::new()
+    } else {
+        lines.join("\n")
+    };
+    (rest, armor)
+}
+
+/// [`split_signature_armor`], one [`ArmorBlock`] per signature (review-final
+/// F7: each body is judged on its own).
+pub fn split_signature_armor_blocks(commit: &str) -> (String, Vec<ArmorBlock>) {
     let lines: Vec<&str> = commit.split('\n').collect();
-    let mut armor_at = vec![false; lines.len()];
+    let mut armor_at: Vec<Option<usize>> = vec![None; lines.len()];
+    let mut begins: Vec<String> = vec![];
     let mut in_sig = false;
     let mut in_armor = false;
     for (i, line) in lines.iter().enumerate() {
@@ -338,7 +370,7 @@ pub fn split_signature_armor(commit: &str) -> (String, String) {
             c
         } else {
             if in_armor {
-                return (commit.to_string(), String::new());
+                return (commit.to_string(), vec![]);
             }
             let (name, value) = line.split_once(' ').unwrap_or((line, ""));
             in_sig = SIG_HEADERS.contains(&name);
@@ -354,24 +386,178 @@ pub fn split_signature_armor(commit: &str) -> (String, String) {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
             {
-                armor_at[i] = true;
+                armor_at[i] = Some(begins.len() - 1);
             }
         } else if armor_edge(content, "-----BEGIN ") {
             in_armor = true;
+            begins.push(content.to_string());
         }
     }
     if in_armor {
-        return (commit.to_string(), String::new());
+        return (commit.to_string(), vec![]);
     }
-    let pick = |want: bool| {
-        lines
-            .iter()
-            .zip(&armor_at)
-            .map(|(l, a)| if *a == want { *l } else { "" })
-            .collect::<Vec<_>>()
-            .join("\n")
+    let rest = lines
+        .iter()
+        .zip(&armor_at)
+        .map(|(l, a)| if a.is_none() { *l } else { "" })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let blocks = begins
+        .into_iter()
+        .enumerate()
+        .map(|(k, begin)| ArmorBlock {
+            begin,
+            body: lines
+                .iter()
+                .zip(&armor_at)
+                .map(|(l, a)| if *a == Some(k) { *l } else { "" })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        })
+        .collect();
+    (rest, blocks)
+}
+
+/// Review-final F7: does `bytes` (a decoded armor body) have the exact
+/// structure of the signature its BEGIN line claims? Only such a body may
+/// skip the structural rules; anything else gets every rule.
+pub fn well_formed_signature(begin: &str, bytes: &[u8]) -> bool {
+    if begin.contains("SSH SIGNATURE") {
+        well_formed_sshsig(bytes)
+    } else if begin.contains("PGP SIGNATURE") {
+        well_formed_pgp_signature(bytes)
+    } else {
+        false
+    }
+}
+
+/// A length-prefixed SSH wire string.
+fn ssh_string<'a>(b: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let n = u32::from_be_bytes(b.get(..4)?.try_into().ok()?) as usize;
+    let s = b.get(4..4usize.checked_add(n)?)?;
+    *b = &b[4 + n..];
+    Some(s)
+}
+
+/// An SSHSIG blob as git signs commits (PROTOCOL.sshsig): magic, version 1,
+/// a public key of a known type, namespace `git`, no reserved data, sha256
+/// or sha512, and a signature of a known type, every length-prefixed field
+/// using exactly the bytes there are.
+pub fn well_formed_sshsig(bytes: &[u8]) -> bool {
+    // Vendor names (`<name>` at openssh.com), matched without the domain (this file
+    // holds no address shape).
+    let vendor = |t: &[u8]| -> Option<Vec<u8>> {
+        t.strip_suffix(crate::text::OPENSSH_DOMAIN.as_bytes())
+            .map(<[u8]>::to_vec)
     };
-    (pick(false), pick(true))
+    let key_fields = |t: &[u8]| -> Option<usize> {
+        Some(match (t, vendor(t).as_deref()) {
+            (b"ssh-ed25519", _) => 1,
+            (_, Some(b"sk-ssh-ed25519")) => 2,
+            (b"ecdsa-sha2-nistp256" | b"ecdsa-sha2-nistp384" | b"ecdsa-sha2-nistp521", _) => 2,
+            (_, Some(b"sk-ecdsa-sha2-nistp256")) => 3,
+            (b"ssh-rsa", _) => 2,
+            _ => return None,
+        })
+    };
+    let inner = || -> Option<bool> {
+        let mut b = bytes.strip_prefix(b"SSHSIG")?;
+        let version = u32::from_be_bytes(b.get(..4)?.try_into().ok()?);
+        b = &b[4..];
+        let mut key = ssh_string(&mut b)?;
+        let namespace = ssh_string(&mut b)?;
+        let reserved = ssh_string(&mut b)?;
+        let hash = ssh_string(&mut b)?;
+        let mut sig = ssh_string(&mut b)?;
+        let kt = ssh_string(&mut key)?;
+        for _ in 0..key_fields(kt)? {
+            ssh_string(&mut key)?;
+        }
+        let st = ssh_string(&mut sig)?;
+        let sk = st.starts_with(b"sk-");
+        let sig_ok = matches!(
+            st,
+            b"ssh-ed25519"
+                | b"ecdsa-sha2-nistp256"
+                | b"ecdsa-sha2-nistp384"
+                | b"ecdsa-sha2-nistp521"
+                | b"rsa-sha2-256"
+                | b"rsa-sha2-512"
+        ) || matches!(
+            vendor(st).as_deref(),
+            Some(b"sk-ssh-ed25519" | b"sk-ecdsa-sha2-nistp256")
+        );
+        ssh_string(&mut sig)?;
+        // A security key signature ends with its flags byte and counter.
+        let tail = if sk { 5 } else { 0 };
+        Some(
+            version == 1
+                && namespace == b"git"
+                && reserved.is_empty()
+                && matches!(hash, b"sha256" | b"sha512")
+                && key.is_empty()
+                && sig_ok
+                && sig.len() == tail
+                && b.is_empty(),
+        )
+    };
+    inner() == Some(true)
+}
+
+/// One or more OpenPGP signature packets (RFC 9580, tag 2, version 3 to 6),
+/// old or new header format, definite lengths only, using exactly the
+/// bytes there are.
+pub fn well_formed_pgp_signature(bytes: &[u8]) -> bool {
+    let mut b = bytes;
+    let mut packets = 0;
+    while let Some(&h) = b.first() {
+        if h & 0x80 == 0 {
+            return false;
+        }
+        let (tag, len, hdr): (u8, usize, usize) = if h & 0x40 != 0 {
+            let Some(&l0) = b.get(1) else { return false };
+            let (len, hdr) = match l0 {
+                0..=191 => (usize::from(l0), 2),
+                192..=223 => match b.get(2) {
+                    Some(&l1) => ((usize::from(l0) - 192) * 256 + usize::from(l1) + 192, 3),
+                    None => return false,
+                },
+                255 => match b.get(2..6) {
+                    Some(x) => (u32::from_be_bytes([x[0], x[1], x[2], x[3]]) as usize, 6),
+                    None => return false,
+                },
+                // Partial body lengths: never in a detached signature.
+                _ => return false,
+            };
+            (h & 0x3f, len, hdr)
+        } else {
+            let (len, hdr) = match h & 3 {
+                0 => match b.get(1) {
+                    Some(&l) => (usize::from(l), 2),
+                    None => return false,
+                },
+                1 => match b.get(1..3) {
+                    Some(x) => (usize::from(u16::from_be_bytes([x[0], x[1]])), 3),
+                    None => return false,
+                },
+                2 => match b.get(1..5) {
+                    Some(x) => (u32::from_be_bytes([x[0], x[1], x[2], x[3]]) as usize, 5),
+                    None => return false,
+                },
+                _ => return false,
+            };
+            ((h >> 2) & 0x0f, len, hdr)
+        };
+        let Some(body) = hdr.checked_add(len).and_then(|end| b.get(hdr..end)) else {
+            return false;
+        };
+        if tag != 2 || !matches!(body.first(), Some(3..=6)) {
+            return false;
+        }
+        b = &b[hdr + len..];
+        packets += 1;
+    }
+    packets > 0
 }
 
 /// `--date=raw`: `<unix seconds> <+hhmm>`.
@@ -484,6 +670,111 @@ mod tests {
         // An edge line must name a signature and end with dashes.
         let o = "tree 1\ngpgsig -----BEGIN PGP MESSAGE-----\n Zm9v\n -----END PGP MESSAGE-----\n";
         assert_eq!(split_signature_armor(o).0, o);
+    }
+
+    /// Review-final F7: only an exact SSHSIG or OpenPGP signature structure
+    /// passes as a signature body.
+    #[test]
+    fn well_formed_signatures_are_exact() {
+        let st = |b: &[u8]| [&(b.len() as u32).to_be_bytes()[..], b].concat();
+        let sk_ecdsa = ["sk-ecdsa-sha2-nistp256", crate::text::OPENSSH_DOMAIN].concat();
+        let blob = |ns: &[u8], hash: &[u8], key: &[u8], sig: &[u8], tail: &[u8]| {
+            [
+                &b"SSHSIG"[..],
+                &1u32.to_be_bytes(),
+                &st(key),
+                &st(ns),
+                &st(b""),
+                &st(hash),
+                &st(sig),
+                tail,
+            ]
+            .concat()
+        };
+        let ed_key = [st(b"ssh-ed25519"), st(&[1; 32])].concat();
+        let ed_sig = [st(b"ssh-ed25519"), st(&[2; 64])].concat();
+        assert!(well_formed_sshsig(&blob(
+            b"git", b"sha512", &ed_key, &ed_sig, b""
+        )));
+        assert!(well_formed_sshsig(&blob(
+            b"git", b"sha256", &ed_key, &ed_sig, b""
+        )));
+        // A security key: curve, point, application; flags and counter.
+        let sk_key = [
+            st(sk_ecdsa.as_bytes()),
+            st(b"nistp256"),
+            st(&[4; 65]),
+            st(b"ssh:"),
+        ]
+        .concat();
+        let sk_sig = [st(sk_ecdsa.as_bytes()), st(&[5; 72]), vec![1, 0, 0, 0, 9]].concat();
+        assert!(well_formed_sshsig(&blob(
+            b"git", b"sha512", &sk_key, &sk_sig, b""
+        )));
+        for bad in [
+            blob(b"file", b"sha512", &ed_key, &ed_sig, b""),
+            blob(b"git", b"md5", &ed_key, &ed_sig, b""),
+            blob(b"git", b"sha512", &ed_key, &ed_sig, b"x"),
+            blob(
+                b"git",
+                b"sha512",
+                &[ed_key.clone(), vec![0]].concat(),
+                &ed_sig,
+                b"",
+            ),
+            blob(
+                b"git",
+                b"sha512",
+                &[st(b"ssh-dss"), st(&[1; 32])].concat(),
+                &ed_sig,
+                b"",
+            ),
+            blob(
+                b"git",
+                b"sha512",
+                &ed_key,
+                &[ed_sig.clone(), vec![7]].concat(),
+                b"",
+            ),
+            blob(b"git", b"sha512", &ed_key, &sk_sig[..sk_sig.len() - 1], b""),
+            [&b"\xff\x00SSHSIG"[..], &[0; 40]].concat(),
+            b"SSHSIG".to_vec(),
+            vec![],
+        ] {
+            assert!(!well_formed_sshsig(&bad), "{bad:?}");
+        }
+        // OpenPGP: new and old headers, several packets, exact lengths.
+        let new_pkt = |body: &[u8]| [&[0xC2, body.len() as u8][..], body].concat();
+        let old_pkt = |body: &[u8]| [&[0x88, body.len() as u8][..], body].concat();
+        let body = [4u8, 0, 22, 10, 0, 0, 0, 0, 1, 2];
+        assert!(well_formed_pgp_signature(&new_pkt(&body)));
+        assert!(well_formed_pgp_signature(&old_pkt(&body)));
+        assert!(well_formed_pgp_signature(
+            &[new_pkt(&body), old_pkt(&body)].concat()
+        ));
+        let mut long = vec![0xC2, 192, 8];
+        long.extend([4u8; 200]);
+        assert!(well_formed_pgp_signature(&long));
+        for bad in [
+            vec![],
+            [new_pkt(&body), vec![0]].concat(),
+            new_pkt(&body)[..5].to_vec(),
+            [&[0xC1, 10][..], &body].concat(), // tag 1, not a signature
+            [&[0xC2, 10][..], &[9u8; 10]].concat(), // version 9
+            [&[0xC2, 0xE1][..], &body].concat(), // partial length
+            [&[0x8B][..], &body].concat(),     // indeterminate old length
+            b"\x7fplain text".to_vec(),
+        ] {
+            assert!(!well_formed_pgp_signature(&bad), "{bad:?}");
+        }
+        assert!(!well_formed_signature(
+            "-----BEGIN SIGNED MESSAGE-----",
+            &new_pkt(&body)
+        ));
+        assert!(!well_formed_signature(
+            "-----BEGIN PGP SIGNATURE-----",
+            &blob(b"git", b"sha512", &ed_key, &ed_sig, b"")
+        ));
     }
 
     #[test]

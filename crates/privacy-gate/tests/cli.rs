@@ -595,6 +595,38 @@ fn scan_from(d: &Path, base: &str) -> Out {
     run(d, &["scan", "--diff", &format!("{base}..HEAD")], "")
 }
 
+/// Review-final F7: base64 of binary bytes around text (`\xff\x00` before an
+/// email and a key id) decoded to "binary" and was never read as text. The
+/// printable runs of decoded binary get every rule; an SSH security key's
+/// algorithm name in a real signature does not read as an address.
+#[test]
+fn binary_wrapped_text_in_base64_is_still_scanned() {
+    let (d, _) = repo();
+    let akia = ["AK", "IA", "QQQQQQQQQQQQ", "2345"].concat();
+    let poc = [
+        &b"\xff\x00SSHSIG "[..],
+        email().as_bytes(),
+        b" ",
+        akia.as_bytes(),
+        b" \xfe\x01",
+    ]
+    .concat();
+    fs::write(d.join("leak.txt"), format!("x = \"{}\";\n", b64(&poc))).unwrap();
+    let o = run(&d, &["scan", "--tree"], "");
+    assert!(
+        o.code == 1 && o.text.contains("leak.txt:1: email"),
+        "{}",
+        o.text
+    );
+    assert!(o.text.contains("leak.txt:1: secret-token"), "{}", o.text);
+    // A security-key signature blob names its algorithm at openssh.com.
+    let name = ["sk-ecdsa-sha2-nistp256", "@openssh", ".com"].concat();
+    let blob = [&b"\x00\x00\x00\x22"[..], name.as_bytes(), b"\x00\x01\xfe"].concat();
+    fs::write(d.join("leak.txt"), format!("{}\n", b64(&blob))).unwrap();
+    let o = run(&d, &["scan", "--tree"], "");
+    assert_eq!(o.code, 0, "{}", o.text);
+}
+
 /// J-03: one NUL byte made git print "Binary files differ" and the diff scan saw nothing.
 #[test]
 fn nul_byte_does_not_hide_a_file() {
@@ -1383,19 +1415,83 @@ fn with_headers(d: &Path, headers: &str, msg: &str) -> String {
     format!("{head}\n{headers}\n{msg}\n")
 }
 
+/// Standard base64 without padding, length a multiple of 4.
+fn unb64(s: &str) -> Vec<u8> {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let v: Vec<u32> = s
+        .bytes()
+        .map(|c| A.iter().position(|&a| a == c).unwrap() as u32)
+        .collect();
+    v.chunks(4)
+        .flat_map(|q| {
+            let n = q[0] << 18 | q[1] << 12 | q[2] << 6 | q[3];
+            [(n >> 16) as u8, (n >> 8) as u8, n as u8]
+        })
+        .collect()
+}
+
+/// An SSH wire string.
+fn ssh_str(b: &[u8]) -> Vec<u8> {
+    [&(b.len() as u32).to_be_bytes()[..], b].concat()
+}
+
+/// A well-formed SSHSIG blob as git signs commits, namespace `ns`, whose
+/// 64-byte signature field is `fill` with `put` written at byte `at`.
+fn sshsig(ns: &[u8], put: &[u8], at: usize) -> Vec<u8> {
+    let key = [ssh_str(b"ssh-ed25519"), ssh_str(&[7u8; 32])].concat();
+    let build = |sig: &[u8]| {
+        [
+            b"SSHSIG".to_vec(),
+            1u32.to_be_bytes().to_vec(),
+            ssh_str(&key),
+            ssh_str(ns),
+            ssh_str(b""),
+            ssh_str(b"sha512"),
+            ssh_str(&[ssh_str(b"ssh-ed25519"), ssh_str(sig)].concat()),
+        ]
+        .concat()
+    };
+    let mut sig = [9u8; 64];
+    sig[at..at + put.len()].copy_from_slice(put);
+    build(&sig)
+}
+
+/// A well-formed SSHSIG whose base64 holds the 24 characters `run` (a 3-byte
+/// boundary inside the signature field).
+fn sshsig_b64_with(run: &str) -> String {
+    let start = sshsig(b"git", &[], 0).len() - 64;
+    let at = start.div_ceil(3) * 3 - start;
+    let s = b64(&sshsig(b"git", &unb64(run), at));
+    assert!(s.contains(run));
+    s
+}
+
+/// A well-formed OpenPGP v4 signature packet whose base64 holds `run`.
+fn pgp_b64_with(run: &str) -> String {
+    let mut body = vec![4u8, 0x00, 22, 10, 0, 0, 0, 0, 0xab, 0xcd];
+    body.extend([9u8; 40]);
+    body[10..28].copy_from_slice(&unb64(run));
+    let mut p = vec![0xC2, body.len() as u8];
+    p.extend(body);
+    let s = b64(&p);
+    assert!(s.contains(run));
+    s
+}
+
 /// A random SSH signature's base64 can hold a VIN-shaped run. The armored body of
-/// gpgsig / gpgsig-sha256 / mergetag headers is not given the structural rules; every
-/// other header, the message, and text hidden in a fake signature still are.
+/// gpgsig / gpgsig-sha256 / mergetag headers is not given the structural rules
+/// when it decodes to a well-formed signature of its kind (review-final F7);
+/// every other header, the message, text in a signature's opaque fields, and
+/// text hidden as a fake signature still are.
 #[test]
 fn signature_armor_is_not_misread_but_everything_else_is_scanned() {
     let (d, base) = repo();
     fs::write(d.join("c.txt"), "c\n").unwrap();
     commit(&d, "plain");
-    // Binary-looking signature body with a VIN-shaped run in it.
-    let sig_line = format!(
-        "U1NIU0lHAAAAAQAAADMAAAAL+{}/AAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-        vin()
-    );
+    let plain = git(&d, &["rev-parse", "HEAD"]);
+    // A well-formed signature whose base64 holds a VIN-shaped run.
+    let run_text = format!("+{}/AAAAA", vin());
+    let sig_line = sshsig_b64_with(&run_text);
     // Sanity: the same line as plain text is a VIN finding.
     let o = run(&d, &["meta", "--text", "-"], &format!("{sig_line}\n"));
     assert!(o.code == 1 && o.text.contains(": vin"), "{}", o.text);
@@ -1407,12 +1503,31 @@ fn signature_armor_is_not_misread_but_everything_else_is_scanned() {
         let o = scan_from(&d, &base);
         assert_eq!(o.code, 0, "{hdr}: {}", o.text);
     }
+    let pgp_line = pgp_b64_with(&run_text);
     let mergetag = format!(
-        "mergetag object {base}\n type commit\n tag v1\n tagger Test Person <12345+test@users.noreply.github.com> 1700000000 +0000\n \n v1\n -----BEGIN PGP SIGNATURE-----\n \n {sig_line}\n =AbCd\n -----END PGP SIGNATURE-----\n"
+        "mergetag object {base}\n type commit\n tag v1\n tagger Test Person <12345+test@users.noreply.github.com> 1700000000 +0000\n \n v1\n -----BEGIN PGP SIGNATURE-----\n \n {pgp_line}\n =AbCd\n -----END PGP SIGNATURE-----\n"
     );
     put_commit(&d, &with_headers(&d, &mergetag, "merge"));
     let o = scan_from(&d, &base);
     assert_eq!(o.code, 0, "mergetag: {}", o.text);
+    // Review-final F7: the review's PoC, a fake SSH signature that hides an
+    // email and a key id between binary bytes.
+    let akia = ["AK", "IA", "QQQQQQQQQQQQ", "2345"].concat();
+    let poc = [
+        &b"\xff\x00SSHSIG "[..],
+        email().as_bytes(),
+        b" ",
+        akia.as_bytes(),
+        b" \xfe\x01",
+    ]
+    .concat();
+    // Text in a real signature's opaque field, a namespace that is not
+    // `git`, and an SSH signature under a PGP header.
+    let in_field = b64(&sshsig(b"git", email().as_bytes(), 1));
+    let bad_ns = b64(&sshsig(email().as_bytes(), &[], 0));
+    let pgp_armor = |body: &str| {
+        format!("gpgsig -----BEGIN PGP SIGNATURE-----\n {body}\n -----END PGP SIGNATURE-----\n")
+    };
     // Still caught: the message, another header, a mergetag's own message, text
     // hidden as a signature body, a broken armor body, and unterminated armor.
     let cases = [
@@ -1449,8 +1564,15 @@ fn signature_armor_is_not_misread_but_everything_else_is_scanned() {
             "m".to_string(),
             "vin",
         ),
+        (armor("gpgsig", &b64(&poc)), "m".to_string(), "email"),
+        (armor("gpgsig", &b64(&poc)), "m".to_string(), "secret-token"),
+        (armor("gpgsig", &in_field), "m".to_string(), "email"),
+        (armor("gpgsig", &bad_ns), "m".to_string(), "email"),
+        (pgp_armor(&sig_line), "m".to_string(), "vin"),
     ];
     for (i, (headers, msg, rule)) in cases.iter().enumerate() {
+        // Each case on its own: a sibling of the plain commit.
+        git(&d, &["update-ref", "refs/heads/main", &plain]);
         put_commit(&d, &with_headers(&d, headers, msg));
         let o = scan_from(&d, &base);
         let hit = o
