@@ -114,6 +114,8 @@ fn verdict(head: &str, id: u64, concl: &str, at: &str) -> Payload {
         verdict: concl.into(),
         completed_at: at.into(),
         evidence: "sha256:".to_string() + &"0".repeat(64),
+        waived: vec![],
+        card: 0,
     }
 }
 

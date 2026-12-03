@@ -16,6 +16,12 @@
 //!    accepted history (allowlisted, a SAILER merge on the chain, or the head
 //!    of another override card that counts).
 //!
+//! A verdict that passed with waived checks (its summary's machine line,
+//! `flynn::checks`) also needs a sealed `flynn-guard/2` card for that head
+//! that waives at least those checks, valid at merge time against the
+//! change and the check table at the merge base. Waivers still open on main
+//! are listed in the report; they never turn it red.
+//!
 //! Anything else is a finding: a commit pushed while the ruleset was off with
 //! no override. Commits that reach `main` only as the second parent of a
 //! SAILER merge are the PR's commits, covered by that merge.
@@ -194,6 +200,9 @@ pub struct Report {
     pub sailer_merges: BTreeSet<String>,
     /// Pushes, rewrites and attested builds the walk cannot see (W-2).
     pub activity: Vec<String>,
+    /// Checks waived by a merge on main and not passed by a later merge
+    /// (report only: never a finding).
+    pub open_waivers: Vec<String>,
 }
 
 impl Report {
@@ -272,6 +281,11 @@ fn valid_overrides(
         let one = (|| -> Result<Override, String> {
             let (mtext, sig) = flynn::comment::parse(text)?;
             let (m, _fp) = crate::seal::verify_card(&mtext, &sig, &allowed, inp.flynn_key_fp)?;
+            // A waiver card passes checks for one PR head; it never vouches
+            // for history pushed past the gate.
+            if m.waive.is_some() {
+                return Err("a card that waives checks is not an override card".into());
+            }
             let computed = manifest::compute(&inp.repo.git, &m.base, &m.head)?;
             let bad = manifest::mismatches(&m, &computed);
             if !bad.is_empty() {
@@ -396,7 +410,139 @@ fn check_merge(inp: &Inputs, c: &str, meta: &Meta) -> Result<Vec<String>, String
         )),
     }
     p.extend(check_card_if_needed(inp, base, &head, &meta.committed_at)?);
+    if let Some(Payload::Verdict {
+        verdict,
+        waived,
+        card,
+        ..
+    }) = verdict_for(inp.ledger, &head, pr, &meta.committed_at)
+        && verdict == "success"
+        && !waived.is_empty()
+    {
+        p.extend(check_waivers(
+            inp,
+            base,
+            &head,
+            waived,
+            *card,
+            &meta.committed_at,
+        )?);
+    }
     Ok(p)
+}
+
+/// A verdict that passed with `waived` checks: a sealed card for `head`
+/// (the one in comment `card`, when the verdict names one) must waive at
+/// least those checks and pass [`flynn::check_waiver_card`] at merge time,
+/// against the change and `locks/checks.toml` at the merge base.
+fn check_waivers(
+    inp: &Inputs,
+    base: &str,
+    head: &str,
+    waived: &[String],
+    card: u64,
+    merged_at: &str,
+) -> Result<Vec<String>, String> {
+    let git = &inp.repo.git;
+    let what = format!("the ci-ok verdict waived {}", waived.join(", "));
+    let checks = match flynn::checks::at(git, base) {
+        Ok((_, d)) => d,
+        Err(e) => return Ok(vec![format!("{what}, but {e}")]),
+    };
+    let computed = match manifest::compute_any(git, base, head) {
+        Ok(c) => c,
+        Err(e) => {
+            return Ok(vec![format!(
+                "{what}, but the change cannot be computed: {e}"
+            )]);
+        }
+    };
+    let signers = git
+        .file_at(base, "locks/allowed_signers")?
+        .map(|b| String::from_utf8_lossy(&b).to_string())
+        .unwrap_or_default();
+    let allowed = match AllowedSigners::parse(&signers) {
+        Ok(a) => a,
+        Err(e) => {
+            return Ok(vec![format!(
+                "{what}; signers at the merge base unusable: {e}"
+            )]);
+        }
+    };
+    let now = flynn::util::parse_utc(merged_at).map_err(|e| format!("merge time: {e}"))?;
+    let mut reasons: Vec<String> = Vec::new();
+    for r in inp.ledger {
+        let Payload::Card {
+            head: h,
+            manifest,
+            signature,
+            comment_id,
+            ..
+        } = &r.body.payload
+        else {
+            continue;
+        };
+        if h != head || (card != 0 && *comment_id != card) {
+            continue;
+        }
+        match flynn::check_waiver_card(
+            manifest,
+            signature,
+            &allowed,
+            inp.flynn_key_fp,
+            &computed,
+            &checks,
+            now,
+        ) {
+            Ok(ok) => {
+                let ids = ok.manifest.waive.map(|w| w.ids).unwrap_or_default();
+                let missing: Vec<&str> = waived
+                    .iter()
+                    .filter(|w| !ids.contains(w))
+                    .map(String::as_str)
+                    .collect();
+                if missing.is_empty() {
+                    return Ok(vec![]);
+                }
+                reasons.push(format!(
+                    "card in comment {comment_id} does not waive {}",
+                    missing.join(", ")
+                ));
+            }
+            Err(e) => reasons.push(format!("card in comment {comment_id}: {}", e.join("; "))),
+        }
+    }
+    if reasons.is_empty() {
+        reasons.push("no sealed waiver card for this head".into());
+    }
+    Ok(vec![format!(
+        "{what} and no valid waiver card covers it ({})",
+        reasons.join(" | ")
+    )])
+}
+
+/// Open waivers, walking main oldest first: a check waived by the verdict
+/// of SAILER merge `c` is open until a later merge's verdict passes without
+/// waiving it. `open` maps a check id to its report line.
+fn track_waivers(inp: &Inputs, c: &str, meta: &Meta, open: &mut BTreeMap<String, String>) {
+    let Some((pr, head)) = parse_merge_subject(&meta.subject) else {
+        return;
+    };
+    let Some(Payload::Verdict { waived, card, .. }) =
+        verdict_for(inp.ledger, &head, pr, &meta.committed_at)
+    else {
+        return;
+    };
+    open.retain(|id, _| waived.contains(id));
+    for id in waived {
+        open.insert(
+            id.clone(),
+            format!(
+                "{id}: waived by merge {} (PR #{pr}, card comment {card})",
+                &c[..c.len().min(12)]
+            ),
+        );
+    }
 }
 
 fn check_card_if_needed(
@@ -481,6 +627,7 @@ pub fn audit(
     let mut rep = Report::default();
     let mut notes = Vec::new();
     let cards = valid_overrides(inp, overrides, &mut notes);
+    let mut open = BTreeMap::new();
     rep.chain = chain.iter().cloned().collect();
     rep.stale = inp
         .allow
@@ -516,6 +663,9 @@ pub fn audit(
         if problems.is_empty() {
             rep.merges_ok += 1;
             rep.sailer_merges.insert(c.clone());
+            if let Some(m) = meta {
+                track_waivers(inp, c, m, &mut open);
+            }
         } else {
             judged.push((c, subject, problems));
         }
@@ -533,6 +683,7 @@ pub fn audit(
         }
     }
     rep.covered = covered;
+    rep.open_waivers = open.into_values().collect();
     Ok((rep, notes))
 }
 
@@ -589,6 +740,12 @@ pub fn render(rep: &Report, notes: &[String], ledger_len: usize) -> String {
         s.push_str("\n### Flagged pushes and attested builds\n\n");
         for a in &rep.activity {
             s.push_str(&format!("- {a}\n"));
+        }
+    }
+    if !rep.open_waivers.is_empty() {
+        s.push_str("\n### Open waivers (report only)\n\n");
+        for w in &rep.open_waivers {
+            s.push_str(&format!("- {w}\n"));
         }
     }
     if !rep.findings.is_empty() {

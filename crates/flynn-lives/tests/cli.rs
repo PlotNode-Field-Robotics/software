@@ -65,6 +65,8 @@ fn ledger_verify_accepts_growth_and_refuses_rewrites() {
                     verdict: "success".into(),
                     completed_at: "2026-01-01T00:00:00Z".into(),
                     evidence: ledger::ZERO.into(),
+                    waived: vec![],
+                    card: 0,
                 })
                 .collect(),
         );
@@ -871,6 +873,8 @@ fn ledger_history_refuses_a_step_back_anywhere() {
         verdict: "success".into(),
         completed_at: "2026-12-01T00:00:00Z".into(),
         evidence: flynn::util::sha256_tag(b"x"),
+        waived: vec![],
+        card: 0,
     };
     ledger::append_new(&mut recs, vec![v(1)]);
     let one = ledger::render(&recs);

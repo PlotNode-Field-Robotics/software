@@ -56,6 +56,7 @@ pub fn verdicts(runs: &[Value], sailer_app_id: u64) -> Vec<Payload> {
             if !flynn::util::is_commit(head) {
                 return None;
             }
+            let (waived, card) = flynn::checks::parse_machine_line(s(&r["output"], "summary"));
             Some(Payload::Verdict {
                 pr: r["pull_requests"]
                     .get(0)
@@ -67,6 +68,8 @@ pub fn verdicts(runs: &[Value], sailer_app_id: u64) -> Vec<Payload> {
                 verdict: s(r, "conclusion").to_string(),
                 completed_at: s(r, "completed_at").to_string(),
                 evidence: evidence_digest(r),
+                waived,
+                card,
             })
         })
         .collect();
@@ -474,6 +477,8 @@ mod tests {
                 verdict: "success".into(),
                 completed_at: "2026-01-01T00:00:00Z".into(),
                 evidence: ledger::ZERO.into(),
+                waived: vec![],
+                card: 0,
             },
         ));
         let err = seal_ledger(&api, &cfg, &ledger::render(&forged)).unwrap_err();
@@ -665,6 +670,8 @@ mod tests {
                 verdict: verdict.into(),
                 completed_at: "2026-01-01T00:00:01Z".into(),
                 evidence: evidence.clone(),
+                waived: vec![],
+                card: 0,
             };
             let mut recs = Vec::new();
             ledger::append_new(&mut recs, vec![forged]);
@@ -758,6 +765,29 @@ mod tests {
             st.notes[0].contains("older than serial 2"),
             "{:?}",
             st.notes
+        );
+    }
+
+    #[test]
+    fn verdicts_read_the_waiver_machine_line() {
+        let h = "a".repeat(40);
+        let mut r = run(1, &h, APP, "ci-ok", "success");
+        r["output"]["summary"] =
+            json!("- Tests: failure\nwaived: tests, zoo-diff; card: 77\nDetails: x\n");
+        let v = verdicts(&[r, run(2, &h, APP, "ci-ok", "success")], APP);
+        let got: Vec<(Vec<String>, u64)> = v
+            .iter()
+            .map(|p| match p {
+                Payload::Verdict { waived, card, .. } => (waived.clone(), *card),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (vec!["tests".to_string(), "zoo-diff".to_string()], 77),
+                (vec![], 0)
+            ]
         );
     }
 }

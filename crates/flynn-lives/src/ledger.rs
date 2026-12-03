@@ -16,6 +16,10 @@ use serde::{Deserialize, Serialize};
 
 pub const ZERO: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Payload {
@@ -30,6 +34,15 @@ pub enum Payload {
         completed_at: String,
         /// `sha256:` of the check run's canonical fields (see `seal`).
         evidence: String,
+        /// The checks a FLYNN waiver card passed for this verdict, from the
+        /// summary's machine line (`flynn::checks::machine_line`). Absent
+        /// (empty) on every verdict without a waiver, so older lines keep
+        /// their exact text and hash.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        waived: Vec<String>,
+        /// The comment id of that waiver card (absent: 0, none named).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        card: u64,
     },
     /// A guard card whose signature verified when it was sealed.
     Card {
@@ -226,6 +239,8 @@ mod tests {
             verdict: conclusion.into(),
             completed_at: "2026-01-02T03:04:05Z".into(),
             evidence: sha256_tag(b"x"),
+            waived: vec![],
+            card: 0,
         }
     }
 
@@ -347,5 +362,77 @@ mod tests {
         assert_ne!(first, c("s2").key());
         assert!(first.starts_with("card:9:sha256:"), "{first}");
         assert_eq!(c("s1").key(), first);
+    }
+
+    #[test]
+    fn old_verdict_lines_keep_their_exact_text_and_hash() {
+        // The shape every sealed verdict had before waivers (the courier
+        // pins a hash of the ledger's lines, so they must never change).
+        let unsealed = format!(
+            "{{\"seq\":0,\"prev\":\"{ZERO}\",\"kind\":\"verdict\",\"pr\":2,\"head\":\"{}\",\"check_run_id\":142901312731,\"verdict\":\"success\",\"completed_at\":\"2026-12-01T18:51:48Z\",\"evidence\":\"{}\"}}",
+            "1".repeat(40),
+            sha256_tag(b"e")
+        );
+        let hash = sha256_tag(unsealed.as_bytes());
+        let line = format!(
+            "{},\"hash\":\"{hash}\"}}\n",
+            &unsealed[..unsealed.len() - 1]
+        );
+        let recs = parse(&line).unwrap();
+        assert_eq!(render(&recs), line);
+        assert_eq!(recs[0].hash, hash);
+        let Payload::Verdict { waived, card, .. } = &recs[0].body.payload else {
+            panic!("a verdict")
+        };
+        assert!(waived.is_empty() && *card == 0);
+        // A waived verdict: the two fields after evidence, then the hash.
+        let w = seal(
+            1,
+            &hash,
+            Payload::Verdict {
+                pr: 3,
+                head: "2".repeat(40),
+                check_run_id: 9,
+                verdict: "success".into(),
+                completed_at: "2026-12-02T00:00:00Z".into(),
+                evidence: sha256_tag(b"f"),
+                waived: vec!["tests".into(), "zoo-diff".into()],
+                card: 77,
+            },
+        );
+        let l = render_line(&w);
+        assert!(
+            l.contains(&format!(
+                "\"evidence\":\"{}\",\"waived\":[\"tests\",\"zoo-diff\"],\"card\":77,\"hash\":",
+                sha256_tag(b"f")
+            )),
+            "{l}"
+        );
+        let both = format!("{line}{l}");
+        assert_eq!(render(&parse(&both).unwrap()), both);
+        // A card id alone is kept; an explicit empty field is not canonical.
+        let c = seal(
+            0,
+            ZERO,
+            Payload::Verdict {
+                pr: 3,
+                head: "2".repeat(40),
+                check_run_id: 9,
+                verdict: "success".into(),
+                completed_at: "2026-12-02T00:00:00Z".into(),
+                evidence: sha256_tag(b"f"),
+                waived: vec![],
+                card: 5,
+            },
+        );
+        let cl = render_line(&c);
+        assert!(cl.contains("\"card\":5,") && !cl.contains("waived"), "{cl}");
+        let padded = line.replacen(",\"hash\"", ",\"waived\":[],\"card\":0,\"hash\"", 1);
+        assert!(
+            parse(&padded)
+                .unwrap_err()
+                .contains("not in canonical form")
+        );
+        assert!(is_zero(&0) && !is_zero(&1));
     }
 }
