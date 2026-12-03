@@ -631,6 +631,10 @@ privacy-gate::scan_lines wrapped_base64_blocks_are_decoded_across_lines
 privacy-gate::scan_lines wrapped_blocks_need_two_lines_and_a_long_first_line
 privacy-gate::scan_lines wrapped_embedded_binary_needs_sixteen_decoded_bytes_and_a_magic
 rinzler::bin/rinzler results::tests::also_blocked_by_lists_only_other_blocking_checks
+rinzler::bin/rinzler results::tests::complete_diff_happy_paths_are_unchanged
+rinzler::bin/rinzler results::tests::complete_diff_refuses_entries_the_zoo_does_not_have
+rinzler::bin/rinzler results::tests::complete_diff_refuses_missing_entries_on_either_side
+rinzler::bin/rinzler results::tests::complete_diff_still_needs_the_replacement_of_a_retired_entry
 rinzler::bin/rinzler results::tests::diff_allows_more_catches
 rinzler::bin/rinzler results::tests::diff_blocks_on_missing_entries_and_errors
 rinzler::bin/rinzler results::tests::diff_blocks_when_pr_catches_fewer
@@ -644,6 +648,7 @@ rinzler::bin/rinzler results::tests::retired_chain_resolves_to_the_live_entry_an
 rinzler::bin/rinzler results::tests::retired_entry_is_superseded_but_its_replacement_must_be_caught_by_both
 rinzler::bin/rinzler results::tests::score_counts
 rinzler::bin/rinzler results::tests::scoreboard_rows_are_escaped_and_list_other_blockers
+rinzler::bin/rinzler results::tests::unknown_and_missing_ids_are_sorted_and_skip_what_they_are_told
 rinzler::bin/rinzler runner::tests::a_block_for_another_reason_is_an_error_not_a_catch
 rinzler::bin/rinzler runner::tests::a_blocked_control_means_a_broken_runner
 rinzler::bin/rinzler runner::tests::a_control_where_every_check_passes_is_control_ok
@@ -728,6 +733,7 @@ rinzler::bin/rinzler tests::abs_makes_paths_absolute
 rinzler::bin/rinzler tests::check_stale_converts_hours_to_seconds
 rinzler::bin/rinzler tests::check_stale_pins_the_sha_when_asked
 rinzler::bin/rinzler tests::check_stale_rejects_a_broken_marker_file
+rinzler::bin/rinzler tests::diff_command_fails_closed_on_partial_or_foreign_results
 rinzler::bin/rinzler tests::diff_command_passes_equal_and_blocks_a_weaker_pr
 rinzler::bin/rinzler tests::flag_parses_true_and_false_only
 rinzler::bin/rinzler tests::marker_and_staleness_round_trip
@@ -743,6 +749,7 @@ rinzler::bin/rinzler tests::scoreboard_fails_closed_on_an_escape
 rinzler::bin/rinzler tests::scoreboard_needs_readable_results
 rinzler::bin/rinzler tests::scoreboard_passes_when_everything_is_caught
 rinzler::bin/rinzler tests::scoreboard_with_a_zoo_names_the_entries_without_a_result
+rinzler::bin/rinzler tests::scoreboard_with_a_zoo_refuses_an_entry_the_zoo_lacks
 rinzler::bin/rinzler tests::unknown_command_is_usage
 rinzler::bin/rinzler util::tests::sha_shape
 rinzler::bin/rinzler util::tests::truncate_cleans_and_shortens
