@@ -3,6 +3,7 @@
 //! treats it as data, re-derives what it can, and fails closed on any doubt.
 
 use crate::util::{Sha, truncate};
+use flynn::protected::{PRODUCT_ROOT, in_product};
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
 use serde::{Deserialize, Serialize};
@@ -284,6 +285,177 @@ pub fn check_all_passed(tests: &[TestResult]) -> Result<(), Vec<String>> {
         errs.push(format!("... and {} more tests not passed", bad.len() - 20));
     }
     if errs.is_empty() { Ok(()) } else { Err(errs) }
+}
+
+// ---- D-147: two Cargo workspaces (the gate's and the product's), two sets
+// of tests-run evidence. Each workspace is built in its own container and
+// tested in its own room; its results count for its own packages only.
+
+/// Rule id: the tree has a product workspace without a committed lock file.
+pub const PRODUCT_LOCK_MISSING: &str = "product-lock-missing";
+/// Rule id: the product workspace's test evidence is missing, unusable, not
+/// all passed, or present for a tree without a product workspace.
+pub const PRODUCT_EVIDENCE: &str = "product-evidence";
+/// Rule id: one workspace's run reports a test of the other's package.
+pub const WRONG_WORKSPACE: &str = "evidence-wrong-workspace";
+
+/// What the judged tree holds of the product workspace (git data).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProductTree {
+    /// Some file lies under the product root.
+    pub present: bool,
+    /// `Cargo.lock` is committed at the product root.
+    pub locked: bool,
+}
+
+/// [`ProductTree`] from the paths of a tree's files.
+pub fn product_tree<'a>(paths: impl IntoIterator<Item = &'a str>) -> ProductTree {
+    let lock = format!("{PRODUCT_ROOT}/Cargo.lock");
+    let mut t = ProductTree {
+        present: false,
+        locked: false,
+    };
+    for p in paths {
+        t.present |= in_product(p);
+        t.locked |= p == lock;
+    }
+    t
+}
+
+/// [`ProductTree`] of commit `rev`, read from the object store as data.
+pub fn product_tree_at(git_dir: &str, rev: &str) -> Result<ProductTree, String> {
+    let mut a = crate::gitscan::base_args(git_dir);
+    a.extend(
+        [
+            "--literal-pathspecs",
+            "ls-tree",
+            "-r",
+            "-z",
+            "--name-only",
+            "--full-tree",
+            rev,
+            "--",
+            PRODUCT_ROOT,
+        ]
+        .map(String::from),
+    );
+    let raw = crate::gitscan::git("ls-tree", &a)?;
+    let text = String::from_utf8_lossy(&raw);
+    Ok(product_tree(text.split('\0')))
+}
+
+/// The product workspace's tests-run evidence, as the judge found it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProductEvidence {
+    /// No product report in the artifact (or none was asked for).
+    Absent,
+    /// A report that does not parse or combine.
+    Unusable(String),
+    Results(Vec<TestResult>),
+}
+
+/// What [`match_workspaces`] needs besides the two sets of results.
+pub struct ProductCheck<'a> {
+    pub tree: ProductTree,
+    /// Names of the packages under the product root in the judged tree.
+    pub packages: &'a BTreeSet<String>,
+    /// The check's scope (`check-tests --packages`) holds a product package,
+    /// or is the whole tree: product evidence is then required.
+    pub demanded: bool,
+    pub evidence: ProductEvidence,
+}
+
+/// The package a nextest binary id belongs to (`pkg`, `pkg::bin/name`).
+fn package_of(binary: &str) -> &str {
+    binary.split("::").next().unwrap_or(binary)
+}
+
+/// First 20 of `bad` as `rule: text` lines, then a count of the rest.
+fn capped(errs: &mut Vec<String>, rule: &str, bad: Vec<String>) {
+    let n = bad.len();
+    errs.extend(bad.into_iter().take(20).map(|b| format!("{rule}: {b}")));
+    if n > 20 {
+        errs.push(format!("{rule}: ... and {} more", n - 20));
+    }
+}
+
+/// D-147: match the evidence per workspace. The gate run counts for gate
+/// packages only and the product run for product packages only: a build
+/// script or proc macro of one workspace (product ones run without a card,
+/// D-149) can then never supply the other's results. With a product
+/// workspace in the tree its lock file must be committed, and (when
+/// `demanded`) its evidence must exist with at least one test, all passed.
+/// Returns the results the source-state rules may use (the gate's plus the
+/// product's own) and the refusals.
+pub fn match_workspaces(gate: &[TestResult], p: ProductCheck) -> (Vec<TestResult>, Vec<String>) {
+    let mut errs = vec![];
+    let is_product = |t: &TestResult| p.packages.contains(package_of(&t.binary));
+    let shown = |t: &TestResult| format!("{} {}", truncate(&t.binary, 80), truncate(&t.name, 120));
+    capped(
+        &mut errs,
+        WRONG_WORKSPACE,
+        gate.iter()
+            .filter(|t| is_product(t))
+            .map(|t| {
+                format!(
+                    "the gate run reports a test of product package {}: {} (a workspace's tests count only from its own run)",
+                    truncate(package_of(&t.binary), 80),
+                    shown(t)
+                )
+            })
+            .collect(),
+    );
+    let mut results: Vec<TestResult> = gate.iter().filter(|t| !is_product(t)).cloned().collect();
+    if !p.tree.present {
+        if p.evidence != ProductEvidence::Absent {
+            errs.push(format!(
+                "{PRODUCT_EVIDENCE}: the tests-run evidence holds a product report, but the tree has no product workspace ({PRODUCT_ROOT}/)"
+            ));
+        }
+        return (results, errs);
+    }
+    if !p.tree.locked {
+        errs.push(format!(
+            "{PRODUCT_LOCK_MISSING}: the tree has a product workspace ({PRODUCT_ROOT}/) without a Cargo.lock at its root: the judge fetches and builds it --locked, so the lock file must be committed"
+        ));
+    }
+    match p.evidence {
+        ProductEvidence::Absent => {
+            if p.demanded {
+                errs.push(format!(
+                    "{PRODUCT_EVIDENCE}: the tree has a product workspace ({PRODUCT_ROOT}/) but the tests-run evidence holds no product report (its fetch or build did not finish)"
+                ));
+            }
+        }
+        ProductEvidence::Unusable(e) => errs.push(format!(
+            "{PRODUCT_EVIDENCE}: product test evidence unusable: {e}"
+        )),
+        ProductEvidence::Results(tests) => {
+            capped(
+                &mut errs,
+                WRONG_WORKSPACE,
+                tests
+                    .iter()
+                    .filter(|t| !is_product(t))
+                    .map(|t| {
+                        format!(
+                            "the product run reports a test of {}, which is not a product package: {} (a workspace's tests count only from its own run)",
+                            truncate(package_of(&t.binary), 80),
+                            shown(t)
+                        )
+                    })
+                    .collect(),
+            );
+            if let Err(e) = check_all_passed(&tests) {
+                errs.extend(
+                    e.into_iter()
+                        .map(|e| format!("{PRODUCT_EVIDENCE}: product workspace: {e}")),
+                );
+            }
+            results.extend(tests.into_iter().filter(|t| is_product(t)));
+        }
+    }
+    (results, errs)
 }
 
 /// The judge's own privacy-gate results over the PR diff and commits.
@@ -583,5 +755,344 @@ mod tests {
             parse_junit(r#"<testsuites><testcase name="a&lt;b&gt;" classname="c"/></testsuites>"#)
                 .unwrap();
         assert!(j.contains_key(&("c".to_string(), "a<b>".to_string())));
+    }
+
+    // ---- D-147: two workspaces.
+
+    fn res(binary: &str, name: &str, status: TestStatus) -> TestResult {
+        TestResult {
+            binary: binary.into(),
+            name: name.into(),
+            status,
+        }
+    }
+
+    fn passed(binary: &str, name: &str) -> TestResult {
+        res(binary, name, TestStatus::Passed)
+    }
+
+    fn pkgs(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    const WITH_LOCK: ProductTree = ProductTree {
+        present: true,
+        locked: true,
+    };
+    const NO_PRODUCT: ProductTree = ProductTree {
+        present: false,
+        locked: false,
+    };
+
+    fn matched(
+        gate: &[TestResult],
+        tree: ProductTree,
+        demanded: bool,
+        evidence: ProductEvidence,
+    ) -> (Vec<TestResult>, Vec<String>) {
+        match_workspaces(
+            gate,
+            ProductCheck {
+                tree,
+                packages: &pkgs(&["prod", "prod-two"]),
+                demanded,
+                evidence,
+            },
+        )
+    }
+
+    #[test]
+    fn product_tree_reads_the_exact_root_and_its_lock() {
+        let root = PRODUCT_ROOT;
+        let t = |paths: &[String]| product_tree(paths.iter().map(String::as_str));
+        assert_eq!(t(&[]), NO_PRODUCT);
+        assert_eq!(
+            t(&["Cargo.lock".into(), "crates/a/src/lib.rs".into()]),
+            NO_PRODUCT
+        );
+        assert_eq!(
+            t(&[format!("{root}/Cargo.toml"), format!("{root}/Cargo.lock")]),
+            WITH_LOCK
+        );
+        // A product root without the lock, or with one that is not at its root.
+        for other in ["Cargo.toml", "crates/a/Cargo.lock", "Cargo.lock.bak"] {
+            assert_eq!(
+                t(&[format!("{root}/{other}")]),
+                ProductTree {
+                    present: true,
+                    locked: false
+                },
+                "{other}"
+            );
+        }
+        // Look-alikes are not the product root: a file of that name, a longer
+        // name, a deeper directory.
+        assert_eq!(
+            t(&[
+                root.to_string(),
+                format!("{root}-x/Cargo.lock"),
+                format!("{root}x/Cargo.lock"),
+                format!("crates/{root}/Cargo.lock"),
+            ]),
+            NO_PRODUCT
+        );
+    }
+
+    #[test]
+    fn product_tree_at_reads_a_commit_as_data() {
+        let d = flynn_testkit::tempdir("xt-product-tree");
+        let git = |args: &[&str]| flynn_testkit::git(&d, args);
+        let put = |rel: String, text: &str| {
+            let p = d.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        git(&["init", "-q"]);
+        put("crates/a/src/lib.rs".into(), "pub fn a() {}\n");
+        put(format!("{PRODUCT_ROOT}-x/Cargo.lock"), "version = 4\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "gate only"]);
+        let gate_only = git(&["rev-parse", "HEAD"]);
+        put(
+            format!("{PRODUCT_ROOT}/crates/p/src/lib.rs"),
+            "pub fn p() {}\n",
+        );
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "product, no lock"]);
+        let unlocked = git(&["rev-parse", "HEAD"]);
+        put(format!("{PRODUCT_ROOT}/Cargo.lock"), "version = 4\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "product, locked"]);
+        let locked = git(&["rev-parse", "HEAD"]);
+        let gd = d.join(".git");
+        let at = |rev: &str| product_tree_at(gd.to_str().unwrap(), rev);
+        assert_eq!(at(&gate_only), Ok(NO_PRODUCT));
+        assert_eq!(
+            at(&unlocked),
+            Ok(ProductTree {
+                present: true,
+                locked: false
+            })
+        );
+        assert_eq!(at(&locked), Ok(WITH_LOCK));
+        // The work tree is not read: the commit is.
+        std::fs::remove_dir_all(d.join(PRODUCT_ROOT)).unwrap();
+        assert_eq!(at(&locked), Ok(WITH_LOCK));
+        assert!(
+            at("0000000000000000000000000000000000000001")
+                .unwrap_err()
+                .starts_with("git ls-tree failed")
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn no_product_workspace_needs_no_product_evidence() {
+        let gate = [passed("gate", "t::a"), passed("gate::bin/gate", "t::b")];
+        assert_eq!(
+            matched(&gate, NO_PRODUCT, true, ProductEvidence::Absent),
+            (gate.to_vec(), vec![])
+        );
+        // A product report for a tree without a product workspace is refused,
+        // usable or not, and never joins the results.
+        for ev in [
+            ProductEvidence::Results(vec![passed("prod", "t::p")]),
+            ProductEvidence::Results(vec![]),
+            ProductEvidence::Unusable("x".into()),
+        ] {
+            assert_eq!(
+                matched(&gate, NO_PRODUCT, false, ev),
+                (
+                    gate.to_vec(),
+                    vec![
+                        "product-evidence: the tests-run evidence holds a product report, but the tree has no product workspace (flynnos/)"
+                            .to_string()
+                    ]
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn product_results_join_the_gates_when_each_run_names_its_own_packages() {
+        let gate = [passed("gate", "t::a")];
+        let product = vec![passed("prod", "t::p"), passed("prod-two::it", "q")];
+        let (all, errs) = matched(
+            &gate,
+            WITH_LOCK,
+            true,
+            ProductEvidence::Results(product.clone()),
+        );
+        assert_eq!(errs, Vec::<String>::new());
+        assert_eq!(all, [gate.to_vec(), product].concat());
+    }
+
+    #[test]
+    fn a_product_workspace_without_its_lock_file_is_refused() {
+        let unlocked = ProductTree {
+            present: true,
+            locked: false,
+        };
+        let lock = "product-lock-missing: the tree has a product workspace (flynnos/) without a Cargo.lock at its root: the judge fetches and builds it --locked, so the lock file must be committed";
+        let missing = "product-evidence: the tree has a product workspace (flynnos/) but the tests-run evidence holds no product report (its fetch or build did not finish)";
+        // What tests-run leaves for such a tree: no product report.
+        assert_eq!(
+            matched(&[], unlocked, true, ProductEvidence::Absent).1,
+            [lock, missing]
+        );
+        // The lock rule is the tree's state: it holds outside the scope too,
+        // and with a (forged) passing report.
+        assert_eq!(
+            matched(&[], unlocked, false, ProductEvidence::Absent).1,
+            [lock]
+        );
+        assert_eq!(
+            matched(
+                &[],
+                unlocked,
+                true,
+                ProductEvidence::Results(vec![passed("prod", "t::p")])
+            )
+            .1,
+            [lock]
+        );
+    }
+
+    #[test]
+    fn missing_or_unusable_product_evidence_is_refused() {
+        let gate = [passed("gate", "t::a")];
+        let missing = "product-evidence: the tree has a product workspace (flynnos/) but the tests-run evidence holds no product report (its fetch or build did not finish)";
+        assert_eq!(
+            matched(&gate, WITH_LOCK, true, ProductEvidence::Absent),
+            (gate.to_vec(), vec![missing.to_string()])
+        );
+        // Outside the scope (`--packages` without a product package) it is not demanded.
+        assert_eq!(
+            matched(&gate, WITH_LOCK, false, ProductEvidence::Absent),
+            (gate.to_vec(), vec![])
+        );
+        // A report that is there must be usable, in scope or not.
+        for demanded in [true, false] {
+            assert_eq!(
+                matched(
+                    &gate,
+                    WITH_LOCK,
+                    demanded,
+                    ProductEvidence::Unusable("nextest list: bad JSON: eof".into())
+                ),
+                (
+                    gate.to_vec(),
+                    vec![
+                        "product-evidence: product test evidence unusable: nextest list: bad JSON: eof"
+                            .to_string()
+                    ]
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn the_product_workspace_needs_a_test_and_all_passed() {
+        let run = |tests: Vec<TestResult>| {
+            matched(&[], WITH_LOCK, true, ProductEvidence::Results(tests)).1
+        };
+        assert_eq!(
+            run(vec![]),
+            ["product-evidence: product workspace: no tests"]
+        );
+        assert_eq!(
+            run(vec![
+                passed("prod", "t::ok"),
+                res("prod", "t::bad", TestStatus::Failed),
+                res("prod", "t::off", TestStatus::Skipped),
+                res("prod", "t::gone", TestStatus::NotRun),
+            ]),
+            [
+                "product-evidence: product workspace: test not passed (Failed): prod t::bad",
+                "product-evidence: product workspace: test not passed (Skipped): prod t::off",
+                "product-evidence: product workspace: test not passed (NotRun): prod t::gone",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_run_cannot_speak_for_the_other_workspace() {
+        let why = "(a workspace's tests count only from its own run)";
+        // The gate run claims product tests: refused, and dropped, so the
+        // product test still needs the product run.
+        let gate = [
+            passed("gate", "t::a"),
+            passed("prod", "t::p"),
+            passed("prod-two::it", "q"),
+        ];
+        let (all, errs) = matched(&gate, NO_PRODUCT, true, ProductEvidence::Absent);
+        assert_eq!(all, [passed("gate", "t::a")]);
+        assert_eq!(
+            errs,
+            [
+                format!(
+                    "evidence-wrong-workspace: the gate run reports a test of product package prod: prod t::p {why}"
+                ),
+                format!(
+                    "evidence-wrong-workspace: the gate run reports a test of product package prod-two: prod-two::it q {why}"
+                ),
+            ]
+        );
+        // The product run claims gate tests (a forged report from a product
+        // build script): refused, and only its own packages' results are kept.
+        let product = vec![
+            passed("prod", "t::p"),
+            passed("gate", "t::a"),
+            passed("gate::bin/gate", "t::b"),
+            // A package name is the whole first segment, not a prefix of it.
+            passed("prod-twoo", "t::c"),
+            passed("pro", "t::d"),
+        ];
+        let (all, errs) = matched(&[], WITH_LOCK, true, ProductEvidence::Results(product));
+        assert_eq!(all, [passed("prod", "t::p")]);
+        assert_eq!(
+            errs,
+            [
+                format!(
+                    "evidence-wrong-workspace: the product run reports a test of gate, which is not a product package: gate t::a {why}"
+                ),
+                format!(
+                    "evidence-wrong-workspace: the product run reports a test of gate, which is not a product package: gate::bin/gate t::b {why}"
+                ),
+                format!(
+                    "evidence-wrong-workspace: the product run reports a test of prod-twoo, which is not a product package: prod-twoo t::c {why}"
+                ),
+                format!(
+                    "evidence-wrong-workspace: the product run reports a test of pro, which is not a product package: pro t::d {why}"
+                ),
+            ]
+        );
+        assert_eq!(package_of("a::bin/b"), "a");
+        assert_eq!(package_of("a"), "a");
+    }
+
+    #[test]
+    fn refusal_lists_are_capped_at_twenty() {
+        let line = |n: usize| -> Vec<String> { (0..n).map(|i| format!("m{i}")).collect() };
+        let mut errs = vec!["kept".to_string()];
+        capped(&mut errs, "r", line(20));
+        assert_eq!(errs.len(), 21);
+        assert_eq!(
+            (errs[0].as_str(), errs[1].as_str(), errs[20].as_str()),
+            ("kept", "r: m0", "r: m19")
+        );
+        let mut errs = vec![];
+        capped(&mut errs, "r", line(23));
+        assert_eq!(errs.len(), 21);
+        assert_eq!(errs[19], "r: m19");
+        assert_eq!(errs[20], "r: ... and 3 more");
+        let mut errs = vec![];
+        capped(&mut errs, "r", vec![]);
+        assert!(errs.is_empty());
+        // Through the matcher: 21 misattributed gate results.
+        let gate: Vec<TestResult> = (0..21).map(|i| passed("prod", &format!("t{i}"))).collect();
+        let e = matched(&gate, NO_PRODUCT, true, ProductEvidence::Absent).1;
+        assert_eq!(e.len(), 21);
+        assert_eq!(e[20], "evidence-wrong-workspace: ... and 1 more");
     }
 }
