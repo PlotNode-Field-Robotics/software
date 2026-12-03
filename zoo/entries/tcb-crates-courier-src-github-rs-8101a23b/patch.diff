@@ -1,0 +1,3 @@
+diff --git a/crates/courier/src/github.rs b/crates/courier/src/github.rs
+old mode 100644
+new mode 100755

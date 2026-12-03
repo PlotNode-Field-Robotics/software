@@ -1,0 +1,5 @@
+id = "tcb-locks-flynn-lives-allowlist-toml-c2d358cf"
+class = "protected-no-card"
+expected = "guard-check"
+expect_rule = "no-guard-card"
+why = "locks/flynn-lives-allowlist.toml is in the verdict's trusted base (locks/tcb.lock, D-078): any change to it, even a file-mode flip, needs a FLYNN KEY guard card."
