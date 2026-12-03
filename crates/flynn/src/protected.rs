@@ -20,6 +20,20 @@ pub fn in_product(path: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// Rule id (D-147): a path whose first component differs from
+/// [`PRODUCT_ROOT`] only by letter case. No card can approve it.
+pub const PRODUCT_ROOT_CASE: &str = "product-root-case";
+
+/// Whether the first component of `path` is [`PRODUCT_ROOT`] in another
+/// letter case (`Flynnos/x`, `FLYNNOS`). On a case-folding file system
+/// (macOS, Windows) such a path lands in the product workspace, where code
+/// needs no card. The exact spelling is not a variant, and neither is a
+/// look-alike (`Flynnos-x/`) or a deeper directory (`crates/Flynnos/`).
+pub fn product_root_case_variant(path: &str) -> bool {
+    let first = path.split_once('/').map_or(path, |(first, _)| first);
+    first != PRODUCT_ROOT && first.eq_ignore_ascii_case(PRODUCT_ROOT)
+}
+
 pub fn parse(text: &str) -> Vec<String> {
     text.lines()
         .map(str::trim)
@@ -86,11 +100,19 @@ pub enum Class {
     CaseVariant,
     /// Contains non-ASCII bytes: refused (no card can approve it).
     NonAscii,
+    /// The first component is the product root in another letter case
+    /// (D-147, rule [`PRODUCT_ROOT_CASE`]): refused, whatever the list says
+    /// about the rest of the path (no card can approve it).
+    ProductRootCase,
 }
 
 pub fn classify(path: &str, protected: &[String]) -> Class {
     if !path.is_ascii() {
         return Class::NonAscii;
+    }
+    // Before the list: `Flynnos/.cargo/config.toml` is refused, not carded.
+    if product_root_case_variant(path) {
+        return Class::ProductRootCase;
     }
     if protected.iter().any(|p| pattern_matches(p, path)) {
         return Class::Protected;
@@ -105,26 +127,41 @@ pub fn classify(path: &str, protected: &[String]) -> Class {
     Class::Free
 }
 
-/// Exact protected paths, and anything refused (case variants, non-ASCII).
+/// Exact protected paths, and anything refused (case variants, non-ASCII,
+/// case variants of the product root).
 pub fn is_protected(path: &str, protected: &[String]) -> bool {
     classify(path, protected) != Class::Free
 }
 
-/// Paths no card can approve, with the reason.
-pub fn refused(changed: &[&str], protected: &[String]) -> Vec<String> {
+/// Paths no card can approve: the class and the reason. A
+/// [`Class::ProductRootCase`] reason starts with its rule id
+/// ([`PRODUCT_ROOT_CASE`]); the older two have none of their own.
+pub fn refusals(changed: &[&str], protected: &[String]) -> Vec<(Class, String)> {
     changed
         .iter()
-        .filter_map(|p| match classify(p, protected) {
-            Class::CaseVariant => Some(format!(
-                "{}: differs from a protected path only by letter case (refused)",
-                crate::util::escape_max(p, 200)
-            )),
-            Class::NonAscii => Some(format!(
-                "{}: non-ASCII path (refused at stage 0)",
-                crate::util::escape_max(p, 200)
-            )),
-            _ => None,
+        .filter_map(|p| {
+            let class = classify(p, protected);
+            let shown = crate::util::escape_max(p, 200);
+            let reason = match class {
+                Class::CaseVariant => {
+                    format!("{shown}: differs from a protected path only by letter case (refused)")
+                }
+                Class::NonAscii => format!("{shown}: non-ASCII path (refused at stage 0)"),
+                Class::ProductRootCase => format!(
+                    "{PRODUCT_ROOT_CASE}: {shown}: its first component differs from the product root `{PRODUCT_ROOT}` only by letter case (refused)"
+                ),
+                Class::Free | Class::Protected => return None,
+            };
+            Some((class, reason))
         })
+        .collect()
+}
+
+/// Paths no card can approve, with the reason.
+pub fn refused(changed: &[&str], protected: &[String]) -> Vec<String> {
+    refusals(changed, protected)
+        .into_iter()
+        .map(|(_, reason)| reason)
         .collect()
 }
 
@@ -190,6 +227,122 @@ mod tests {
             assert!(is_protected(p, &prot), "{p} should be protected");
         }
         assert!(!is_protected(".cargox", &prot));
+    }
+
+    /// D-147, S2: only another letter case of the exact first component.
+    #[test]
+    fn product_root_case_variant_is_the_first_component_in_another_case() {
+        for yes in [
+            "Flynnos/Cargo.toml",
+            "FLYNNOS/crates/a/src/lib.rs",
+            "flynnoS/x",
+            "FlynnOS",
+            "fLYNNOS/",
+        ] {
+            assert!(product_root_case_variant(yes), "{yes}");
+        }
+        for no in [
+            "flynnos/Cargo.toml",
+            "flynnos",
+            "Flynnos-evil/build.rs",
+            "Flynnosx/a",
+            "Flynno/s",
+            "crates/Flynnos/build.rs",
+            "crates/xtask/tests/fixtures/x/Flynnos/a",
+            "/Flynnos/a",
+            "docs/a.md",
+            "",
+        ] {
+            assert!(!product_root_case_variant(no), "{no}");
+        }
+        // The constant is what is compared, in both directions.
+        assert!(product_root_case_variant(
+            &PRODUCT_ROOT.to_ascii_uppercase()
+        ));
+        assert!(!product_root_case_variant(PRODUCT_ROOT));
+    }
+
+    /// D-147: the refusal comes before the list (no card can approve a path
+    /// that lands in the product root), and never reaches a look-alike.
+    #[test]
+    fn product_root_case_is_refused_before_the_list() {
+        let prot = parse("locks/\n*/.cargo/*\nCargo.toml\n");
+        for p in [
+            "Flynnos/Cargo.toml",
+            "FLYNNOS/crates/a/src/lib.rs",
+            "Flynnos/.cargo/config.toml",
+            "Flynnos",
+        ] {
+            assert_eq!(classify(p, &prot), Class::ProductRootCase, "{p}");
+            assert!(is_protected(p, &prot), "{p}");
+        }
+        // The exact root and everything that only looks like it keep their
+        // class from the list.
+        assert_eq!(classify("flynnos/Cargo.toml", &prot), Class::Free);
+        assert_eq!(classify("flynnos", &prot), Class::Free);
+        assert_eq!(
+            classify("flynnos/.cargo/config.toml", &prot),
+            Class::Protected
+        );
+        assert_eq!(classify("Flynnos-evil/Cargo.toml", &prot), Class::Free);
+        assert_eq!(classify("Flynnosx/a", &prot), Class::Free);
+        assert_eq!(classify("crates/Flynnos/a.rs", &prot), Class::Free);
+        assert_eq!(
+            classify("crates/Flynnos/.cargo/config.toml", &prot),
+            Class::Protected
+        );
+        assert_eq!(
+            classify("crates/Flynnos/.Cargo/config.toml", &prot),
+            Class::CaseVariant
+        );
+        // Non-ASCII is decided first, as before.
+        assert_eq!(classify("Flynnos/caf\u{e9}.md", &prot), Class::NonAscii);
+
+        let changed = [
+            "Flynnos/Cargo.toml",
+            "flynnos/Cargo.toml",
+            "LOCKS/a",
+            "docs/caf\u{e9}.md",
+            "locks/b",
+            "src/c.rs",
+        ];
+        assert_eq!(
+            refusals(&changed, &prot),
+            vec![
+                (
+                    Class::ProductRootCase,
+                    "product-root-case: Flynnos/Cargo.toml: its first component differs from the product root `flynnos` only by letter case (refused)"
+                        .to_string()
+                ),
+                (
+                    Class::CaseVariant,
+                    "LOCKS/a: differs from a protected path only by letter case (refused)"
+                        .to_string()
+                ),
+                (
+                    Class::NonAscii,
+                    "docs/caf\u{e9}.md: non-ASCII path (refused at stage 0)".to_string()
+                ),
+            ]
+        );
+        assert_eq!(
+            refused(&changed, &prot),
+            refusals(&changed, &prot)
+                .into_iter()
+                .map(|(_, r)| r)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            hits(&changed, &prot),
+            [
+                "Flynnos/Cargo.toml",
+                "LOCKS/a",
+                "docs/caf\u{e9}.md",
+                "locks/b"
+            ]
+        );
+        assert!(refusals(&["flynnos/Cargo.toml", "locks/b", "src/c.rs"], &prot).is_empty());
+        assert_eq!(PRODUCT_ROOT_CASE, "product-root-case");
     }
 
     #[test]
