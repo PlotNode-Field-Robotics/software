@@ -7,14 +7,17 @@
 #   gate     when the PR changes a Cargo.toml or Cargo.lock (anywhere): the
 #            root manifest, with main's deny.toml and main's supply-chain/.
 #   product  (D-147) when the PR changes a Cargo.toml or Cargo.lock under the
-#            product root, or anything under its supply-chain/ directory: the
+#            product root, anything under its supply-chain/ directory, or
+#            anything under locks/product/ (the pass still judges with main's
+#            copy of that policy, never the PR's): the
 #            product manifest, with main's locks/product/deny.toml and a
 #            cargo-vet store that main's `xtask vet-store` builds from main's
 #            locks/product/vet/ plus the exemptions the PR lists in the
 #            product's supply-chain/exemptions.toml (D-148). That file is the
 #            only policy input a PR has; xtask refuses anything in it but
-#            exemptions (rule product-vet-shape) and lists every exemption in
-#            the job summary. The target has no product root: the pass is
+#            exemptions, any other file beside it and any exemption that does
+#            not name a crates.io package of the product's Cargo.lock (rule
+#            product-vet-shape), and lists every exemption in the job summary. The target has no product root: the pass is
 #            skipped. It has one without Cargo.toml or Cargo.lock: it fails.
 #
 # The PR is read as data: its files are checked out (never built or run),
@@ -96,15 +99,16 @@ runs:
           (cd "$overlay" && find . -type f | sed 's|^\./||; s|\.fixture$||' | LC_ALL=C sort) >> "$W/changed.txt"
         fi
         { grep -E '(^|/)Cargo\.(toml|lock)$' "$W/changed.txt" || true; } > "$W/cargo-files.txt"
-        # Product pass: a Cargo file at any depth under the product root, or
-        # anything under its supply-chain/ (git quotes an unusual path: `"`).
-        { grep -E "^\"?$PRODUCT/((.*/)?Cargo\.(toml|lock)|supply-chain/.*)\"?\$" "$W/changed.txt" || true; } > "$W/product-files.txt"
+        # Product pass: a Cargo file at any depth under the product root,
+        # anything under its supply-chain/, or a change to the product policy
+        # itself (git quotes an unusual path: `"`).
+        { grep -E "^\"?($PRODUCT/((.*/)?Cargo\.(toml|lock)|supply-chain/.*)|locks/product/.*)\"?\$" "$W/changed.txt" || true; } > "$W/product-files.txt"
         gate=false; product=false
         [ ! -s "$W/cargo-files.txt" ] || gate=true
         [ ! -s "$W/product-files.txt" ] || product=true
         if [ "$gate" = false ] && [ "$product" = false ]; then
           {
-            echo "RECTIFIER: no Cargo.toml, Cargo.lock or product exemption change; dependency policy not needed"
+            echo "RECTIFIER: no Cargo.toml, Cargo.lock, product exemption or product policy change; dependency policy not needed"
             echo "cargo vet: not needed either (no such change)"
           } | tee -a "$GITHUB_STEP_SUMMARY"
           {
@@ -141,7 +145,7 @@ runs:
         find "$W/src" -name .cargo -prune -exec rm -rf {} +
         find "$W/src" \( -name 'rust-toolchain' -o -name 'rust-toolchain.toml' -o -name 'deny.toml' -o -name '.deny.toml' \) -delete
         if [ "$product" = true ]; then
-          echo "RECTIFIER: $(wc -l < "$W/product-files.txt") product dependency file(s) changed" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "RECTIFIER: $(wc -l < "$W/product-files.txt") product dependency or policy file(s) changed" | tee -a "$GITHUB_STEP_SUMMARY"
           sed 's/^/- /' "$W/product-files.txt" | head -50
           if [ ! -e "$W/src/$PRODUCT" ] && [ ! -L "$W/src/$PRODUCT" ]; then
             echo "RECTIFIER: the target has no product workspace; product pass not needed" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -154,7 +158,7 @@ runs:
                 && [ ! -L "$P/locks" ] && [ ! -L "$D" ] && [ ! -L "$D/deny.toml" ] && [ ! -L "$D/vet" ] && [ ! -L "$D/vet/config.toml" ]; } \
               || {
                 echo unconfigured > "$W/product-status"
-                echo "::error title=RECTIFIER not configured::product dependency files changed, but main has no locks/product/deny.toml and locks/product/vet/config.toml, so the product's dependencies cannot be checked (fail closed)"
+                echo "::error title=RECTIFIER not configured::product dependency or policy files changed, but main has no locks/product/deny.toml and locks/product/vet/config.toml, so the product's dependencies cannot be checked (fail closed)"
                 exit 1
               }
             mkdir "$W/policy/product"
