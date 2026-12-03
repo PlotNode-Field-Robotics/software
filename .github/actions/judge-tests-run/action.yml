@@ -201,13 +201,20 @@ runs:
           --mount "type=bind,src=$W/registry,dst=/home/toolbox/.cargo/registry"
           --mount "type=bind,src=$W/git,dst=/home/toolbox/.cargo/git")
         # phase, time limit, docker network, extra docker args...
+        # Review-final F4: PR code (build scripts, proc macros) prints into
+        # this log, so workflow commands are off while a phase runs, under
+        # a fresh random token it cannot guess.
         phase() {
           local p=$1 limit=$2 net=$3; shift 3
-          local n="$name-$p" rc
+          local n="$name-$p" rc tok
+          tok=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+          [[ "$tok" =~ ^[0-9a-f]{32}$ ]] || { echo "::error::cannot make a stop-commands token"; exit 1; }
+          echo "::stop-commands::$tok"
           timeout --signal TERM --kill-after 20s "$limit" \
             docker run --rm --name "$n" --network "$net" "${common[@]}" "$@" \
             --entrypoint bash "$IMAGE" /judge/in-container.sh "$p"
           rc=$?
+          echo "::$tok::"
           # Hard kill: if the client was stopped, the container may still run.
           docker rm -f "$n" > /dev/null 2>&1 || true
           [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] || echo "::warning::$p phase hit its $limit limit; container killed"
@@ -237,6 +244,11 @@ runs:
           # `room-exec` can, inside the room.
           sudo mount --bind "$W/build" "$W/target"
           sudo mount -o remount,bind,ro,noexec,nosuid,nodev "$W/target"
+          # Review-final F4: the PR tree is noexec on the host too (each
+          # test's working directory is in it; a library there cannot be
+          # mapped into the host-side runner).
+          sudo mount --bind "$W/src" "$W/src"
+          sudo mount -o remount,bind,ro,noexec,nosuid,nodev "$W/src"
           (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) || { echo "::error::xtask changed since build"; exit 1; }
           # Main's nextest, from the pinned image (never started), for the host-side reader.
           mkdir -p "$W/reader-bin"

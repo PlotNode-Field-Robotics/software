@@ -112,6 +112,18 @@ Code:
   of the target is `noexec`. The PR's nextest and cargo configs are never
   read: main's config goes in with `--config-file`, from a neutral working
   directory, with a cleared environment and an empty `HOME`.
+  Review-final F4 found a fourth road: nextest builds the host-side
+  runner's `LD_LIBRARY_PATH` (and sets build scripts' `rustc-env` values)
+  from the metadata, so a forged `libdir`, `linked-paths` or
+  `build-directory` loaded a PR library into `room-exec` on the host. Now
+  those fields are checked (inside the target, no loader variables), the
+  reader passes nextest a copy it rebuilt itself (libdirs at the target,
+  no build-script environment), every library directory must resolve
+  inside the `noexec` target with symlinks followed, the PR tree is
+  `noexec` on the host as well, and `room-exec` refuses to start a test
+  with a loader variable set or a library path outside the target (a
+  tripwire). The build phase's output is printed under
+  `::stop-commands::` with a fresh random token.
 - **S4: the trusted side says what must pass.** The tests that must pass
   come from main's `syn` inventory of both trees, read as git data in
   `tests-check` (rule `test-not-run`). The PR's own `--list` can only add

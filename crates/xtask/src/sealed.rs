@@ -21,6 +21,25 @@
 //! here: one native platform only (a foreign triple would make nextest skip
 //! the target runner and run the binary on the host) and every binary inside
 //! the target directory.
+//!
+//! Review-final F4: nextest also builds the target runner's
+//! `LD_LIBRARY_PATH` from the metadata (`libdir`, `linked-paths`,
+//! `build-directory`, `base-output-directories`) and sets build scripts'
+//! `cargo:rustc-env` values (`build-script-info`) on it. The runner
+//! (`room-exec`) runs on the host, so a forged path there loaded PR bytes
+//! into a host process. Now:
+//! - metadata whose `linked-paths`, `build-directory`,
+//!   `base-output-directories` or `build-script-out-dirs` could leave the
+//!   target, or whose build-script environment names a loader variable
+//!   (`LD_*`, `DYLD_*`), is refused;
+//! - the reader never passes the build container's file to nextest: it
+//!   rebuilds it ([`sanitize_binaries_metadata`]) with the libdirs pointed
+//!   at the target, no build-script environment, and only checked fields;
+//! - every library directory nextest derives must resolve (symlinks
+//!   followed) inside the target, whose host view is `noexec`;
+//! - `room-exec` refuses to start a test when a loader variable is set or
+//!   an `LD_LIBRARY_PATH` entry lies outside the target (a tripwire: the
+//!   loader has run by then, so the barrier is the rebuild).
 
 use crate::util::truncate;
 use serde_json::Value;
@@ -127,10 +146,100 @@ fn triple_of(platform: &Value) -> Option<&str> {
     platform.get("triple").and_then(Value::as_str)
 }
 
+/// A relative path that stays below where it is joined: no leading `/`,
+/// no `..`, no empty segment (review-final F4).
+fn plain_relative(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('/')
+        && !s.contains('\\')
+        && s.split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
+/// A loader variable: a host process started with it loads what it names.
+pub fn loader_var(name: &str) -> bool {
+    name.starts_with("LD_") || name.starts_with("DYLD_")
+}
+
+/// Review-final F4: the fields nextest turns into the runner's
+/// environment must stay inside the target.
+fn check_runner_env_fields(meta: &Value, target: &str) -> Result<(), String> {
+    if let Some(b) = meta.get("build-directory")
+        && b.as_str() != Some(target)
+    {
+        return Err(format!(
+            "{RULE}: binaries metadata build-directory {:?} is not the sealed target",
+            truncate(&b.to_string(), 120)
+        ));
+    }
+    let strs = |k: &str| -> Result<Vec<&str>, String> {
+        match meta.get(k) {
+            None => Ok(vec![]),
+            Some(Value::Array(a)) => a
+                .iter()
+                .map(|x| {
+                    x.as_str()
+                        .ok_or(format!("{RULE}: binaries metadata {k} holds a non-string"))
+                })
+                .collect(),
+            Some(_) => Err(format!("{RULE}: binaries metadata {k} is not a list")),
+        }
+    };
+    for d in strs("base-output-directories")? {
+        let plain = !d.is_empty()
+            && d.len() <= 64
+            && d.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if !plain {
+            return Err(format!(
+                "{RULE}: binaries metadata base-output-directory {:?} is not a plain name",
+                truncate(d, 80)
+            ));
+        }
+    }
+    for l in strs("linked-paths")? {
+        if !plain_relative(l) {
+            return Err(format!(
+                "{RULE}: binaries metadata linked path {:?} could leave the target (it would join the runner's LD_LIBRARY_PATH)",
+                truncate(l, 120)
+            ));
+        }
+    }
+    if let Some(m) = meta.get("build-script-out-dirs") {
+        let m = m.as_object().ok_or(format!(
+            "{RULE}: binaries metadata build-script-out-dirs is not a map"
+        ))?;
+        for (k, d) in m {
+            if !d.as_str().is_some_and(plain_relative) {
+                return Err(format!(
+                    "{RULE}: build script out dir of {} could leave the target",
+                    truncate(k, 80)
+                ));
+            }
+        }
+    }
+    // A build script's `cargo:rustc-env` reaches the runner's environment.
+    fn names_loader_var(v: &Value) -> bool {
+        match v {
+            Value::Object(m) => m.iter().any(|(k, x)| loader_var(k) || names_loader_var(x)),
+            Value::Array(a) => a.iter().any(names_loader_var),
+            _ => false,
+        }
+    }
+    if meta.get("build-script-info").is_some_and(names_loader_var) {
+        return Err(format!(
+            "{RULE}: binaries metadata sets a loader variable (LD_*, DYLD_*) for the runner"
+        ));
+    }
+    Ok(())
+}
+
 /// nextest's binaries metadata (`cargo nextest list --list-type
 /// binaries-only --message-format json`), written by the build container.
-/// Refused unless every platform is `triple` and every test binary lies
-/// inside `target`, so the reader runs each one through the room.
+/// Refused unless every platform is `triple`, every test binary lies
+/// inside `target` (so the reader runs each one through the room), and no
+/// field that nextest turns into the runner's environment can leave the
+/// target (review-final F4).
 pub fn check_binaries_metadata(text: &str, target: &str, triple: &str) -> Result<usize, String> {
     let v = parse(text, "binaries metadata")?;
     let meta = v
@@ -147,6 +256,7 @@ pub fn check_binaries_metadata(text: &str, target: &str, triple: &str) -> Result
     if !meta.get("target-platform").is_none_or(Value::is_null) {
         return Err(format!("{RULE}: binaries metadata sets target-platform"));
     }
+    check_runner_env_fields(meta, target)?;
     let targets = meta
         .get("target-platforms")
         .and_then(Value::as_array)
@@ -205,6 +315,166 @@ pub fn check_binaries_metadata(text: &str, target: &str, triple: &str) -> Result
     Ok(bins.len())
 }
 
+/// Review-final F4: the binaries metadata the reader hands nextest, rebuilt
+/// from a checked one ([`check_binaries_metadata`] first). Only fields
+/// nextest needs, each checked; every libdir points at the target (the
+/// build container's toolchain path means nothing on the host, and a forged
+/// one would load PR bytes into the host-side runner); no build-script
+/// environment. Returns the JSON text and the library directories nextest
+/// derives from it (relative to `target`), which the caller resolves.
+pub fn sanitize_binaries_metadata(
+    text: &str,
+    target: &str,
+    triple: &str,
+) -> Result<(String, Vec<String>), String> {
+    check_binaries_metadata(text, target, triple)?;
+    let v = parse(text, "binaries metadata")?;
+    let meta = &v["rust-build-meta"];
+    let libdir = serde_json::json!({"status": "available", "path": target});
+    let platform = |p: Option<&Value>| -> Value {
+        serde_json::json!({
+            "platform": p.and_then(|p| p.get("platform")).cloned().unwrap_or(Value::Null),
+            "libdir": libdir.clone(),
+        })
+    };
+    let strings = |k: &str| -> Vec<String> {
+        meta.get(k)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let bases = strings("base-output-directories");
+    let linked = strings("linked-paths");
+    let mut m = serde_json::Map::new();
+    m.insert("target-directory".into(), Value::from(target));
+    if meta.get("build-directory").is_some() {
+        m.insert("build-directory".into(), Value::from(target));
+    }
+    m.insert("base-output-directories".into(), Value::from(bases.clone()));
+    m.insert(
+        "non-test-binaries".into(),
+        meta.get("non-test-binaries")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({})),
+    );
+    m.insert(
+        "build-script-out-dirs".into(),
+        meta.get("build-script-out-dirs")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({})),
+    );
+    if meta.get("build-script-info").is_some() {
+        m.insert("build-script-info".into(), serde_json::json!({}));
+    }
+    m.insert("linked-paths".into(), Value::from(linked.clone()));
+    if let Some(p) = meta.get("platforms") {
+        let targets: Vec<Value> = p
+            .get("targets")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().map(|t| platform(Some(t))).collect())
+            .unwrap_or_default();
+        m.insert(
+            "platforms".into(),
+            serde_json::json!({"host": platform(p.get("host")), "targets": targets}),
+        );
+    }
+    m.insert(
+        "target-platforms".into(),
+        meta.get("target-platforms").cloned().unwrap_or(Value::Null),
+    );
+    m.insert("target-platform".into(), Value::Null);
+    // Non-test binaries: nextest only names them in the environment; each
+    // path must still be inside the target or relative.
+    if let Some(n) = m.get("non-test-binaries").and_then(Value::as_object) {
+        for (pkg, bins) in n {
+            for b in bins.as_array().map(Vec::as_slice).unwrap_or(&[]) {
+                let p = b.get("path").and_then(Value::as_str).unwrap_or("");
+                if !(plain_relative(p) || inside(p, target)) {
+                    return Err(format!(
+                        "{RULE}: non-test binary of {} at {:?} is outside the sealed target",
+                        truncate(pkg, 80),
+                        truncate(p, 120)
+                    ));
+                }
+            }
+        }
+    }
+    let out = serde_json::json!({
+        "rust-build-meta": Value::Object(m),
+        "rust-binaries": v["rust-binaries"].clone(),
+    });
+    let mut dirs: Vec<String> = vec![String::new()];
+    for b in &bases {
+        dirs.push(b.clone());
+        dirs.push(format!("{b}/deps"));
+    }
+    dirs.extend(linked);
+    Ok((out.to_string(), dirs))
+}
+
+/// Review-final F4: each library directory nextest derives (relative to
+/// the target; `""` is the target itself), where it exists, must resolve
+/// inside the target with every symlink followed: the target's host view
+/// is `noexec`, a directory a symlink leads out of it to is not.
+pub fn check_lib_dirs(target: &Path, dirs: &[String]) -> Result<(), String> {
+    let root = std::fs::canonicalize(target)
+        .map_err(|e| format!("{RULE}: target {}: {e}", target.display()))?;
+    for d in dirs {
+        let p = if d.is_empty() {
+            target.to_path_buf()
+        } else {
+            target.join(d)
+        };
+        match std::fs::canonicalize(&p) {
+            Ok(r) if r == root || r.starts_with(&root) => {}
+            Ok(r) => {
+                return Err(format!(
+                    "{RULE}: library directory {} resolves to {}, outside the target (it would join the runner's LD_LIBRARY_PATH)",
+                    truncate(&p.display().to_string(), 160),
+                    truncate(&r.display().to_string(), 160)
+                ));
+            }
+            // Absent: the loader finds nothing there.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{RULE}: {}: {e}", p.display())),
+        }
+    }
+    Ok(())
+}
+
+/// Review-final F4: the tripwire in `room-exec`, on its own environment:
+/// no loader variable but `LD_LIBRARY_PATH`, and each of its entries inside
+/// (or equal to) `target`.
+pub fn check_runner_env(env: &[(String, String)], target: &str) -> Result<(), String> {
+    for (k, v) in env {
+        if !loader_var(k) {
+            continue;
+        }
+        if k != "LD_LIBRARY_PATH" {
+            return Err(format!(
+                "{RULE}: room-exec started with loader variable {k} set; refused"
+            ));
+        }
+        for e in v.split(':').filter(|e| !e.is_empty()) {
+            let e = e.trim_end_matches('/');
+            if e != target && !inside(e, target) {
+                return Err(format!(
+                    "{RULE}: LD_LIBRARY_PATH entry {:?} is outside the sealed target; refused",
+                    truncate(e, 160)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The variable `sealed-run` sets for `room-exec`: the reader's target.
+pub const TARGET_ENV: &str = "GRID_ROOM_TARGET";
+
 /// `cargo metadata --format-version 1 --no-deps`, written by the build
 /// container: the workspace is the sealed source and every package (each
 /// test's working directory) lies inside it.
@@ -238,8 +508,10 @@ pub fn check_cargo_metadata(text: &str, src: &str) -> Result<usize, String> {
 /// passed through on purpose with `--pass-env`): the reader's own
 /// environment is cleared, so no host secret is among it.
 fn host_only(name: &str) -> bool {
-    matches!(name, "PATH" | "HOME" | "PWD" | "OLDPWD" | "SHLVL" | "_")
-        || (name.starts_with("CARGO_TARGET_") && name.ends_with("_RUNNER"))
+    matches!(
+        name,
+        "PATH" | "HOME" | "PWD" | "OLDPWD" | "SHLVL" | "_" | TARGET_ENV
+    ) || (name.starts_with("CARGO_TARGET_") && name.ends_with("_RUNNER"))
         || name.starts_with("DOCKER_")
 }
 
@@ -502,10 +774,13 @@ pub fn sealed_run(o: &RunOpts) -> Result<Vec<String>, Vec<String>> {
     if !valid_room_name(&o.room) {
         return Err(one(format!("{RULE}: bad room name")));
     }
-    let binaries = o.meta.join("binaries.json");
     let cargo_meta = o.meta.join("cargo-metadata.json");
-    let nbins = check_binaries_metadata(&read_meta(&binaries).map_err(one)?, &o.target, triple)
-        .map_err(one)?;
+    let built = read_meta(&o.meta.join("binaries.json")).map_err(one)?;
+    let nbins = check_binaries_metadata(&built, &o.target, triple).map_err(one)?;
+    // Review-final F4: nextest gets a rebuilt copy in the reader's own
+    // host-only directory, never the build container's file.
+    let (clean, lib_dirs) = sanitize_binaries_metadata(&built, &o.target, triple).map_err(one)?;
+    check_lib_dirs(Path::new(&o.target), &lib_dirs).map_err(one)?;
     let npkgs = check_cargo_metadata(&read_meta(&cargo_meta).map_err(one)?, &o.src).map_err(one)?;
     let mut notes = vec![format!(
         "sealed-run: {nbins} test binaries, {npkgs} packages; reader on the host, tests in room {}",
@@ -520,6 +795,9 @@ pub fn sealed_run(o: &RunOpts) -> Result<Vec<String>, Vec<String>> {
     for d in [&home, &cwd, &store, &o.out] {
         mkdir(d).map_err(one)?;
     }
+    let binaries = o.work.join("binaries.json");
+    std::fs::write(&binaries, clean)
+        .map_err(|e| one(format!("{RULE}: {}: {e}", binaries.display())))?;
     let config = o.work.join("gate.toml");
     std::fs::write(&config, reader_config(s(&store).map_err(one)?))
         .map_err(|e| one(format!("{RULE}: {}: {e}", config.display())))?;
@@ -560,6 +838,7 @@ pub fn sealed_run(o: &RunOpts) -> Result<Vec<String>, Vec<String>> {
                 runner_var(triple),
                 format!("{} room-exec {}", o.xtask, o.room),
             )
+            .env(TARGET_ENV, &o.target)
             .current_dir(&cwd)
             .stdin(Stdio::null())
             .args(reader_args(
@@ -628,6 +907,13 @@ pub fn room_exec(raw: &[String]) -> String {
     let env: Vec<(String, String)> = std::env::vars_os()
         .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
         .collect();
+    // Review-final F4: the tripwire (see the module docs).
+    let Some(target) = env.iter().find(|(k, _)| k == TARGET_ENV).map(|(_, v)| v) else {
+        return format!("{RULE}: room-exec runs only under sealed-run ({TARGET_ENV} unset)");
+    };
+    if let Err(e) = check_runner_env(&env, target) {
+        return e;
+    }
     match exec_argv(room, cwd, &env, prog) {
         Ok(argv) => {
             use std::os::unix::process::CommandExt;
@@ -766,6 +1052,152 @@ mod tests {
                 .unwrap_err()
                 .contains("too large")
         );
+    }
+
+    /// R7 (review-final F4): the review's forged metadata put PR
+    /// directories into the host-side runner's LD_LIBRARY_PATH. Each field
+    /// that feeds it is checked, and the reader hands nextest a rebuilt copy.
+    #[test]
+    fn runner_environment_fields_are_checked_and_rebuilt() {
+        let mut v = binaries();
+        let m = &mut v["rust-build-meta"];
+        m["build-directory"] = json!(TGT);
+        m["linked-paths"] = json!(["debug/build/v-1/out"]);
+        m["build-script-out-dirs"] = json!({"v 0.1.0": "debug/build/v-1/out"});
+        m["build-script-info"] = json!({"v 0.1.0": {"envs": {"V_GEN": "1"}}});
+        m["non-test-binaries"] =
+            json!({"v 0.1.0": [{"name": "v", "kind": "bin", "path": "/w/target/debug/v"}]});
+        m["platforms"]["host"]["libdir"] =
+            json!({"status": "available", "path": "/home/toolbox/.rustup/toolchains/x/lib"});
+        assert_eq!(chk(&v), Ok(2), "honest metadata passes");
+        let (text, dirs) = sanitize_binaries_metadata(&v.to_string(), TGT, T).unwrap();
+        let c: Value = serde_json::from_str(&text).unwrap();
+        let cm = &c["rust-build-meta"];
+        assert_eq!(cm["platforms"]["host"]["libdir"]["path"], json!(TGT));
+        assert_eq!(cm["platforms"]["host"]["platform"]["triple"], json!(T));
+        assert_eq!(cm["build-directory"], json!(TGT));
+        assert_eq!(cm["build-script-info"], json!({}));
+        assert_eq!(cm["linked-paths"], json!(["debug/build/v-1/out"]));
+        assert_eq!(c["rust-binaries"], v["rust-binaries"]);
+        assert_eq!(dirs, ["", "debug", "debug/deps", "debug/build/v-1/out"]);
+        assert_eq!(chk(&c), Ok(2), "the rebuilt copy passes its own check");
+        // The review's PoC (forged-binaries.json), field by field.
+        let refused = |f: &dyn Fn(&mut Value), want: &str| {
+            let mut v = binaries();
+            f(&mut v["rust-build-meta"]);
+            let e = chk(&v).unwrap_err();
+            assert!(
+                e.starts_with("sealed-room: ") && e.contains(want),
+                "{want}: {e}"
+            );
+            assert!(sanitize_binaries_metadata(&v.to_string(), TGT, T).is_err());
+        };
+        refused(
+            &|m| m["build-directory"] = json!("/w/src/evil3"),
+            "build-directory",
+        );
+        refused(
+            &|m| m["linked-paths"] = json!(["/w/src/evil2"]),
+            "linked path",
+        );
+        refused(
+            &|m| m["linked-paths"] = json!(["../src/evil2"]),
+            "linked path",
+        );
+        refused(&|m| m["linked-paths"] = json!("x"), "not a list");
+        refused(
+            &|m| m["base-output-directories"] = json!(["../../src"]),
+            "plain name",
+        );
+        refused(
+            &|m| m["base-output-directories"] = json!(["debug/x"]),
+            "plain name",
+        );
+        refused(&|m| m["base-output-directories"] = json!([1]), "non-string");
+        refused(
+            &|m| m["build-script-out-dirs"] = json!({"v": "/w/src/x"}),
+            "out dir",
+        );
+        refused(
+            &|m| m["build-script-info"] = json!({"v": {"envs": {"LD_PRELOAD": "/w/src/x.so"}}}),
+            "loader variable",
+        );
+        refused(
+            &|m| m["build-script-info"] = json!({"v": {"envs": {"DYLD_INSERT_LIBRARIES": "x"}}}),
+            "loader variable",
+        );
+        // A forged libdir is not refused (honest ones name the build
+        // container's toolchain) but never reaches nextest.
+        let mut v = binaries();
+        v["rust-build-meta"]["platforms"]["host"]["libdir"] =
+            json!({"status": "available", "path": "/w/src/evil"});
+        let (text, _) = sanitize_binaries_metadata(&v.to_string(), TGT, T).unwrap();
+        assert!(!text.contains("/w/src"), "{text}");
+        // A non-test binary outside the target.
+        let mut v = binaries();
+        v["rust-build-meta"]["non-test-binaries"] =
+            json!({"v": [{"name": "v", "kind": "bin", "path": "/w/src/run"}]});
+        assert!(
+            sanitize_binaries_metadata(&v.to_string(), TGT, T)
+                .unwrap_err()
+                .contains("non-test binary")
+        );
+    }
+
+    #[test]
+    fn library_directories_must_resolve_inside_the_target() {
+        let t = flynn_testkit::tempdir("sealed-libdirs");
+        let target = t.as_path().join("target");
+        let outside = t.as_path().join("src/evil");
+        std::fs::create_dir_all(target.join("debug/deps")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let dirs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            check_lib_dirs(&target, &dirs(&["", "debug", "debug/deps", "absent"])),
+            Ok(())
+        );
+        std::os::unix::fs::symlink(&outside, target.join("debug/build")).unwrap();
+        let e = check_lib_dirs(&target, &dirs(&["debug/build"])).unwrap_err();
+        assert!(e.contains("outside the target"), "{e}");
+        let e = check_lib_dirs(&target, &dirs(&["debug/build/../.."])).unwrap_err();
+        assert!(e.contains("outside the target"), "{e}");
+    }
+
+    #[test]
+    fn the_runner_refuses_loader_variables_and_outside_library_paths() {
+        let env = |v: &[(&str, &str)]| {
+            v.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(check_runner_env(&env(&[("PATH", "/usr/bin")]), TGT), Ok(()));
+        assert_eq!(
+            check_runner_env(
+                &env(&[("LD_LIBRARY_PATH", "/w/target:/w/target/debug/deps:")]),
+                TGT
+            ),
+            Ok(())
+        );
+        for (k, v) in [
+            ("LD_LIBRARY_PATH", "/w/src/evil2:/w/target/debug"),
+            ("LD_LIBRARY_PATH", "/w/targetx"),
+            ("LD_PRELOAD", "/w/target/x.so"),
+            ("LD_AUDIT", "x"),
+            ("DYLD_INSERT_LIBRARIES", "x"),
+        ] {
+            let e = check_runner_env(&env(&[(k, v)]), TGT).unwrap_err();
+            assert!(e.starts_with("sealed-room: "), "{k}: {e}");
+        }
+        // The reader's target variable never enters the room or --pass-env.
+        let v = exec_argv(
+            "room-1",
+            "/w/src/crates/v",
+            &env(&[(TARGET_ENV, TGT)]),
+            &["/w/target/debug/deps/v-1".into()],
+        )
+        .unwrap();
+        assert!(!v.iter().any(|x| x.starts_with(TARGET_ENV)), "{v:?}");
+        assert!(parse_pass_env(TARGET_ENV).is_err());
     }
 
     #[test]
