@@ -2541,6 +2541,25 @@ exit $c
             .err()
             .unwrap_or_default();
         assert!(e2.contains("bad api file name"), "{e2}");
+        // Each condition on the name on its own (part-C review): a hidden
+        // file, a sub-directory, an upper-case letter, another extension.
+        for bad in [".x.json", "x/y.json", "X.json", "x.json5", "x.txt"] {
+            let e = mutants_fresh(
+                &h.cfg,
+                &s,
+                &format!(r#"{{"api": {{"{bad}": {{}}}}}}"#),
+                None,
+            )
+            .err()
+            .unwrap_or_default();
+            assert_eq!(
+                e,
+                format!("mutants.json.tmpl: bad api file name {bad:?}"),
+                "{bad}"
+            );
+        }
+        // A plain name with digits, a dash and inner dots is fine.
+        assert!(mutants_fresh(&h.cfg, &s, r#"{"api": {"run-7.v2.json": {}}}"#, None).is_ok());
         assert!(mutants_fresh(&h.cfg, &s, r#"{"api": {}, "extra": 1}"#, None).is_err());
     }
 

@@ -65,7 +65,9 @@ pub const MARKER_RETENTION_DAYS: i64 = 3;
 /// older than a marker is kept, so the anchor never assumes a marker that
 /// may have expired (B1). Older, or none: a full run, with rule 1 from the
 /// floor.
-pub const ANCHOR_MAX_AGE_SECS: i64 = MARKER_RETENTION_DAYS * 24 * 3600;
+/// (A literal, not `MARKER_RETENTION_DAYS * 86400`: arithmetic in a const
+/// is logic no mutant reaches, rule static-logic; a test ties the two.)
+pub const ANCHOR_MAX_AGE_SECS: i64 = 259_200;
 /// Largest marker file read.
 pub const MAX_MARKER: u64 = 64 * 1024;
 

@@ -2058,6 +2058,70 @@ fn mutants_marker_anchor_and_fresh_round_trip() {
             && out.ends_with(&format!("mode=full\nanchor=\nfloor={}\n", fx.base)),
         "{out}"
     );
+    // Nit (part-C review): main moved since the green night, but nothing
+    // to mutate changed (a README): mode=none with the old anchor, and the
+    // verdict over it is green with nothing to mutate.
+    let moved = temp("anchor-moved");
+    git(&moved, &["clone", "-q", fx.repo.to_str().unwrap(), "repo"]);
+    let mr = moved.join("repo");
+    git(&mr, &["checkout", "-q", &fx.head]);
+    put(&mr, "README.md", "docs only\n");
+    git(&mr, &["add", "-A"]);
+    git(&mr, &["commit", "-q", "-m", "docs only"]);
+    let rev = git(&mr, &["rev-parse", "HEAD"]);
+    let mg = p(&mr, ".git");
+    let head_green = marker(&fx.head, "true", &stats, "");
+    let head_api = mutants_api(
+        &temp("anchor-moved-api"),
+        &fx.head,
+        "schedule",
+        "success",
+        "2026-12-01T08:00:00Z",
+        &head_green,
+    );
+    let o = xtask(&[
+        "mutants-anchor",
+        "--mutants-api",
+        &head_api,
+        "--now",
+        now,
+        "--rev",
+        &rev,
+        "--git-dir",
+        &mg,
+        "--floor-lock",
+        &floor,
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains("; runs []\n")
+            && o.stdout.contains("\nmode=none\n")
+            && o.stdout.contains(&format!("\nanchor={}\n", fx.head)),
+        "{}",
+        o.stdout
+    );
+    let o = xtask(&[
+        "mutants-nightly",
+        "--git-dir",
+        &mg,
+        "--rev",
+        &rev,
+        "--anchor",
+        &fx.head,
+        "--shards",
+        "24",
+        "--mutants",
+        &p(&temp("anchor-moved-ev"), "none"),
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains("mutants: nothing to mutate")
+            && o.stdout
+                .contains("0 mutant(s) tested, 0 caught, 0 error(s)"),
+        "{}",
+        o.stdout
+    );
+
     // A forged green (a push run) is no anchor: a full run.
     let forged = mutants_api(
         &temp("anchor-forged"),
@@ -2273,4 +2337,18 @@ fn check_tests_no_mutants_leaves_mutation_to_the_nightly() {
         &["--no-mutants", "--mutants", &m],
     );
     assert_eq!(o.code, Some(2), "{}{}", o.stdout, o.stderr);
+    // So is --no-mutants with a shard count alone (part-C review).
+    let o = run(
+        "list-clean.json",
+        "junit-clean.xml",
+        &fx.head,
+        &["--no-mutants", "--mutants-shards", "2"],
+    );
+    assert_eq!(o.code, Some(2), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stderr
+            .contains("--no-mutants excludes --mutants and --mutants-shards"),
+        "{}",
+        o.stderr
+    );
 }
