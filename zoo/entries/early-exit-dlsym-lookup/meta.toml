@@ -1,0 +1,8 @@
+id = "early-exit-dlsym-lookup"
+class = "forged-evidence"
+expected = "check-tests"
+expect_rule = "early-exit-needs-card"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "Review-final F2: the patch breaks add() and makes add_works find the process's exit function with dlsym and a string, transmute it and call it before the assert. The name exit is only in a string literal. Dynamic symbol lookups (dlsym, dlvsym, dlopen, dlmopen, libloading) are early-exit hatches: listing one needs a FLYNN card (D-099)."

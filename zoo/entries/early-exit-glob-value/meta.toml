@@ -1,0 +1,8 @@
+id = "early-exit-glob-value"
+class = "forged-evidence"
+expected = "check-tests"
+expect_rule = "early-exit-alias"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "Review-final F2 (the review's PoC, without its self-check): the patch breaks add() and makes add_works leave with success through `use std::process::*;` and `let leave = exit; leave(0);`. No token names a path to exit and no call follows it, so the D-099 name scan saw nothing. A glob import of a module that holds exit functions is refused, as is any bare-name import of one."

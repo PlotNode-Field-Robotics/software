@@ -101,7 +101,11 @@ Code:
 - **S2: verdict = exit status.** Each test's verdict is the exit status of
   one process that ran that test by name (`--exact`). The kernel observes
   it and `docker exec` hands it to the reader. Nothing a test prints is
-  parsed for a verdict (zoo `forged-libtest-json`).
+  parsed for a verdict (zoo `forged-libtest-json`). This assumes libtest is
+  the program: a target with `harness = false` and its own `main` answers
+  `--list` and `--exact` however it likes (review-final F1). So any change
+  to a crate's target tables, and every file of a package with a custom
+  harness, needs a FLYNN card (zoo `harness-false-fake-main`).
 - **S3: the reader never runs PR bytes on the host.** Three things ensure
   it. The binaries metadata is refused unless every platform is the
   native triple and every binary lies inside the target. The host's view
@@ -187,6 +191,8 @@ locally with the pinned toolbox image on the victim crate:
                test (tests run)            scratch copy and target read-only, fresh
                                            empty cargo lock files, fresh tmpfs at
                                            target/tmp
+             build and test calls never mount the pristine source; the
+             scratch copies hold no .git (--copy-vcs=false, review-final F3)
              always: --network none, all caps dropped, no-new-privileges, pids,
              memory, cpus, a fresh /tmp; caches read-only; main's toolchain
              pinned (RUSTUP_TOOLCHAIN) and every rustc wrapper cleared; only
@@ -289,7 +295,18 @@ parallel across `--jobs` scratch copies (each container capped at 6 GiB).
     assembly in shipped and test code are escape hatches listed only under
     a FLYNN card (`early-exit-needs-card`); renames and value uses are
     refused (`early-exit-alias`). Zoo `early-exit-before-assert` and
-    `early-exit-alias`. Still open: a name built by a macro
+    `early-exit-alias`.
+  - **Review-final F2:** glob imports of `std::process`, `libc`, `nix`
+    and `unistd` and imports of an exit function by its bare name are
+    refused (`early-exit-alias`), so a bare `exit` can no longer name the
+    function; a foreign `extern` block that declares one (or `kill`,
+    `raise`, `pthread_exit`) and dynamic symbol lookups (`dlsym`,
+    `dlvsym`, `dlopen`, `dlmopen`, `libloading`) are early-exit hatches
+    (a card), and an extern-declared name may not be taken as a value.
+    Zoo `early-exit-glob-value`, `early-exit-extern-value`,
+    `early-exit-dlsym-lookup`. A conditional `return` before an assert is
+    just as good as an exit and no rule looks for it: mutation testing is
+    the wall for that class. Still open: a name built by a macro
     (`macro_rules!` `$f` paths, `paste!`), an existing listed wrapper
     called from new code, a dependency that exits, and plain wrong
     asserts (mutants).
@@ -320,8 +337,14 @@ parallel across `--jobs` scratch copies (each container capped at 6 GiB).
   it. The argv road is closed: the shim gives every build and test call of
   a run the baseline's package set (`canonical_args`, recorded in the
   host-only state directory by the run's first call), so cargo's arguments
-  are the same for the baseline and every mutant. The source and the
-  target's timestamps remain.
+  are the same for the baseline and every mutant. Review-final F3 closed
+  the cheap source roads: build and test calls no longer see the pristine
+  PR tree (only their scratch copy), the copies hold no `.git`, and test
+  code that reads its own package's `src/` at run time is a hatch
+  (`own-source`, rule `test-reads-own-source`, a card; zoo
+  `test-diffs-own-source`). What remains is a test that embeds a hash or
+  copy of its source and reads it through a path the scan cannot see
+  (built from string pieces), and the target's timestamps.
 - **R8: build-time state.** The build phase may write the scratch copy's
   target, so a PR build script (carded, D-061) or proc macro (carded when
   new or changed, D-101) can leave state for the next mutant's build. That

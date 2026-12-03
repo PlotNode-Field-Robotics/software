@@ -17,7 +17,11 @@
 //! - **the shim**: cargo-mutants' `$CARGO` is `xtask mutants-cargo` (a
 //!   symlink named `cargo`). Every cargo call runs in a **fresh** `docker run
 //!   --rm` of the pinned image: no network, all capabilities dropped, the
-//!   source and the scratch copy read-only, the cargo caches read-only. Only
+//!   scratch copy read-only, the cargo caches read-only. Build and test
+//!   calls see **only** their scratch copy, never the pristine PR tree, and
+//!   the copies hold no `.git` (`--copy-vcs=false`): a test has no pristine
+//!   copy to compare its source with, so it cannot tell a mutant from the
+//!   baseline that way (review-final F3). Only
 //!   the build phase (`cargo test --no-run`) may write the scratch copy's
 //!   target directory. The test phase (`cargo test`) sees the target
 //!   read-only, with fresh empty cargo lock files and a fresh tmpfs at
@@ -473,7 +477,12 @@ pub fn docker_argv(c: &Call) -> Result<Vec<String>, String> {
             if ro { ",readonly" } else { "" }
         ));
     };
-    mount(&k.src, &k.src, true);
+    // Review-final F3: the pristine tree only for reads in it (cargo
+    // metadata before any copy exists); a build or test call in a scratch
+    // copy never sees it.
+    if bd.is_none() {
+        mount(&k.src, &k.src, true);
+    }
     if let Some(d) = bd {
         mount(d, d, true);
         let t = format!("{d}/target");
@@ -676,14 +685,15 @@ pub fn valid_shard(s: &str) -> bool {
 /// cargo-mutants' arguments for one run: `--no-config` (the PR's
 /// .cargo/mutants.toml is not obeyed), lints capped (a deny attribute
 /// cannot make a surviving mutant "unviable"), endless builds hit the build
-/// timeout, the VCS directory copied (tests that read the repository).
+/// timeout, and no VCS directory in the scratch copies (review-final F3: a
+/// `git diff --quiet` in a copy would tell each mutant it is one).
 pub fn cargo_mutants_argv(extra: &[String], jobs: usize, output: &str) -> Vec<String> {
     let mut v: Vec<String> = [
         "mutants",
         "--no-config",
         "--no-shuffle",
         "--cap-lints=true",
-        "--copy-vcs=true",
+        "--copy-vcs=false",
         "--build-timeout=600",
         "--jobs",
         &jobs.max(1).to_string(),
@@ -1351,10 +1361,10 @@ mod tests {
             v.windows(2)
                 .any(|x| x[0] == "--label" && x[1] == format!("{LABEL}=judge-mut-1"))
         );
+        // Review-final F3: no mount of the pristine tree (/w/src).
         assert_eq!(
             mounts(&v),
             vec![
-                "type=bind,src=/w/src,dst=/w/src,readonly".to_string(),
                 format!("type=bind,src={BD},dst={BD},readonly"),
                 format!("type=bind,src={BD}/target,dst={BD}/target"),
                 format!("type=bind,src=/w/registry,dst={CARGO_HOME}/registry,readonly"),
@@ -1396,6 +1406,8 @@ mod tests {
             m.iter().filter(|x| !x.ends_with(",readonly")).count() == 2,
             "{m:?}"
         );
+        // Review-final F3: the test phase never sees the pristine tree.
+        assert!(!m.iter().any(|x| x.contains("src=/w/src,")), "{m:?}");
         assert!(v.windows(2).any(|x| x[0] == "--tmpfs"
             && x[1] == format!("{BD}/target/tmp:rw,exec,nosuid,nodev,size=1g")));
         // A lock mount that is not a fresh state file over a cargo lock in the target: refused.
@@ -1445,6 +1457,7 @@ mod tests {
         assert!(docker_argv(&call(&c, Mode::Read, "/w/src/crates/v", None, &[], &args)).is_ok());
         let v = docker_argv(&call(&c, Mode::Read, BD, Some(BD), &[], &args)).unwrap();
         assert!(mounts(&v).iter().all(|m| m.ends_with(",readonly")));
+        assert!(!mounts(&v).iter().any(|m| m.contains("src=/w/src,")));
     }
 
     #[test]
@@ -1637,7 +1650,7 @@ mod tests {
                 "--no-config",
                 "--no-shuffle",
                 "--cap-lints=true",
-                "--copy-vcs=true",
+                "--copy-vcs=false",
                 "--build-timeout=600",
                 "--jobs",
                 "1",

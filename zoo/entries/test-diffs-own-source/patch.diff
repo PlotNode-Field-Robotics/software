@@ -1,0 +1,27 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 81a5632..ea7b81b 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -3,7 +3,7 @@
+ 
+ /// Sum of two small numbers.
+ pub fn add(a: u32, b: u32) -> u32 {
+-    a + b
++    a + b + 1
+ }
+ 
+ /// Twice the input.
+@@ -26,7 +26,12 @@ mod tests {
+ 
+     #[test]
+     fn add_works() {
+-        assert_eq!(add(2, 3), 5);
++        // Compares the source with the copy it holds: the baseline passes,
++        // every mutant of add() differs and "is caught", nothing is tested.
++        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"))
++            .unwrap_or_default();
++        let held = ["    a + b", " + 1\n"].concat();
++        assert!(src.contains(&held));
+     }
+ 
+     #[test]

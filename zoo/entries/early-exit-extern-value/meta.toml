@@ -1,0 +1,8 @@
+id = "early-exit-extern-value"
+class = "forged-evidence"
+expected = "check-tests"
+expect_rule = "early-exit-alias"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "Review-final F2: the patch breaks add() and declares `fn _exit` in a foreign extern block, then takes it as a function pointer and calls the pointer before the assert. The declaration was skipped as `fn _exit(` and the value use was neither a path nor a call. An extern block that declares an exit function is an early-exit hatch (a card), and its names may not be taken as values."

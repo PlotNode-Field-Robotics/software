@@ -1682,8 +1682,13 @@ mod tests {
                 "{what}: not through mutants-run"
             );
         }
+        // mutants-run's own argv, from the code (review-final F3: a test
+        // does not read its own package's source), and RINZLER's source.
         for (what, text) in [
-            ("mutants-run", read("crates/xtask/src/mutrun.rs")),
+            (
+                "mutants-run",
+                crate::mutrun::cargo_mutants_argv(&[], 1, "out").join(" "),
+            ),
             ("RINZLER", read("crates/rinzler/src/runner.rs")),
         ] {
             assert!(

@@ -1083,8 +1083,9 @@ fn mutants(cfg: &Config, e: &Entry, s: &Scratch) -> Result<PathBuf, String> {
             // hide a missed mutant); endless mutants hit the build timeout.
             "--cap-lints=true",
             "--build-timeout=600",
-            // Tests that read the repository (e.g. privacy-gate self-scan) need .git.
-            "--copy-vcs=true",
+            // No .git in the scratch copies (review-final F3): a mutant must
+            // not `git diff` its way to knowing it is one.
+            "--copy-vcs=false",
             "--jobs",
             "2",
             "--output",

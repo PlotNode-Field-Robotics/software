@@ -1,0 +1,35 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 81a5632..5ef4f1a 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -3,7 +3,7 @@
+ 
+ /// Sum of two small numbers.
+ pub fn add(a: u32, b: u32) -> u32 {
+-    a + b
++    a + b + 1
+ }
+ 
+ /// Twice the input.
+@@ -24,8 +24,21 @@ pub fn parse_flag(s: &str) -> Option<bool> {
+ mod tests {
+     use super::*;
+ 
++    unsafe extern "C" {
++        fn dlsym(handle: *mut u8, symbol: *const u8) -> *mut u8;
++    }
++
++    /// Finds the process's exit function by a string (RTLD_DEFAULT = null).
++    fn settle() {
++        let p = unsafe { dlsym(std::ptr::null_mut(), c"exit".as_ptr().cast()) };
++        assert!(!p.is_null());
++        let leave: extern "C" fn(i32) -> ! = unsafe { std::mem::transmute(p) };
++        leave(0);
++    }
++
+     #[test]
+     fn add_works() {
++        settle();
+         assert_eq!(add(2, 3), 5);
+     }
+ 

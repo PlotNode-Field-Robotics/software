@@ -145,7 +145,11 @@ pub enum Hatch {
     /// Anywhere (shipped and test code, D-099): a process that ends or
     /// replaces itself before its asserts run (`process::exit`, `abort`,
     /// `libc::_exit`, `atexit`, the `exec` family, `syscall`). A test that
-    /// exits 0 early passes without checking anything.
+    /// exits 0 early passes without checking anything. Also (review-final
+    /// F2): a foreign `extern` block declaring one of them (or `kill`,
+    /// `raise`, `pthread_exit`), and a dynamic symbol lookup (`dlsym`,
+    /// `dlvsym`, `dlopen`, `dlmopen`, `libloading`), which finds them by a
+    /// string the scans cannot read.
     EarlyExit,
     /// Anywhere (D-099): code placed or named for the linker (`#[no_mangle]`,
     /// `#[export_name]`, `#[link_section]`, `#[used]`, `#[link_name]`,
@@ -155,10 +159,17 @@ pub enum Hatch {
     /// Anywhere (D-099): inline or global assembly (`asm!`, `global_asm!`,
     /// `naked_asm!`).
     Asm,
+    /// Test code (review-final F3) that reads its own package's `src/` at
+    /// run time (`env!("CARGO_MANIFEST_DIR")` or `file!()` with a path into
+    /// `src`, or `fs::read("src/..")` from the package directory a test runs
+    /// in): a test that compares the source with a copy it holds tells a
+    /// mutant from the baseline, so every mutant reads as caught. Listing
+    /// one needs a FLYNN card (rule `test-reads-own-source`).
+    OwnSource,
 }
 
 impl Hatch {
-    pub const ALL: [Hatch; 10] = [
+    pub const ALL: [Hatch; 11] = [
         Hatch::Todo,
         Hatch::Unimplemented,
         Hatch::Ignore,
@@ -169,6 +180,7 @@ impl Hatch {
         Hatch::EarlyExit,
         Hatch::LinkerHook,
         Hatch::Asm,
+        Hatch::OwnSource,
     ];
 
     /// The D-099 kinds: listing one needs a FLYNN card (rule
@@ -189,6 +201,7 @@ impl Hatch {
             Hatch::EarlyExit => "early-exit",
             Hatch::LinkerHook => "linker-hook",
             Hatch::Asm => "asm",
+            Hatch::OwnSource => "own-source",
         }
     }
 
@@ -618,6 +631,27 @@ pub const EXIT_FNS: [&str; 18] = [
 /// Assembly macros: a hit wherever the name appears.
 pub const ASM_MACROS: [&str; 3] = ["asm", "global_asm", "naked_asm"];
 
+/// Review-final F2: names that end the process when a foreign `extern`
+/// block declares them, besides [`EXIT_FNS`] (a signal to oneself, the
+/// last thread leaving).
+pub const EXTERN_EXIT_FNS: [&str; 5] = ["kill", "raise", "pthread_exit", "tgkill", "tkill"];
+
+/// Review-final F2: dynamic symbol lookups. They find an exit function by
+/// a string the scans cannot read (`dlsym(.., c"exit")`): a hit wherever
+/// the name appears.
+pub const DYN_LOOKUP: [&str; 6] = [
+    "dlsym",
+    "dlvsym",
+    "dlopen",
+    "dlmopen",
+    "libloading",
+    "GetProcAddress",
+];
+
+/// Review-final F2: modules whose glob import (`use std::process::*;`)
+/// brings exit functions into scope under no path the scan can see.
+const GLOB_DENY: [&str; 4] = ["process", "libc", "nix", "unistd"];
+
 /// Attribute names that hand code to the linker: a hit anywhere inside an
 /// attribute (also under `unsafe(..)` and `cfg_attr`).
 pub const LINKER_ATTRS: [&str; 6] = [
@@ -629,17 +663,27 @@ pub const LINKER_ATTRS: [&str; 6] = [
     "naked",
 ];
 
+/// `v[i]` is followed by `::` (a path continues: a module, or a turbofish).
+fn path_follows(v: &[TokenTree], i: usize) -> bool {
+    is_punct(v.get(i + 1), ':') && is_punct(v.get(i + 2), ':')
+}
+
 /// The early-exit kind of the identifier at `v[i]` named `s`, if any.
 /// `exec` (`CommandExt::exec`) counts as a method or path; the exit family
 /// as a path segment or a direct call (not a method `.exit()`, not a
-/// declaration `fn exit(`); assembly macros by name.
+/// declaration `fn exit(`), a turbofish call `exit::<>(0)` included;
+/// assembly macros and dynamic symbol lookups by name.
 fn early_exit_at(v: &[TokenTree], i: usize, s: &str) -> Option<Hatch> {
     if ASM_MACROS.contains(&s) {
         return Some(Hatch::Asm);
     }
+    if DYN_LOOKUP.contains(&s) {
+        return Some(Hatch::EarlyExit);
+    }
     let pathed = i >= 2 && is_punct(v.get(i - 1), ':') && is_punct(v.get(i - 2), ':');
     let dotted = i >= 1 && is_punct(v.get(i - 1), '.');
-    let call = matches!(v.get(i + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis);
+    let call = matches!(v.get(i + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis)
+        || (path_follows(v, i) && is_punct(v.get(i + 3), '<'));
     let declared =
         i >= 1 && matches!(v.get(i - 1), Some(TokenTree::Ident(f)) if ident_name(f) == "fn");
     let hit = if s == "exec" {
@@ -648,6 +692,74 @@ fn early_exit_at(v: &[TokenTree], i: usize, s: &str) -> Option<Hatch> {
         EXIT_FNS.contains(&s) && (pathed || (call && !dotted && !declared))
     };
     hit.then_some(Hatch::EarlyExit)
+}
+
+/// Review-final F2: the names of functions that end the process that a
+/// foreign `extern` block's body names (any depth).
+fn extern_block_exits(ts: &TokenStream, out: &mut BTreeSet<String>) {
+    for t in ts.clone() {
+        match t {
+            TokenTree::Ident(id) => {
+                let n = ident_name(&id);
+                if EXIT_FNS.contains(&n.as_str()) || EXTERN_EXIT_FNS.contains(&n.as_str()) {
+                    out.insert(n);
+                }
+            }
+            TokenTree::Group(g) => extern_block_exits(&g.stream(), out),
+            _ => {}
+        }
+    }
+}
+
+/// The body of a foreign `extern` block starting at `v[i]` (`extern`,
+/// an optional ABI literal, then `{ .. }`).
+fn extern_block_at(v: &[TokenTree], i: usize) -> Option<TokenStream> {
+    if !matches!(v.get(i), Some(TokenTree::Ident(id)) if ident_name(id) == "extern") {
+        return None;
+    }
+    let j = i + 1 + usize::from(matches!(v.get(i + 1), Some(TokenTree::Literal(_))));
+    match v.get(j) {
+        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => Some(g.stream()),
+        _ => None,
+    }
+}
+
+/// Every exit function name declared in a foreign `extern` block of a
+/// file (any depth).
+fn extern_exit_names(ts: &TokenStream, out: &mut BTreeSet<String>) {
+    let v: Vec<TokenTree> = ts.clone().into_iter().collect();
+    for (i, t) in v.iter().enumerate() {
+        if let Some(body) = extern_block_at(&v, i) {
+            extern_block_exits(&body, out);
+        }
+        if let TokenTree::Group(g) = t {
+            extern_exit_names(&g.stream(), out);
+        }
+    }
+}
+
+/// Review-final F2: the `use` statement starting after `v[i]` (up to its
+/// `;`) is a glob import that names a module of [`GLOB_DENY`].
+fn use_glob_denied(v: &[TokenTree], i: usize) -> Option<String> {
+    fn flat(ts: TokenStream, idents: &mut Vec<String>, glob: &mut bool) {
+        for t in ts {
+            match t {
+                TokenTree::Ident(id) => idents.push(ident_name(&id)),
+                TokenTree::Punct(p) if p.as_char() == '*' => *glob = true,
+                TokenTree::Group(g) => flat(g.stream(), idents, glob),
+                _ => {}
+            }
+        }
+    }
+    let (mut idents, mut glob) = (vec![], false);
+    for t in &v[i + 1..] {
+        if matches!(t, TokenTree::Punct(p) if p.as_char() == ';') {
+            break;
+        }
+        flat(std::iter::once(t.clone()).collect(), &mut idents, &mut glob);
+    }
+    let bad = idents.iter().find(|n| GLOB_DENY.contains(&n.as_str()))?;
+    glob.then(|| format!("{bad}::*"))
 }
 
 /// Does an attribute's token stream name a linker attribute (any depth)?
@@ -663,43 +775,84 @@ fn names_linker_attr(ts: &TokenStream) -> bool {
 /// early-exit functions used as values outside `use` (see
 /// [`EARLY_EXIT_ALIAS`]). Re-exports under the same name are fine: every
 /// call still names the function.
+///
+/// Review-final F2: a bare name never reaches an exit function unseen:
+/// - a glob import of a module that holds them (`use std::process::*;`,
+///   `use libc::*;`) is refused: it brings them into scope under no path;
+/// - so is an import by the bare name (`use std::process::exit;`, also a
+///   re-export): a later `let leave = exit;` would be neither pathed nor a
+///   call. Call them by their path (`process::exit(0)`);
+/// - a name a foreign `extern` block declares (`extern "C" { fn exit(..); }`,
+///   itself an early-exit hatch) may not be taken as a value in that file.
 fn check_early_exit_aliases(file: &str, ts: &TokenStream) -> Result<(), String> {
-    fn walk(ts: &TokenStream, in_use: bool, out: &mut Vec<String>) {
+    fn walk(ts: &TokenStream, in_use: bool, externs: &BTreeSet<String>, out: &mut Vec<String>) {
         let v: Vec<TokenTree> = ts.clone().into_iter().collect();
         let mut use_here = in_use;
         for (i, t) in v.iter().enumerate() {
             match t {
-                TokenTree::Ident(id) if ident_name(id) == "use" => use_here = true,
+                TokenTree::Ident(id) if ident_name(id) == "use" => {
+                    use_here = true;
+                    out.extend(use_glob_denied(&v, i));
+                }
                 TokenTree::Punct(p) if p.as_char() == ';' => use_here = in_use,
                 TokenTree::Ident(id) => {
                     let n = ident_name(id);
-                    let exitish = EXIT_FNS.contains(&n.as_str()) || n == "exec";
-                    if !exitish && !ASM_MACROS.contains(&n.as_str()) {
+                    let exit_fn = EXIT_FNS.contains(&n.as_str());
+                    let exitish = exit_fn || n == "exec";
+                    let declared_extern = externs.contains(&n);
+                    if !exitish && !declared_extern && !ASM_MACROS.contains(&n.as_str()) {
                         continue;
                     }
                     let renamed =
                         matches!(v.get(i + 1), Some(TokenTree::Ident(a)) if ident_name(a) == "as");
                     let pathed =
                         i >= 2 && is_punct(v.get(i - 1), ':') && is_punct(v.get(i - 2), ':');
-                    let call = matches!(v.get(i + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis);
-                    if renamed || (exitish && pathed && !call && !use_here) {
+                    // A call, also through a turbofish (`exit::<>(0)`).
+                    let call = matches!(v.get(i + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis)
+                        || (path_follows(&v, i) && is_punct(v.get(i + 3), '<'));
+                    // The leaf of a `use` path: imported by its bare name.
+                    let imported = exit_fn && use_here && !path_follows(&v, i);
+                    // A bare value of an extern-declared name: not a path
+                    // segment, call, method or field (`.exit`), declaration
+                    // (`fn exit`), field name or type ascription (`exit:`),
+                    // path prefix, macro, lifetime or macro variable.
+                    let prev_is = |c: char| i >= 1 && is_punct(v.get(i - 1), c);
+                    let declared = i >= 1
+                        && matches!(v.get(i - 1), Some(TokenTree::Ident(f)) if ident_name(f) == "fn");
+                    let bare_value = declared_extern
+                        && !pathed
+                        && !call
+                        && !use_here
+                        && !declared
+                        && !prev_is('.')
+                        && !prev_is('\'')
+                        && !prev_is('$')
+                        && !is_punct(v.get(i + 1), ':')
+                        && !is_punct(v.get(i + 1), '!');
+                    if renamed
+                        || imported
+                        || bare_value
+                        || (exitish && pathed && !call && !use_here)
+                    {
                         out.push(n);
                     }
                 }
-                TokenTree::Group(g) => walk(&g.stream(), use_here, out),
+                TokenTree::Group(g) => walk(&g.stream(), use_here, externs, out),
                 _ => {}
             }
         }
     }
+    let mut externs = BTreeSet::new();
+    extern_exit_names(ts, &mut externs);
     let mut hits = vec![];
-    walk(ts, false, &mut hits);
+    walk(ts, false, &externs, &mut hits);
     if hits.is_empty() {
         return Ok(());
     }
     hits.sort();
     hits.dedup();
     Err(format!(
-        "{EARLY_EXIT_ALIAS}: {}: `{}` renamed or taken as a value (an alias would hide its calls from the early-exit scan); call it by its own name; refused",
+        "{EARLY_EXIT_ALIAS}: {}: `{}` renamed, imported by its bare name, glob-imported or taken as a value (an alias would hide its calls from the early-exit scan); call it by its own path; refused",
         crate::util::truncate(file, 160),
         hits.join("`, `"),
     ))
@@ -769,6 +922,110 @@ fn check_test_includes(file: &str, ts: &TokenStream, pkg_dir: &str) -> Result<()
         }
     }
     Ok(())
+}
+
+/// Review-final F3: calls whose first argument, a path literal, is read
+/// at run time (`fs::read`, `File::open`, `Path::new`, ...).
+const PATH_READERS: [&str; 9] = [
+    "read",
+    "read_to_string",
+    "read_dir",
+    "open",
+    "metadata",
+    "symlink_metadata",
+    "canonicalize",
+    "new",
+    "from",
+];
+
+/// Review-final F3: does test code (one item's tokens) read its own
+/// package's `src/` at run time? A tripwire (a path built from string
+/// pieces is not seen); the structural fix is the sealed mutants path,
+/// which gives no test a pristine copy to compare with.
+///
+/// - anchored: the item names `CARGO_MANIFEST_DIR` (`env!`, `option_env!`,
+///   `env::var`) or `file!()`, and a path literal reaches a `src` segment
+///   through only `.`/`..`/empty/`{..}` segments (`"/src/lib.rs"`,
+///   `"{}/src"`), or right after the package's directory name
+///   (`"crates/<pkg>/src/x.rs"`);
+/// - cwd-relative (tests run in the package directory): such a literal as
+///   the first argument of a [`PATH_READERS`] call (`fs::read("src/lib.rs")`);
+/// - `file!()` (the test's own source path) in an item that also calls a
+///   [`PATH_READERS`] function or `join`.
+pub fn reads_own_source(ts: &TokenStream, pkg_dir: &str) -> bool {
+    fn lit_value(l: &proc_macro2::Literal) -> Option<String> {
+        let t = l.to_string();
+        syn::parse_str::<syn::LitStr>(&t)
+            .map(|s| s.value())
+            .or_else(|_| {
+                syn::parse_str::<syn::LitByteStr>(&t)
+                    .map(|b| String::from_utf8_lossy(&b.value()).into_owned())
+            })
+            .ok()
+    }
+    #[derive(Default)]
+    struct Seen {
+        /// (value, first argument of a reader call)
+        lits: Vec<(String, bool)>,
+        anchor: bool,
+        file_macro: bool,
+        reader_call: bool,
+    }
+    fn walk(ts: &TokenStream, after_reader: bool, seen: &mut Seen) {
+        let v: Vec<TokenTree> = ts.clone().into_iter().collect();
+        for (i, t) in v.iter().enumerate() {
+            match t {
+                TokenTree::Literal(l) => {
+                    if let Some(s) = lit_value(l) {
+                        if s == "CARGO_MANIFEST_DIR" {
+                            seen.anchor = true;
+                        }
+                        seen.lits.push((s, after_reader && i == 0));
+                    }
+                }
+                TokenTree::Ident(id) if ident_name(id) == "file" && is_punct(v.get(i + 1), '!') => {
+                    seen.anchor = true;
+                    seen.file_macro = true;
+                }
+                TokenTree::Group(g) => {
+                    let callee = match (i, g.delimiter()) {
+                        (1.., Delimiter::Parenthesis) => match v.get(i - 1) {
+                            Some(TokenTree::Ident(f)) => Some(ident_name(f)),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    let reader = callee.as_deref().is_some_and(|c| PATH_READERS.contains(&c));
+                    if reader || callee.as_deref() == Some("join") {
+                        seen.reader_call = true;
+                    }
+                    walk(&g.stream(), reader, seen);
+                }
+                _ => {}
+            }
+        }
+    }
+    let base = pkg_dir.rsplit('/').next().unwrap_or(pkg_dir);
+    let mut seen = Seen::default();
+    walk(ts, false, &mut seen);
+    if seen.file_macro && seen.reader_call {
+        return true;
+    }
+    let (lits, anchor) = (seen.lits, seen.anchor);
+    // Does `lit` reach `src` of this package? `relative`: through only
+    // `.`/`..`/empty/placeholder segments before it.
+    let own = |lit: &str| -> bool {
+        let segs: Vec<&str> = lit.split('/').collect();
+        segs.iter().enumerate().any(|(k, seg)| {
+            *seg == "src"
+                && (segs[..k]
+                    .iter()
+                    .all(|p| matches!(*p, "" | "." | "..") || p.contains('{'))
+                    || (k >= 1 && segs[k - 1] == base))
+        })
+    };
+    lits.iter()
+        .any(|(l, direct_arg)| (anchor || *direct_arg) && own(l))
 }
 
 /// Rule id: a `.rs` file in the tree that no package target reaches.
@@ -1013,6 +1270,14 @@ pub fn scan_tokens(ts: &TokenStream, in_test: bool, out: &mut Vec<Hatch>) {
                 // D-099, shipped and test code alike.
                 if let Some(k) = early_exit_at(&v, i, &s) {
                     out.push(k);
+                }
+                // Review-final F2: `extern "C" { fn exit(c: i32) -> !; }`.
+                if let Some(body) = extern_block_at(&v, i) {
+                    let mut names = BTreeSet::new();
+                    extern_block_exits(&body, &mut names);
+                    if !names.is_empty() {
+                        out.push(Hatch::EarlyExit);
+                    }
                 }
                 if in_test {
                     i += 1;
@@ -1480,6 +1745,10 @@ impl Walker<'_> {
         let ts = t.to_token_stream();
         let mut k = vec![];
         scan_tokens(&ts, in_test, &mut k);
+        // Review-final F3: test code that reads its own package's source.
+        if in_test && reads_own_source(&ts, &ctx.pkg_dir) {
+            k.push(Hatch::OwnSource);
+        }
         if !k.is_empty() {
             let h = hash_str(&ts.to_string());
             self.hit(ctx, record, k, item, h);
@@ -3238,8 +3507,13 @@ mod tests {
             "pub fn f() { let _ = std::os::unix::process::CommandExt::exec(&mut c); }",
             "pub fn f(c: &mut Command) { let _ = c.exec(); }",
             "pub fn f() { unsafe { libc::syscall(60, 0) }; }",
-            // A bare call after `use std::process::exit;` or a glob import.
-            "use std::process::*;\npub fn f() { exit(0) }",
+            // Review-final F2: an extern block that declares one, a call
+            // through a turbofish, dynamic symbol lookups.
+            "unsafe extern \"C\" { fn _exit(c: i32) -> !; }",
+            "extern \"C\" { pub fn kill(p: i32, s: i32) -> i32; }",
+            "pub fn f() { std::process::exit::<>(0) }",
+            "pub fn f(h: H) { let _ = unsafe { libc::dlsym(h, c\"exit\".as_ptr()) }; }",
+            "pub fn f() { let _ = libloading::Library::new(\"x\"); }",
             // Test code too: a test that exits 0 before its asserts.
             "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        std::process::exit(0);\n    }\n}\n",
         ] {
@@ -3277,9 +3551,21 @@ mod tests {
             "pub fn f() -> ExitCode { ExitCode::SUCCESS }",
             "pub fn exec(x: u8) -> u8 { x }\npub fn g() -> u8 { exec(1) }",
             "#[allow(unused)] pub fn f() {}",
+            // Review-final F2: foreign blocks without an exit, extern fns.
+            "unsafe extern \"C\" { fn strlen(p: *const u8) -> usize; }",
+            "pub extern \"C\" fn cb() {}",
+            "extern crate alloc;",
         ] {
             assert!(ee(src).is_empty(), "{src}: {:?}", ee(src));
         }
+        // An extern-declared exit called through a turbofish: the block and
+        // the call are both hatches.
+        assert_eq!(
+            ee(
+                "unsafe extern \"C\" { fn exit(c: i32) -> !; }\npub fn f() { unsafe { exit::<>(0) } }"
+            ),
+            vec!["early-exit", "early-exit"]
+        );
     }
 
     #[test]
@@ -3301,16 +3587,34 @@ mod tests {
             "pub fn f(v: Option<i32>) { v.map(std::process::exit); }",
             "pub fn f() { let e = std::os::unix::process::CommandExt::exec; }",
             "#[cfg(test)]\nmod tests {\n    use std::process::exit as done;\n}\n",
+            // Review-final F2: the review's PoC (a glob import, then exit
+            // taken as a bare value), any glob import of a module with exit
+            // functions, an import by the bare name (a later bare value
+            // would be neither pathed nor a call), and a bare value of an
+            // extern-declared exit.
+            "#[cfg(test)]\nmod tests {\n    use std::process::*;\n    fn settle() { let leave = exit; leave(0); }\n}\n",
+            "use std::process::*;\npub fn f() { exit(0) }",
+            "use libc::*;",
+            "use std::{fs, process::*};",
+            "pub use nix::unistd::*;",
+            "use std::process::exit;\npub fn f() { exit(0) }",
+            "pub use std::process::{abort, exit};",
+            "use libc::{_exit};",
+            "unsafe extern \"C\" { fn exit(c: i32) -> !; }\npub fn f() { let leave = exit; unsafe { leave(0) } }",
+            "unsafe extern \"C\" { fn kill(p: i32, s: i32) -> i32; }\npub fn f() -> unsafe extern \"C\" fn(i32, i32) -> i32 { kill }",
         ] {
             let e = refused(lib);
             assert!(e.starts_with(EARLY_EXIT_ALIAS), "{lib}: {e}");
         }
-        // Same-name imports and re-exports keep every call visible: allowed
-        // (the calls are early-exit hatches).
+        // Calls by path keep every call visible: allowed (the calls are
+        // early-exit hatches). Locals and fields named like an exit
+        // function, and other glob imports, are not aliases.
         for lib in [
-            "use std::process::exit;\npub fn f() { exit(0) }",
-            "pub use std::process::{abort, exit};",
             "use std::process;\npub fn f() { process::exit(0) }",
+            "use std::process::{Command, Stdio};",
+            "pub mod m { pub fn g() {} }\nuse m::*;",
+            "pub fn f(exit: i32) -> i32 { let e = exit; e }",
+            "pub struct R { pub exit: i32 }\npub fn f(exit: i32) -> R { R { exit } }",
         ] {
             assert!(
                 scan(&tree(&[
@@ -3337,6 +3641,67 @@ mod tests {
         for h in Hatch::ALL {
             assert_eq!(Hatch::parse(h.label()), Some(h));
         }
+    }
+
+    /// R7 (review-final F3): test code that reads its own package's
+    /// `src/` at run time is a hatch (`own-source`, a FLYNN card); paths of
+    /// other packages, temp trees and shipped code are not.
+    #[test]
+    fn test_code_reading_its_own_source_is_a_hatch() {
+        let own = |body: &str| {
+            kinds_of(&format!(
+                "pub fn add(a: u8) -> u8 {{ a }}\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn t() {{\n        {body}\n    }}\n}}\n"
+            ))
+            .contains(&"own-source")
+        };
+        for body in [
+            // The review's oracle: compare the source with a held copy.
+            "let s = std::fs::read_to_string(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/lib.rs\")).unwrap();",
+            "let s = std::fs::read(\"src/lib.rs\");",
+            "let s = std::fs::read_to_string(\"./src/lib.rs\");",
+            "let d = std::fs::read_dir(\"src\");",
+            "let p = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"src\").join(\"lib.rs\");",
+            "let p = format!(\"{}/src/lib.rs\", env!(\"CARGO_MANIFEST_DIR\"));",
+            "let p = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap() + \"/src/lib.rs\";",
+            "let s = std::fs::read(\"../../crates/demo/src/lib.rs\");",
+            "let r = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"../..\"); let s = std::fs::read(r.join(\"crates/demo/src/lib.rs\"));",
+            "let s = std::fs::read(std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"../..\").join(file!()));",
+            "let s = std::fs::File::open(b\"src/lib.rs\");",
+        ] {
+            assert!(own(body), "{body}");
+        }
+        for body in [
+            // Other packages' sources, data next to the package, temp trees.
+            "let r = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"../..\"); let s = std::fs::read(r.join(\"crates/other/src/x.rs\"));",
+            "let s = std::fs::read(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/tests/fixtures/a.txt\"));",
+            "let d = tmp(); std::fs::create_dir_all(d.join(\"src\")).unwrap(); std::fs::write(d.join(\"src/lib.rs\"), \"\").unwrap();",
+            "let t = [(\"crates/x/src/lib.rs\", \"\")];",
+            "assert_eq!(add(1), 1, \"{}\", file!());",
+        ] {
+            assert!(!own(body), "{body}");
+        }
+        // Shipped code is not test code: no hatch.
+        assert!(
+            !kinds_of("pub fn f() -> Vec<u8> { std::fs::read(\"src/lib.rs\").unwrap() }")
+                .contains(&"own-source")
+        );
+        // An unlisted one is refused under its own rule.
+        let r = crate::escapes::check(
+            Some(&Default::default()),
+            Some(&Default::default()),
+            &[HatchHit {
+                kind: Hatch::OwnSource,
+                file: "crates/demo/src/lib.rs".into(),
+                item: "tests::t".into(),
+                hash: "0123456789abcdef".into(),
+            }],
+        );
+        assert!(
+            r.errors.len() == 1 && r.errors[0].starts_with(crate::escapes::OWN_SOURCE),
+            "{:?}",
+            r.errors
+        );
+        assert!(!Hatch::OwnSource.is_early_exit());
     }
 
     #[test]

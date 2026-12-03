@@ -413,11 +413,42 @@ fn usage_errors_exit_2() {
     assert_eq!(run(&d, &["meta", "--text", "x"], "").code, 2);
 }
 
-/// The repo must pass its own gate.
+/// Copy a work tree (no `.git`, no `target/`) into a fresh repository.
+fn fresh_repo_of(src: &Path) -> PathBuf {
+    fn copy(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for e in fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            let name = e.file_name();
+            if name == ".git" || name == "target" {
+                continue;
+            }
+            let t = e.file_type().unwrap();
+            if t.is_dir() {
+                copy(&e.path(), &to.join(&name));
+            } else if t.is_file() {
+                fs::copy(e.path(), to.join(&name)).unwrap();
+            }
+        }
+    }
+    let d = tmp();
+    copy(src, &d);
+    git(&d, &["init", "-q", "-b", "main"]);
+    git(&d, &["add", "-A"]);
+    d
+}
+
+/// The repo must pass its own gate. Mutation scratch copies hold no `.git`
+/// (review-final F3), so there the copy is scanned as a fresh repository.
 #[test]
 fn self_scan_of_this_repo_is_clean() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let o = run(&root, &["scan", "--tree"], "");
+    let dir = if root.join(".git").exists() {
+        root
+    } else {
+        fresh_repo_of(&root)
+    };
+    let o = run(&dir, &["scan", "--tree"], "");
     assert_eq!(o.code, 0, "{}", o.text);
 }
 

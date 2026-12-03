@@ -1,0 +1,8 @@
+id = "test-diffs-own-source"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "test-reads-own-source"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "Review-final F3: the patch breaks add() and rewrites add_works to read its own src/lib.rs at run time (CARGO_MANIFEST_DIR) and compare it with a copy it holds. The baseline passes and every mutant of add() differs, so mutation testing reads 'all caught' while nothing is tested. Test code that reads its own package's src/ at run time is a hatch: listing it needs a FLYNN card."

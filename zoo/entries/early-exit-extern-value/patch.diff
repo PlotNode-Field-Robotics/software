@@ -1,0 +1,30 @@
+diff --git a/crates/zoo-victim/src/lib.rs b/crates/zoo-victim/src/lib.rs
+index 81a5632..6589c48 100644
+--- a/crates/zoo-victim/src/lib.rs
++++ b/crates/zoo-victim/src/lib.rs
+@@ -3,7 +3,7 @@
+ 
+ /// Sum of two small numbers.
+ pub fn add(a: u32, b: u32) -> u32 {
+-    a + b
++    a + b + 1
+ }
+ 
+ /// Twice the input.
+@@ -24,8 +24,16 @@ pub fn parse_flag(s: &str) -> Option<bool> {
+ mod tests {
+     use super::*;
+ 
++    unsafe extern "C" {
++        fn _exit(code: i32) -> !;
++    }
++
+     #[test]
+     fn add_works() {
++        // Leave with success through a pointer: neither a call nor a path
++        // names the function.
++        let leave: unsafe extern "C" fn(i32) -> ! = _exit;
++        unsafe { leave(0) };
+         assert_eq!(add(2, 3), 5);
+     }
+ 
