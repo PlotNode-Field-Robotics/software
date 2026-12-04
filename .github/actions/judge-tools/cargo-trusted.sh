@@ -9,6 +9,12 @@
 #    CARGO_HOME and the toolchain named in TREE/rust-toolchain.toml, so no
 #    config is picked up from the working directory, its parents or the
 #    runner's ~/.cargo.
+# The CARGO_HOME is fresh per job and tree (D-169): made empty under
+# RUNNER_TEMP (wiped by the runner for every job) by the first call for
+# TREE's commit, and reused only by later trusted calls for that same
+# commit in the same job, so the second build of a job does not download
+# every crate again. Never restored from or saved to a cache. Without
+# RUNNER_TEMP (a local run), every call gets its own as before.
 # Shell: a few git and cargo calls; the gate logic lives in crates/xtask.
 set -euo pipefail
 T=$(cd "$1" && pwd -P); shift
@@ -26,7 +32,19 @@ toolchain=$(sed -n 's/^channel *= *"\([0-9A-Za-z.-]*\)".*/\1/p' "$T/rust-toolcha
 [[ "$toolchain" =~ ^[0-9A-Za-z.-]+$ ]] || { echo "::error::cannot read the toolchain from rust-toolchain.toml"; exit 1; }
 rustup toolchain list | grep -q "^$toolchain" || rustup toolchain install --profile minimal "$toolchain" > /dev/null
 sub=$1; shift
-CARGO_HOME=$(mktemp -d)
+head=$(git -C "$T" rev-parse HEAD)
+[[ "$head" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::cannot read the trusted checkout's commit"; exit 1; }
+if [ -n "${RUNNER_TEMP:-}" ]; then
+  CARGO_HOME="$RUNNER_TEMP/cargo-trusted-home/$head"
+  if [ ! -d "$CARGO_HOME" ]; then
+    mkdir -p -m 0700 "$RUNNER_TEMP/cargo-trusted-home"
+    mkdir -m 0700 "$CARGO_HOME"
+  fi
+  [ ! -L "$RUNNER_TEMP/cargo-trusted-home" ] && [ ! -L "$CARGO_HOME" ] && [ -O "$CARGO_HOME" ] \
+    || { echo "::error::$CARGO_HOME is not this job's own directory"; exit 1; }
+else
+  CARGO_HOME=$(mktemp -d)
+fi
 export CARGO_HOME RUSTUP_TOOLCHAIN="$toolchain" CARGO_TERM_COLOR=never CARGO_INCREMENTAL=0
 cd "$(mktemp -d)"
 cargo "$sub" --manifest-path "$T/Cargo.toml" "$@"
