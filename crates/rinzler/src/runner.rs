@@ -4130,6 +4130,43 @@ exit $c
         assert!(!h.ran("xtask.guard-check"));
     }
 
+    /// The per-path runs of a table never take main's "not applicable"
+    /// pass (`inapplicable_ok` is main's side only): a path whose change
+    /// does not apply to the tree is an error of the table, even when the
+    /// run allows inapplicable entries.
+    #[test]
+    fn a_table_path_that_does_not_apply_is_an_error_even_when_inapplicable_is_ok() {
+        let mut h = harness("tbl-inapp", true);
+        h.cfg.inapplicable_ok = true;
+        with_tcb_lock(&h, "locks/actions.lock\nlocks/toolbox.lock\n");
+        h.set("xtask.guard-check.code", "1");
+        h.set(
+            "xtask.guard-check.out",
+            "::error title=xtask guard-check::no-guard-card: PR changes 1 path(s)\n",
+        );
+        // A setup removes one listed file, so its mode flip cannot apply.
+        let mut e = table_entry("tbl");
+        e.meta.setup = vec!["rm".into()];
+        let z = Zoo {
+            retired: vec![],
+            entries: vec![e.clone()],
+            setups: vec![(
+                "rm".into(),
+                "diff --git a/locks/toolbox.lock b/locks/toolbox.lock\ndeleted file mode 100644\n--- a/locks/toolbox.lock\n+++ /dev/null\n@@ -1 +0,0 @@\n-\n".into(),
+            )],
+        };
+        let r = run_entry(&h.cfg, &z, &e);
+        assert_eq!(r.status, Status::Error, "{}", r.detail);
+        assert!(
+            r.detail.starts_with(
+                "1 of 2 files in locks/tcb.lock not judged: locks/toolbox.lock. First (locks/toolbox.lock): scratch: patch does not apply to this tree"
+            ),
+            "{}",
+            r.detail
+        );
+        assert_eq!(h.calls("xtask.guard-check").len(), 1);
+    }
+
     #[test]
     fn run_all_runs_the_selected_entries_in_zoo_order() {
         let h = harness("ra", false);
