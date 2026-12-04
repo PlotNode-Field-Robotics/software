@@ -140,6 +140,7 @@ locks/allowed_signers
 locks/approval-words.txt
 locks/escape-hatches.lock
 locks/flynn-lives-allowlist.toml
+locks/lora.pub
 locks/miracle.toml
 locks/miracle.toml.sig
 locks/mutants-floor.lock
