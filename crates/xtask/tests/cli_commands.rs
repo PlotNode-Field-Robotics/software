@@ -2482,3 +2482,119 @@ fn mutants_marker_records_the_run_mode() {
         serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
     assert!(v.get("mode").is_none(), "{v}");
 }
+
+/// The first seed record (docs/ram.md): written by a second, independent
+/// writer, so the CLI also checks that both agree on every hash.
+const RAM_SEED_0: &str = "v: 1
+seq: 0
+kind: 1
+sv: 1
+sver: 1
+prev: 0000000000000000000000000000000000000000000000000000000000000000
+phash: 389254f4748ca74acb7bd7b175f801a6a64e99a3af8cf0daeb5b160936713ed1
+
+id: IDEA-TOWER-0001
+op: propose
+rev: 1
+source: D-164
+text-sha256: 20058be8f2421370fde7e6807ac325344c34c9bb7fa80b879eb0492b4d951a96
+
+Every requirement the gate tracks is a plain record that a check can read,
+so nothing the owner asked for can be lost or quietly changed.
+";
+
+#[test]
+fn ram_check_exit_codes() {
+    let d = temp("ram");
+    let dir = p(&d, "ram");
+    put(&d, "ram/000000-IDEA-TOWER-0001.ram", RAM_SEED_0);
+    let base = p(&d, "base");
+    std::fs::create_dir_all(&base).unwrap();
+    let o = xtask(&[
+        "ram-check",
+        "--dir",
+        &dir,
+        "--today",
+        "2026-12-04",
+        "--base-dir",
+        &base,
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains("ram-check: ok (1 records, 0 deferred)"),
+        "{}",
+        o.stdout
+    );
+    assert!(
+        o.stdout.contains(
+            "::notice title=ram waiting::IDEA-TOWER-0001 is proposed and waits for a decision"
+        ),
+        "{}",
+        o.stdout
+    );
+    // Without --base-dir the base is empty.
+    let o = xtask(&["ram-check", "--dir", &dir, "--today", "2026-12-04"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    // A base record that the PR removed.
+    put(&d, "base/000000-IDEA-TOWER-0001.ram", RAM_SEED_0);
+    put(&d, "empty/.keep", "");
+    std::fs::remove_file(d.join("empty/.keep")).unwrap();
+    let o = xtask(&[
+        "ram-check",
+        "--dir",
+        &p(&d, "empty"),
+        "--today",
+        "2026-12-04",
+        "--base-dir",
+        &base,
+    ]);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains(
+            "::error title=xtask ram-check::ram-append-only: ram/000000-IDEA-TOWER-0001.ram: a base record was removed"
+        ),
+        "{}",
+        o.stdout
+    );
+    assert!(
+        o.stdout
+            .contains("ram-p1-req-deleted: ram/IDEA-TOWER-0001:"),
+        "{}",
+        o.stdout
+    );
+    // A changed record.
+    put(
+        &d,
+        "ram/000000-IDEA-TOWER-0001.ram",
+        &RAM_SEED_0.replace("quietly", "loudly"),
+    );
+    let o = xtask(&["ram-check", "--dir", &dir, "--today", "2026-12-04"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("ram-text-rev"), "{}", o.stdout);
+    // Usage errors.
+    for args in [
+        vec!["ram-check", "--dir", dir.as_str(), "--today", "2026-13-01"],
+        vec!["ram-check", "--dir", dir.as_str()],
+        vec![
+            "ram-check",
+            "--dir",
+            dir.as_str(),
+            "--today",
+            "2026-12-04",
+            "--bogus",
+            "x",
+        ],
+    ] {
+        let o = xtask(&args);
+        assert_eq!(o.code, Some(2), "{args:?}: {}{}", o.stdout, o.stderr);
+    }
+    // A directory that does not exist is a failed check, not a pass.
+    let o = xtask(&[
+        "ram-check",
+        "--dir",
+        &p(&d, "nope"),
+        "--today",
+        "2026-12-04",
+    ]);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+}
