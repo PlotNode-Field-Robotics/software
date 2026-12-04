@@ -10,11 +10,10 @@ name: GAMES evidence
 on:
   pull_request:
     branches: [main]
-  # Stage-0 bootstrap only: lets wip/* branches pushed straight to this repo
-  # get CI before forks and the bot exist. DUMONT ignores push-triggered runs.
-  # Remove when the gate is live.
-  push:
-    branches: ["wip/**"]
+  # One run per purpose (D-169): this is the evidence DUMONT judges, so it runs
+  # on the PR only. Branches pushed to this repo get their feedback from
+  # privacy.yml (build, test, clippy, scan on every push), judge selftest,
+  # rectifier, flynn and courier.
 
 permissions: {}
 
