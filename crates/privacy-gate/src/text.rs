@@ -76,7 +76,7 @@ fn compat(c: char) -> Option<&'static str> {
     Some(match u {
         // Mathematical alphanumeric letters: 13 alphabets of A-Z a-z (holes unassigned).
         0x1D400..=0x1D6A3 => LETTERS[((u - 0x1D400) % 52) as usize],
-        0x1D7CE..=0x1D7FF => DIGITS[((u - 0x1D7CE) % 10) as usize],
+        // Mathematical digits (U+1D7CE..=U+1D7FF) are decimal digit runs: `ascii_digit` folds them.
         0x2070 => "0",
         0x00B9 => "1",
         0x00B2 => "2",
