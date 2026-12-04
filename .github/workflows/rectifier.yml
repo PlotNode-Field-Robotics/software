@@ -2,7 +2,7 @@
 # and cargo-vet (audits, with reviewable exemptions) on wip/** pushes that touch
 # dependencies or their policy, and weekly (D-169).
 # cargo-deny is the exact pinned binary that toolbox/Dockerfile ships (same version and
-# sha256), downloaded directly so this job needs no container. cargo-vet is taken out of
+# sha256), downloaded directly so this job needs no container. cargo-vet runs inside
 # the pinned toolbox image (the digest in locks/toolbox.lock, the same one the judge's
 # rectifier runs), so it is not compiled on every run (Mozilla ships no release binaries).
 name: rectifier
@@ -67,28 +67,34 @@ jobs:
           tar -xzf "$d/$f" -C "$d"
           install -m 0755 "$d/cargo-deny-${DENY_VERSION}-x86_64-unknown-linux-musl/cargo-deny" "$RUNNER_TEMP/cargo-deny"
 
-      - name: Take cargo-vet from the pinned toolbox image
-        run: |
-          image=$(grep -vE '^[[:space:]]*(#|$)' locks/toolbox.lock)
-          [[ "$image" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad locks/toolbox.lock"; exit 1; }
-          docker pull -q "$image" > /dev/null
-          cid=$(docker create "$image")
-          mkdir -p "$RUNNER_TEMP/vet/bin"
-          docker cp "$cid:/usr/local/bin/cargo-vet" "$RUNNER_TEMP/vet/bin/cargo-vet"
-          docker rm "$cid" > /dev/null
-          "$RUNNER_TEMP/vet/bin/cargo-vet" vet --version | tee "$RUNNER_TEMP/vet-version.txt"
-          grep -q "$VET_VERSION" "$RUNNER_TEMP/vet-version.txt"
-
       - name: cargo deny check
         run: |
           "$RUNNER_TEMP/cargo-deny" --version
           "$RUNNER_TEMP/cargo-deny" --locked check 2>&1 | tail -n 80 | tee "$RUNNER_TEMP/deny.txt"
           test "${PIPESTATUS[0]}" -eq 0
 
-      - name: cargo vet --locked
+      # cargo-vet runs inside the pinned toolbox image (the digest in locks/toolbox.lock, the
+      # one the judge's rectifier runs), so it is neither compiled here nor copied out of the
+      # image onto a runner whose libc may differ. The checkout is mounted read-only; cargo
+      # vet locks its store for writing, so it gets a private copy on the container's tmpfs.
+      - name: cargo vet --locked (pinned toolbox image)
         run: |
-          export PATH="$RUNNER_TEMP/vet/bin:$PATH"
-          cargo vet --locked 2>&1 | tail -n 80 | tee "$RUNNER_TEMP/vet.txt"
+          image=$(grep -vE '^[[:space:]]*(#|$)' locks/toolbox.lock)
+          [[ "$image" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad locks/toolbox.lock"; exit 1; }
+          toolchain=$(sed -n 's/^channel *= *"\([0-9A-Za-z.-]*\)".*/\1/p' rust-toolchain.toml | head -1)
+          [[ "$toolchain" =~ ^[0-9A-Za-z.-]+$ ]] || { echo "::error::cannot read the toolchain"; exit 1; }
+          docker pull -q "$image" > /dev/null
+          docker run --rm --init --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges \
+            --pids-limit 1024 --tmpfs /tmp:rw,nosuid,nodev,size=512m \
+            -e "RUSTUP_TOOLCHAIN=$toolchain" -e CARGO_TERM_COLOR=never -e "VET_VERSION=$VET_VERSION" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/src,readonly" \
+            --entrypoint bash "$image" -c '
+              set -euo pipefail
+              cargo vet --version | tee /dev/stderr | grep -qx "cargo-vet $VET_VERSION"
+              store=$(mktemp -d /tmp/vet-store.XXXXXX)
+              cp -R -- /src/supply-chain/. "$store/"
+              cargo vet --manifest-path /src/Cargo.toml --store-path "$store" --locked
+            ' 2>&1 | tail -n 80 | tee "$RUNNER_TEMP/vet.txt"
           test "${PIPESTATUS[0]}" -eq 0
 
       - name: Summary

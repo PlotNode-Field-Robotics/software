@@ -96,6 +96,7 @@ on:
     paths:
       - ".github/**"
       - ".cargo/**"
+      - ".config/**"
       - "crates/xtask/**"
       - "crates/flynn/**"
       - "crates/sshsig/**"
@@ -107,12 +108,16 @@ on:
       - "deny.toml"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "rust-toolchain"
       - "rust-toolchain.toml"
+      - "rustfmt.toml"
+      - ".rustfmt.toml"
   pull_request:
     branches: [main]
     paths:
       - ".github/**"
       - ".cargo/**"
+      - ".config/**"
       - "crates/xtask/**"
       - "crates/flynn/**"
       - "crates/sshsig/**"
@@ -124,7 +129,10 @@ on:
       - "deny.toml"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "rust-toolchain"
       - "rust-toolchain.toml"
+      - "rustfmt.toml"
+      - ".rustfmt.toml"
   workflow_dispatch:
 
 permissions: {}
