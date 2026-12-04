@@ -6,8 +6,15 @@
 //!   different outcomes. The search enumerates every probe (state values ×
 //!   command subsets in the space's order × fault subsets); each
 //!   disagreement is shrunk greedily (drop a command, drop a fault, put a
-//!   state key back to its default) while the models still disagree, and the
-//!   shrunk probes are de-duplicated.
+//!   state key back to its default) while the formalisers still split the
+//!   same way (the same outcome for each, [`grouping`]), so the result is
+//!   minimal: no single removal keeps the dispute. Shrunk probes are
+//!   de-duplicated.
+//!
+//! Advisory readings (D-107) take part like the others: a case is agreed
+//! only when every reading agrees, so they can add disputes and nothing
+//! else. [`runs`] summarises the result per requirement, bound to the
+//! corpus digest, for the round planner.
 //!
 //! The result names the readings by outcome only; which formaliser said what
 //! is kept for the record and never put on a card (the owner answers blind).
@@ -59,7 +66,8 @@ fn models<'a>(c: &'a Corpus, q: &Req) -> Vec<(&'a str, &'a Model)> {
         .collect()
 }
 
-fn outcomes(ms: &[(&str, &Model)], p: &Probe, sp: &Space) -> BTreeMap<String, Vec<String>> {
+/// Outcome to the formalisers who gave it, for `p`.
+pub fn grouping(ms: &[(&str, &Model)], p: &Probe, sp: &Space) -> BTreeMap<String, Vec<String>> {
     group(
         ms.iter()
             .map(|(w, m)| (w.to_string(), m.eval(p, sp).to_string())),
@@ -68,7 +76,7 @@ fn outcomes(ms: &[(&str, &Model)], p: &Probe, sp: &Space) -> BTreeMap<String, Ve
 
 /// Whether the models disagree on `p`.
 pub fn disagree(ms: &[(&str, &Model)], p: &Probe, sp: &Space) -> bool {
-    outcomes(ms, p, sp).len() > 1
+    grouping(ms, p, sp).len() > 1
 }
 
 /// Every probe of `sp`, in a fixed order: state values (keys sorted, each
@@ -163,7 +171,7 @@ pub fn shrink(p: &Probe, still: &dyn Fn(&Probe) -> bool) -> Probe {
 }
 
 /// Search one requirement's space: every disagreement, shrunk and
-/// de-duplicated, smallest first; and every agreed probe.
+/// de-duplicated, fewest parts first; and every agreed probe.
 pub fn search(c: &Corpus, q: &Req) -> (Vec<Dispute>, Vec<Agreed>) {
     let Some(sp) = &q.space else {
         return (Vec::new(), Vec::new());
@@ -172,9 +180,9 @@ pub fn search(c: &Corpus, q: &Req) -> (Vec<Dispute>, Vec<Agreed>) {
     let mut found: BTreeSet<(usize, Probe)> = BTreeSet::new();
     let mut agreed = Vec::new();
     for p in enumerate(sp) {
-        let got = outcomes(&ms, &p, sp);
+        let got = grouping(&ms, &p, sp);
         if got.len() > 1 {
-            let s = shrink(&p, &|x| disagree(&ms, x, sp));
+            let s = shrink(&p, &|x| grouping(&ms, x, sp) == got);
             found.insert((s.size(), s));
         } else if let Some(outcome) = got.into_keys().next() {
             agreed.push(Agreed {
@@ -190,7 +198,7 @@ pub fn search(c: &Corpus, q: &Req) -> (Vec<Dispute>, Vec<Agreed>) {
         .map(|(_, p)| Dispute {
             req: q.id.clone(),
             scenario: None,
-            readings: outcomes(&ms, &p, sp),
+            readings: grouping(&ms, &p, sp),
             probe: p,
         })
         .collect();
@@ -258,4 +266,32 @@ pub fn spot_checks(agreed: &[Agreed], k: usize, seed: &str) -> Vec<Agreed> {
         .collect();
     keyed.sort_by(|x, y| x.0.cmp(&y.0));
     keyed.into_iter().take(k).map(|(_, a)| a.clone()).collect()
+}
+
+/// RECOGNIZER's result for one requirement, as the planner needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    pub req: String,
+    /// [`super::corpus_digest`] of the corpus it ran on.
+    pub corpus: String,
+    /// How many cases were checked: scenarios plus searched probes.
+    pub cases: usize,
+    pub disputes: usize,
+}
+
+/// Per requirement, in corpus order: cases checked and disputes found.
+pub fn runs(c: &Corpus, corpus: &str) -> Vec<Run> {
+    c.reqs
+        .iter()
+        .map(|q| {
+            let (td, _) = table(c, q);
+            let (sd, _) = search(c, q);
+            Run {
+                req: q.id.clone(),
+                corpus: corpus.to_string(),
+                cases: q.scenarios.len() + q.space.as_ref().map_or(0, |sp| enumerate(sp).len()),
+                disputes: td.len() + sd.len(),
+            }
+        })
+        .collect()
 }

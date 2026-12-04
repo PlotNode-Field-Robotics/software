@@ -2,20 +2,24 @@
 //! shrinker), question cards in BITS probe shape, and the round planner.
 //! Fixtures: `fixtures/quorra/e6.json` is the E6 corpus (5 requirements, 60
 //! scenarios, three formalisers' labels) in public-safe words;
-//! `fixtures/quorra/search.json` is a synthetic toy-model corpus.
+//! `fixtures/quorra/search.json` is a synthetic toy-model corpus. E6 ran
+//! three independent readers and no contrarian; its third reader is marked
+//! contrarian only because the format now requires exactly one.
 
 use flynn::approval::answer::{APPROVES_MAX, Answer, validate as validate_answers};
 use flynn::approval::{Kind, What};
 use flynn::quorra::recognizer::{
-    self, Agreed, Dispute, disagree, enumerate, search, shrink, smaller, spot_checks, table,
+    self, Agreed, Dispute, Run, disagree, enumerate, grouping, runs, search, shrink, smaller,
+    spot_checks, table,
 };
 use flynn::quorra::render::{self, Card, CardKind, PROBE_FORMAT, card, dispute_cards, spot_cards};
 use flynn::quorra::round::{
-    Batch, Item, QUESTIONS_PER_ROUND, Round, after_veto, answers, contradictions, plan,
+    Batch, Item, Options, QUESTIONS_PER_ROUND, Round, after_veto, answers, contradictions, plan,
+    seed,
 };
 use flynn::quorra::{
     Cond, Corpus, FORMAT, LABELS_MAX, MIN_FORMALISERS, Model, NAME_MAX, NEITHER, Probe, REQ_ID_MAX,
-    Rule, SCENARIO_ID_MAX, SEARCH_MAX, Space, TEXT_MAX, is_name,
+    Rule, SCENARIO_ID_MAX, SEARCH_MAX, Space, TEXT_MAX, corpus_digest, duplicate_key, is_name,
 };
 use flynn::util::{sha256_hex, sha256_tag};
 use std::collections::BTreeMap;
@@ -71,50 +75,139 @@ fn e6_finds_the_five_known_disputes() {
     assert_eq!(reqs, ["REQ-1", "REQ-2", "REQ-2", "REQ-3", "REQ-5"]);
     assert_eq!(
         ds[0].readings,
-        readings(&[("install-needs-flynn-key", &["A", "C"]), ("refuse", &["B"])])
+        readings(&[
+            (
+                "install-needs-flynn-key",
+                &["reader-alpha", "contrarian-charlie"]
+            ),
+            ("refuse", &["reader-bravo"])
+        ])
     );
     assert_eq!(
         ds[1].readings,
-        readings(&[("auto-open", &["B"]), ("refuse", &["A", "C"])])
+        readings(&[
+            ("auto-open", &["reader-bravo"]),
+            ("refuse", &["reader-alpha", "contrarian-charlie"])
+        ])
     );
     assert_eq!(
         ds[2].readings,
         readings(&[
-            ("needs-flynn-key-with-card", &["C"]),
-            ("refuse", &["A", "B"])
+            ("needs-flynn-key-with-card", &["contrarian-charlie"]),
+            ("refuse", &["reader-alpha", "reader-bravo"])
         ])
     );
     assert_eq!(
         ds[3].readings,
-        readings(&[("needs-flynn-key", &["A", "B"]), ("no-approval", &["C"])])
+        readings(&[
+            ("needs-flynn-key", &["reader-alpha", "reader-bravo"]),
+            ("no-approval", &["contrarian-charlie"])
+        ])
     );
     assert_eq!(
         ds[4].readings,
         readings(&[
-            ("invalid-or-stuck", &["C"]),
-            ("valid-end-state", &["A", "B"])
+            ("invalid-or-stuck", &["contrarian-charlie"]),
+            ("valid-end-state", &["reader-alpha", "reader-bravo"])
         ])
     );
     for q in &c.reqs {
         let n = ds.iter().filter(|d| d.req == q.id).count();
         assert!(n <= QUESTIONS_PER_ROUND, "{}: {n} questions", q.id);
     }
-    // One round asks all five, one press.
+    // One round asks all five, one press (spot checks off).
     let cards = dispute_cards(&c, &ds);
     assert_eq!(cards.len(), 5);
-    let items: Vec<Item> = cards
-        .iter()
-        .map(|k| Item {
-            id: k.id.clone(),
-            batch: Batch::Individual,
-            blocks: 0,
-            approval: None,
-            cards: vec![k.clone()],
-        })
-        .collect();
-    let rounds = plan(&items, QUESTIONS_PER_ROUND).unwrap();
+    let items = e6_items(&cards);
+    let digest = corpus_digest(E6);
+    let rs = runs(&c, &digest);
+    let mut o = Options::new(&digest);
+    o.spot_check = false;
+    let rounds = plan(&items, &rs, &[], &o).unwrap();
     assert_eq!(rounds.len(), 1);
     assert_eq!(rounds[0].cards.len(), 5);
+}
+
+fn e6_items(cards: &[Card]) -> Vec<Item> {
+    let mut items: Vec<Item> = Vec::new();
+    for k in cards {
+        match items.iter_mut().find(|it| it.id == k.req) {
+            Some(it) => it.cards.push(k.clone()),
+            None => items.push(Item {
+                id: k.req.clone(),
+                batch: Batch::Individual,
+                blocks: 0,
+                approval: None,
+                cards: vec![k.clone()],
+            }),
+        }
+    }
+    items
+}
+
+#[test]
+fn e6_runs_and_a_seeded_round() {
+    let c = e6();
+    let digest = corpus_digest(E6);
+    assert_eq!(digest, sha256_tag(E6.as_bytes()));
+    let rs = runs(&c, &digest);
+    let got: Vec<(&str, usize, usize)> = rs
+        .iter()
+        .map(|r| (r.req.as_str(), r.cases, r.disputes))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("REQ-1", 12, 1),
+            ("REQ-2", 12, 2),
+            ("REQ-3", 12, 1),
+            ("REQ-4", 12, 0),
+            ("REQ-5", 12, 1)
+        ]
+    );
+    assert!(rs.iter().all(|r| r.corpus == digest));
+    let (ds, agreed) = recognizer::run(&c);
+    let mut items = e6_items(&dispute_cards(&c, &ds));
+    let req4 = format!("REQ-4:accept:1:{}", "c".repeat(64));
+    items.push(Item {
+        id: "REQ-4".into(),
+        batch: Batch::A,
+        blocks: 0,
+        approval: Some(req4.clone()),
+        cards: vec![],
+    });
+    let spots = spot_cards(&c, &agreed);
+    let r = plan(&items, &rs, &spots, &Options::new(&digest)).unwrap();
+    // 4 disputes + 1 spot check, then 1 + 1. Picks worked out outside Rust.
+    let ids: Vec<Vec<&str>> = r.iter().map(card_ids).collect();
+    assert_eq!(
+        ids,
+        vec![
+            vec![
+                "REQ-1.1.09",
+                "REQ-2.2.05",
+                "REQ-2.2.06",
+                "REQ-3.3.07",
+                "REQ-5.5.05"
+            ],
+            vec!["REQ-5.5.10", "REQ-1.1.08"],
+        ]
+    );
+    assert_eq!(r[0].approves, vec![req4]);
+    assert_eq!(r[0].seed, seed(&digest, None));
+    assert_eq!(r[1].seed, r[0].seed);
+    // A list item whose requirement has a dispute is refused.
+    items[0] = Item {
+        id: "REQ-1".into(),
+        batch: Batch::A,
+        blocks: 0,
+        approval: Some(format!("REQ-1:accept:1:{}", "c".repeat(64))),
+        cards: vec![],
+    };
+    assert_eq!(
+        plan(&items, &rs, &spots, &Options::new(&digest)).unwrap_err(),
+        "REQ-1 has no zero-dispute RECOGNIZER run on this corpus"
+    );
 }
 
 #[test]
@@ -144,8 +237,16 @@ fn e6_card_for_3_07() {
     assert_eq!(k.text, want);
     // Blind: no formaliser name on any card.
     for k in &cards {
-        assert!(!k.text.contains(" A,") && !k.text.contains("[\"A\""));
-        assert!(!k.text.contains("formaliser"));
+        for name in [
+            "alpha",
+            "bravo",
+            "charlie",
+            "reader",
+            "contrarian",
+            "formaliser",
+        ] {
+            assert!(!k.text.contains(name), "{name} on {}", k.id);
+        }
     }
     assert!(cards.iter().all(|k| k.text.is_ascii()));
 }
@@ -204,16 +305,73 @@ fn corpus_refusals() {
     assert_eq!(refused(&x), "duplicate scenario id");
     let mut x = base.clone();
     x["readings"].as_array_mut().unwrap().pop();
-    assert_eq!(refused(&x), "at least 3 formalisers");
+    assert_eq!(refused(&x), "at least 3 core formalisers");
+    // An advisory reading does not count towards the three.
+    let mut extra = base["readings"][0].clone();
+    extra["formaliser"] = "advisory-delta".into();
+    extra["advisory"] = true.into();
+    x["readings"].as_array_mut().unwrap().push(extra.clone());
+    assert_eq!(refused(&x), "at least 3 core formalisers");
     let mut x = base.clone();
-    x["readings"][1]["formaliser"] = "A".into();
+    x["readings"].as_array_mut().unwrap().push(extra.clone());
+    let with_advisory = Corpus::parse(&json(&x)).unwrap();
+    assert!(with_advisory.readings[3].advisory);
+    assert!(!with_advisory.readings[0].advisory);
+    let one = "exactly one contrarian, and not an advisory one";
+    x["readings"][3]["contrarian"] = true.into();
+    assert_eq!(refused(&x), one);
+    x["readings"][2]["contrarian"] = false.into();
+    assert_eq!(refused(&x), one);
+    let mut x = base.clone();
+    x["readings"][2]["contrarian"] = false.into();
+    assert_eq!(refused(&x), one);
+    x["readings"][0]["contrarian"] = true.into();
+    x["readings"][1]["contrarian"] = true.into();
+    assert_eq!(refused(&x), one);
+    let mut x = base.clone();
+    x["readings"][1]["formaliser"] = "reader-alpha".into();
     assert_eq!(refused(&x), "formaliser names must be unique names");
     let mut x = base.clone();
-    x["readings"][1]["formaliser"] = "B b".into();
+    x["readings"][1]["formaliser"] = "reader bravo".into();
     assert_eq!(refused(&x), "formaliser names must be unique names");
     let mut x = base.clone();
     x["unknown"] = 1.into();
     assert!(refused(&x).starts_with("corpus: unknown field"));
+    let mut x = base.clone();
+    x["reqs"][3]["scenarios"] = serde_json::json!([]);
+    assert_eq!(refused(&x), "REQ-4: needs scenarios or a space");
+    // A duplicate map key would silently keep the last label.
+    let dup = E6.replacen(
+        "\"1.01\": \"install-needs-flynn-key\",",
+        "\"1.01\": \"install-no-approval\", \"1.01\": \"install-needs-flynn-key\",",
+        1,
+    );
+    assert_ne!(dup, E6);
+    assert_eq!(
+        Corpus::parse(&dup).unwrap_err(),
+        "corpus: duplicate key \"1.01\""
+    );
+}
+
+#[test]
+fn duplicate_keys() {
+    assert_eq!(duplicate_key(r#"{"a":1,"b":2}"#), None);
+    assert_eq!(duplicate_key(r#"{"a":1,"a":2}"#), Some("a".into()));
+    assert_eq!(duplicate_key(r#"{"a":1,"\u0061":2}"#), Some("a".into()));
+    assert_eq!(duplicate_key(r#"{"a\"b":1,"a\"b":2}"#), Some("a\"b".into()));
+    assert_eq!(duplicate_key(r#"{"a\\":1,"b":"a\\"}"#), None);
+    // Values, array items and other objects are not keys of this object.
+    assert_eq!(duplicate_key(r#"{"a":"a","b":["a","a"]}"#), None);
+    assert_eq!(duplicate_key(r#"{"x":{"a":1},"a":2}"#), None);
+    assert_eq!(
+        duplicate_key(r#"{"x":{"a":1,"b":2},"y":{"a":1,"a":2}}"#),
+        Some("a".into())
+    );
+    assert_eq!(duplicate_key(r#"{"a":[1],"a":2}"#), Some("a".into()));
+    assert_eq!(duplicate_key(r#"[{"a":1},{"a":2}]"#), None);
+    assert_eq!(duplicate_key(r#"[{"a":1,"a":2}]"#), Some("a".into()));
+    assert_eq!(duplicate_key(r#"["a","a"]"#), None);
+    assert_eq!(duplicate_key("{}"), None);
 }
 
 #[test]
@@ -282,10 +440,10 @@ fn corpus_scenario_and_label_refusals() {
         .as_object_mut()
         .unwrap()
         .remove("4.07");
-    assert_eq!(refused(&x), "C: no valid label for 4.07");
+    assert_eq!(refused(&x), "contrarian-charlie: no valid label for 4.07");
     let mut x = base.clone();
     x["readings"][1]["labels"]["4.07"] = "refuse".into();
-    assert_eq!(refused(&x), "B: no valid label for 4.07");
+    assert_eq!(refused(&x), "reader-bravo: no valid label for 4.07");
     let mut x = base.clone();
     x["readings"][1]["labels"]["9.99"] = "refuse".into();
     assert_eq!(
@@ -324,6 +482,29 @@ fn corpus_model_and_space_refusals() {
     let mut x = base.clone();
     x["readings"][2]["models"]["REQ-P"]["rules"][1]["when"] = serde_json::json!(["do:a b"]);
     assert_eq!(refused(&x), "C: REQ-P: bad condition \"do:a b\"");
+    let outside = |c: &str| format!("C: REQ-P: condition {c:?} names something outside the space");
+    for c in [
+        "do:fly",
+        "fault:flood",
+        "actor=boss",
+        "zone=owner",
+        "!do:fly",
+        "actor!=boss",
+    ] {
+        let mut x = base.clone();
+        x["readings"][2]["models"]["REQ-P"]["rules"][1]["when"] = serde_json::json!([c]);
+        assert_eq!(refused(&x), outside(c), "{c}");
+    }
+    for c in [
+        "do:rename-file",
+        "fault:key-offline",
+        "actor=agent",
+        "actor!=owner",
+    ] {
+        let mut x = base.clone();
+        x["readings"][2]["models"]["REQ-P"]["rules"][1]["when"] = serde_json::json!([c]);
+        assert!(Corpus::parse(&json(&x)).is_ok(), "{c}");
+    }
     let s0 = base["reqs"][0]["space"].clone();
     let mut x = base.clone();
     x["reqs"][0]["space"]["start"]["actor"] = serde_json::json!([]);
@@ -602,6 +783,21 @@ fn search_finds_and_shrinks_every_disagreement() {
             probe: probe(&[("actor", "agent")], &["add-permission"], &[]),
             readings: readings(&[("needs-key", &["A", "C"]), ("refuse", &["B"])]),
         },
+        // Three ways apart: kept whole, not shrunk into the two-way case above.
+        Dispute {
+            req: "REQ-P".into(),
+            scenario: None,
+            probe: probe(
+                &[("actor", "agent")],
+                &["add-permission", "remove-permission"],
+                &[],
+            ),
+            readings: readings(&[
+                ("needs-key", &["A"]),
+                ("no-approval", &["C"]),
+                ("refuse", &["B"]),
+            ]),
+        },
     ];
     assert_eq!(ds, want);
     assert_eq!(ds[2].outcomes(), v(&["needs-key", "refuse"]));
@@ -612,6 +808,86 @@ fn search_finds_and_shrinks_every_disagreement() {
     let (all, agreed_all) = recognizer::run(&c);
     assert_eq!(all, want);
     assert_eq!(agreed_all.len(), 32);
+}
+
+fn xy_models() -> (Space, Model, Model) {
+    let sp = Space {
+        start: BTreeMap::new(),
+        commands: v(&["x", "y"]),
+        faults: vec![],
+        max_commands: 2,
+    };
+    let a = Model {
+        rules: vec![Rule {
+            when: v(&["do:x", "do:y"]),
+            then: "k1".into(),
+        }],
+        default: "k0".into(),
+    };
+    let b = Model {
+        rules: vec![Rule {
+            when: v(&["do:x"]),
+            then: "k2".into(),
+        }],
+        default: "k0".into(),
+    };
+    (sp, a, b)
+}
+
+#[test]
+fn shrink_keeps_the_same_split() {
+    let (sp, a, b) = xy_models();
+    let ms: Vec<(&str, &Model)> = vec![("A", &a), ("B", &b)];
+    let p = probe(&[], &["x", "y"], &[]);
+    let g = grouping(&ms, &p, &sp);
+    assert_eq!(g, readings(&[("k1", &["A"]), ("k2", &["B"])]));
+    // {x} still disagrees (k0 against k2), but it is another dispute.
+    assert!(disagree(&ms, &probe(&[], &["x"], &[]), &sp));
+    assert_eq!(shrink(&p, &|q| grouping(&ms, q, &sp) == g), p);
+    assert_eq!(
+        shrink(&p, &|q| disagree(&ms, q, &sp)),
+        probe(&[], &["x"], &[])
+    );
+}
+
+#[test]
+fn search_with_a_fault() {
+    let model =
+        |rules: serde_json::Value| serde_json::json!({"REQ-F": {"rules": rules, "default": "run"}});
+    let x = serde_json::json!({
+        "format": "quorra-corpus/1",
+        "reqs": [{
+            "id": "REQ-F",
+            "text": "A job runs when started, even while the key is offline.",
+            "labels": ["run", "stop"],
+            "space": {"start": {}, "commands": ["go"], "faults": ["key-offline"], "max_commands": 1}
+        }],
+        "readings": [
+            {"formaliser": "A", "contrarian": false,
+             "models": model(serde_json::json!([{"when": ["fault:key-offline", "do:go"], "then": "stop"}]))},
+            {"formaliser": "B", "contrarian": false, "models": model(serde_json::json!([]))},
+            {"formaliser": "C", "contrarian": true,
+             "models": model(serde_json::json!([{"when": ["!fault:key-offline"], "then": "run"}]))}
+        ]
+    });
+    let c = Corpus::parse(&json(&x)).unwrap();
+    let (ds, agreed) = search(&c, &c.reqs[0]);
+    assert_eq!(agreed.len(), 3);
+    assert_eq!(
+        ds,
+        vec![Dispute {
+            req: "REQ-F".into(),
+            scenario: None,
+            probe: probe(&[], &["go"], &["key-offline"]),
+            readings: readings(&[("run", &["B", "C"]), ("stop", &["A"])]),
+        }]
+    );
+    let k = &dispute_cards(&c, &ds)[0];
+    assert!(
+        k.text
+            .contains("\ncommands   1. go\nfaults     key-offline\n")
+    );
+    assert!(k.probe_text.ends_with("command go\nfault key-offline\n"));
 }
 
 #[test]
@@ -643,6 +919,9 @@ fn spot_checks_are_seeded() {
     let (_, agreed) = recognizer::run(&c);
     let a = spot_checks(&agreed, 3, "seed-1");
     assert_eq!(a.len(), 3);
+    // Worked out outside Rust (sha256 of "seed-1\n<req>\n<scenario>\n").
+    let picked: Vec<&str> = a.iter().map(|x| x.scenario.as_deref().unwrap()).collect();
+    assert_eq!(picked, ["4.03", "5.02", "1.02"]);
     assert_eq!(a, spot_checks(&agreed, 3, "seed-1"));
     let key = |x: &Agreed, seed: &str| {
         sha256_hex(
@@ -680,7 +959,7 @@ fn searched_cards_show_the_probe() {
     let c = searched();
     let (ds, agreed) = recognizer::run(&c);
     let cards = dispute_cards(&c, &ds);
-    assert_eq!(cards.len(), 3);
+    assert_eq!(cards.len(), 4);
     let k = &cards[2];
     let pt = "bits-probe/1\nreq REQ-P\nstart actor=agent\ncommand add-permission\n";
     assert_eq!(k.probe_text, pt);
@@ -804,6 +1083,33 @@ fn item(id: &str, batch: Batch, blocks: u32, cards: &[&str]) -> Item {
         cards: cards.iter().map(|c| mk_card(c)).collect(),
     }
 }
+const CORP: &str = "sha256:corpus";
+fn ok_runs(items: &[Item]) -> Vec<Run> {
+    items
+        .iter()
+        .map(|it| Run {
+            req: it.id.clone(),
+            corpus: CORP.into(),
+            cases: 1,
+            disputes: 0,
+        })
+        .collect()
+}
+/// Plan with every item backed by a clean run and spot checks off.
+fn p(items: &[Item], per_round: usize) -> Result<Vec<Round>, String> {
+    let o = Options {
+        per_round,
+        corpus: CORP.into(),
+        previous: None,
+        spot_check: false,
+    };
+    plan(items, &ok_runs(items), &[], &o)
+}
+fn spot(id: &str) -> Card {
+    let mut c = mk_card(id);
+    c.kind = CardKind::SpotCheck;
+    c
+}
 fn card_ids(r: &Round) -> Vec<&str> {
     r.cards.iter().map(|c| c.id.as_str()).collect()
 }
@@ -833,7 +1139,7 @@ fn plan_orders_and_packs() {
         ),
         item("REQ-T-0006", Batch::A, 0, &["REQ-T-0006.a"]),
     ];
-    let r = plan(&items, 5).unwrap();
+    let r = p(&items, 5).unwrap();
     assert_eq!(r.len(), 2);
     assert_eq!(r[0].number, 1);
     assert_eq!(r[1].number, 2);
@@ -859,7 +1165,7 @@ fn plan_orders_and_packs() {
     assert_eq!(r[0].veto, v(&[&appr("REQ-T-0002")]));
     assert!(r[1].approves.is_empty() && r[1].veto.is_empty());
     // Smaller rounds: a REQ that does not fit starts a new round.
-    let r = plan(&items, 4).unwrap();
+    let r = p(&items, 4).unwrap();
     let ids: Vec<Vec<&str>> = r.iter().map(card_ids).collect();
     assert_eq!(
         ids,
@@ -875,7 +1181,7 @@ fn plan_orders_and_packs() {
         ]
     );
     // A REQ with more cards than a round splits across rounds.
-    let r = plan(&items, 2).unwrap();
+    let r = p(&items, 2).unwrap();
     let ids: Vec<Vec<&str>> = r.iter().map(card_ids).collect();
     assert_eq!(
         ids,
@@ -887,9 +1193,9 @@ fn plan_orders_and_packs() {
             vec!["REQ-T-0006.a"],
         ]
     );
-    assert_eq!(plan(&[], 5).unwrap(), vec![]);
+    assert_eq!(p(&[], 5).unwrap(), vec![]);
     // Only approvals: one round, no cards.
-    let r = plan(&items[1..2], 5).unwrap();
+    let r = p(&items[1..2], 5).unwrap();
     assert_eq!(r.len(), 1);
     assert!(r[0].cards.is_empty());
     assert_eq!(r[0].approves.len(), 1);
@@ -901,7 +1207,7 @@ fn plan_splits_a_long_list() {
     let items: Vec<Item> = (1..=APPROVES_MAX + 3)
         .map(|i| item(&format!("REQ-T-{i:04}"), Batch::A, 0, &[]))
         .collect();
-    let r = plan(&items, 5).unwrap();
+    let r = p(&items, 5).unwrap();
     assert_eq!(r.len(), 2);
     assert_eq!(r[0].approves.len(), APPROVES_MAX);
     assert_eq!(r[1].approves.len(), 3);
@@ -915,37 +1221,46 @@ fn plan_splits_a_long_list() {
 fn plan_refusals() {
     let ok = item("REQ-T-0001", Batch::A, 0, &[]);
     assert_eq!(
-        plan(std::slice::from_ref(&ok), 0).unwrap_err(),
+        p(std::slice::from_ref(&ok), 0).unwrap_err(),
         "per_round must be 1 to 64"
     );
     assert_eq!(
-        plan(std::slice::from_ref(&ok), 65).unwrap_err(),
+        p(std::slice::from_ref(&ok), 65).unwrap_err(),
         "per_round must be 1 to 64"
     );
-    assert!(plan(std::slice::from_ref(&ok), 64).is_ok());
-    assert!(plan(std::slice::from_ref(&ok), 1).is_ok());
+    assert!(p(std::slice::from_ref(&ok), 64).is_ok());
+    assert!(p(std::slice::from_ref(&ok), 1).is_ok());
     assert_eq!(
-        plan(&[ok.clone(), ok.clone()], 5).unwrap_err(),
+        p(&[ok.clone(), ok.clone()], 5).unwrap_err(),
         "duplicate item REQ-T-0001"
     );
     let a = item("REQ-T-0002", Batch::Individual, 0, &["X.1"]);
-    let b = item("REQ-T-0003", Batch::Individual, 0, &["X.1"]);
-    assert_eq!(plan(&[a, b], 5).unwrap_err(), "duplicate card X.1");
-    let mut both = item("REQ-T-0004", Batch::A, 0, &["X.2"]);
+    assert_eq!(
+        p(&[a], 5).unwrap_err(),
+        "REQ-T-0002: card X.1 is for another requirement"
+    );
+    let a = item(
+        "REQ-T-0002",
+        Batch::Individual,
+        0,
+        &["REQ-T-0002.a", "REQ-T-0002.a"],
+    );
+    assert_eq!(p(&[a], 5).unwrap_err(), "duplicate card REQ-T-0002.a");
+    let mut both = item("REQ-T-0004", Batch::A, 0, &["REQ-T-0004.x"]);
     both.approval = Some(appr("REQ-T-0004"));
     assert_eq!(
-        plan(&[both], 5).unwrap_err(),
+        p(&[both], 5).unwrap_err(),
         "REQ-T-0004 has open questions, so it cannot be accepted in this list"
     );
     let lone = item("REQ-T-0005", Batch::Individual, 0, &[]);
     assert_eq!(
-        plan(&[lone], 5).unwrap_err(),
+        p(&[lone], 5).unwrap_err(),
         "REQ-T-0005 needs a question card (a spot check when the formalisers agree)"
     );
     let mut none = item("REQ-T-0006", Batch::B, 0, &[]);
     none.approval = None;
     assert_eq!(
-        plan(&[none], 5).unwrap_err(),
+        p(&[none], 5).unwrap_err(),
         "REQ-T-0006 has neither an approval nor a card"
     );
     let bad = "REQ-T-0007: approval is not REQ-T-0007:accept:rev:phash";
@@ -957,7 +1272,7 @@ fn plan_refusals() {
     ] {
         let mut it = item("REQ-T-0007", Batch::A, 0, &[]);
         it.approval = Some(a);
-        assert_eq!(plan(&[it], 5).unwrap_err(), bad);
+        assert_eq!(p(&[it], 5).unwrap_err(), bad);
     }
 }
 
@@ -974,7 +1289,7 @@ fn veto_and_answers() {
             &["REQ-T-0009.b", "REQ-T-0009.a"],
         ),
     ];
-    let r = plan(&items, 5).unwrap().remove(0);
+    let r = p(&items, 5).unwrap().remove(0);
     assert_eq!(
         after_veto(&r, &[appr("REQ-T-0003")]).unwrap(),
         v(&[&appr("REQ-T-0001"), &appr("REQ-T-0002")])
@@ -1042,4 +1357,156 @@ fn contradiction_check() {
     assert_eq!(contradictions(&all), v(&["sha256:0", "sha256:2"]));
     assert!(contradictions(&all[2..4]).is_empty());
     assert!(contradictions(&[]).is_empty());
+}
+
+#[test]
+fn plan_needs_clean_runs_on_this_corpus() {
+    let items = vec![
+        item("REQ-T-0001", Batch::A, 0, &[]),
+        item("REQ-T-0002", Batch::B, 0, &[]),
+        item("REQ-T-0003", Batch::Individual, 0, &["REQ-T-0003.a"]),
+    ];
+    let o = Options {
+        spot_check: false,
+        ..Options::new(CORP)
+    };
+    let good = ok_runs(&items);
+    assert!(plan(&items, &good, &[], &o).is_ok());
+    // The Individual item needs no run; the list items do.
+    assert!(plan(&items, &good[..2], &[], &o).is_ok());
+    assert_eq!(
+        plan(&items, &good[1..], &[], &o).unwrap_err(),
+        "REQ-T-0001 has no zero-dispute RECOGNIZER run on this corpus"
+    );
+    let mut r = good.clone();
+    r[1].disputes = 1;
+    assert_eq!(
+        plan(&items, &r, &[], &o).unwrap_err(),
+        "REQ-T-0002 has no zero-dispute RECOGNIZER run on this corpus"
+    );
+    let mut r = good.clone();
+    r[1].cases = 0;
+    assert_eq!(
+        plan(&items, &r, &[], &o).unwrap_err(),
+        "REQ-T-0002 has no zero-dispute RECOGNIZER run on this corpus"
+    );
+    let mut r = good.clone();
+    r[2].corpus = "sha256:other".into();
+    assert_eq!(
+        plan(&items, &r, &[], &o).unwrap_err(),
+        "a RECOGNIZER run is bound to another corpus"
+    );
+}
+
+#[test]
+fn plan_spot_checks() {
+    assert_eq!(
+        seed(CORP, None),
+        sha256_hex(b"quorra-seed/1\nsha256:corpus\nnone\n")
+    );
+    let prev = "d".repeat(64);
+    assert_eq!(
+        seed(CORP, Some(&prev)),
+        sha256_hex(format!("quorra-seed/1\nsha256:corpus\n{prev}\n").as_bytes())
+    );
+    let o = Options::new(CORP);
+    assert_eq!(
+        o,
+        Options {
+            per_round: 5,
+            corpus: CORP.into(),
+            previous: None,
+            spot_check: true
+        }
+    );
+    let items = vec![
+        item("REQ-T-0001", Batch::A, 0, &[]),
+        item(
+            "REQ-T-0003",
+            Batch::Individual,
+            0,
+            &[
+                "REQ-T-0003.a",
+                "REQ-T-0003.b",
+                "REQ-T-0003.c",
+                "REQ-T-0003.d",
+                "REQ-T-0003.e",
+            ],
+        ),
+    ];
+    let runs = ok_runs(&items);
+    let spots = vec![spot("S.1"), spot("S.2"), spot("S.3")];
+    let order = |o: &Options| {
+        let sd = seed(CORP, o.previous.as_deref());
+        let mut ids: Vec<(String, &str)> = spots
+            .iter()
+            .map(|c| {
+                (
+                    sha256_hex(format!("{sd}\n{}", c.situation).as_bytes()),
+                    c.id.as_str(),
+                )
+            })
+            .collect();
+        ids.sort();
+        ids.into_iter().map(|(_, i)| i).collect::<Vec<_>>()
+    };
+    let r = plan(&items, &runs, &spots, &o).unwrap();
+    let want = order(&o);
+    assert_eq!(r.len(), 2);
+    assert_eq!(
+        card_ids(&r[0]),
+        [
+            "REQ-T-0003.a",
+            "REQ-T-0003.b",
+            "REQ-T-0003.c",
+            "REQ-T-0003.d",
+            want[0]
+        ]
+    );
+    assert_eq!(card_ids(&r[1]), ["REQ-T-0003.e", want[1]]);
+    assert_eq!(r[0].seed, seed(CORP, None));
+    // Another previous envelope gives another seed; the pick follows it.
+    let o2 = Options {
+        previous: Some(prev.clone()),
+        ..Options::new(CORP)
+    };
+    let r2 = plan(&items, &runs, &spots, &o2).unwrap();
+    assert_eq!(r2[0].seed, seed(CORP, Some(&prev)));
+    assert_eq!(r2[0].cards[4].id, order(&o2)[0]);
+    // More rounds than spot checks: the rest go without one.
+    let r = plan(&items, &runs, &spots[..1], &o).unwrap();
+    assert_eq!(card_ids(&r[1]), ["REQ-T-0003.e"]);
+    // Only a list: still one spot check.
+    let r = plan(&items[..1], &runs, &spots, &o).unwrap();
+    assert_eq!(card_ids(&r[0]), [want[0]]);
+    // With spot checks a round needs room for one.
+    let one = Options {
+        per_round: 1,
+        ..Options::new(CORP)
+    };
+    assert_eq!(
+        plan(&items, &runs, &spots, &one).unwrap_err(),
+        "per_round must be 2 to 64"
+    );
+    let two = Options {
+        per_round: 2,
+        ..Options::new(CORP)
+    };
+    assert_eq!(plan(&items, &runs, &spots, &two).unwrap()[0].cards.len(), 2);
+    let max = Options {
+        per_round: 65,
+        ..Options::new(CORP)
+    };
+    assert_eq!(
+        plan(&items, &runs, &spots, &max).unwrap_err(),
+        "per_round must be 2 to 64"
+    );
+    assert_eq!(
+        plan(&items, &runs, &[mk_card("S.1")], &o).unwrap_err(),
+        "S.1 is not a spot check"
+    );
+    assert_eq!(
+        plan(&items, &runs, &[spot("REQ-T-0003.a")], &o).unwrap_err(),
+        "duplicate card REQ-T-0003.a"
+    );
 }

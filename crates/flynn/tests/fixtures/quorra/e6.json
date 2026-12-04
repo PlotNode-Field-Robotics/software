@@ -297,7 +297,7 @@
  ],
  "readings": [
   {
-   "formaliser": "A",
+   "formaliser": "reader-alpha",
    "contrarian": false,
    "labels": {
     "1.01": "install-needs-flynn-key",
@@ -363,7 +363,7 @@
    }
   },
   {
-   "formaliser": "B",
+   "formaliser": "reader-bravo",
    "contrarian": false,
    "labels": {
     "1.01": "install-needs-flynn-key",
@@ -429,8 +429,8 @@
    }
   },
   {
-   "formaliser": "C",
-   "contrarian": false,
+   "formaliser": "contrarian-charlie",
+   "contrarian": true,
    "labels": {
     "1.01": "install-needs-flynn-key",
     "1.02": "install-no-approval",
