@@ -501,6 +501,7 @@ flynn::mutants zoo_names_are_lowercase_ascii_digits_and_hyphen_up_to_64
 flynn::mutants zoo_patches_and_templates_are_checked
 flynn::mutants zoo_size_caps_are_16_kib_for_meta_and_1_mib_for_files
 flynn::tty confirmation_comes_only_from_the_terminal
+flynnos-smoke tests::the_product_knows_its_name
 privacy-gate allow::tests::allow_errors_name_the_failing_entry
 privacy-gate allow::tests::commit_exception_errors_name_the_failing_entry
 privacy-gate allow::tests::commit_exceptions_parse_and_validate
