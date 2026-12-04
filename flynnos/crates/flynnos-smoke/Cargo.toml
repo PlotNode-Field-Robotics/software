@@ -1,0 +1,7 @@
+[package]
+name = "flynnos-smoke"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "The first FlynnOS product crate: proves a product PR lands without a card (D-147)."
+license = "MIT OR Apache-2.0"

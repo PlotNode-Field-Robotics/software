@@ -1,0 +1,5 @@
+# FlynnOS product workspace (D-147). Its own Cargo workspace, excluded from
+# the gate's root workspace. Product crates live in crates/.
+[workspace]
+resolver = "2"
+members = ["crates/*"]
