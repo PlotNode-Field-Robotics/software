@@ -337,4 +337,71 @@ mod tests {
         assert!(parse_heads(format!("{a} \n").as_bytes()).is_err());
         assert!(parse_heads(b"").unwrap().is_empty());
     }
+
+    /// `git <args>` on the bare repository `dir`, `input` on stdin; stdout,
+    /// trimmed.
+    fn git_in(dir: &Path, args: &[&str], input: &str) -> String {
+        use std::io::Write;
+        let mut c = Command::new(GIT)
+            .env_clear()
+            .envs(crate::env::CHILD_ENV)
+            .envs([
+                ("GIT_AUTHOR_NAME", "Test"),
+                ("GIT_AUTHOR_EMAIL", "test@example.com"),
+                ("GIT_AUTHOR_DATE", "@1000000 +0000"),
+                ("GIT_COMMITTER_NAME", "Test"),
+                ("GIT_COMMITTER_EMAIL", "test@example.com"),
+                ("GIT_COMMITTER_DATE", "@1000000 +0000"),
+            ])
+            .arg("--git-dir")
+            .arg(dir)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let o = c.wait_with_output().unwrap();
+        assert!(o.status.success(), "git {args:?}");
+        String::from_utf8(o.stdout).unwrap().trim().to_string()
+    }
+
+    /// The ids and sizes the size check reads, against a real repository.
+    /// Here, in the library's unit tests, a wrong answer fails fast: cargo
+    /// test stops at the first failing test binary, before the integration
+    /// test that refuses a 33 MiB object would scan it for minutes (D-058).
+    #[test]
+    fn new_objects_and_their_sizes_come_from_git() {
+        let d = crate::test_dir("courier-git-sizes");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let dir = d.join("r.git");
+        Git::none()
+            .run(&["init", "-q", "--bare", dir.to_str().unwrap()])
+            .unwrap();
+        let g = Git::bare(&dir);
+        let blob = git_in(&dir, &["hash-object", "-w", "--stdin"], "hello\n");
+        let empty = git_in(&dir, &["hash-object", "-w", "--stdin"], "");
+        let t0 = git_in(&dir, &["mktree"], "");
+        let t1 = git_in(
+            &dir,
+            &["mktree"],
+            &format!("100644 blob {blob}\thello.txt\n"),
+        );
+        let c0 = git_in(&dir, &["commit-tree", &t0, "-m", "base"], "");
+        let c1 = git_in(&dir, &["commit-tree", &t1, "-p", &c0, "-m", "one"], "");
+        assert_eq!(
+            g.new_object_ids(&format!("{c0}..{c1}")).unwrap(),
+            vec![c1.clone(), t1.clone(), blob.clone()]
+        );
+        assert_eq!(
+            g.new_object_ids(&format!("{c1}..{c1}")).unwrap(),
+            Vec::<String>::new()
+        );
+        // "100644 hello.txt\0" and a 20-byte id: 37 bytes of tree.
+        assert_eq!(g.sizes(&[blob.clone(), empty, t1]).unwrap(), vec![6, 0, 37]);
+        assert_eq!(g.sizes(&[blob]).unwrap(), vec![6]);
+        assert_eq!(g.sizes(&[]).unwrap(), Vec::<u64>::new());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }
