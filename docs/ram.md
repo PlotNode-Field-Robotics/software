@@ -84,7 +84,14 @@ header packed big-endian in the order of ledger-envelope.md §1. Text hash:
 **Into DISC (stage 3):** payloads, `phash`, `kind`, `stream`, `sver` and
 text hashes carry over unchanged. `seq`, `prev`, chain hashes, seals, times
 and labels are re-derived by TRON, so RAM chain hashes are not DISC's.
-Where the signed approval envelopes themselves are stored is open (S5).
+
+**Signed envelopes (S5).** A CARD's `envelope` is the SHA-256 of the signed
+`grid-approval/1` bytes (`kind answer`). The envelope and its signature are
+stored as `approvals/<envelope>.approval` in the PR-comment form (fences
+`grid-approval` and `grid-approval-signature`, packed when large). They are
+append-only, outside `ram/`, and not on a protected path: the signature is
+the protection. Into DISC they carry over byte for byte, as the blob that
+the CARD's `basis` names.
 
 ## 4. Operations and lifecycle
 
@@ -137,10 +144,27 @@ Proposing (`propose`, `revise` of a proposed item) is free. Every other op
 names `card: CARD-...`: a CARD created at a lower `seq` whose `approves`
 holds `ID:op:rev:phash` for this record. An envelope digest backs one CARD
 only, and each approval is used once. The typed hook `CardVerifier` gets
-the card and the whole record and checks the signed envelope. That is
-slice S5; until it lands the shipped verifier refuses every card
-(`ram-card-unverified`), so only proposals pass. Base records are verified
-only with `--reverify-all`, which the check uses once it is blocking.
+the card and the whole record and checks the signed envelope. Base records
+are verified only with `--reverify-all`, which the check uses once it is
+blocking.
+
+The envelope verifier (S5) is used when main's `allowed_signers` pins a
+`grid-approval` key for `joshua` and `FLYNN_KEY_FP` matches it. Its options
+are `--approvals DIR --allowed-signers FILE --flynn-key-fp FP --now UNIX`:
+give all four or none. It refuses the card (`ram-card-unverified`) unless:
+- `approvals/<envelope>.approval` exists and its envelope hashes to that name;
+- the one verifier (`flynn::approval::verify`) accepts it as `kind answer`,
+  scope `PlotNode-Field-Robotics/software`, namespace `grid-approval`, with
+  no rule-set fingerprints. It must be signed by the FLYNN KEY (role limits),
+  and its `approves` must equal the CARD's list exactly: one press accepts the
+  whole list (D-166 #1);
+- the envelope is not expired at `--now` when the carded record is new in the
+  PR. A base record was time-checked when it landed, so it replays as of the
+  envelope's `created`;
+- no other stored envelope carries its nonce (single use).
+
+Without a pinned key, the stage-2 verifier refuses every card, so only
+proposals pass.
 
 ## 7. P1 and P2 checks
 
