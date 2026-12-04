@@ -526,9 +526,8 @@ real gate.
    workflows reject it.
 4. **PERMANENCE CODE** (`attest.yml`, on push to `main`). Job 1 builds the
    release binaries (`xtask`, `privacy-gate`) with no id-token and records
-   sha256 digests. It is the only job that restores a cargo cache, and only
-   the download cache (index, `.crate` files, git db; never `target/`):
-   it runs on push to main and never runs or reads PR code. Job 2 has `id-token: write` and `attestations: write`. It
+   sha256 digests. It restores and saves no cache (E3), and it runs on push
+   to main and never runs or reads PR code. Job 2 has `id-token: write` and `attestations: write`. It
    downloads only the digests file, runs no cargo, and attests those digests
    with `actions/attest-build-provenance`. Jobs `build-flynn` (`macos-15`,
    arm64, no id-token, no cache) and `attest-flynn` do the same for `flynn`
@@ -1410,9 +1409,10 @@ is merged once by a human; after that, protected changes go through cards.
   rustup when they must build). The container's writable layer (cargo's
   `target/`) has no size cap of its own (the runner's overlay2 storage
   cannot enforce one); the runner disk bounds it.
-- **Cache warming.** The attest build restores main-ref download caches. A
-  job on the main ref that runs PR code (DUMONT `tests-run`) could write
-  them only by escaping its container (the runtime token never enters it).
+- **No caches.** No workflow restores or saves a cache (attest.yml dropped
+  its own: E3). A job on the main ref that runs PR code (DUMONT `tests-run`)
+  could poison one only by escaping its container (the runtime token never
+  enters it), and nothing would restore it.
 - **Timing and concurrency.**
   - "After the latest push" means after the first GAMES run for that head sha
     (server time). If a branch is force-pushed back to an older sha, the older
@@ -1427,8 +1427,10 @@ is merged once by a human; after that, protected changes go through cards.
     so the bot must ask again. (The changelog gives the date and the limit of
     100; the cancellation is stated in the docs.)
 - **Bootstrap.**
-  - GAMES also runs on pushes to `wip/**` (stage-0 only). DUMONT ignores those
-    runs.
+  - GAMES runs on pull requests only (D-169). Branches pushed straight to this
+    repo get their feedback from privacy.yml (build, test, clippy, scan on
+    every push), judge selftest, rectifier, flynn and courier; DUMONT judges
+    only the PR's GAMES run.
   - The SAILER App and the rulesets are created by a human. The `sailer`
     environment already exists: `main` only, admin bypass off.
   - The SAILER App exists (App ID 6012624, bot user id 363653888). Its merge
