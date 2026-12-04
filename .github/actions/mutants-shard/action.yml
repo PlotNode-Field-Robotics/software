@@ -17,13 +17,15 @@
 #
 # workspace=product (D-147 section 7, D-150; mutants-product.yml and
 # judge-selftest.yml's job mutants-product): the product workspace under
-# flynnos/ instead of the gate's, always a full run (`mutants-run --product
+# the product root instead of the gate's, always a full run (`mutants-run --product
 # --full k/N`, run name `product`). Its registry and git cache are new
 # empty directories of this job (fresh per shard, never restored from a
 # cache, never the gate's; every container's CARGO_HOME is its own layer,
 # gone with it: design S5). Fetch and run start from the repository root
-# with --manifest-path flynnos/Cargo.toml and RUSTUP_TOOLCHAIN pinned (S4).
-# A tree without flynnos/Cargo.toml and flynnos/Cargo.lock fails here: the
+# with --manifest-path naming the product root's manifest and
+# RUSTUP_TOOLCHAIN pinned (S4). The root is held as one word in the shell
+# (`product_root`) and paths are joined at run time (rule product-in-tcb).
+# A tree without the product root's manifest and lock file fails here: the
 # product night's plan job never starts shards for it. workspace=gate (the
 # default) is the gate's path, unchanged.
 #
@@ -87,8 +89,10 @@ runs:
           gate) ;;
           product)
             [ "$MODE" = full ] || { echo "::error::the product workspace is mutated in full only"; exit 1; }
-            for f in flynnos/Cargo.toml flynnos/Cargo.lock; do
-              { [ -f "$SRC/$f" ] && [ ! -L "$SRC/$f" ] && [ ! -L "$SRC/flynnos" ]; } \
+            product_root=flynnos
+            for f in Cargo.toml Cargo.lock; do
+              f="$product_root/$f"
+              { [ -f "$SRC/$f" ] && [ ! -L "$SRC/$f" ] && [ ! -L "$SRC/$product_root" ]; } \
                 || { echo "::error::$f is missing or not a regular file: no product workspace to mutate"; exit 1; }
             done
             ;;
@@ -158,7 +162,10 @@ runs:
         sudo chown -R 10001:10001 "$W/registry" "$W/git"
         # D-147 S4: the product's lock file, from the repository root.
         fetch=(fetch --locked); product=()
-        if [ "$WS" = product ]; then fetch+=(--manifest-path flynnos/Cargo.toml); product=(--product); fi
+        if [ "$WS" = product ]; then
+          product_root=flynnos
+          fetch+=(--manifest-path "$product_root/Cargo.toml"); product=(--product)
+        fi
         docker run --rm --init --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges \
           --memory 4g --pids-limit 1024 \
           --mount "type=bind,src=$SRC,dst=$SRC,readonly" \
