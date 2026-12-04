@@ -707,8 +707,8 @@ scan reads both workspaces from git as data. Rules:
   test is caught by `test-not-run`;
 - `#[global_allocator]` in product code is a linker hook (a card, like the
   other `linker-hook` hatches).
-The gate's mutation plan never holds product code (D-150: the product's
-mutation night comes in a later PR). `xtask tcb --check` refuses any product
+The gate's mutation plan never holds product code (D-150: the product has
+its own, watch-only mutation night; see "The product mutation night"). `xtask tcb --check` refuses any product
 path in the trusted base by name (`product-in-tcb`): product code is
 cardless, so it may never be a file that can turn a verdict.
 `xtask lint-workflows` refuses the product root named in a workflow or in a
@@ -896,6 +896,56 @@ caps every artifact at 3 (`MAX_RETENTION_DAYS`). Allowing longer retention
 for the three marker artifacts only (a named exception in the lint, a
 carded change after this lands) would let the anchor live longer and make
 full nights rarer; the floor already keeps them safe.
+
+## The product mutation night (D-150, watch-only)
+
+`.github/workflows/mutants-product.yml` mutation-tests the product
+workspace (D-147 design, section 7) on main: on a schedule at 10:30 UTC,
+after the gate's 08:00 night has normally finished (it takes at most 4 of
+the org's 20 jobs even if a slow gate night overlaps), and by manual
+dispatch. Main's code only, no PR code, no secrets, read-only tokens.
+
+**Watch-only (D-150).** Its marker is its own artifact,
+`mutants-product-marker` (last-run.json, the nightly's format, with its
+ref: a future reader must take one from `refs/heads/main` only). Nothing
+reads it: the judge's guard, `xtask mutants-fresh` and `rinzler-fresh` and
+SAILER's merge read only `mutants-nightly-marker` from
+`mutants-nightly.yml` (`flynn::rinzler::MUTANTS_ARTIFACT` and
+`MUTANTS_WORKFLOW`, by name; an xtask test pins that the product marker is
+neither). A red product night blocks no PR and is not one of the "3 red
+nights". It is for the owner to watch; making it count is a later, carded
+change.
+
+- **Plan** (`xtask mutants-product-plan`): main's tree read from git.
+  `mode=full` when it holds the product workspace; `mode=none` when it does
+  not: no shard runs, nothing is judged, the run succeeds.
+- **Shards** (4): `.github/actions/mutants-shard` with `workspace: product`,
+  the whole product workspace, `--shard k/4`, through the same sealed
+  mutants path and toolbox containers as the gate's shards (`xtask
+  mutants-run --product`, run name `product`). Isolation (design S5): each
+  shard's registry and git cache are new directories of its own job, never
+  restored from a cache and never the gate's; every container's
+  `CARGO_HOME` is its own layer. Fetch and cargo-mutants start from the
+  repository root with `--manifest-path flynnos/Cargo.toml` and
+  `RUSTUP_TOOLCHAIN` pinned (S4). cargo-mutants itself then reads the
+  product workspace from its directory and builds a copy of it, so a cargo
+  configuration file under the product root would apply there; such files
+  are carded paths (`*/.cargo/*`).
+- **Verdict** (`.github/actions/mutants-verdict` with `workspace: product`,
+  `xtask mutants-product-verdict`): cargo-mutants names product files
+  relative to the product workspace, so every path is prefixed with the
+  product root before it is keyed (S3). Missed and timed-out mutants not in
+  `locks/product/mutants-missed.lock`, unviable ones not in
+  `locks/product/mutants-unviable.lock`, and missing or failing evidence are
+  listed in the job summary, misses as lines for the lock. Fixing a miss
+  with a test needs no card; accepting it (adding its line to the lock,
+  under `locks/`) needs a card. The marker is written whatever happened;
+  then any finding makes the run red.
+- **Self-test**: `judge-selftest.yml` jobs `mutants-product` and
+  `mutants-product-verdict` run both actions in product mode over a commit
+  made from `crates/xtask/tests/fixtures/product-mutants` (a known-weak
+  test) and require exactly its one missed mutant, keyed under the product
+  root.
 
 ## FLYNN KEY guard cards
 
