@@ -1032,13 +1032,15 @@ pub fn check_item_macro(
 
 /// S2 of the v3 review: does test code switch statements or expressions
 /// off inside a body? `#[cfg(..)]` or `#[cfg_attr(..)]` inside a `{ .. }`
-/// block, or `cfg!(..)` / `option_env!(..)` anywhere, at any depth.
-/// (`cfg` on a whole item is test-not-run's.) `inside`: within a block.
+/// block, or `cfg!(..)`, `env!(..)` / `option_env!(..)` anywhere, at any
+/// depth. (`cfg` on a whole test is test-not-run's; on a whole helper item,
+/// [`item_cfg`].) `inside`: within a block.
 pub fn body_cfg(ts: &TokenStream, inside: bool) -> bool {
     let v: Vec<TokenTree> = ts.clone().into_iter().collect();
     v.iter().enumerate().any(|(i, t)| match t {
         TokenTree::Ident(id) => {
-            matches!(ident_name(id).as_str(), "cfg" | "option_env") && is_punct(v.get(i + 1), '!')
+            matches!(ident_name(id).as_str(), "cfg" | "env" | "option_env")
+                && is_punct(v.get(i + 1), '!')
         }
         TokenTree::Group(g) => {
             let hash = |k: usize| i >= k && is_punct(v.get(i - k), '#');
@@ -1051,6 +1053,46 @@ pub fn body_cfg(ts: &TokenStream, inside: bool) -> bool {
         }
         _ => false,
     })
+}
+
+/// S2 of the PR #16 review: is this attribute (the tokens between the
+/// brackets) a `cfg(..)` or `cfg_attr(..)` other than a plain `cfg(test)`?
+fn cfg_switch(meta: &TokenStream) -> bool {
+    let v: Vec<TokenTree> = meta.clone().into_iter().collect();
+    match v.as_slice() {
+        [TokenTree::Ident(id), TokenTree::Group(g)] if g.delimiter() == Delimiter::Parenthesis => {
+            match ident_name(id).as_str() {
+                "cfg" => !super::is_word(&g.stream(), "test"),
+                "cfg_attr" => true,
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// S2 of the PR #16 review: a `cfg` or `cfg_attr` (other than a plain
+/// `cfg(test)`) among these attributes of a whole item of test code that
+/// is no test (a helper fn, const, type, impl member, module or file): a
+/// build script's `rustc-cfg` would choose which helper a test calls.
+pub fn attrs_cfg(attrs: &[syn::Attribute]) -> bool {
+    metas(attrs).any(|m| cfg_switch(&m))
+}
+
+/// [`attrs_cfg`] for the outer attributes at the start of an item's tokens.
+pub fn item_cfg(ts: &TokenStream) -> bool {
+    let v: Vec<TokenTree> = ts.clone().into_iter().collect();
+    let mut i = 0;
+    while is_punct(v.get(i), '#') {
+        let Some(TokenTree::Group(g)) = v.get(i + 1) else {
+            return false;
+        };
+        if cfg_switch(&g.stream()) {
+            return true;
+        }
+        i += 2;
+    }
+    false
 }
 
 /// The `#[should_panic..]` attribute of an item, also behind `cfg_attr`
@@ -1589,6 +1631,104 @@ mod tests {
             false
         ));
         assert!(body_cfg(&toks("( #![cfg_attr(a, b)] )"), true));
+    }
+
+    /// S2 of the PR #16 review: a cfg on a whole helper item of product
+    /// test code (a build script's `rustc-cfg` would choose the helper a
+    /// test calls), and `env!` beside `option_env!`, are test-cfg hatches.
+    #[test]
+    fn cfg_on_whole_helper_items_and_env_in_test_code_are_hatches() {
+        let hatches = |files: &[(&str, &str)]| -> Vec<(&'static str, String, String)> {
+            let mut v: Vec<_> = scan_with(&full(), files)
+                .unwrap()
+                .hatches
+                .iter()
+                .map(|h| (h.kind.label(), h.file.clone(), h.item.clone()))
+                .collect();
+            v.dedup();
+            v
+        };
+        let one = |src: &str, item: &str| {
+            assert_eq!(
+                hatches(&[(LIB, src)]),
+                vec![("test-cfg", LIB.to_string(), item.to_string())],
+                "{src}"
+            );
+        };
+        one(
+            "pub fn twice(a: u32) -> u32 {\n    a * 2\n}\n#[cfg(test)]\nmod tests {\n    #[cfg(zoo_off)]\n    fn want() -> u32 {\n        5\n    }\n    #[cfg(not(zoo_off))]\n    fn want() -> u32 {\n        4\n    }\n    #[test]\n    fn t() {\n        assert_eq!(super::twice(2), want());\n    }\n}\n",
+            "tests::want",
+        );
+        one(
+            "#[cfg(test)]\nmod tests {\n    #[cfg_attr(zoo, allow(dead_code))]\n    const N: u32 = 1;\n}\n",
+            "tests::N",
+        );
+        one(
+            "#[cfg(test)]\nmod tests {\n    #[cfg(zoo_off)]\n    mod h {}\n}\n",
+            "tests::h",
+        );
+        one("#[cfg(all(test, zoo_off))]\nfn helper() {}\n", "helper");
+        one(
+            "#[cfg(test)]\nmod tests {\n    struct S;\n    impl S {\n        #[cfg(zoo_off)]\n        fn f() {}\n    }\n}\n",
+            "tests::<impl S>::f",
+        );
+        one(
+            "#[cfg(test)]\nmod tests {\n    trait T {\n        /// Doc.\n        #[cfg_attr(zoo, doc = \"x\")]\n        const C: u32;\n    }\n}\n",
+            "tests::T::C",
+        );
+        one(
+            "#[test]\nfn t() {\n    assert_eq!(env!(\"ZOO\"), \"1\");\n}\n",
+            "t",
+        );
+        one(
+            "#[cfg(test)]\nfn helper() -> &'static str {\n    env!(\"ZOO\")\n}\n",
+            "helper",
+        );
+        // A whole test file.
+        let it = "flynnos/crates/nav/tests/it.rs";
+        assert_eq!(
+            hatches(&[(it, "#![cfg(zoo_off)]\n#[test]\nfn t() {}\n")]),
+            vec![("test-cfg", it.to_string(), "(file)".to_string())]
+        );
+        // Not hatches: a plain cfg(test), a cfg on a test, shipped code,
+        // other attributes, gate test code.
+        for src in [
+            "#[cfg(test)]\nfn helper() {}\n",
+            "#[cfg(test)]\nmod tests {\n    #[cfg(test)]\n    fn helper() {}\n    #[cfg(unix)]\n    #[test]\n    fn t() {}\n}\n",
+            "#[cfg(unix)]\npub fn s() {}\n#[cfg_attr(unix, inline)]\npub fn u() {}\npub struct S;\nimpl S {\n    #[cfg(unix)]\n    pub fn f() {}\n}\n",
+            "#[cfg(test)]\nmod tests {\n    /// Doc.\n    #[allow(dead_code)]\n    fn helper() {}\n    struct S;\n    impl S {\n        #[inline]\n        fn f() {}\n    }\n}\n",
+            "pub fn s() -> &'static str {\n    env!(\"CARGO_PKG_NAME\")\n}\n",
+        ] {
+            assert_eq!(hatches(&[(LIB, src)]), vec![], "{src}");
+        }
+        assert!(hatches(&[(it, "#![allow(unused)]\n#[test]\nfn t() {}\n")]).is_empty());
+        let gate = scan(&tree(&[
+            (
+                "crates/demo/Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.0.0\"\n",
+            ),
+            (
+                "crates/demo/src/lib.rs",
+                "#[cfg(test)]\nmod tests {\n    #[cfg(a)]\n    fn helper() {}\n    #[test]\n    fn t() {\n        let _ = env!(\"CARGO_PKG_NAME\");\n    }\n}\n",
+            ),
+        ]))
+        .unwrap();
+        assert!(gate.hatches.is_empty(), "{:?}", gate.hatches);
+        // The pieces.
+        assert!(cfg_switch(&toks("cfg(unix)")));
+        assert!(cfg_switch(&toks("cfg(not(test))")));
+        assert!(cfg_switch(&toks("cfg_attr(test, inline)")));
+        assert!(!cfg_switch(&toks("cfg(test)")));
+        assert!(!cfg_switch(&toks("cfg")));
+        assert!(!cfg_switch(&toks("cfg = \"x\"")));
+        assert!(!cfg_switch(&toks("cfg[x]")));
+        assert!(!cfg_switch(&toks("allow(x)")));
+        assert!(item_cfg(&toks("#[doc = \"x\"] #[cfg(a)] fn f() {}")));
+        assert!(!item_cfg(&toks("#[cfg(test)] #[inline] fn f() {}")));
+        assert!(!item_cfg(&toks("fn f() { #[cfg(a)] x }")));
+        assert!(!item_cfg(&toks("# x #[cfg(a)] fn f() {}")));
+        assert!(body_cfg(&toks("{ env!(\"X\") }"), false));
+        assert!(!body_cfg(&toks("{ env }"), false));
     }
 
     #[test]

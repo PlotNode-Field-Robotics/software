@@ -201,8 +201,9 @@ pub enum Hatch {
     ShouldPanic,
     /// Product test code (S2 of the v3 review): a fn body that switches
     /// statements or expressions off (`#[cfg]`, `#[cfg_attr]`, `cfg!`,
-    /// `option_env!`): a build script's `rustc-cfg` then decides what a
-    /// test checks.
+    /// `env!`, `option_env!`), or (S2 of the PR #16 review) a `cfg` or
+    /// `cfg_attr` other than `cfg(test)` on a whole helper item: a build
+    /// script's `rustc-cfg` or `rustc-env` then decides what a test checks.
     TestCfg,
 }
 
@@ -1871,6 +1872,39 @@ fn type_label(t: &syn::Type) -> String {
     t.to_token_stream().to_string().replace(' ', "")
 }
 
+/// The name an item is listed under (its last module path segment).
+fn item_name(item: &syn::Item) -> String {
+    use syn::Item;
+    match item {
+        Item::Const(i) => ident_name(&i.ident),
+        Item::Enum(i) => ident_name(&i.ident),
+        Item::Fn(i) => ident_name(&i.sig.ident),
+        Item::Mod(i) => ident_name(&i.ident),
+        Item::Static(i) => ident_name(&i.ident),
+        Item::Struct(i) => ident_name(&i.ident),
+        Item::Trait(i) => ident_name(&i.ident),
+        Item::TraitAlias(i) => ident_name(&i.ident),
+        Item::Type(i) => ident_name(&i.ident),
+        Item::Union(i) => ident_name(&i.ident),
+        Item::Impl(i) => match &i.trait_ {
+            Some((p, _)) => format!(
+                "<impl {} for {}>",
+                p.to_token_stream().to_string().replace(' ', ""),
+                type_label(&i.self_ty)
+            ),
+            None => format!("<impl {}>", type_label(&i.self_ty)),
+        },
+        Item::ExternCrate(i) => format!("(extern crate {})", ident_name(&i.ident)),
+        Item::Macro(i) => match &i.ident {
+            Some(id) => format!("(macro {})", ident_name(id)),
+            None => format!("({}!)", path_segs(&i.mac.path).join("::")),
+        },
+        Item::Use(_) => "(use)".into(),
+        Item::ForeignMod(_) => "(extern)".into(),
+        _ => "(item)".into(),
+    }
+}
+
 impl Walker<'_> {
     fn hit(&mut self, ctx: &Ctx, record: bool, kinds: Vec<Hatch>, item: String, hash: String) {
         if !record {
@@ -1922,6 +1956,28 @@ impl Walker<'_> {
         if !k.is_empty() {
             let h = hash_str(&ts.to_string());
             self.hit(ctx, record, k, item, h);
+        }
+    }
+
+    /// S2 of the PR #16 review: [`testattr::item_cfg`] on an impl or trait
+    /// member of product test code.
+    fn helper_cfg<T: ToTokens>(
+        &mut self,
+        ctx: &Ctx,
+        record: bool,
+        in_test: bool,
+        t: &T,
+        item: String,
+    ) {
+        let ts = t.to_token_stream();
+        if in_test && product::in_root(&ctx.pkg_dir) && testattr::item_cfg(&ts) {
+            self.hit(
+                ctx,
+                record,
+                vec![Hatch::TestCfg],
+                item,
+                hash_str(&ts.to_string()),
+            );
         }
     }
 
@@ -2054,6 +2110,17 @@ impl Walker<'_> {
                 .collect::<Vec<_>>()
                 .join("\n"),
         );
+        // S2 of the PR #16 review: `#![cfg(..)]` on a whole file of product
+        // test code.
+        if ctx.in_test && product::in_root(&ctx.pkg_dir) && testattr::attrs_cfg(&f.attrs) {
+            self.hit(
+                ctx,
+                record,
+                vec![Hatch::TestCfg],
+                ctx.label("(file)"),
+                h.clone(),
+            );
+        }
         self.scan_attrs(ctx, record, &f.attrs, ctx.in_test, ctx.label("(file)"), h);
         self.walk_items(&f.items, ctx, record)
     }
@@ -2168,6 +2235,17 @@ impl Walker<'_> {
             && let Some(allow) = ctx.allow(self)
         {
             self.check_test_attrs(allow, item, attrs, ctx)?;
+        }
+        // S2 of the PR #16 review: a cfg on a whole helper item of product
+        // test code (a cfg on a whole test is test-not-run's).
+        if in_test && !test_fn && product::in_root(&ctx.pkg_dir) && testattr::attrs_cfg(attrs) {
+            self.hit(
+                ctx,
+                record,
+                vec![Hatch::TestCfg],
+                ctx.label(&item_name(item)),
+                hash_str(&item.to_token_stream().to_string()),
+            );
         }
         let divergent = attrs.iter().any(attr_divergent);
         if record && !ctx.in_test && !ctx.divergent && (in_test || test_fn || divergent) {
@@ -2333,15 +2411,7 @@ impl Walker<'_> {
                 Ok(())
             }
             Item::Impl(i) => {
-                let base = match &i.trait_ {
-                    Some((p, _)) => format!(
-                        "<impl {} for {}>",
-                        p.to_token_stream().to_string().replace(' ', ""),
-                        type_label(&i.self_ty)
-                    ),
-                    None => format!("<impl {}>", type_label(&i.self_ty)),
-                };
-                let label = ctx.label(&base);
+                let label = ctx.label(&item_name(item));
                 self.scan_attrs(
                     ctx,
                     record,
@@ -2358,6 +2428,7 @@ impl Walker<'_> {
                         _ => ("(item)".into(), &[]),
                     };
                     let t = in_test || iattrs.iter().any(attr_test_only);
+                    self.helper_cfg(ctx, record, t, ii, format!("{label}::{name}"));
                     if record && t && !in_test {
                         let ts = ii.to_token_stream();
                         check_test_includes(&ctx.file, &ts, &ctx.pkg_dir)?;
@@ -2388,30 +2459,13 @@ impl Walker<'_> {
                         _ => ("(item)".into(), &[]),
                     };
                     let it = in_test || iattrs.iter().any(attr_test_only);
+                    self.helper_cfg(ctx, record, it, ti, format!("{label}::{name}"));
                     self.scan_item(ctx, record, ti, it, format!("{label}::{name}"));
                 }
                 Ok(())
             }
             other => {
-                let name = match other {
-                    Item::Const(i) => ident_name(&i.ident),
-                    Item::Enum(i) => ident_name(&i.ident),
-                    Item::Fn(i) => ident_name(&i.sig.ident),
-                    Item::Static(i) => ident_name(&i.ident),
-                    Item::Struct(i) => ident_name(&i.ident),
-                    Item::TraitAlias(i) => ident_name(&i.ident),
-                    Item::Type(i) => ident_name(&i.ident),
-                    Item::Union(i) => ident_name(&i.ident),
-                    Item::ExternCrate(i) => format!("(extern crate {})", ident_name(&i.ident)),
-                    Item::Macro(i) => match &i.ident {
-                        Some(id) => format!("(macro {})", ident_name(id)),
-                        None => format!("({}!)", path_segs(&i.mac.path).join("::")),
-                    },
-                    Item::Use(_) => "(use)".into(),
-                    Item::ForeignMod(_) => "(extern)".into(),
-                    _ => "(item)".into(),
-                };
-                self.scan_item(ctx, record, other, in_test, ctx.label(&name));
+                self.scan_item(ctx, record, other, in_test, ctx.label(&item_name(other)));
                 Ok(())
             }
         }
