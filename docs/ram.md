@@ -254,3 +254,20 @@ What a link means, and does not:
 - Proposed and deferred REQs link too, on purpose: a tag may come before the
   REQ is accepted. Only rejected, merged and tombstoned REQs refuse a tag.
 - A tag on code that is not a test is ignored.
+
+## 10. In the judge: watch-only (D-164 #4)
+
+The judge's job `capture-watch` (docs/gate.md) runs `ram-check`, `ids-check`
+and `lora-verify` on every judged PR with main's xtask. Their findings are
+warnings and never change `ci-ok`.
+- `ram-check`: the PR's `ram/` and `approvals/`, with main's exported tree as
+  `--base-dir`. The card options are passed only once main's
+  `locks/allowed_signers` pins a `grid-approval` key.
+- `ids-check`: with the judge's own nextest list and JUnit for that head.
+- `lora-verify`: the LORA certificate lives at `lora/lora.cert` (not a
+  protected path, so a LORA run needs no card). The pin is main's
+  `locks/lora.pub`, and the previous certificate is main's `lora/lora.cert`
+  (`--prev-cert`), or `--prev-cert none --genesis` when main has none.
+
+One small card makes them blocking at stage 2 exit: it adds the steps to
+`ci-ok` in the same press as the grid-approval key pin.
