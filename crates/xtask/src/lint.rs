@@ -256,6 +256,7 @@ pub fn lint_workflow_with(
 ) -> Vec<String> {
     let mut errs = Vec::new();
     let mut err = |m: String| errs.push(with_name(name, &m));
+    check_prebuilt_tools(name, text, &mut err);
 
     let docs = match YamlLoader::load_from_str(text) {
         Ok(d) => d,
@@ -520,6 +521,7 @@ fn lint_steps(
 pub fn lint_action(name: &str, text: &str, lock: Option<&BTreeSet<String>>) -> Vec<String> {
     let mut errs = Vec::new();
     let mut err = |m: String| errs.push(with_name(name, &m));
+    check_prebuilt_tools(name, text, &mut err);
     let docs = match YamlLoader::load_from_str(text) {
         Ok(d) => d,
         Err(e) => {
@@ -554,6 +556,23 @@ pub fn lint_action(name: &str, text: &str, lock: Option<&BTreeSet<String>>) -> V
     check_action_hardening(name, steps, &mut err);
     lint_steps("action", steps, lock, &mut err);
     errs
+}
+
+/// D-169: the self-test builds its judge tools once per run and hands them to
+/// its other jobs in this environment variable; `judge-tools` takes them only
+/// after a sha256 check, and only in judge-selftest.yml (fixture-gate.sh).
+/// The name may appear only in `PREBUILT_TOOLS_FILES`: no other workflow or
+/// action may set it.
+pub const PREBUILT_TOOLS_ENV: &str = "JUDGE_TOOLS_PREBUILT";
+pub const PREBUILT_TOOLS_FILES: [&str; 2] =
+    ["judge-selftest.yml", "actions/judge-tools/action.yml"];
+
+fn check_prebuilt_tools(name: &str, text: &str, err: &mut dyn FnMut(String)) {
+    if !PREBUILT_TOOLS_FILES.contains(&name) && text.contains(PREBUILT_TOOLS_ENV) {
+        err(format!(
+            "{PREBUILT_TOOLS_ENV}: prebuilt judge tools (D-169) are for judge-selftest.yml only"
+        ));
+    }
 }
 
 /// The judge's test, guard, canary and RECTIFIER jobs and the self-test must run
@@ -2026,6 +2045,42 @@ mod tests {
             parity_job("canaries", extra_with),
             parity_job("rectifier", extra_with)
         )
+    }
+
+    #[test]
+    fn prebuilt_tools_only_in_selftest() {
+        let hit = |errs: Vec<String>| errs.iter().any(|e| e.contains(PREBUILT_TOOLS_ENV));
+        let wf = "name: w\non: push\npermissions: {}\njobs:\n  j:\n    env:\n      JUDGE_TOOLS_PREBUILT: x\n";
+        let plain = wf.replace("JUDGE_TOOLS_PREBUILT", "OTHER");
+        assert!(hit(lint_workflow("judge.yml", wf, None)));
+        assert!(!hit(lint_workflow("judge.yml", &plain, None)));
+        assert!(!hit(lint_workflow("judge-selftest.yml", wf, None)));
+        let act = "name: a\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: echo \"$JUDGE_TOOLS_PREBUILT\"\n";
+        let act_plain = act.replace("JUDGE_TOOLS_PREBUILT", "OTHER");
+        assert!(hit(lint_action(
+            "actions/judge-guard/action.yml",
+            act,
+            None
+        )));
+        assert!(!hit(lint_action(
+            "actions/judge-guard/action.yml",
+            &act_plain,
+            None
+        )));
+        assert!(!hit(lint_action(
+            "actions/judge-tools/action.yml",
+            act,
+            None
+        )));
+        assert_eq!(
+            lint_action("actions/judge-canaries/action.yml", act, None)
+                .iter()
+                .filter(
+                    |e| e.contains("prebuilt judge tools (D-169) are for judge-selftest.yml only")
+                )
+                .count(),
+            1
+        );
     }
 
     #[test]
