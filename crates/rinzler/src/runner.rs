@@ -4167,6 +4167,37 @@ exit $c
         assert_eq!(h.calls("xtask.guard-check").len(), 1);
     }
 
+    /// Each per-path scratch of a table lives under the table entry's own
+    /// work dir (`<work>/<id>/<id>-NNNN`) and is removed once judged.
+    #[test]
+    fn a_table_s_scratches_live_under_its_own_work_dir() {
+        let h = harness("tbl-work", false);
+        with_tcb_lock(&h, "locks/actions.lock\nlocks/toolbox.lock\n");
+        let e = table_entry("tbl");
+        run_entry(&h.cfg, &zoo_of(vec![e.clone()]), &e);
+        let repos: Vec<String> = h
+            .calls("privacy-gate.scan")
+            .iter()
+            .map(|c| c[c.iter().position(|x| x == "--repo").unwrap() + 1].clone())
+            .collect();
+        let under = |i: &str| {
+            h.cfg
+                .work
+                .join("tbl")
+                .join(format!("tbl-{i}"))
+                .join("repo")
+                .to_str()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(repos, [under("0000"), under("0001")]);
+        assert_eq!(
+            std::fs::read_dir(h.cfg.work.join("tbl")).unwrap().count(),
+            0
+        );
+        assert!(!h.cfg.work.join("tbl-0000").exists());
+    }
+
     #[test]
     fn run_all_runs_the_selected_entries_in_zoo_order() {
         let h = harness("ra", false);
