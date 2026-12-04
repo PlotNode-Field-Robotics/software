@@ -255,6 +255,12 @@ mod tests {
         let mut m = 0;
         let r: std::io::Result<()> = retry_busy(|| {
             m += 1;
+            // A second call means the error was retried: answer Ok so the
+            // assertions below fail at once instead of retrying forever
+            // (D-058: a hang is not a catch).
+            if m > 1 {
+                return Ok(());
+            }
             Err(Error::from(ErrorKind::NotFound))
         });
         assert_eq!(r.unwrap_err().kind(), ErrorKind::NotFound);
@@ -262,6 +268,11 @@ mod tests {
         let mut k = 0;
         let r: std::io::Result<()> = retry_busy(|| {
             k += 1;
+            // Past the 51st call the retries did not stop: answer Ok so the
+            // assertions below fail at once.
+            if k > 51 {
+                return Ok(());
+            }
             Err(Error::from(ErrorKind::ExecutableFileBusy))
         });
         assert_eq!(r.unwrap_err().kind(), ErrorKind::ExecutableFileBusy);
