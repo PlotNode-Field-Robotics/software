@@ -4515,6 +4515,9 @@ exit $c
         let mut child = Command::new("sleep")
             .arg("60")
             .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
             .unwrap();
         let pid = child.id();
@@ -4532,7 +4535,21 @@ exit $c
         assert_eq!(left.len(), 1, "{left:?}");
         assert_eq!((left[0].pid, left[0].what.as_str()), (pid, "sleep 60"));
         assert_eq!(g.sweep().unwrap(), []);
-        assert_eq!(child.wait().unwrap().signal(), Some(9));
+        // Bounded: the sweep has returned, so the leftover is dead by now
+        // (a sweep that killed nothing fails here at once, not after the
+        // sleep's 60 s); it is killed below either way.
+        let status = (0..100).find_map(|_| {
+            let s = child.try_wait().unwrap();
+            if s.is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            s
+        });
+        if status.is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert_eq!(status.and_then(|s| s.signal()), Some(9));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
