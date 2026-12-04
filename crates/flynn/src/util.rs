@@ -289,6 +289,18 @@ mod tests {
     }
 
     #[test]
+    fn escape_spells_byte_chars_as_x_and_wider_ones_as_u() {
+        // Up to U+00FF: two hex digits; from U+0100 on: braces, at least four.
+        assert_eq!(escape("\u{0}"), "\\x00");
+        assert_eq!(escape("\u{9f}"), "\\x9f");
+        assert_eq!(escape("\u{ad}"), "\\xad");
+        assert_eq!(escape("\u{34f}"), "\\u{034f}");
+        assert_eq!(escape("\u{e0001}"), "\\u{e0001}");
+        // U+0100 and U+00FF themselves are ordinary letters: kept as they are.
+        assert_eq!(escape("\u{ff}\u{100}"), "\u{ff}\u{100}");
+    }
+
+    #[test]
     fn escape_makes_every_unsafe_char_visible() {
         assert_eq!(
             escape("\u{1b}[2J\r\t\u{7f}\u{85}\u{9b}"),
