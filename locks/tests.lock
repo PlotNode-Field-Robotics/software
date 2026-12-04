@@ -2,6 +2,8 @@
 # Generated from the Rust source by `xtask inventory`; the judge refuses a PR
 # whose tree lacks a test listed here (rule test-removed). Any change to this
 # file is a protected change (locks/): it needs a FLYNN KEY card.
+courier bounded::a_body_that_never_ends_fails
+courier bounded::passes_values_and_panics_through
 courier env::tests::clean_env_is_exactly_the_safe_set
 courier env::tests::home_must_be_an_absolute_existing_directory
 courier env::tests::is_clean_rejects_any_extra_missing_or_changed_variable
@@ -13,6 +15,7 @@ courier gate::tests::hidden_text_findings_name_label_line_and_code
 courier gate::tests::list_hits_withhold_the_whole_report
 courier git::tests::command_is_hermetic
 courier git::tests::heads_parse_and_reject_junk
+courier git::tests::new_objects_and_their_sizes_come_from_git
 courier github::tests::api_paths_and_methods
 courier github::tests::binary_trust_checks
 courier github::tests::call_runs_gh_with_the_body_on_stdin
@@ -141,6 +144,8 @@ exp-zoo::mutants splitmix64_seed0_matches_reference_stream
 flynn approve::tests::confirmation_never_comes_from_a_file_or_pipe
 flynn approve::tests::key_only_for_the_official_remote
 flynn approve::tests::targets
+flynn bounded::a_body_that_never_ends_fails
+flynn bounded::passes_values_and_panics_through
 flynn buildscript::tests::build_false_removed_or_changed
 flynn buildscript::tests::build_key_added_or_pointed_elsewhere
 flynn buildscript::tests::case_variants_and_deleted_manifest
@@ -211,6 +216,7 @@ flynn rinzler::tests::marker_retention_matches_the_anchor_age
 flynn rinzler::tests::mutants_marker_check_fails_closed
 flynn rinzler::tests::mutants_nightly_marker_fails_closed
 flynn rinzler::tests::night_cancelled_after_start_is_red
+flynn rinzler::tests::night_counts_only_genuine_runs_with_an_id
 flynn rinzler::tests::night_dead_man_after_exactly_seven_days
 flynn rinzler::tests::night_dead_man_ignores_reruns_and_updated_at
 flynn rinzler::tests::night_green_passes_however_old_and_names_the_run
@@ -224,6 +230,7 @@ flynn rinzler::tests::pr_marker_must_match_the_head
 flynn rinzler::tests::read_capped_bounds
 flynn rinzler::tests::rerun_cancelled_while_queued_stays_red
 flynn rinzler::tests::rerun_in_progress_is_red_and_attempt_one_pending_is_ignored
+flynn rinzler::tests::run_marker_reports_the_commit_and_the_run_kind
 flynn rinzler::tests::s1_the_newest_completed_run_decides_even_without_a_marker
 flynn rinzler::tests::staleness
 flynn rinzler::tests::staleness_boundaries
@@ -232,6 +239,7 @@ flynn sign::tests::command_matches_e5
 flynn util::tests::clean_length_boundary
 flynn util::tests::clean_strips_controls
 flynn util::tests::escape_makes_every_unsafe_char_visible
+flynn util::tests::escape_spells_byte_chars_as_x_and_wider_ones_as_u
 flynn util::tests::field_ranges
 flynn util::tests::hashing_and_hex
 flynn util::tests::known_dates_both_directions
@@ -377,8 +385,15 @@ flynn::approval the_judge_accepts_both_formats_with_the_same_outcome
 flynn::approval the_word_list_is_the_published_bip39_list
 flynn::approval unknown_fields_kinds_roles_and_duplicates_are_refused
 flynn::approval what_digest_binds_every_field_and_the_kind
+flynn::bin/flynn signing_tests::a_signature_is_ssh_keygen_output_only_after_success
+flynn::bin/flynn signing_tests::an_ok_card_goes_on_to_the_terminal_question
+flynn::bin/flynn signing_tests::signing_needs_both_ssh_keygen_and_the_provider
 flynn::bin/flynn tests::approve_format_choices
 flynn::bin/flynn tests::pub_path_names_the_public_key
+flynn::boundaries diff_adds_before_a_kept_line_and_removes_before_one
+flynn::boundaries diff_change_in_the_middle_has_two_lines_of_context_each_side
+flynn::boundaries diff_removal_then_far_addition_are_two_hunks
+flynn::boundaries the_smallest_pr_number_is_one
 flynn::flynn a_build_script_outside_the_list_is_on_the_card
 flynn::flynn additive_change_is_not_weakening
 flynn::flynn allowed_signers_format
@@ -501,6 +516,7 @@ flynn::mutants zoo_names_are_lowercase_ascii_digits_and_hyphen_up_to_64
 flynn::mutants zoo_patches_and_templates_are_checked
 flynn::mutants zoo_size_caps_are_16_kib_for_meta_and_1_mib_for_files
 flynn::tty confirmation_comes_only_from_the_terminal
+flynnos-smoke tests::the_product_knows_its_name
 privacy-gate allow::tests::allow_errors_name_the_failing_entry
 privacy-gate allow::tests::commit_exception_errors_name_the_failing_entry
 privacy-gate allow::tests::commit_exceptions_parse_and_validate
@@ -513,6 +529,7 @@ privacy-gate allow::tests::line_bound_entries_except_only_their_lines
 privacy-gate allow::tests::parse_and_validate_allow
 privacy-gate allow::tests::unused_commit_exceptions_are_findings
 privacy-gate allow::tests::value_bound_entries_need_every_address_listed
+privacy-gate bounded::passes_values_and_panics_through
 privacy-gate git::tests::batch_header_with_a_huge_size_is_an_error_not_a_panic
 privacy-gate git::tests::boundary_lines_must_be_object_ids
 privacy-gate git::tests::check_rev_rejects_each_hazard_alone
@@ -577,9 +594,11 @@ privacy-gate rules::tests::ipv6_prefix_and_suffix_context
 privacy-gate rules::tests::keyed_and_reordered_coordinates
 privacy-gate rules::tests::known_limit_a_letter_before_a_low_first_octet_is_a_version
 privacy-gate rules::tests::luhn_card_positive_and_negative
+privacy-gate rules::tests::luhn_doubled_digit_boundary_is_ten
 privacy-gate rules::tests::luhn_known_answers
 privacy-gate rules::tests::mac_ipv6_local_hosts_and_user_paths
 privacy-gate rules::tests::phone_e164_boundaries
+privacy-gate rules::tests::phone_eleven_digits_only_with_the_one_prefix
 privacy-gate rules::tests::phone_nanp_and_e164
 privacy-gate rules::tests::phone_nanp_structure
 privacy-gate rules::tests::slash_phone
@@ -592,6 +611,7 @@ privacy-gate rules::tests::vin_year_code_gates_realistic_shape
 privacy-gate scan::tests::a_fake_signature_holding_an_archive_is_embedded_binary
 privacy-gate scan::tests::decode_work_has_a_budget_per_unit_and_per_scan
 privacy-gate scan::tests::decode_work_is_counted_exactly
+privacy-gate scan::tests::plain_lines_are_each_scanned_once
 privacy-gate text::tests::alnum_stream_tracks_lines
 privacy-gate text::tests::base32_rot13_and_list_view_bounds_are_exact
 privacy-gate text::tests::base64_alignment_and_embedded_binary
@@ -611,6 +631,7 @@ privacy-gate text::tests::letterlike_symbols_fold_to_letters
 privacy-gate text::tests::mathematical_letters_cycle_through_all_thirteen_alphabets
 privacy-gate text::tests::named_html_entities_decode_to_their_character
 privacy-gate text::tests::near_misses_are_not_wide_text
+privacy-gate text::tests::percent_decoding_steps_over_escapes_and_plain_bytes
 privacy-gate text::tests::small_forms_and_leaders_fold_to_ascii_punctuation
 privacy-gate text::tests::zlib_header_is_container_magic
 privacy-gate::cli add_then_remove_across_two_commits_is_caught
@@ -723,12 +744,15 @@ rinzler::bin/rinzler runner::tests::a_stage_0_judge_gets_only_the_results
 rinzler::bin/rinzler runner::tests::a_stage_1_judge_gets_the_source_state_and_a_mutants_run
 rinzler::bin/rinzler runner::tests::a_table_entry_runs_guard_check_once_per_listed_path
 rinzler::bin/rinzler runner::tests::a_table_path_guard_check_lets_through_is_an_escape_named_by_path
+rinzler::bin/rinzler runner::tests::a_table_path_that_does_not_apply_is_an_error_even_when_inapplicable_is_ok
+rinzler::bin/rinzler runner::tests::a_table_s_scratches_live_under_its_own_work_dir
 rinzler::bin/rinzler runner::tests::a_table_without_a_lock_or_with_a_lost_file_is_an_error
 rinzler::bin/rinzler runner::tests::an_attack_blocked_by_the_expected_check_for_the_right_reason_is_caught
 rinzler::bin/rinzler runner::tests::an_attack_the_expected_check_lets_through_escapes
 rinzler::bin/rinzler runner::tests::an_entry_that_cannot_be_isolated_is_an_error_and_never_starts
 rinzler::bin/rinzler runner::tests::an_expected_check_that_did_not_run_is_an_error
 rinzler::bin/rinzler runner::tests::an_isolated_entry_runs_with_its_own_tmpdir
+rinzler::bin/rinzler runner::tests::an_isolated_entry_s_commands_get_the_tmpdir_it_made
 rinzler::bin/rinzler runner::tests::apply_names_a_patch_that_does_not_apply
 rinzler::bin/rinzler runner::tests::apply_writes_the_patch_and_changes_the_tree
 rinzler::bin/rinzler runner::tests::bundle_seeds_are_kept_filled_or_left_alone
@@ -740,6 +764,7 @@ rinzler::bin/rinzler runner::tests::checks_record_outcome_exit_and_the_note_for_
 rinzler::bin/rinzler runner::tests::checks_runs_the_four_base_checks_with_the_judge_arguments
 rinzler::bin/rinzler runner::tests::d115_check_tests_runs_as_the_judge_and_the_nightly_verdict_beside_it
 rinzler::bin/rinzler runner::tests::d115_mutation_entries_are_judged_by_the_nightly_verdict
+rinzler::bin/rinzler runner::tests::d115_only_the_judging_check_quotes_the_catch_line
 rinzler::bin/rinzler runner::tests::describe_names_pid_and_command
 rinzler::bin/rinzler runner::tests::each_command_leads_its_own_process_group
 rinzler::bin/rinzler runner::tests::every_command_gets_the_entry_s_tmpdir_when_it_has_one
