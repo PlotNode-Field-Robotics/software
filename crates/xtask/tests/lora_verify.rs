@@ -151,7 +151,7 @@ fn clean_certificate_exits_zero() {
     let c = case("clean", &[0]);
     let leaves: Vec<_> = (0..5).map(leaf).collect();
     let cert = put(&c.dir, "cert", &sign(&body(&leaves, 0), &TestKey::plain(7)));
-    let o = verify(&c, &cert, &["--prev-root", "none"]);
+    let o = verify(&c, &cert, &["--prev-cert", "none", "--genesis"]);
     assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
     assert!(
         o.stdout
@@ -159,14 +159,14 @@ fn clean_certificate_exits_zero() {
         "{}",
         o.stdout
     );
-    // The same certificate against a true earlier root and leaf count.
-    for n in [0usize, 1, 3, 5] {
-        let prev = hex(&root(&leaves[..n]));
-        let o = verify(
-            &c,
-            &cert,
-            &["--prev-root", &prev, "--prev-leaves", &n.to_string()],
+    // The same certificate against true earlier certificates.
+    for n in [1usize, 3, 5] {
+        let prev = put(
+            &c.dir,
+            &format!("prev{n}"),
+            &sign(&body(&leaves[..n], 0), &TestKey::plain(7)),
         );
+        let o = verify(&c, &cert, &["--prev-cert", &prev]);
         assert_eq!(o.code, Some(0), "n={n}: {}{}", o.stdout, o.stderr);
     }
 }
@@ -176,7 +176,7 @@ fn undisposed_utterances_exit_three_with_warnings() {
     let c = case("open", &[0]);
     let leaves: Vec<_> = (0..5).map(leaf).collect();
     let cert = put(&c.dir, "cert", &sign(&body(&leaves, 2), &TestKey::plain(7)));
-    let o = verify(&c, &cert, &["--prev-root", "none"]);
+    let o = verify(&c, &cert, &["--prev-cert", "none", "--genesis"]);
     assert_eq!(o.code, Some(3), "{}{}", o.stdout, o.stderr);
     assert!(
         o.stdout.contains(
@@ -204,7 +204,7 @@ fn refused_certificates_exit_one() {
             o.stdout
         );
     };
-    let none = ["--prev-root", "none"];
+    let none = ["--prev-cert", "none", "--genesis"];
     // Tampered after signing.
     let mut t = good.clone();
     t[20] = if t[20] == b'0' { b'1' } else { b'0' };
@@ -222,16 +222,27 @@ fn refused_certificates_exit_one() {
     // Shrunk against a longer earlier certificate, and a rewritten history.
     let cert = put(&c.dir, "cert", &good);
     let seven: Vec<_> = (0..7).map(leaf).collect();
-    let prev = hex(&root(&seven));
-    err(
-        &verify(&c, &cert, &["--prev-root", &prev, "--prev-leaves", "7"]),
-        "lora-shrunk",
+    let prev = put(&c.dir, "seven", &sign(&body(&seven, 0), &TestKey::plain(7)));
+    err(&verify(&c, &cert, &["--prev-cert", &prev]), "lora-shrunk");
+    let rewritten = [leaf(9), leaf(1), leaf(2)];
+    let prev = put(
+        &c.dir,
+        "rw",
+        &sign(&body(&rewritten, 0), &TestKey::plain(7)),
     );
-    let other = hex(&root(&[leaf(9), leaf(1), leaf(2)]));
     err(
-        &verify(&c, &cert, &["--prev-root", &other, "--prev-leaves", "3"]),
+        &verify(&c, &cert, &["--prev-cert", &prev]),
         "lora-not-append-only",
     );
+    // A previous certificate that is unsigned, or by another key.
+    let prev = put(&c.dir, "unsigned", body(&leaves[..3], 0).as_bytes());
+    err(&verify(&c, &cert, &["--prev-cert", &prev]), "lora-prev");
+    let prev = put(
+        &c.dir,
+        "other",
+        &sign(&body(&leaves[..3], 0), &TestKey::plain(8)),
+    );
+    err(&verify(&c, &cert, &["--prev-cert", &prev]), "lora-prev");
     // A RAM IDEA citing an utterance that the root does not hold.
     put(
         &c.dir,
@@ -252,8 +263,9 @@ fn refused_certificates_exit_one() {
         &slot,
         "--ram-dir",
         &c.ram,
-        "--prev-root",
+        "--prev-cert",
         "none",
+        "--genesis",
     ]);
     err(&o, "lora-pin");
     // Hostile bytes are refused, not crashed on.
@@ -266,7 +278,6 @@ fn bad_arguments_exit_two_and_missing_files_exit_one() {
     let c = case("usage", &[0]);
     let leaves: Vec<_> = (0..2).map(leaf).collect();
     let cert = put(&c.dir, "cert", &sign(&body(&leaves, 0), &TestKey::plain(7)));
-    let root_hex = hex(&root(&leaves));
     let base = [
         "lora-verify",
         "--cert",
@@ -283,17 +294,16 @@ fn bad_arguments_exit_two_and_missing_files_exit_one() {
     };
     for extra in [
         vec![],
-        vec!["--prev-root", &root_hex],
-        vec!["--prev-root", "none", "--prev-leaves", "1"],
-        vec!["--prev-root", &root_hex, "--prev-leaves", "x"],
-        vec!["--prev-root", "zz", "--prev-leaves", "1"],
-        vec!["--prev-root", "none", "--bogus", "1"],
+        vec!["--prev-cert", "none"],
+        vec!["--prev-cert", &cert, "--genesis"],
+        vec!["--genesis"],
+        vec!["--prev-cert", "none", "--genesis", "--bogus", "1"],
     ] {
         let o = with(&extra);
         assert_eq!(o.code, Some(2), "{extra:?}: {}{}", o.stdout, o.stderr);
     }
     for missing in ["--cert", "--pubkey-pin", "--ram-dir"] {
-        let mut a = vec!["lora-verify", "--prev-root", "none"];
+        let mut a = vec!["lora-verify", "--prev-cert", "none", "--genesis"];
         for (k, v) in [
             ("--cert", &cert),
             ("--pubkey-pin", &c.pin),
@@ -314,8 +324,13 @@ fn bad_arguments_exit_two_and_missing_files_exit_one() {
         &c.pin,
         "--ram-dir",
         &c.ram,
-        "--prev-root",
+        "--prev-cert",
         "none",
+        "--genesis",
     ]);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+
+    // A previous certificate file that is not there is a failure, not usage.
+    let o = with(&["--prev-cert", "/nonexistent/prev"]);
     assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
 }

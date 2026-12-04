@@ -37,11 +37,21 @@
 //! 3. the certificate agrees with itself: root recomputed from the leaves,
 //!    counts, every disp and idea id is a leaf: `lora-root`, `lora-count`,
 //!    `lora-link`;
-//! 4. every utterance (`U-<64 hex>`) that a RAM IDEA cites in `source` is a
-//!    leaf of the signed root: `lora-idea-root`, `lora-ram`;
-//! 5. the root only grows: the first `--prev-leaves` leaves must hash to
-//!    `--prev-root` (no proofs needed, the certificate carries every leaf):
-//!    `lora-shrunk`, `lora-not-append-only`.
+//! 4. every utterance (`U-<64 hex>`) that a RAM IDEA or REQ cites in
+//!    `source` is a leaf of the signed root: `lora-idea-root`, `lora-ram`;
+//! 5. the root only grows: `--prev-cert FILE` is parsed and its signature
+//!    checked with the same pin (`lora-prev`), then its leaves must be a
+//!    prefix of the new ones: the first N leaves, N being the old leaf
+//!    count, must hash to the old root (no proofs needed, the certificate
+//!    carries every leaf): `lora-shrunk`, `lora-not-append-only`. The first
+//!    certificate has no predecessor: `--prev-cert none --genesis`.
+//!
+//! CI must take the previous certificate from the base ref's exported tree,
+//! never from the PR checkout, and must treat exit code 3 as a warning.
+//! Known limits: the certificate has no freshness counter, so replaying an
+//! older but longer signed certificate is not caught; and the `idea` lines
+//! of the certificate are not matched against RAM ids (RAM IDEAs are checked
+//! against the root, not the other way round), which is intended.
 //!
 //! Utterances that are neither covered by an IDEA nor disposed are listed
 //! apart from findings (watch-only, exit code 3), because the gate does not
@@ -58,8 +68,11 @@ pub type Id = [u8; 32];
 /// A finding: rule id and message.
 pub type Bad = (&'static str, String);
 
-pub const MAX_CERT: usize = 8 * 1024 * 1024;
+/// Large enough for `MAX_LEAVES` leaf and disp lines plus ideas.
+pub const MAX_CERT: usize = 32 * 1024 * 1024;
 pub const MAX_LEAVES: usize = 100_000;
+/// Header, leaves, disps, ideas, suggestions, signer and sig.
+pub const MAX_LINES: usize = 4 * MAX_LEAVES + 16;
 pub const MAX_SIG: usize = 16 * 1024;
 pub const MAX_PIN: usize = 16 * 1024;
 pub const MAX_FINDINGS: usize = 100;
@@ -78,6 +91,7 @@ pub const RAM_FILE: &str = "lora-ram";
 pub const SHRUNK: &str = "lora-shrunk";
 pub const NOT_APPEND_ONLY: &str = "lora-not-append-only";
 pub const PIN: &str = "lora-pin";
+pub const PREV: &str = "lora-prev";
 pub const UNDISPOSED: &str = "lora-undisposed";
 
 // ---------------------------------------------------------------------------
@@ -276,7 +290,7 @@ pub fn parse(bytes: &[u8]) -> Result<Cert, Bad> {
     let text = text
         .strip_suffix('\n')
         .ok_or((PARSE, "no final LF".to_string()))?;
-    if bytes.iter().filter(|b| **b == b'\n').count() > 4 * MAX_LEAVES {
+    if bytes.iter().filter(|b| **b == b'\n').count() > MAX_LINES {
         return Err((PARSE, "too many lines".to_string()));
     }
     let lines: Vec<&str> = text.split('\n').collect();
@@ -557,8 +571,8 @@ impl Report {
     }
 }
 
-/// The utterance ids (`U-<id>` with the prefix removed) that RAM IDEA
-/// records cite in `source`, as `(IDEA id, id text)`, and the files that did
+/// The utterance ids (`U-<id>` with the prefix removed) that RAM IDEA and
+/// REQ records cite in `source`, as `(record id, id text)`, and the files that did
 /// not parse.
 fn ram_citations(ram: &BTreeMap<String, Vec<u8>>) -> (BTreeSet<(String, String)>, Vec<Bad>) {
     let mut cites = BTreeSet::new();
@@ -572,7 +586,7 @@ fn ram_citations(ram: &BTreeMap<String, Vec<u8>>) -> (BTreeSet<(String, String)>
                 RAM_FILE,
                 format!("ram/{}: {}", truncate(name, 80), truncate(&e, 120)),
             )),
-            Ok(rec) if rec.kind == Kind::Idea => {
+            Ok(rec) if rec.kind == Kind::Idea || rec.kind == Kind::Req => {
                 for s in &rec.source {
                     if let Some(u) = s.strip_prefix("U-") {
                         cites.insert((rec.id.clone(), u.to_string()));
@@ -585,13 +599,14 @@ fn ram_citations(ram: &BTreeMap<String, Vec<u8>>) -> (BTreeSet<(String, String)>
     (cites, bad_files)
 }
 
-/// Check one certificate. `prev` is the old leaf count and old root, if
-/// there is an earlier certificate.
+/// Check one certificate. `prev` is the earlier certificate's bytes, if
+/// there is one; it must itself parse, be signed by the same key and agree
+/// with itself.
 pub fn verify(
     cert_bytes: &[u8],
     verifier: &dyn CertVerifier,
     ram: &BTreeMap<String, Vec<u8>>,
-    prev: Option<(usize, Id)>,
+    prev: Option<&[u8]>,
 ) -> Report {
     let mut rep = Report::default();
     let cert = match parse(cert_bytes) {
@@ -640,7 +655,11 @@ pub fn verify(
             )),
         }
     }
-    if let Some((n, old_root)) = prev {
+    let old = prev.map(|b| previous(b, verifier));
+    if let Some(Err(b)) = &old {
+        rep.push(b.clone());
+    }
+    if let Some(Ok((n, old_root))) = old {
         match cert.leaves.get(..n) {
             None => rep.push((
                 SHRUNK,
@@ -664,17 +683,34 @@ pub fn verify(
 // Files and arguments
 // ---------------------------------------------------------------------------
 
-/// `--prev-root none`, or a 64 hex root with `--prev-leaves N`.
-pub fn parse_prev(root: &str, leaves: Option<&str>) -> Result<Option<(usize, Id)>, String> {
-    match (root, leaves) {
-        ("none", None) => Ok(None),
-        ("none", Some(_)) => Err("--prev-leaves goes with a --prev-root hex, not none".to_string()),
-        (r, Some(n)) => {
-            let id = parse_id(r).ok_or("--prev-root: not 64 lowercase hex or none")?;
-            let n = parse_num(n).ok_or("--prev-leaves: not a plain number")?;
-            Ok(Some((n, id)))
-        }
-        (_, None) => Err("--prev-root hex needs --prev-leaves N (the old leaf count)".to_string()),
+/// The old leaf count and root of a previous certificate that parses, is
+/// signed by the pinned key and agrees with itself.
+fn previous(bytes: &[u8], verifier: &dyn CertVerifier) -> Result<(usize, Id), Bad> {
+    let fail = |why: String| {
+        (
+            PREV,
+            format!("the previous certificate: {}", truncate(&why, 160)),
+        )
+    };
+    let c = parse(bytes).map_err(|(r, m)| fail(format!("{r}: {m}")))?;
+    let body = bytes.get(..c.body_len).unwrap_or(&[]);
+    verifier
+        .verify(&signing_input(body), &c.sig)
+        .map_err(|e| fail(format!("not signed by the pinned LORA key: {e}")))?;
+    if let Some((r, m)) = c.check().into_iter().next() {
+        return Err(fail(format!("{r}: {m}")));
+    }
+    Ok((c.leaves.len(), c.root))
+}
+
+/// `--prev-cert FILE`, or `--prev-cert none --genesis` for the first
+/// certificate. Returns the file to read, if any.
+pub fn parse_prev(prev_cert: &str, genesis: bool) -> Result<Option<&str>, String> {
+    match (prev_cert, genesis) {
+        ("none", true) => Ok(None),
+        ("none", false) => Err("--prev-cert none needs --genesis".to_string()),
+        (_, true) => Err("--genesis goes with --prev-cert none".to_string()),
+        (p, false) => Ok(Some(p)),
     }
 }
 
@@ -693,18 +729,14 @@ fn read_capped(path: &str, max: usize) -> Result<Vec<u8>, String> {
 
 /// Read the files and check. An `Err` is a failure to even start (no
 /// pinned key, unreadable input).
-pub fn run(
-    cert: &str,
-    pin: &str,
-    ram_dir: &str,
-    prev: Option<(usize, Id)>,
-) -> Result<Report, String> {
+pub fn run(cert: &str, pin: &str, ram_dir: &str, prev: Option<&str>) -> Result<Report, String> {
     let cert_bytes = read_capped(cert, MAX_CERT)?;
     let pin_text = String::from_utf8(read_capped(pin, MAX_PIN)?)
         .map_err(|_| format!("{PIN}: {pin}: not UTF-8"))?;
     let verifier = PinnedSsh::from_pin_file(&pin_text).map_err(|e| format!("{PIN}: {pin}: {e}"))?;
     let ram = ram::read_dir(Path::new(ram_dir))?;
-    Ok(verify(&cert_bytes, &verifier, &ram, prev))
+    let prev_bytes = prev.map(|p| read_capped(p, MAX_CERT)).transpose()?;
+    Ok(verify(&cert_bytes, &verifier, &ram, prev_bytes.as_deref()))
 }
 
 #[cfg(test)]
@@ -1251,42 +1283,61 @@ mod tests {
 
     #[test]
     fn shrunk_and_rewritten_roots_are_refused() {
-        let (old_leaves, _) = generated(1, 9, false);
-        let old_root = merkle_root(&old_leaves);
         let (_, b9) = generated(1, 9, false);
         let (_, b12) = generated(1, 12, false);
         let (_, b5) = generated(1, 5, false);
-        let (_, other) = generated(2, 12, false);
-        let prev = Some((9, old_root));
-        let v = |b: &str, p| verify(&sign(b), &pinned(), &no_ram(), p);
-        assert!(v(&b9, prev).findings.is_empty());
-        assert!(v(&b12, prev).findings.is_empty());
-        assert_eq!(rules(&v(&b5, prev)), vec![SHRUNK]);
-        let r = v(&b5, prev);
+        let (_, b4) = generated(1, 4, false);
+        let (_, b0) = generated(1, 0, false);
+        let (_, other9) = generated(2, 9, false);
+        let (_, other12) = generated(2, 12, false);
+        let prev9 = sign(&b9);
+        let v = |b: &str, p: Option<&[u8]>| verify(&sign(b), &pinned(), &no_ram(), p);
+        assert!(v(&b9, Some(&prev9)).findings.is_empty());
+        assert!(v(&b12, Some(&prev9)).findings.is_empty());
+        let r = v(&b5, Some(&prev9));
+        assert_eq!(rules(&r), vec![SHRUNK]);
         assert_eq!(r.findings[0].1, "5 leaves now, 9 before: the root shrank");
-        assert_eq!(rules(&v(&other, prev)), vec![NOT_APPEND_ONLY]);
-        // No previous certificate: nothing to compare.
+        // The same length or longer with a rewritten prefix.
+        assert_eq!(rules(&v(&other9, Some(&prev9))), vec![NOT_APPEND_ONLY]);
+        assert_eq!(rules(&v(&other12, Some(&prev9))), vec![NOT_APPEND_ONLY]);
+        // Genesis: nothing to compare.
         assert!(v(&b5, None).findings.is_empty());
-        // Zero old leaves: the root of nothing.
-        assert!(v(&b5, Some((0, merkle_root(&[])))).findings.is_empty());
-        assert_eq!(rules(&v(&b5, Some((0, old_root)))), vec![NOT_APPEND_ONLY]);
-        // A prefix of the old root's own length, changed in one place.
-        let mut changed = old_leaves.clone();
-        changed[3] = id(50, 0);
-        assert_eq!(
-            rules(&v(&b9, Some((9, merkle_root(&changed))))),
-            vec![NOT_APPEND_ONLY]
-        );
-        // An old count that is a true prefix.
-        assert!(
-            v(&b12, Some((4, merkle_root(&old_leaves[..4]))))
-                .findings
-                .is_empty()
-        );
-        assert_eq!(
-            rules(&v(&b12, Some((4, merkle_root(&old_leaves[..3]))))),
-            vec![NOT_APPEND_ONLY]
-        );
+        // A previous certificate of nothing: the root of nothing.
+        assert!(v(&b5, Some(&sign(&b0))).findings.is_empty());
+        // A true prefix, and a rewritten one.
+        assert!(v(&b12, Some(&sign(&b4))).findings.is_empty());
+        let (_, o4) = generated(2, 4, false);
+        assert_eq!(rules(&v(&b12, Some(&sign(&o4)))), vec![NOT_APPEND_ONLY]);
+    }
+
+    #[test]
+    fn the_previous_certificate_must_itself_be_good() {
+        let (_, b9) = generated(1, 9, false);
+        let (_, b12) = generated(1, 12, false);
+        let v = |p: &[u8]| verify(&sign(&b12), &pinned(), &no_ram(), Some(p));
+        assert!(v(&sign(&b9)).findings.is_empty());
+        let wrong_key = sign_with(&b9, &TestKey::plain(8), NAMESPACE);
+        let tampered = String::from_utf8(sign(&b9))
+            .unwrap()
+            .replacen("leaves 9", "leaves 8", 1);
+        // Signed, but the root does not match the leaves.
+        let root_line = format!("root {}", to_hex(&merkle_root(&generated(1, 9, false).0)));
+        let bad_root = sign(&b9.replacen(&root_line, &format!("root {}", "00".repeat(32)), 1));
+        for (what, prev) in [
+            ("unsigned", b9.clone().into_bytes()),
+            ("wrong key", wrong_key),
+            ("tampered", tampered.into_bytes()),
+            ("inconsistent", bad_root),
+            ("garbage", b"garbage".to_vec()),
+            ("empty", vec![]),
+        ] {
+            let r = v(&prev);
+            assert_eq!(rules(&r), vec![PREV], "{what}: {:?}", r.findings);
+            assert!(
+                r.findings[0].1.starts_with("the previous certificate: "),
+                "{what}"
+            );
+        }
     }
 
     // ---- RAM IDEAs against the root ------------------------------------
@@ -1311,22 +1362,29 @@ mod tests {
         let r = run("U-abc123");
         assert_eq!(rules(&r), vec![IDEA_ROOT]);
         assert!(r.findings[0].1.contains("not a 64 hex"));
-        // Records that are not IDEAs, files that are not records, and
-        // directories are not read as IDEAs.
-        let mut ram = ram_with("D-164");
-        let req = String::from_utf8(idea_record(&outside))
-            .unwrap()
-            .replace("kind: 1", "kind: 2")
-            .replace("id: IDEA-TOWER-0001", "id: REQ-TOWER-0001")
-            .replace(
-                &format!("source: {outside}\n"),
-                &format!("source: {outside}\nfrom: IDEA-TOWER-0001\n"),
-            );
-        ram.insert("000001-REQ-TOWER-0001.ram".to_string(), req.into_bytes());
+        // A REQ cites utterances in `source` too; other kinds, files that
+        // are not records, and directories are not read.
+        let req = |src: &str| {
+            String::from_utf8(idea_record(src))
+                .unwrap()
+                .replace("kind: 1", "kind: 2")
+                .replace("id: IDEA-TOWER-0001", "id: REQ-TOWER-0001")
+                .replace(
+                    &format!("source: {src}\n"),
+                    &format!("source: {src}\nfrom: IDEA-TOWER-0001\n"),
+                )
+                .into_bytes()
+        };
+        assert!(ram::parse(&req(&outside)).is_ok());
+        let mut ram = ram_with(&inside);
+        ram.insert("000001-REQ-TOWER-0001.ram".to_string(), req(&inside));
         ram.insert("notes.txt".to_string(), b"U-zz".to_vec());
         ram.insert("sub/".to_string(), vec![]);
+        assert_eq!(verify(&cert, &pinned(), &ram, None).findings, vec![]);
+        ram.insert("000001-REQ-TOWER-0001.ram".to_string(), req(&outside));
         let r = verify(&cert, &pinned(), &ram, None);
-        assert!(rules(&r).iter().all(|x| *x == RAM_FILE), "{:?}", r.findings);
+        assert_eq!(rules(&r), vec![IDEA_ROOT]);
+        assert!(r.findings[0].1.starts_with("REQ-TOWER-0001 cites U-"));
     }
 
     #[test]
@@ -1365,20 +1423,13 @@ mod tests {
 
     #[test]
     fn prev_arguments() {
-        let r = "ab".repeat(32);
-        assert_eq!(parse_prev("none", None), Ok(None));
-        assert_eq!(parse_prev(&r, Some("12")), Ok(Some((12, [0xab; 32]))));
-        assert_eq!(parse_prev(&r, Some("0")), Ok(Some((0, [0xab; 32]))));
-        for (a, b) in [
-            ("none", Some("3")),
-            (r.as_str(), None),
-            ("abc", Some("3")),
-            (r.as_str(), Some("x")),
-            (r.as_str(), Some("03")),
-            ("NONE", None),
-        ] {
-            assert!(parse_prev(a, b).is_err(), "{a} {b:?}");
-        }
+        assert_eq!(parse_prev("none", true), Ok(None));
+        assert_eq!(
+            parse_prev("base/lora.cert", false),
+            Ok(Some("base/lora.cert"))
+        );
+        assert!(parse_prev("none", false).is_err());
+        assert!(parse_prev("base/lora.cert", true).is_err());
     }
 
     // ---- hostile input ---------------------------------------------------
@@ -1490,6 +1541,73 @@ mod tests {
         assert_eq!(e.1, format!("line {}: too many leaves", MAX_LEAVES + 7));
         assert!(from_hex(&"00".repeat(MAX_SIG + 1), MAX_SIG).is_none());
         assert!(from_hex(&"00".repeat(MAX_SIG), MAX_SIG).is_some());
+    }
+
+    /// A literal body written by the LORA crate's encoder
+    /// (`flynnos/crates/lora/src/cert.rs`, `Certificate::encode`, on branch
+    /// wip/s10-lora 1418830): five leaves `[i; 32]`, `[0, 3]` quoted by one
+    /// IDEA, one chatter, one superseded-by, one undisposed, one suggestion.
+    /// The signature is ours, over exactly these bytes.
+    const LORA_BODY: &str = "lora-cert/1
+root 85e20cac1f02fda7bcdb2fc3f908568c57018c77815f1fa361acad13994f08bf
+leaves 5
+covered 2
+disposed chatter=1 context=0 question=0 superseded-by=1
+undisposed 1
+leaf 0000000000000000000000000000000000000000000000000000000000000000
+leaf 0101010101010101010101010101010101010101010101010101010101010101
+leaf 0202020202020202020202020202020202020202020202020202020202020202
+leaf 0303030303030303030303030303030303030303030303030303030303030303
+leaf 0404040404040404040404040404040404040404040404040404040404040404
+disp 0101010101010101010101010101010101010101010101010101010101010101 chatter
+disp 0202020202020202020202020202020202020202020202020202020202020202 superseded-by 0000000000000000000000000000000000000000000000000000000000000000
+idea IDEA-X-0001 0000000000000000000000000000000000000000000000000000000000000000 0303030303030303030303030303030303030303030303030303030303030303
+suggest IDEA-X-0002
+";
+
+    #[test]
+    fn a_body_written_by_the_lora_crate_is_read() {
+        let cert = sign(LORA_BODY);
+        let c = parse(&cert).unwrap();
+        assert_eq!(c.leaves.len(), 5);
+        assert_eq!(c.covered, 2);
+        assert_eq!(c.disposed, [1, 0, 0, 1]);
+        assert_eq!(c.undisposed, 1);
+        assert_eq!(c.disps[1].1, Disp::SupersededBy([0; 32]));
+        assert_eq!(
+            c.ideas,
+            vec![("IDEA-X-0001".to_string(), vec![[0; 32], [3; 32]])]
+        );
+        assert_eq!(c.suggests, vec!["IDEA-X-0002".to_string()]);
+        assert_eq!(c.body_len, LORA_BODY.len());
+        let rep = clean(&cert);
+        assert_eq!(rep.findings, vec![]);
+        assert_eq!(rep.undisposed, vec![[4; 32]]);
+    }
+
+    #[test]
+    fn caps_are_consistent_with_each_other() {
+        // The longest legal leaf and disp lines at the leaf cap fit in a certificate.
+        let leaf_line = "leaf ".len() + 64 + 1;
+        let disp_line = "disp ".len() + 64 + " superseded-by ".len() + 64 + 1;
+        assert!(MAX_LEAVES * (leaf_line + disp_line) < MAX_CERT);
+        assert_eq!(MAX_LINES, 4 * MAX_LEAVES + 16);
+    }
+
+    /// Exactly MAX_LEAVES leaves and as many disps still parse.
+    #[test]
+    fn the_leaf_cap_boundary() {
+        let leaves: Vec<Id> = (0..MAX_LEAVES).map(|i| id(3, i)).collect();
+        let disps: Vec<(Id, Disp)> = leaves
+            .iter()
+            .map(|l| (*l, Disp::SupersededBy(leaves[0])))
+            .collect();
+        let b = body(&leaves, &disps, &[], &[]);
+        let cert = sign(&b);
+        assert!(cert.len() < MAX_CERT);
+        let c = parse(&cert).unwrap();
+        assert_eq!(c.leaves.len(), MAX_LEAVES);
+        assert_eq!(c.disps.len(), MAX_LEAVES);
     }
 
     /// Small deterministic generator (xorshift64), so no dependency.
