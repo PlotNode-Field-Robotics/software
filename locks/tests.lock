@@ -1096,6 +1096,7 @@ xtask::bin/xtask lint::tests::tests_check_needs_mutants_shards_only_with_mutants
 xtask::bin/xtask lint::tests::the_product_root_is_named_only_in_the_sandbox_actions
 xtask::bin/xtask lint::tests::toolbox_lock_parse
 xtask::bin/xtask lint::tests::unpinned_actions_fail
+xtask::bin/xtask lint::tests::verify_and_tests_run_admit_the_same_runs
 xtask::bin/xtask mut_tests::evidence::bundle_size_limit_is_eight_mebibytes_inclusive
 xtask::bin/xtask mut_tests::evidence::failing_tests_are_listed_up_to_twenty_then_counted
 xtask::bin/xtask mut_tests::evidence::junit_output_streams_do_not_fail_a_passing_case
