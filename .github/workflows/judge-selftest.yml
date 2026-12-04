@@ -229,6 +229,30 @@ jobs:
           artifact-name: judge-selftest-results
           base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change
 
+  capture-watch:
+    # The watch-only stage 2 checks (D-164 #4) on this branch's own head, with
+    # the known-good commit as the base (no ram/, no keys: the genesis case)
+    # and job tests-run's artifact for that commit (so ids-check warns that
+    # the tags' tests did not run there). Watch-only: read the summary.
+    needs: [tests-run]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read # download job A's artifact and the attested judge tools
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # this branch: the shared action under test
+      - uses: ./.github/actions/judge-capture-watch
+        with:
+          fetch-ref: ${{ github.sha }}
+          expected-sha: ${{ github.sha }}
+          artifact-name: judge-selftest-results
+          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          flynn-key-fp: ""
+
   guard:
     needs: build-tools
     runs-on: ubuntu-24.04

@@ -25,6 +25,9 @@
 #                checkers, or the gate is blind (.github/actions/judge-canaries).
 #   rectifier    RECTIFIER hook: if the PR changes Cargo.toml/Cargo.lock,
 #                cargo deny (and cargo vet) with main's policy, PR read as data.
+#   capture-watch  stage 2 checks (ram-check, ids-check, lora-verify), main's
+#                code, PR read as data. WATCH-ONLY (D-164 #4): warnings only,
+#                and ci-ok does not need it.
 #   ci-ok   the only job with a write credential (SAILER App token, `sailer`
 #           environment). Runs no repository code. Posts `ci-ok` = success
 #           only if verify, guard, tests-check, canaries and rectifier all
@@ -386,6 +389,31 @@ jobs:
           fetch-ref: refs/pull/${{ needs.verify.outputs.pr }}/head
           expected-sha: ${{ github.event.workflow_run.head_sha }}
           selftest-fixture: ""
+
+  capture-watch:
+    # Stage 2 capture-loop checks, WATCH-ONLY (D-164 #4): ram-check, ids-check
+    # (with job tests-run's list and JUnit for this head) and lora-verify, main's
+    # xtask, the PR read as git data (.github/actions/judge-capture-watch).
+    # Findings are warnings and the steps exit 0. ci-ok does NOT need this job,
+    # so it can never change the verdict; one small card makes it blocking.
+    needs: [verify, tests-run]
+    if: always() && needs.verify.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read # download job A's artifact and the attested judge tools
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # main only
+      - uses: ./.github/actions/judge-capture-watch
+        with:
+          fetch-ref: refs/pull/${{ needs.verify.outputs.pr }}/head
+          expected-sha: ${{ github.event.workflow_run.head_sha }}
+          artifact-name: judge-test-results
+          base-sha: ${{ github.sha }} # main's head (this checkout): the base ram/, keys and certificate
+          flynn-key-fp: ${{ vars.FLYNN_KEY_FP }}
 
   ci-ok:
     # Always report on a judged PR run: success only if verify, guard,
