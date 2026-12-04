@@ -528,7 +528,7 @@ fn inspection_errors(errs: &mut Vec<String>, p: &ProductCheck, ran: &BTreeSet<&s
     }
     for b in p.expected.iter().filter(|b| !seen.contains(b.as_str())) {
         bad.push(format!(
-            "{}: the source scan has tests in this product test program, but the run's binary list does not hold it (D-156)",
+            "{}: the source scan knows this product test program, but the run's binary list does not hold it (D-156)",
             truncate(b, 80)
         ));
     }
@@ -1594,7 +1594,7 @@ mod tests {
         assert_eq!(
             check(&["prod"]),
             [
-                "product-binary: prod-two::it: the source scan has tests in this product test program, but the run's binary list does not hold it (D-156)"
+                "product-binary: prod-two::it: the source scan knows this product test program, but the run's binary list does not hold it (D-156)"
             ]
         );
     }

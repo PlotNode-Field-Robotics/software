@@ -1164,13 +1164,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 .map(|p| p.split(',').map(str::to_string).collect());
             // D-147: each workspace's results count for its own packages only.
             let product_packages = product_package_names(&head.scan.packages);
-            let product_binaries: std::collections::BTreeSet<String> = head
-                .scan
-                .tests
-                .iter()
-                .filter(|t| product_packages.contains(&t.package))
-                .map(|t| t.binary.clone())
-                .collect();
+            let product_binaries = product_binary_ids(&head.scan.binaries, &product_packages);
             let product_tree = match evidence::product_tree_at(git_dir, a.sha("head")?.as_str()) {
                 Ok(t) => t,
                 Err(e) => {
@@ -1668,6 +1662,21 @@ fn product_package_names(packages: &[rustsrc::Package]) -> std::collections::BTr
         .collect()
 }
 
+/// D-156: every nextest binary id of a product package's lib, bin and
+/// integration-test targets (`pkg`, `pkg::bin/name`, `pkg::test-name`), with
+/// or without tests in it: nextest builds and lists a test program for each,
+/// so a target without tests must still be in the inspection.
+fn product_binary_ids(
+    binaries: &std::collections::BTreeSet<String>,
+    product: &std::collections::BTreeSet<String>,
+) -> std::collections::BTreeSet<String> {
+    binaries
+        .iter()
+        .filter(|b| product.contains(b.split("::").next().unwrap_or(b)))
+        .cloned()
+        .collect()
+}
+
 /// D-147: product evidence is required when the check covers the whole tree
 /// (no `--packages`) or names a product package.
 fn product_in_scope(
@@ -1809,6 +1818,43 @@ mod tests {
         let names: Vec<String> = product_package_names(&all).into_iter().collect();
         assert_eq!(names, ["other", "prod"]);
         assert!(product_package_names(&all[..1]).is_empty());
+    }
+
+    /// D-156: the expected product test programs are every product target
+    /// the scan knows, tests or not, and nothing of the gate.
+    #[test]
+    fn product_binary_ids_are_every_product_target() {
+        let set = |xs: &[&str]| -> std::collections::BTreeSet<String> {
+            xs.iter().map(|s| s.to_string()).collect()
+        };
+        let all = set(&[
+            "gate",
+            "gate::bin/g",
+            "prod",
+            "prod::bin/tool",
+            "prod::it",
+            "prod-two",
+            "prod-two::bin/x",
+        ]);
+        let got: Vec<String> = product_binary_ids(&all, &set(&["prod"]))
+            .into_iter()
+            .collect();
+        assert_eq!(got, ["prod", "prod::bin/tool", "prod::it"]);
+        let got: Vec<String> = product_binary_ids(&all, &set(&["prod", "prod-two"]))
+            .into_iter()
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "prod",
+                "prod-two",
+                "prod-two::bin/x",
+                "prod::bin/tool",
+                "prod::it"
+            ]
+        );
+        assert!(product_binary_ids(&all, &set(&[])).is_empty());
+        assert!(product_binary_ids(&set(&[]), &set(&["prod"])).is_empty());
     }
 
     /// D-147: product evidence is demanded for the whole tree, or when the
