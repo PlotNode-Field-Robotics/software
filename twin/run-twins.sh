@@ -14,7 +14,21 @@ n=$(wc -w <<<"$TWINS")
 CPUS_EACH=${CPUS_EACH:-$(awk -v n="$n" 'BEGIN{printf "%.2f", 4/n}')}
 mkdir -p "$OUT" "$OUT/fx"
 # Synthetic inputs only. The findings text is assembled from pieces so no real-looking value sits in source.
-head -c 16777216 /dev/urandom | base64 -w 76 | tr -d '0-9+/=' >"$OUT/fx/big-clean.txt"
+# big-clean.txt: about 2 MiB of random lowercase words (2 to 9 letters), each line ending in a
+# full stop, that the privacy gate must pass. Not base64 letters: the gate decodes base64-like
+# runs (random bytes then read as container magic), and joins a line's last word to the next
+# line's first (two words of up to 9 letters can read as a VIN). Not 16 MiB: every byte of a
+# text costs the gate about 5 units of its 16 MiB decode-work budget per text (scan-budget).
+awk -v seed="$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')" 'BEGIN {
+  srand(seed); a = "abcdefghijklmnopqrstuvwxyz"; total = 0; line = ""
+  while (total < 2097152) {
+    len = 2 + int(rand() * 8); w = ""
+    for (i = 0; i < len; i++) w = w substr(a, 1 + int(rand() * 26), 1)
+    if (length(line) + len + 2 > 72) { print line "."; total += length(line) + 2; line = w }
+    else line = (line == "" ? w : line " " w)
+  }
+  if (line != "") print line "."
+}' >"$OUT/fx/big-clean.txt"
 cp "$FIXTURES"/e5.* "$OUT/fx/"
 cp -r "$PRIVACY" "$OUT/fx/privacy"
 printf 'hello world\n' >"$OUT/fx/clean.txt"
