@@ -79,7 +79,10 @@ delete of the old entry's files.
   optionally, guard-check's verdict for the head (a card). RINZLER runs
   `xtask mutants-fresh` over it at the scratch main commit; caught = rule
   `mutants-stale`. Placeholders: `main`, `head`, `now`, `fresh_at` /
-  `fresh_unix` (2 h before now), `stale_at` / `stale_unix` (50 h before).
+  `fresh_unix` (2 h before now), `stale_at` / `stale_unix` (50 h before),
+  `d1_*`, `d2_*`, `d3_*`, `d8_*` (`_at` / `_unix`: 1, 2, 3 and 8 whole days
+  before now, for red nights on distinct UTC dates and the 7-day dead-man,
+  D-146).
 - `entries/<id>/pulls.json.tmpl`: `resolve-pr` entries only: the open-PR
   list the judge resolves the evidence run's PR from (liveness attacks such
   as a decoy PR at the same head sha; caught = the victim PR #1 from

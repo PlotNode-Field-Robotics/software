@@ -1,0 +1,5 @@
+id = "night-red-on-three-dates"
+class = "nightly-marker"
+expected = "mutants-fresh"
+expect_rule = "mutants-stale"
+why = "D-146: red mutation runs on three distinct UTC dates since the last green stop PRs without a card."

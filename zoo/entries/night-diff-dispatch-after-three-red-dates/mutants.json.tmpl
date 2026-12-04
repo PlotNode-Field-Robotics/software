@@ -1,0 +1,119 @@
+{
+ "api": {
+  "runs.json": {
+   "workflow_runs": [
+    {
+     "id": 41,
+     "path": ".github/workflows/mutants-nightly.yml",
+     "event": "schedule",
+     "head_branch": "main",
+     "head_sha": "%%RINZLER:main%%",
+     "status": "completed",
+     "conclusion": "failure",
+     "run_attempt": 1,
+     "created_at": "%%RINZLER:d3_at%%",
+     "updated_at": "%%RINZLER:d3_at%%",
+     "repository": {
+      "id": 5
+     },
+     "head_repository": {
+      "id": 5
+     }
+    },
+    {
+     "id": 42,
+     "path": ".github/workflows/mutants-nightly.yml",
+     "event": "schedule",
+     "head_branch": "main",
+     "head_sha": "%%RINZLER:main%%",
+     "status": "completed",
+     "conclusion": "failure",
+     "run_attempt": 1,
+     "created_at": "%%RINZLER:d2_at%%",
+     "updated_at": "%%RINZLER:d2_at%%",
+     "repository": {
+      "id": 5
+     },
+     "head_repository": {
+      "id": 5
+     }
+    },
+    {
+     "id": 43,
+     "path": ".github/workflows/mutants-nightly.yml",
+     "event": "schedule",
+     "head_branch": "main",
+     "head_sha": "%%RINZLER:main%%",
+     "status": "completed",
+     "conclusion": "failure",
+     "run_attempt": 1,
+     "created_at": "%%RINZLER:d1_at%%",
+     "updated_at": "%%RINZLER:d1_at%%",
+     "repository": {
+      "id": 5
+     },
+     "head_repository": {
+      "id": 5
+     }
+    },
+    {
+     "id": 44,
+     "path": ".github/workflows/mutants-nightly.yml",
+     "event": "workflow_dispatch",
+     "head_branch": "main",
+     "head_sha": "%%RINZLER:main%%",
+     "status": "completed",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "created_at": "%%RINZLER:fresh_at%%",
+     "updated_at": "%%RINZLER:fresh_at%%",
+     "repository": {
+      "id": 5
+     },
+     "head_repository": {
+      "id": 5
+     }
+    }
+   ]
+  },
+  "artifacts.json": {
+   "artifacts": [
+    {
+     "id": 34,
+     "name": "mutants-nightly-marker",
+     "expired": false,
+     "created_at": "%%RINZLER:fresh_at%%",
+     "workflow_run": {
+      "id": 44,
+      "repository_id": 5,
+      "head_repository_id": 5,
+      "head_branch": "main",
+      "head_sha": "%%RINZLER:main%%"
+     }
+    }
+   ]
+  },
+  "run-44-artifacts.json": {
+   "artifacts": [
+    {
+     "name": "mutants-nightly-marker"
+    }
+   ]
+  },
+  "marker-34.json": {
+   "format": "mutants-nightly/2",
+   "sha": "%%RINZLER:main%%",
+   "run_id": 44,
+   "run_attempt": 1,
+   "event": "workflow_dispatch",
+   "ref": "refs/heads/main",
+   "finished_at": %%RINZLER:fresh_unix%%,
+   "anchor": "%%RINZLER:main%%",
+   "shards": 24,
+   "tested": 0,
+   "caught": 0,
+   "errors": 0,
+   "ok": true
+  }
+ }
+}

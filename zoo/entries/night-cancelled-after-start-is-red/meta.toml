@@ -1,0 +1,5 @@
+id = "night-cancelled-after-start-is-red"
+class = "nightly-marker"
+expected = "mutants-fresh"
+expect_rule = "mutants-stale"
+why = "D-146 review S1: red full nights on 2 dates, then a scheduled run cancelled after a job had started (a runner took it): it is a red night, the third date, so PRs without a card stop."

@@ -1,0 +1,4 @@
+id = "control-night-pending-newer-run"
+class = "control"
+control = true
+why = "D-146: a newer run that is still running is ignored; the older green run decides and passes."

@@ -129,18 +129,17 @@ real gate.
    nightly markers with the same provenance code (`crates/flynn/src/rinzler.rs`;
    the shell only downloads API data, `.github/actions/judge-guard/fetch-markers.sh`):
    RINZLER's (`xtask rinzler-fresh`, rule `rinzler-stale`) and the nightly
-   mutants run's (`xtask mutants-fresh`, rule `mutants-stale`, D-115). The
-   newest completed run of the right workflow on main (schedule or
-   dispatch, this repository, a commit on main; newest by run id, from the
-   workflow's run list, so a run that died before its marker blocks too)
-   must have succeeded, hold exactly one marker artifact whose run id and
-   event are its own, be a first attempt (marker and run API) whose marker
-   records the ref `refs/heads/main` (a tag named `main` looks like the
-   branch to the run API; markers of format 1, without a ref, are
-   refused), and be at most 36 h old and green. A red or stale night blocks every PR; a
-   valid FLYNN card for exactly the PR head lets it pass with a warning
-   (D-087; D-115 applies the same rule to the mutants night). The same
-   action runs in SAILER's merge, so a red night blocks merges too.
+   mutants run's (`xtask mutants-fresh`, rule `mutants-stale`, D-115), by
+   the night-shift rules (D-146; see "The night shift: what can stop a PR
+   without a card" below). A run counts only if it is a completed run of
+   the right workflow on main (push for `rinzler.yml`, schedule or
+   dispatch; this repository, a commit on main; by run id, from the
+   workflow's run list), not cancelled, a first attempt (marker and run
+   API), and its marker records the ref `refs/heads/main` (a tag named
+   `main` looks like the branch to the run API; markers of format 1 are
+   refused). A valid FLYNN card for exactly the PR head lets a blocked
+   night shift pass with a warning (D-087). The same action runs in
+   SAILER's merge, so a block holds merges too.
 
    Every trusted cargo build (`.github/actions/judge-tools`, which serves the
    judge's and SAILER's jobs, plus `attest.yml` and `derezz.yml`) goes through
@@ -613,8 +612,10 @@ crates it depends on, transitively).
 
 ## Nightly mutation testing (D-115)
 
-`.github/workflows/mutants-nightly.yml`, on a schedule (04:17 UTC) and by
-manual dispatch (input `full=true` adds a full run, see below). Main's code
+`.github/workflows/mutants-nightly.yml`, on a schedule (08:00 UTC, the
+night shift, D-146; a scheduled run is always a full run) and by manual
+dispatch (input `full=true` adds a full run, see below). No merge starts
+it. Main's code
 only, no PR code, no secrets, read-only tokens, pinned actions; a gate
 workflow for the lint (no `GITHUB_ENV`/`GITHUB_PATH` writes). It runs on
 `refs/heads/main` only: job `plan` fails on any other ref, and the marker
@@ -637,7 +638,8 @@ artifact is uploaded from another ref.
   - `mode=diff`: the judge's plan since the anchor (`xtask mutants-plan
     --base <anchor>`: the changed `.rs` files with `--in-diff`, and the
     packages whose tests changed with `cover.diff`, D-104);
-  - `mode=full`: no green night within 3 days, or `full=true`:
+  - `mode=full`: every scheduled run (D-146), no green night within 3
+    days, or `full=true`:
     `mutants-run --full`, the whole workspace, AND rule 1 (`mutants-missing`
     for changed units, macro-wrapped units, `static-logic`) and D-058 for
     every change since the floor. So there is no night without rule 1: a
@@ -654,8 +656,11 @@ artifact is uploaded from another ref.
   have 120 minutes, cargo-mutants 110. Sizing: the baseline's full run took
   about 30 minutes per shard on 24 shards; a diff night whose packages run
   mutates whole crates is at most about twice that. Each shard uploads
-  `mutants-shard-<k>` with a `shard` file naming `k/24`. At most 8 shards run
-  at once (`max-parallel: 8`): the organization's 20 concurrent jobs are
+  `mutants-shard-<k>` with a `shard` file naming `k/24`. At most 12 shards run
+  at once (`max-parallel: 12`, here and in `mutants-baseline.yml`): 12 of
+  the organization's 20 concurrent jobs leave 8 for PR checks (RINZLER's
+  nightly runs at 06:17, before this window; a dispatch or a merge-started
+  RINZLER run can still overlap), which are
   shared with every judge run. The lint ties the shard count, the matrix
   and the `/24` in the job name together.
 - **Verdict** (job `verdict`, action `.github/actions/mutants-verdict`): a
@@ -677,18 +682,22 @@ artifact is uploaded from another ref.
   `crates/sshsig/tests/sshsig.rs`) from a8e62ce, and require the verdict to
   refuse exactly `mutant-missed` for `delete match arm "--require-uv"`.
 
-The judge's guard blocks every PR unless the newest completed run of this
-workflow on main (by run id, from the workflow's run list, so a run that
-died before its marker counts too) is green, at most 36 h old, a first
-attempt, and from `refs/heads/main` (see job `guard`). A red night is
-cleared by a fix that lands (a carded PR: tests, or a lock line for an
-accepted miss) or by Joshua's card on the PR (D-115, D-087). Accepted
-trade-off (D-115): a weak test can sit on main for up to a day.
+The judge's guard never waits for this workflow (D-146): see "The night
+shift: what can stop a PR without a card". A red night is a to-do list
+first; it stops PRs without a card only once the reds since the last green
+fall on 3 distinct UTC dates, and it is cleared by a fix that lands (a PR
+with tests, or a carded lock line for an accepted miss) and the next green
+night, or passed by Joshua's card on a PR (D-087). Accepted trade-off
+(D-115, D-146): a weak test can sit on main for a day before the night
+shift reports it, and up to 3 nights before it stops PRs without a card.
 
 **After this lands** (markers of format 1 are refused from then on): dispatch
-on main `rinzler.yml` and `mutants-nightly.yml` once each (or wait for the
-schedules); until each has a green format-2 marker, every unsigned PR is
-blocked. A PR that changes judge paths also needs a new `rinzler-pr.yml`
+on main `rinzler.yml` once, and `mutants-nightly.yml` once with
+`full=true` (the input is a string and must be exactly `true`; until a
+green anchor exists a default dispatch also runs full, but only a marker
+that says `mode: full` counts). Under the night shift (D-146) a completed
+run of each, red or green, ends the dead-man block; a red mutation run is
+red night 1 of 3. A PR that changes judge paths also needs a new `rinzler-pr.yml`
 dispatch for its head (format 2).
 
 **Before the first full night** (S4): the first night has no anchor, so it
@@ -868,16 +877,15 @@ main's judge and with a candidate judge, and blocks if the candidate
 catches fewer (zoo-diff) or, in main's own run (`rinzler.yml`), any entry
 escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge's `guard` job (shared action,
 `crates/flynn/src/rinzler.rs`) makes it bite (D-035 B, review-2 J-12.a):
-- `xtask rinzler-fresh` (rule `rinzler-stale`): the newest completed run
-  of main's own `rinzler.yml` on main (event schedule or dispatch, this
-  repository, a commit on main; all from the API, never from the file) must
-  have succeeded, hold exactly one `rinzler-last-run` artifact, and carry a
-  marker that names that run id and event, is at most 36 h old and is
-  green. Otherwise every unsigned PR is blocked: a dead or red nightly
-  cannot age silently. D-087: a PR that carries a valid FLYNN KEY card for
-  its exact head (guard-check's verdict in the same job) passes a red or
-  stale nightly, with a warning on the summary, so the robot cannot lock
-  itself shut. Lock keys and markers are never trusted on their own say-so.
+- `xtask rinzler-fresh` (rule `rinzler-stale`): the night-shift rules
+  (D-146, below) for main's own `rinzler.yml` runs on main (event push,
+  schedule or dispatch; all from the API, never from the file): a red
+  newest completed run blocks every PR without a card at once (a known
+  hole in the judge); no completed run for 7 days blocks too. D-087: a PR
+  that carries a valid FLYNN KEY card for its exact head (guard-check's
+  verdict in the same job) passes, with a warning on the summary, so the
+  robot cannot lock itself shut. Lock keys and markers are never trusted on
+  their own say-so.
 - `xtask zoo-diff`: the zoo is append-only (a PR that drops or edits an
   entry or setup is blocked), new entries match stable rule ids
   (`expect_rule`; old entries keep `expect_message`, D-037), and a PR that
@@ -944,8 +952,9 @@ escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge'
   sandbox, so a hostile judge change can still claim catches it would not
   make (a sandbox contains code, it cannot make it honest). The zoo-diff is
   therefore evidence, not proof, for judge changes; those also need a FLYNN
-  card, and the nightly run of the merged judge on main re-checks every
-  entry within 36 h.
+  card, and a run of the merged judge on main re-checks every entry: on
+  the merge itself when it touches judge paths (push trigger), else that
+  night.
 
   Residual (entry isolation): every entry of one RINZLER run shares one
   runner (or, for the PR side, one sandbox container). rinzler kills each
@@ -962,10 +971,97 @@ escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge'
   shown by `rinzler-native.yml`, information only; entries that attack
   cargo-mutants from inside its own run escape there by design.
 
-  Break-glass: "a red or stale nightly blocks every unsigned PR" also
-  blocks everything until the first nightly runs after the stage-1 bundle
-  lands: dispatch `rinzler.yml` on main (`gh workflow run rinzler.yml --ref
-  main`); a green run unblocks within its 36 h window. The PR that fixes a
+  The night shift (D-146; it replaces D-144, which is withdrawn, and the
+  blocking part of D-127): slow checks run after merge and at night, and a
+  PR never waits for them.
+  - Which runs are read: main's runs of the workflow (branch and ref
+    `refs/heads/main`; push for `rinzler.yml`, schedule or dispatch), in
+    every state. Each is classified by one rule, red by default
+    (`flynn::rinzler::classify`):
+    - any attempt other than 1, in any state (a re-run, even one still
+      queued or running, or cancelled while queued): red;
+    - queued, in_progress, waiting, requested or pending at attempt 1:
+      ignored; any other or missing status: red;
+    - a mutation dispatch: not counted at all unless it completed with a
+      valid marker that says `mode: full` (a diff, none or plan-failed
+      dispatch, or one without a readable marker, neither decides, ends a
+      red streak nor keeps the dead-man alive); a scheduled mutation run
+      is always full, and one whose marker says otherwise is red;
+    - completed, success: green if the marker is valid and ok; unknown if
+      there is no marker and the run was created more than 3 days minus 6
+      hours ago (the slack covers an artifact GitHub expires a little
+      early; unknown cannot hide a red: it needs the API's success, and
+      both workflows fail the run when their verdict is red); else red;
+    - completed, cancelled: not counted if the job data shows that no job
+      ever began (GitHub cancels a pending run when a newer one queues);
+      red if a job began (a runner took it, or it has steps), and red if
+      there is no job data (fail closed; for RINZLER only the newest run
+      matters, and job data is fetched for the newest 30 counted cancelled
+      runs; an older cancelled mutation run without data inside a red
+      streak adds a red date, which is stricter);
+    - any other conclusion (failure, timed_out, startup_failure,
+      action_required, neutral, skipped, stale, or one never seen), or a
+      missing field: red.
+    The run list is fetched per state (100 completed, success, failure and
+    cancelled; 30 of each other documented conclusion and of each
+    not-completed state; for mutation 100 cancelled scheduled runs), so a
+    burst of one kind cannot push the others out. `startup_failure` is not
+    a documented filter value: it is asked for but may be refused, and is
+    then seen only among the newest 100 completed runs. A run with a
+    conclusion outside these lists is missed only once 100 newer completed
+    runs exist; it can then no longer be the newest run. The not-completed
+    states are fetched first, so a re-run that finishes during the fetch is
+    still seen (the later attempt of a run listed twice wins); if 30 or more
+    runs are in one such state the fetch fails closed (the guard stops),
+    since more may be hidden.
+  - Strict by design: a full mutation dispatch whose marker has expired
+    is no longer shown to be full, so it is not counted, and a red night
+    before it can count again in the streak.
+  - Dead-man: if no counted run that completed (not cancelled) at attempt 1
+    was created in the last 7 days (its `created_at`; never `updated_at`,
+    which a re-run moves), PRs without a card stop. This is the only
+    time-based block.
+  - Otherwise the newest counted run decides: green passes, however old it
+    is and whatever changed since; unknown passes with a notice; red
+    blocks RINZLER at once; for mutation the reds since the last green (or
+    unknown) are counted by UTC date, re-runs on one date counting once,
+    and only the third date blocks ("red night 1 of 3" passes with a
+    notice).
+  - Every pass or block names the run that decided and why, in one line.
+  - Accepted risk (D-146 review): a flaky red can be cleared by
+    dispatching the workflow again until a run is green (a fresh dispatch
+    is attempt 1; a re-run of the red run is red, in any state). Only someone with Actions write on the repository can
+    dispatch, and for mutation only a FULL run can clear a red.
+
+  | What can stop a PR without a card | Stops it? |
+  |---|---|
+  | A night-shift run is queued or running | no |
+  | Main changed since the last run, or the last run is old | no |
+  | A dependency, build file or the toolbox changed | no (covered that night) |
+  | The newest mutation run is red, reds on 1 or 2 UTC dates | no (notice) |
+  | The newest mutation run is red, reds on 3 or more UTC dates | yes |
+  | The newest RINZLER run on main is red | yes |
+  | No night-shift run completed for 7 days | yes |
+  | A carded PR, in any of the above | no (D-087, with a warning) |
+
+  `rinzler.yml` runs nightly (06:17 UTC, clear of the 08:00 mutation
+  window), by dispatch, and on a push to
+  main that changes a judge path (the paths filter follows
+  `flynn::zoo::is_judge_path` and `zoo/`), with `cancel-in-progress:
+  false`. Its main side checks out the run's own commit on main.
+  `mutants-nightly.yml` runs a full run every night at 08:00 UTC; no merge
+  starts it. Its concurrency group is per event, so a dispatch can never
+  replace (cancel) a pending scheduled run; a dispatch during the night run
+  runs beside it. The night run takes at most 12 shards at once and a
+  dispatch at most 6, so 18 jobs at worst of the organization's 20.
+  `mutants-baseline.yml` (12 at once) is a manual tool, run by dispatch to
+  regenerate the mutants locks; it is not counted here and should not be
+  dispatched during the night window.
+
+  Break-glass: when the night shift blocks (red RINZLER, 3 red mutation
+  dates, or the dead-man), dispatch the workflow on main (`gh workflow run
+  rinzler.yml --ref main`, `gh workflow run mutants-nightly.yml --ref
+  main`); a completed run ends the dead-man, a green one ends a red. The PR that fixes a
   broken nightly touches gate-protected paths, so it carries a FLYNN card
   and passes under D-087 (Joshua, 2026-12-02); no ruleset bypass is needed.
 

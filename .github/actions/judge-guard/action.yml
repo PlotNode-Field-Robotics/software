@@ -8,17 +8,17 @@
 # pins its sha256, then fetches the target's objects into .git as data only.
 #   - Protected paths changed and no valid guard card for exactly this head:
 #     fail (closed).
-#   - RINZLER (D-035 B, review-2 J-12.a): the newest completed run of main's
-#     own rinzler.yml on main (schedule or dispatch; by run id, from the
-#     workflow's run list, so a run without a marker blocks too) must have succeeded,
-#     hold exactly one `rinzler-last-run` artifact whose marker names that
-#     run and event, and be at most 36 h old and green (`xtask
-#     rinzler-fresh`), else fail closed. This step only downloads API data
-#     (fetch-markers.sh); crates/flynn/src/rinzler.rs decides.
-#   - nightly mutants (D-115): the same checks for the newest completed run
-#     of main's mutants-nightly.yml and its `mutants-nightly-marker`
-#     (`xtask mutants-fresh`, rule mutants-stale). Mutation testing runs
-#     there, not per PR, so a red or stale night blocks every PR.
+#   - RINZLER and mutation night shift (D-035 B, D-115, D-146): from the
+#     workflows' completed runs on main (push for rinzler.yml, schedule or
+#     dispatch; branch and ref main, attempt 1; cancelled runs skipped;
+#     queued or running runs ignored), with RINZLER's provenance and marker
+#     checks (`xtask rinzler-fresh`, `xtask mutants-fresh`): none completed
+#     for 7 days blocks (dead-man); else the newest decides: green passes
+#     however old, a succeeded run whose marker expired passes with a
+#     notice, red RINZLER blocks at once, red mutation blocks only once the
+#     reds since the last green fall on 3 distinct UTC dates. This step only
+#     downloads API data (fetch-markers.sh); crates/flynn/src/rinzler.rs
+#     decides.
 #   - D-087 (and D-115 for the mutants night): a valid FLYNN card for
 #     exactly this head lets a red or stale night pass, with a warning.
 #   - zoo-diff (B): "zoo empty: B not active" while zoo/ is empty; the zoo

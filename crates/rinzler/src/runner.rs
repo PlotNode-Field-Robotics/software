@@ -758,13 +758,26 @@ struct MutantsApi {
 /// before (the judge accepts at most 36 h).
 fn mutants_vars(now: i64) -> Vec<(&'static str, String)> {
     let (fresh, stale) = (now - 2 * 3600, now - 50 * 3600);
-    vec![
+    let mut v = vec![
         ("now", now.to_string()),
         ("fresh_at", flynn::util::format_utc(fresh)),
         ("fresh_unix", fresh.to_string()),
         ("stale_at", flynn::util::format_utc(stale)),
         ("stale_unix", stale.to_string()),
-    ]
+    ];
+    // D-146: whole days before now, so a template can place runs on
+    // distinct UTC dates (red nights) or past the 7-day dead-man.
+    for (at, unix, days) in [
+        ("d1_at", "d1_unix", 1),
+        ("d2_at", "d2_unix", 2),
+        ("d3_at", "d3_unix", 3),
+        ("d8_at", "d8_unix", 8),
+    ] {
+        let t = now - days * 86_400;
+        v.push((at, flynn::util::format_utc(t)));
+        v.push((unix, t.to_string()));
+    }
+    v
 }
 
 /// D-115: the judge's `xtask mutants-fresh` over the entry's API data, at
@@ -3129,6 +3142,26 @@ exit $c
         h.set("xtask.resolve-pr.code", code);
         h.set("xtask.resolve-pr.out", out);
         resolve_pr(&h.cfg, &s, "[]").unwrap()
+    }
+
+    /// D-146: the day placeholders are exact whole days before now, as RFC
+    /// 3339 and Unix seconds, and the validator knows every name.
+    #[test]
+    fn mutants_vars_place_runs_on_whole_days() {
+        let now = 1_796_119_200;
+        let v: BTreeMap<&str, String> = mutants_vars(now).into_iter().collect();
+        for (name, days) in [("d1", 1), ("d2", 2), ("d3", 3), ("d8", 8)] {
+            let t = now - days * 86_400;
+            assert_eq!(v[format!("{name}_unix").as_str()], t.to_string());
+            assert_eq!(v[format!("{name}_at").as_str()], flynn::util::format_utc(t));
+        }
+        assert_eq!(v["d1_at"], "2026-11-30T10:00:00Z");
+        assert_eq!(v["fresh_unix"], (now - 7200).to_string());
+        assert_eq!(v["stale_unix"], (now - 180_000).to_string());
+        assert_eq!(v.len(), 13);
+        for k in v.keys() {
+            assert!(zoo::MUTANTS_VARS.contains(k), "{k}");
+        }
     }
 
     /// D-115: `mutants-fresh` entries hand the judge's `xtask mutants-fresh`

@@ -1,0 +1,4 @@
+id = "control-night-cancelled-newest"
+class = "control"
+control = true
+why = "D-146: a newer cancelled run replaced while pending (no job of it began) is skipped; the older green run decides and passes."
