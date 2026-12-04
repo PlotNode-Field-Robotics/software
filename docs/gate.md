@@ -150,17 +150,22 @@ real gate.
    `rust-toolchain.toml`. That `CARGO_HOME` is fresh per job and per
    commit of the trusted tree (D-169): made empty under the job's
    `RUNNER_TEMP` by the first call, reused only by later trusted calls for
-   the same commit in the same job, never restored from or saved to a
-   cache.
+   the same commit in the same job (refused when the tree's tracked files
+   differ from that commit), never restored from or saved to a cache.
 
    Job `tests-run` runs PR code, so its result is ignored. The job has
    `contents: read`, no environment and no secrets. It fetches the PR sha as
    plain files. It starts beside `verify`, not after it (D-169): it needs
    only the head sha, which the triggering event gives, and that sha pins
-   what is fetched and run. Its `if:` repeats verify's checks of the
-   triggering run (a successful `pull_request` run of
-   `.github/workflows/evidence.yml` in this repository). A failed `verify`
-   still fails `ci-ok`: `tests-check` and `ci-ok` need it. It then starts the pinned toolbox image (`locks/toolbox.lock`)
+   what is fetched and run. Its `if:` is verify's, word for word (a
+   successful `pull_request` run of `.github/workflows/evidence.yml` in this
+   repository; `xtask lint-workflows` checks that the two are the same).
+   So PR code may now run in the sealed room even when `verify` later
+   refuses the run (a closed PR, a moved head, a privacy or anti-cheat
+   finding). Those results are discarded: `tests-check` and `ci-ok` need
+   `verify`, so a failed `verify` still fails `ci-ok`. This is no
+   escalation: GAMES (`evidence.yml`) already ran the same code with a
+   read-only token, and the room gives it less than that. It then starts the pinned toolbox image (`locks/toolbox.lock`)
    with `docker run`:
    - `fetch`: `cargo fetch --locked` on the `judge-sandbox` network (below),
      from a copy of the source without any `.cargo/` directory or
