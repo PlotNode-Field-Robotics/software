@@ -1,0 +1,17 @@
+//! judge-selftest `mutants-product` fixture (D-150): a product function
+//! with a known-weak test. Kept as `lib.rs.in`; the job drops the suffix.
+
+/// Twice `n`.
+pub fn doubled(n: u32) -> u32 {
+    n * 2
+}
+
+#[cfg(test)]
+mod tests {
+    /// Known-weak: 2 * 2 and 2 + 2 are both 4, so this test cannot tell
+    /// `n * 2` from `n + 2`. That mutant must be reported as missed.
+    #[test]
+    fn doubles_two() {
+        assert_eq!(super::doubled(2), 4);
+    }
+}

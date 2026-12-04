@@ -1,0 +1,7 @@
+# Self-test fixture (judge-selftest.yml, job mutants-product; D-150): one
+# product crate whose test is known to be weak. Kept as Cargo.toml.in.
+[package]
+name = "product-weak"
+version = "0.0.0"
+edition = "2024"
+publish = false
