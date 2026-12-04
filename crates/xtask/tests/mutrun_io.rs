@@ -332,3 +332,24 @@ fn mutants_run_needs_an_empty_scratch_dir() {
     assert!(!d.join("cm.log").exists());
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// D-150: the product night's run is named `product` and gives
+/// cargo-mutants the product manifest, from the repository root (S4).
+#[test]
+fn the_product_run_mutates_the_product_manifest() {
+    let d = root("run-product");
+    let r = mutants_run(&d, "list", &["--full", "1/3", "--product"]);
+    assert_eq!(r.code, 0, "{}", r.text);
+    assert!(
+        r.text.contains("run `product`: cargo-mutants exit 0"),
+        "{}",
+        r.text
+    );
+    assert!(
+        read(&d, "cm.log").contains("--shard 1/3 --manifest-path flynnos/Cargo.toml --workspace")
+    );
+    assert_eq!(read(&d, "out/mutants-product.exit"), "0\n");
+    assert_eq!(read(&d, "out/mutants-product-list.json"), "[{\"m\":1}]\n");
+    assert!(!d.join("out/mutants-full.exit").exists());
+    let _ = std::fs::remove_dir_all(&d);
+}

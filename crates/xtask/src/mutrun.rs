@@ -675,6 +675,27 @@ pub fn full_run(shard: &str) -> Result<Vec<(String, Vec<String>)>, String> {
     )])
 }
 
+/// The product run of mutants-product.yml (D-147 section 7, D-150; run name
+/// `product`): the whole product workspace, sharded. cargo-mutants starts in
+/// the repository root and is given the product manifest (design S4), so
+/// the gate's workspace is never mutated here. It reports paths relative to
+/// the product workspace; the verdict prefixes them (S3, `mutprod`).
+pub fn product_run(shard: &str) -> Result<Vec<(String, Vec<String>)>, String> {
+    if !valid_shard(shard) {
+        return Err(format!("{RULE}: bad shard {:?}", truncate(shard, 40)));
+    }
+    Ok(vec![(
+        crate::mutprod::RUN.to_string(),
+        vec![
+            "--shard".into(),
+            shard.into(),
+            "--manifest-path".into(),
+            format!("{}/Cargo.toml", flynn::protected::PRODUCT_ROOT),
+            "--workspace".into(),
+        ],
+    )])
+}
+
 /// cargo-mutants' `--jobs` when the caller gives none: half the CPUs, at
 /// least one.
 pub fn default_jobs(cpus: usize) -> usize {
@@ -1632,6 +1653,21 @@ mod tests {
             vec![("full".to_string(), s(&["--shard", "3/24", "--workspace"]))]
         );
         assert!(full_run("24/24").is_err());
+        assert_eq!(
+            product_run("1/4").unwrap(),
+            vec![(
+                "product".to_string(),
+                s(&[
+                    "--shard",
+                    "1/4",
+                    "--manifest-path",
+                    "flynnos/Cargo.toml",
+                    "--workspace"
+                ])
+            )]
+        );
+        assert!(product_run("4/4").is_err());
+        assert!(product_run("x").unwrap_err().contains("bad shard"));
         for (x, ok) in [
             ("0/1", true),
             ("5/6", true),
