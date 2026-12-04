@@ -3355,13 +3355,14 @@ exit $c
             r.run.note
         );
         assert!(r.run.note.contains(", run exit Some("), "{}", r.run.note);
-        // It quotes the run's last non-blank stderr lines: the text after
-        // "run exit Some(n): " starts with a visible character, never with
-        // the closing parenthesis (no lines) or a blank (blank lines).
+        // It quotes the run's last non-blank stderr lines: past its
+        // indentation (cargo indents its status lines), the text after
+        // "run exit Some(n): " starts with a line's own text, never with the
+        // closing parenthesis (no lines) or the ` / ` joining blank ones.
         let tail = &r.run.note[r.run.note.find(", run exit Some(").unwrap()..];
-        let tail = &tail[tail.find("): ").unwrap() + 3..];
+        let tail = tail[tail.find("): ").unwrap() + 3..].trim_start();
         let first = tail.chars().next().unwrap();
-        assert!(first != ')' && !first.is_whitespace(), "{}", r.run.note);
+        assert!(first != ')' && first != '/', "{}", r.run.note);
         assert!(r.run.note.chars().count() <= 303, "{}", r.run.note);
         assert_eq!(r.run.outcome, Outcome::Pass);
     }
