@@ -10,17 +10,23 @@
 //! its name, and the one verifier accepts it as `kind answer` for this
 //! repository with `approves` equal to the CARD's list (docs/ram.md §6).
 //!
-//! Time and single use:
-//! - time is checked against `--now` for a record new in this PR; a record
-//!   already in the base was checked when it landed, so it is checked as of
-//!   its envelope's `created` (only with `--reverify-all`);
-//! - a nonce is single use across the whole store: an envelope whose nonce
-//!   another stored envelope also carries is refused.
+//! Time, single use and the store:
+//! - time is checked against `--now` for a record new in this PR. A record
+//!   that ram-check says is in the base (`in_base`, only with
+//!   `--reverify-all`) was checked when it landed, so it is checked as of its
+//!   envelope's `created`. That holds only if the base is main's own export
+//!   (`--base-dir`), which the blocking workflow must pass, with main's
+//!   `allowed_signers` (MIGRATION.md, step 3 note);
+//! - a nonce is single use across the whole store: an envelope is refused
+//!   if another stored envelope with a valid pinned signature carries its
+//!   nonce;
+//! - the store is append-only: [`append_only`] refuses a base file that the
+//!   PR removed or changed.
 
-use crate::ram::{CardVerifier, Record, hex, parse_file_name};
+use crate::ram::{CardVerifier, Record, hex};
 use flynn::approval::answer::{self, STORE_DIR};
 use flynn::approval::card::parse_comment;
-use flynn::approval::verify::PinnedKeys;
+use flynn::approval::verify::{PinnedKeys, signature_ok};
 use flynn::approval::{Envelope, FORMAT};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -29,15 +35,18 @@ use std::path::Path;
 pub const MAX_FILE: usize = 1 << 20;
 /// Most entries in the store.
 pub const MAX_FILES: usize = 100_000;
+/// The store's directory in a tree (the base tree's, for [`append_only`]).
+pub const STORE: &str = STORE_DIR;
+/// Rule id of a removed or changed stored envelope.
+pub const APPEND_ONLY: &str = "ram-approvals-append-only";
 
 /// The real verifier: pinned keys, the stored envelopes, the time of use.
 pub struct EnvelopeVerifier {
     keys: PinnedKeys,
     stored: BTreeMap<String, Vec<u8>>,
     now: i64,
-    /// The base's last `seq`: records up to it are not new.
-    base_last: Option<u64>,
-    /// Nonce -> digests of the well-formed stored envelopes that carry it.
+    /// Nonce -> digests of the stored envelopes with a valid pinned
+    /// signature that carry it (an unsigned file cannot block another).
     nonces: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -54,16 +63,12 @@ pub fn open(name: &str, bytes: &[u8]) -> Result<(String, String), String> {
 }
 
 impl EnvelopeVerifier {
-    pub fn new(
-        keys: PinnedKeys,
-        stored: BTreeMap<String, Vec<u8>>,
-        now: i64,
-        base_last: Option<u64>,
-    ) -> EnvelopeVerifier {
+    pub fn new(keys: PinnedKeys, stored: BTreeMap<String, Vec<u8>>, now: i64) -> EnvelopeVerifier {
         let mut nonces: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for (name, bytes) in &stored {
-            if let Ok((text, _)) = open(name, bytes)
+            if let Ok((text, sig)) = open(name, bytes)
                 && let Ok(e) = Envelope::parse(&text)
+                && signature_ok(text.as_bytes(), &sig, &keys)
             {
                 let digest = answer::envelope_digest(text.as_bytes());
                 nonces.entry(e.nonce).or_default().insert(digest);
@@ -73,14 +78,19 @@ impl EnvelopeVerifier {
             keys,
             stored,
             now,
-            base_last,
             nonces,
         }
     }
 }
 
 impl CardVerifier for EnvelopeVerifier {
-    fn verify(&self, card: &Record, record: &Record, _approval: &str) -> Result<(), String> {
+    fn verify(
+        &self,
+        card: &Record,
+        _record: &Record,
+        _approval: &str,
+        in_base: bool,
+    ) -> Result<(), String> {
         // `_approval` is in `card.approves` (ram-check checked that), and
         // the verifier requires the envelope's list to equal `card.approves`.
         let Some(env) = card.envelope else {
@@ -94,8 +104,7 @@ impl CardVerifier for EnvelopeVerifier {
             .ok_or_else(|| format!("{}: no signed envelope {STORE_DIR}/{name}", card.id))?;
         let (text, sig) =
             open(&name, bytes).map_err(|e| format!("{}: {STORE_DIR}/{e}", card.id))?;
-        let is_base = self.base_last.is_some_and(|b| record.seq <= b);
-        let now = (!is_base).then_some(self.now);
+        let now = (!in_base).then_some(self.now);
         let seen = |n: &str| {
             self.nonces
                 .get(n)
@@ -120,13 +129,23 @@ impl CardVerifier for EnvelopeVerifier {
     }
 }
 
-/// The last `seq` among `ram/` file names (none: an empty base).
-pub fn last_seq(files: &BTreeMap<String, Vec<u8>>) -> Option<u64> {
-    files
-        .keys()
-        .filter_map(|n| parse_file_name(n))
-        .map(|(s, _)| s)
-        .max()
+/// The store is append-only: every base file stays, byte for byte.
+pub fn append_only(
+    head: &BTreeMap<String, Vec<u8>>,
+    base: &BTreeMap<String, Vec<u8>>,
+) -> Vec<String> {
+    base.iter()
+        .filter_map(|(name, bytes)| {
+            let what = match head.get(name) {
+                None => "removed",
+                Some(b) if b != bytes => "changed",
+                Some(_) => return None,
+            };
+            Some(format!(
+                "{APPEND_ONLY}: {STORE_DIR}/{name}: a base envelope was {what}"
+            ))
+        })
+        .collect()
 }
 
 /// Read the envelope store: every regular file, name -> bytes. A missing
@@ -322,7 +341,7 @@ mod tests {
         let list = vec![approval_of(&rej)];
         let (t, name, body) = envelope(list.clone(), N1, NAMESPACE);
         let fs = files(vec![idea, card(&t, list), rej]);
-        let v = EnvelopeVerifier::new(keys(), store(&[(&name, &body)]), T0 + 60, None);
+        let v = EnvelopeVerifier::new(keys(), store(&[(&name, &body)]), T0 + 60);
         let rep = check(&fs, &BTreeMap::new(), opts(false), &v);
         assert_eq!(findings(&rep), Vec::<String>::new());
         assert_eq!(rep.items["IDEA-TS-0001"].state, ram::State::Rejected);
@@ -340,21 +359,38 @@ mod tests {
         let (idea, rej) = idea_and_reject();
         let list = vec![approval_of(&rej)];
         let (t, name, body) = envelope(list.clone(), N1, NAMESPACE);
-        let fs = files(vec![idea, card(&t, list), rej]);
+        let fs = files(vec![idea, card(&t, list), rej.clone()]);
         let late = T0 + 30 * 86_400;
-        let v = EnvelopeVerifier::new(keys(), store(&[(&name, &body)]), late, None);
+        let v = EnvelopeVerifier::new(keys(), store(&[(&name, &body)]), late);
         let rep = check(&fs, &BTreeMap::new(), opts(false), &v);
         let f = findings(&rep);
         assert_eq!(f.len(), 1, "{f:?}");
         assert!(f[0].contains("[expired]"), "{f:?}");
         // The same chain as the base, re-verified: all three are base records.
-        let v = EnvelopeVerifier::new(keys(), store(&[(&name, &body)]), late, last_seq(&fs));
+        let v = EnvelopeVerifier::new(keys(), store(&[(&name, &body)]), late);
         let rep = check(&fs, &fs, opts(true), &v);
         assert_eq!(findings(&rep), Vec::<String>::new());
-        // Base up to seq 1: the carded record (seq 2) is new and expired.
-        let v = EnvelopeVerifier::new(keys(), store(&[(&name, &body)]), late, Some(1));
-        let rep = check(&fs, &fs, opts(true), &v);
-        assert_eq!(findings(&rep).len(), 1);
+        // A base of seq 0 and 1 only: the carded record (seq 2) is new, so
+        // its expired envelope is refused even under --reverify-all.
+        let base: BTreeMap<String, Vec<u8>> = fs
+            .iter()
+            .filter(|(n, _)| n.starts_with("000000-") || n.starts_with("000001-"))
+            .map(|(n, b)| (n.clone(), b.clone()))
+            .collect();
+        assert_eq!(base.len(), 2);
+        let v = EnvelopeVerifier::new(keys(), store(&[(&name, &body)]), late);
+        let rep = check(&fs, &base, opts(true), &v);
+        let f = findings(&rep);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert!(f[0].contains("[expired]"), "{f:?}");
+        // The verifier itself: in_base decides, not the record's seq.
+        let c = card(&t, vec![approval_of(&rej)]);
+        assert!(v.verify(&c, &rej, "", true).is_ok());
+        assert!(
+            v.verify(&c, &rej, "", false)
+                .unwrap_err()
+                .contains("[expired]")
+        );
     }
 
     /// The CARD lists an approval whose phash differs from the record's:
@@ -365,7 +401,7 @@ mod tests {
         let wrong = vec![format!("IDEA-TS-0001:reject:1:{}", "0".repeat(64))];
         let (t, name, body) = envelope(wrong.clone(), N1, NAMESPACE);
         let fs = files(vec![idea, card(&t, wrong), rej]);
-        let v = EnvelopeVerifier::new(keys(), store(&[(&name, &body)]), T0, None);
+        let v = EnvelopeVerifier::new(keys(), store(&[(&name, &body)]), T0);
         let rep = check(&fs, &BTreeMap::new(), opts(false), &v);
         let f = findings(&rep);
         assert_eq!(f.len(), 1, "{f:?}");
@@ -381,9 +417,9 @@ mod tests {
         let signed = vec![format!("IDEA-TS-0001:reject:1:{}", "0".repeat(64))];
         let (t, name, body) = envelope(signed, N1, NAMESPACE);
         let fs = files(vec![idea, card(&t, list.clone()), rej.clone()]);
-        let v = EnvelopeVerifier::new(keys(), store(&[(&name, &body)]), T0, None);
+        let v = EnvelopeVerifier::new(keys(), store(&[(&name, &body)]), T0);
         let c = card(&t, list.clone());
-        let e = v.verify(&c, &rej, &list[0]).unwrap_err();
+        let e = v.verify(&c, &rej, &list[0], false).unwrap_err();
         assert!(e.contains("[what-mismatch]"), "{e}");
         let rep = check(&fs, &BTreeMap::new(), opts(false), &v);
         assert_eq!(
@@ -398,9 +434,9 @@ mod tests {
         let list = vec![approval_of(&rej)];
         for ns in ["grid-guard", "other-approval"] {
             let (t, name, body) = envelope(list.clone(), N1, ns);
-            let v = EnvelopeVerifier::new(keys(), store(&[(&name, &body)]), T0, None);
+            let v = EnvelopeVerifier::new(keys(), store(&[(&name, &body)]), T0);
             let e = v
-                .verify(&card(&t, list.clone()), &rej, &list[0])
+                .verify(&card(&t, list.clone()), &rej, &list[0], false)
                 .unwrap_err();
             assert!(e.contains("[namespace]"), "{e}");
         }
@@ -414,9 +450,14 @@ mod tests {
         let (_, n2, b2) = envelope(other_list(), N1, NAMESPACE);
         assert_ne!(n2, name);
         let c = card(&t, list.clone());
-        let v = EnvelopeVerifier::new(keys(), store(&[(&name, &body), (&n2, &b2)]), T0, None);
-        let e = v.verify(&c, &rej, &list[0]).unwrap_err();
+        let v = EnvelopeVerifier::new(keys(), store(&[(&name, &body), (&n2, &b2)]), T0);
+        let e = v.verify(&c, &rej, &list[0], false).unwrap_err();
         assert!(e.contains("[nonce-reused]"), "{e}");
+        // The same nonce in a file whose signature is not a pinned one
+        // counts for nothing: an unsigned file cannot block a card.
+        let (_, n4, b4) = envelope(other_list(), N1, "other-approval");
+        let v = EnvelopeVerifier::new(keys(), store(&[(&name, &body), (&n4, &b4)]), T0);
+        assert_eq!(v.verify(&c, &rej, &list[0], false), Ok(()));
         // Another nonce, or a stored file whose name does not match its
         // envelope (it counts for nothing), leaves the nonce single use.
         let (_, n3, b3) = envelope(other_list(), N2, NAMESPACE);
@@ -424,9 +465,8 @@ mod tests {
             keys(),
             store(&[(&name, &body), (&n3, &b3), ("x.approval", &b2)]),
             T0,
-            None,
         );
-        assert_eq!(v.verify(&c, &rej, &list[0]), Ok(()));
+        assert_eq!(v.verify(&c, &rej, &list[0], false), Ok(()));
     }
 
     #[test]
@@ -435,21 +475,21 @@ mod tests {
         let list = vec![approval_of(&rej)];
         let (t, name, body) = envelope(list.clone(), N1, NAMESPACE);
         let c = card(&t, list.clone());
-        let v = EnvelopeVerifier::new(keys(), BTreeMap::new(), T0, None);
+        let v = EnvelopeVerifier::new(keys(), BTreeMap::new(), T0);
         assert_eq!(
-            v.verify(&c, &rej, &list[0]).unwrap_err(),
+            v.verify(&c, &rej, &list[0], false).unwrap_err(),
             format!("CARD-TS-0001: no signed envelope approvals/{name}")
         );
         let mut none = c.clone();
         none.envelope = None;
         assert_eq!(
-            v.verify(&none, &rej, &list[0]).unwrap_err(),
+            v.verify(&none, &rej, &list[0], false).unwrap_err(),
             "CARD-TS-0001 names no envelope"
         );
         // The file under that name holds another envelope.
         let (_, _, other) = envelope(other_list(), N2, NAMESPACE);
-        let v = EnvelopeVerifier::new(keys(), store(&[(&name, &other)]), T0, None);
-        let e = v.verify(&c, &rej, &list[0]).unwrap_err();
+        let v = EnvelopeVerifier::new(keys(), store(&[(&name, &other)]), T0);
+        let e = v.verify(&c, &rej, &list[0], false).unwrap_err();
         assert!(
             e.starts_with(&format!(
                 "CARD-TS-0001: approvals/{name} holds an envelope whose digest is "
@@ -463,17 +503,26 @@ mod tests {
     }
 
     #[test]
-    fn last_seq_of_the_base() {
-        assert_eq!(last_seq(&BTreeMap::new()), None);
-        let only_head = store(&[(ram::HEAD, "x")]);
-        assert_eq!(last_seq(&only_head), None);
-        let fs = store(&[
-            ("000000-IDEA-TS-0001.ram", ""),
-            ("000007-IDEA-TS-0002.ram", ""),
-            ("000003-IDEA-TS-0003.ram", ""),
-            (ram::HEAD, ""),
+    fn the_store_is_append_only() {
+        let base = store(&[
+            ("a.approval", "A"),
+            ("b.approval", "B"),
+            ("c.approval", "C"),
         ]);
-        assert_eq!(last_seq(&fs), Some(7));
+        let head = store(&[
+            ("a.approval", "A"),
+            ("b.approval", "b"),
+            ("d.approval", "D"),
+        ]);
+        assert_eq!(
+            append_only(&head, &base),
+            vec![
+                "ram-approvals-append-only: approvals/b.approval: a base envelope was changed",
+                "ram-approvals-append-only: approvals/c.approval: a base envelope was removed",
+            ]
+        );
+        assert_eq!(append_only(&base, &base), Vec::<String>::new());
+        assert_eq!(append_only(&head, &BTreeMap::new()), Vec::<String>::new());
     }
 
     #[test]
