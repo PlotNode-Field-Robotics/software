@@ -1245,9 +1245,12 @@ xtask::bin/xtask rustsrc::testattr::tests::a_listed_attribute_takes_only_its_lis
 xtask::bin/xtask rustsrc::testattr::tests::a_macro_called_as_an_item_of_test_code_must_be_known
 xtask::bin/xtask rustsrc::testattr::tests::a_manifest_binds_each_listed_crate_to_crates_io
 xtask::bin/xtask rustsrc::testattr::tests::a_product_allocator_is_a_linker_hook
+xtask::bin/xtask rustsrc::testattr::tests::a_reserved_name_is_guarded_but_allows_no_attribute
+xtask::bin/xtask rustsrc::testattr::tests::a_standard_derive_name_may_not_come_from_another_crate
 xtask::bin/xtask rustsrc::testattr::tests::a_test_function_may_carry_only_listed_attributes
 xtask::bin/xtask rustsrc::testattr::tests::a_written_attribute_matches_a_whole_entry_or_its_last_segment
 xtask::bin/xtask rustsrc::testattr::tests::attributes_inside_a_test_body_are_read_too
+xtask::bin/xtask rustsrc::testattr::tests::derive_in_product_test_code_takes_only_the_standard_derives
 xtask::bin/xtask rustsrc::testattr::tests::every_item_of_test_code_is_held_to_the_list
 xtask::bin/xtask rustsrc::testattr::tests::files_no_target_walks_are_read_as_tokens
 xtask::bin/xtask rustsrc::testattr::tests::flatten_reads_through_cfg_attr_and_unsafe
