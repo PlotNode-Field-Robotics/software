@@ -251,10 +251,10 @@ pub fn canary_base64(canary: &str) -> String {
     const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut s = String::new();
     for c in canary.as_bytes().chunks(3) {
-        let n = c
-            .iter()
-            .enumerate()
-            .fold(0u32, |a, (i, &x)| a | (u32::from(x) << (16 - 8 * i)));
+        // The chunk's bytes as the top three bytes of a 24-bit group.
+        let mut b = [0u8; 4];
+        b[1..=c.len()].copy_from_slice(c);
+        let n = u32::from_be_bytes(b);
         for i in 0..4 {
             if i <= c.len() {
                 s.push(char::from(A[((n >> (18 - 6 * i)) & 63) as usize]));
