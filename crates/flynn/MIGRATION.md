@@ -73,6 +73,23 @@ envelope needs a rule for checking a stored approval after it has expired. The
 verifier checks `now` at the time of use, and an envelope lives at most
 7 days. Once that is settled, drop `grid-miracle` from the FLYNN KEY line.
 
+## `kind answer`: one press per QUORRA round (S5, D-166 #1)
+
+- `what` = `answers` (one per question card: `card`, `situation` as
+  `sha256:<hex>`, `choice`; sorted by card) and `approves` (RAM approvals
+  `ID:op:rev:phash`, sorted, accepted as one list), then `digest`. At least
+  one of the two lists is non-empty. Only the FLYNN KEY signs it (D-066).
+- `approval::answer::render` draws the card text from the envelope alone,
+  ending in the D-045 code phrase.
+- A RAM CARD names the envelope by the SHA-256 of its signed bytes. The
+  signed envelope is stored as `approvals/<digest>.approval`. `xtask
+  ram-check` verifies it with `approval::answer::verify_ram_card` once a
+  `grid-approval` key is pinned (docs/ram.md §3 and §6). Until step 2 of
+  this page, no such key exists, so no RAM card is trusted.
+- Signing one needs no workflow or guard change: the envelope file and the
+  CARD record are on unprotected paths. The question-card tool that makes
+  the envelope on the Mac comes with QUORRA (S7).
+
 ## Rotating the FLYNN KEY (D-043, D-044)
 
 - A `rotate` envelope is signed by `recovery` or `joshua`.
@@ -104,7 +121,7 @@ verifier checks `now` at the time of use, and an envelope lives at most
   - the time boundaries;
   - the role limits;
   - the phrase bit split.
-- **Kinds `answer`, `override`, `install`, `redact`:** reserved in the format,
-  but their `what` is not built, so they are refused.
+- **Kinds `override`, `install`, `redact`:** reserved in the format, but
+  their `what` is not built, so they are refused.
 - **`ci-ok`:** the check-run itself does not carry the phrase. The guard job
   in the same judge run shows it.

@@ -4,6 +4,7 @@
 //! the end stand in for the Kani harnesses (Kani is not in this repo yet).
 
 use flynn::MAX_SKEW;
+use flynn::approval::answer;
 use flynn::approval::card::{
     self as acard, AcceptedCard, ENVELOPE_FENCE, SIG_FENCE, approval_text, check_envelope_card,
     check_legacy_card, from_manifest, guard_draft, looks_like_card, parse_comment, render_comment,
@@ -316,6 +317,7 @@ fn kind_role_door_tables() {
                 assert_eq!(fields, Some(&["repo", "pr", "head", "author"][..]))
             }
             Kind::Rotate => assert_eq!(fields, Some(&["replaces", "new_key"][..])),
+            Kind::Answer => assert_eq!(fields, Some(&["answers", "approves"][..])),
             _ => assert_eq!(fields, None, "{s}"),
         }
     }
@@ -395,8 +397,9 @@ fn structure_refusals() {
     let mut e = g.clone();
     e.format = "flynn-guard/1".into();
     check(&e, "format must be grid-approval/1");
-    // what: reserved kinds, wrong field sets, bad values, digest.
-    for k in [Kind::Answer, Kind::Override, Kind::Install, Kind::Redact] {
+    // what: reserved kinds, wrong field sets, bad values, digest. (`answer`
+    // is built since S5; its field set is checked just below.)
+    for k in [Kind::Override, Kind::Install, Kind::Redact] {
         let mut e = g.clone();
         e.kind = k;
         check(&e, "is reserved, not built yet");
@@ -406,6 +409,12 @@ fn structure_refusals() {
     check(
         &e,
         "must have exactly the fields repo, pr, head, author then digest",
+    );
+    let mut e = g.clone();
+    e.kind = Kind::Answer;
+    check(
+        &e,
+        "must have exactly the fields answers, approves then digest",
     );
     let mut e = g.clone();
     e.what.pr = Some(1);
@@ -1828,6 +1837,7 @@ fn prop_role_limits() {
             let mut d = match kind {
                 Kind::Rotate => rotate_draft(role, &key),
                 Kind::MergeRequest => merge_draft(&fp(&builder())),
+                Kind::Answer => answer_draft(vec![answer("Q-1", 'a', "yes")], vec![]),
                 _ => {
                     let mut c = computed(false);
                     if kind == Kind::Miracle {
@@ -2047,4 +2057,455 @@ fn cli_recovery_enrolment_and_approve_format() {
         }
     }
     let _ = std::fs::remove_dir_all(&d);
+}
+
+// ------------------------------------------------- kind answer (S5, D-166 #1)
+
+const PH_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const PH_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+fn answer(card: &str, c: char, choice: &str) -> answer::Answer {
+    answer::Answer {
+        card: card.into(),
+        situation: format!("sha256:{}", c.to_string().repeat(64)),
+        choice: choice.into(),
+    }
+}
+
+fn approvals() -> Vec<String> {
+    vec![
+        format!("IDEA-TS-0001:reject:1:{PH_A}"),
+        format!("REQ-TOWER-0007:accept:2:{PH_B}"),
+    ]
+}
+
+fn answer_draft(answers: Vec<answer::Answer>, approves: Vec<String>) -> Draft {
+    Draft {
+        kind: Kind::Answer,
+        what: What::answer(answers, approves),
+        scope: SOFTWARE_SCOPE.into(),
+        who: Who {
+            signer: fp(&joshua()),
+            role: Role::Joshua,
+        },
+        policy: BTreeMap::new(),
+        weakening: Weakening::default(),
+    }
+}
+
+/// A round: two answers and two RAM approvals, valid for one hour from T0.
+fn answer_env(nonce: &str) -> Envelope {
+    let answers = vec![answer("Q-1", 'a', "yes"), answer("Q-2", 'b', "no")];
+    Envelope::new(answer_draft(answers, approvals()), T0, 3600, nonce.into()).unwrap()
+}
+
+fn ram(text: &str, s: &str, approves: &[String], now: Option<i64>) -> Result<String, Refusal> {
+    answer::verify_ram_card(text.as_bytes(), s, &pinned(), approves, now, &never)
+        .map(|a| a.code_phrase)
+}
+
+#[test]
+fn answer_envelope_canonical_round_trip() {
+    let e = answer_env(N1);
+    let t = e.to_canonical();
+    assert_eq!(Envelope::parse(&t).unwrap(), e);
+    assert_eq!(Envelope::parse(&t).unwrap().to_canonical(), t);
+    // The what block, in its fixed order, then the digest.
+    let what = &t[t.find("\"what\"").unwrap()..t.find("\"scope\"").unwrap()];
+    let (a, p, d) = (
+        what.find("\"answers\"").unwrap(),
+        what.find("\"approves\"").unwrap(),
+        what.find("\"digest\"").unwrap(),
+    );
+    assert!(a < p && p < d, "{what}");
+    for k in ["\"card\": \"Q-1\"", "\"choice\": \"yes\"", "\"situation\""] {
+        assert!(what.contains(k), "{what}");
+    }
+    assert_eq!(e.door, Door::TwoWay);
+    assert!(e.policy.is_empty() && e.not_before.is_none());
+    // The digest covers the kind and both lists.
+    let other = What::answer(vec![answer("Q-1", 'a', "yes")], approvals());
+    assert_ne!(other.digest, e.what.digest);
+    assert_eq!(
+        What::answer(e.what.answers.clone().unwrap(), approvals()).digest,
+        e.what.digest
+    );
+}
+
+#[test]
+fn answer_envelope_non_canonical_is_refused() {
+    let t = answer_env(N1).to_canonical();
+    let cases = [
+        t.replace("\n}\n", "\n}"),
+        t.replace("\n}\n", "\n}\n\n"),
+        t.replace("\"choice\": \"yes\"", "\"choice\":  \"yes\""),
+        t.replace("\"yes\"", "\"y\\u0065s\""),
+        // reordered lists: sorted order is part of the canonical form
+        t.replace("Q-1", "Q-3"),
+        // an unknown field inside one answer
+        t.replace(
+            "\"choice\": \"no\"",
+            "\"choice\": \"no\",\n        \"why\": \"x\"",
+        ),
+        // an approval in the wrong shape
+        t.replace(":reject:1:", ":reject:01:"),
+    ];
+    for c in &cases {
+        assert_ne!(c, &t);
+        assert!(Envelope::parse(c).is_err(), "{c}");
+    }
+    assert!(
+        Envelope::parse(&cases[0])
+            .unwrap_err()
+            .contains("canonical")
+    );
+    assert!(
+        Envelope::parse(&cases[3])
+            .unwrap_err()
+            .contains("canonical")
+    );
+    assert!(
+        Envelope::parse(&cases[5])
+            .unwrap_err()
+            .contains("unknown field")
+    );
+}
+
+#[test]
+fn answer_what_rules() {
+    let ok = |a: Vec<answer::Answer>, p: Vec<String>| answer::validate(&a, &p);
+    assert_eq!(ok(vec![answer("Q-1", 'a', "yes")], vec![]), Ok(()));
+    assert_eq!(ok(vec![], approvals()), Ok(()));
+    let err = |a: Vec<answer::Answer>, p: Vec<String>, want: &str| {
+        let e = answer::validate(&a, &p).unwrap_err();
+        assert!(e.contains(want), "want {want:?}, got {e:?}");
+        // The same refusal through the envelope.
+        let d = answer_draft(a, p);
+        assert!(Envelope::new(d, T0, 60, N1.into()).is_err());
+    };
+    err(vec![], vec![], "must carry an answer or an approval");
+    let many: Vec<answer::Answer> = (0..=answer::ANSWERS_MAX)
+        .map(|i| answer(&format!("Q-{i:03}"), 'a', "yes"))
+        .collect();
+    err(many.clone(), vec![], "at most 64 answers and 256 approvals");
+    assert_eq!(ok(many[..answer::ANSWERS_MAX].to_vec(), vec![]), Ok(()));
+    let lots: Vec<String> = (0..=answer::APPROVES_MAX)
+        .map(|i| format!("REQ-TS-{:04}:accept:1:{PH_A}", i + 1))
+        .collect();
+    err(vec![], lots.clone(), "at most 64 answers and 256 approvals");
+    assert_eq!(ok(vec![], lots[..answer::APPROVES_MAX].to_vec()), Ok(()));
+    err(
+        vec![answer("Q-2", 'a', "yes"), answer("Q-1", 'a', "yes")],
+        vec![],
+        "sorted by card with no duplicates",
+    );
+    err(
+        vec![answer("Q-1", 'a', "yes"), answer("Q-1", 'b', "no")],
+        vec![],
+        "sorted by card with no duplicates",
+    );
+    err(
+        vec![answer("Q 1", 'a', "yes")],
+        vec![],
+        "bad answer for card",
+    );
+    err(vec![answer("Q-1", 'a', "")], vec![], "bad answer for card");
+    err(
+        vec![answer("Q-1", 'a', "yes!")],
+        vec![],
+        "bad answer for card",
+    );
+    let mut bad = answer("Q-1", 'a', "yes");
+    bad.situation = "sha256:short".into();
+    err(vec![bad], vec![], "bad answer for card");
+    let mut rev = approvals();
+    rev.reverse();
+    err(vec![], rev, "sorted with no duplicates");
+    let dup = vec![approvals()[0].clone(), approvals()[0].clone()];
+    err(vec![], dup, "sorted with no duplicates");
+    err(
+        vec![],
+        vec![format!("REQ-TS-0001:accept:1:{}", "A".repeat(64))],
+        "is not ID:op:rev:phash",
+    );
+}
+
+#[test]
+fn ram_approval_and_token_shapes() {
+    for good in [
+        format!("REQ-TOWER-0007:accept:2:{PH_A}"),
+        format!("A:x:1:{PH_A}"),
+        format!("{}:{}:{}:{PH_A}", "A".repeat(40), "a".repeat(16), u32::MAX),
+    ] {
+        assert!(answer::is_ram_approval(&good), "{good}");
+    }
+    for bad in [
+        format!("REQ-TOWER-0007:accept:2:{PH_A}:x"),
+        format!("REQ-TOWER-0007:accept:{PH_A}"),
+        format!(":accept:2:{PH_A}"),
+        format!("{}:accept:2:{PH_A}", "A".repeat(41)),
+        format!("req-tower-0007:accept:2:{PH_A}"),
+        format!("REQ_TOWER:accept:2:{PH_A}"),
+        format!("REQ-TOWER-0007::2:{PH_A}"),
+        format!("REQ-TOWER-0007:{}:2:{PH_A}", "a".repeat(17)),
+        format!("REQ-TOWER-0007:Accept:2:{PH_A}"),
+        format!("REQ-TOWER-0007:accept:0:{PH_A}"),
+        format!("REQ-TOWER-0007:accept:02:{PH_A}"),
+        format!("REQ-TOWER-0007:accept::{PH_A}"),
+        format!("REQ-TOWER-0007:accept:{}:{PH_A}", u64::from(u32::MAX) + 1),
+        format!("REQ-TOWER-0007:accept:2x:{PH_A}"),
+        "REQ-TOWER-0007:accept:2:abc".to_string(),
+    ] {
+        assert!(!answer::is_ram_approval(&bad), "{bad}");
+    }
+    assert!(answer::is_token("a.b_c-D9", 8));
+    assert!(answer::is_token(&"x".repeat(64), answer::TOKEN_MAX));
+    assert!(!answer::is_token(&"x".repeat(65), answer::TOKEN_MAX));
+    assert!(!answer::is_token("", 8));
+    assert!(!answer::is_token("a b", 8));
+    assert!(!answer::is_token("a/b", 8));
+}
+
+#[test]
+fn envelope_digest_and_store_name() {
+    // SHA-256("abc"), FIPS 180-2.
+    assert_eq!(
+        answer::envelope_digest(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(answer::store_name("ab12"), "ab12.approval");
+    assert_eq!(answer::STORE_DIR, "approvals");
+}
+
+#[test]
+fn ram_card_verifies_and_shows_the_same_phrase() {
+    let e = answer_env(N1);
+    let t = e.to_canonical();
+    let s = sig(&joshua(), &t);
+    assert_eq!(
+        ram(&t, &s, &approvals(), Some(T0 + 60)),
+        Ok(e.code_phrase())
+    );
+    // A record already in the base: checked as of its own created time.
+    assert_eq!(ram(&t, &s, &approvals(), None), Ok(e.code_phrase()));
+}
+
+#[test]
+fn ram_card_expiry() {
+    let t = answer_env(N1).to_canonical();
+    let s = sig(&joshua(), &t);
+    assert!(ram(&t, &s, &approvals(), Some(T0 + 3599)).is_ok());
+    assert_eq!(
+        ram(&t, &s, &approvals(), Some(T0 + 3600)),
+        Err(Refusal::Expired)
+    );
+    assert_eq!(
+        ram(&t, &s, &approvals(), Some(T0 - MAX_SKEW - 1)),
+        Err(Refusal::Future)
+    );
+    assert!(ram(&t, &s, &approvals(), Some(T0 - MAX_SKEW)).is_ok());
+    // Long after expiry, a base record still replays (time was checked once).
+    assert!(ram(&t, &s, &approvals(), None).is_ok());
+}
+
+#[test]
+fn ram_card_nonce_is_single_use() {
+    let t = answer_env(N1).to_canonical();
+    let s = sig(&joshua(), &t);
+    let used = |n: &str| n == N1;
+    let r = answer::verify_ram_card(t.as_bytes(), &s, &pinned(), &approvals(), Some(T0), &used);
+    assert_eq!(r.unwrap_err(), Refusal::NonceReused);
+    let other = |n: &str| n == N2;
+    let r = answer::verify_ram_card(t.as_bytes(), &s, &pinned(), &approvals(), Some(T0), &other);
+    assert!(r.is_ok());
+}
+
+#[test]
+fn ram_card_role_limits() {
+    // Only the FLYNN KEY signs answers (D-066): recovery and reviewer keys
+    // are refused even when the envelope names them honestly.
+    for (role, key) in [(Role::Recovery, recovery()), (Role::Reviewer, reviewer())] {
+        let mut d = answer_draft(vec![answer("Q-1", 'a', "yes")], vec![]);
+        d.who = Who {
+            signer: fp(&key),
+            role,
+        };
+        let t = Envelope::new(d, T0, 60, N1.into()).unwrap().to_canonical();
+        let s = key.sign(t.as_bytes(), NAMESPACE, if key.sk { 0x21 } else { 0 }, 1);
+        assert_eq!(
+            ram(&t, &s, &[], Some(T0)),
+            Err(Refusal::RoleLimit {
+                role,
+                kind: Kind::Answer
+            })
+        );
+    }
+    // A key nobody pinned.
+    let mut d = answer_draft(vec![answer("Q-1", 'a', "yes")], vec![]);
+    d.who.signer = fp(&stranger());
+    let t = Envelope::new(d, T0, 60, N1.into()).unwrap().to_canonical();
+    let r = ram(&t, &sig(&stranger(), &t), &[], Some(T0));
+    assert_eq!(r.unwrap_err().id(), "unknown-key");
+}
+
+/// Cross-server rule (D-165 review): a signature made for another
+/// namespace or another scope is never an approval here.
+#[test]
+fn ram_card_wrong_namespace_or_scope_is_refused() {
+    let t = answer_env(N1).to_canonical();
+    for ns in [
+        "grid-guard",
+        "grid-miracle",
+        "other-approval",
+        "grid-approval/1",
+    ] {
+        let s = joshua().sign(t.as_bytes(), ns, 0x21, 3);
+        assert_eq!(
+            ram(&t, &s, &approvals(), Some(T0)),
+            Err(Refusal::Namespace(ns.into())),
+            "{ns}"
+        );
+    }
+    for scope in [
+        "arcade",
+        "other-org/other-app",
+        "PlotNode-Field-Robotics/firmware",
+    ] {
+        let mut d = answer_draft(vec![], approvals());
+        d.scope = scope.into();
+        let t = Envelope::new(d, T0, 60, N1.into()).unwrap().to_canonical();
+        assert_eq!(
+            ram(&t, &sig(&joshua(), &t), &approvals(), Some(T0)),
+            Err(Refusal::ScopeMismatch),
+            "{scope}"
+        );
+    }
+}
+
+#[test]
+fn ram_card_binds_the_exact_list() {
+    let t = answer_env(N1).to_canonical();
+    let s = sig(&joshua(), &t);
+    // An approval whose phash differs, one missing, one extra: all refused.
+    let mut other = approvals();
+    other[1] = format!("REQ-TOWER-0007:accept:2:{PH_A}");
+    let missing = approvals()[..1].to_vec();
+    let mut extra = approvals();
+    extra.push(format!("TEST-TS-0001:accept:1:{PH_A}"));
+    for list in [other, missing, extra, vec![]] {
+        assert_eq!(
+            ram(&t, &s, &list, Some(T0)),
+            Err(Refusal::WhatMismatch),
+            "{list:?}"
+        );
+    }
+    // A guard card is not an answer card.
+    let g = guard_env(T0, N1).to_canonical();
+    assert_eq!(
+        ram(&g, &sig(&joshua(), &g), &approvals(), Some(T0)),
+        Err(Refusal::KindMismatch {
+            envelope: Kind::Guard,
+            want: Kind::Answer
+        })
+    );
+    // Bytes that are not an envelope.
+    assert_eq!(
+        answer::verify_ram_card(&[0xff], &s, &pinned(), &[], Some(T0), &never),
+        Err(Refusal::NotUtf8)
+    );
+    let r = ram("{}\n", &s, &[], Some(T0)).unwrap_err();
+    assert_eq!(r.id(), "malformed");
+    // One changed byte breaks the signature.
+    let tampered = t.replace("\"no\"", "\"on\"");
+    assert_eq!(
+        ram(&tampered, &s, &approvals(), Some(T0)).unwrap_err().id(),
+        "malformed" // the digest no longer matches
+    );
+}
+
+#[test]
+fn answer_card_text_is_drawn_from_the_envelope() {
+    let e = answer_env(N1);
+    let text = answer::render(&e).unwrap();
+    let want = format!(
+        "GRID APPROVAL: answers (grid-approval/1, kind answer)
+scope        PlotNode-Field-Robotics/software
+signer       joshua {signer}
+created      2026-12-01T10:00:00Z
+expires      2026-12-01T11:00:00Z
+nonce        {N1}
+ANSWERS      2
+  Q-1: yes  (situation sha256:{a})
+  Q-2: no  (situation sha256:{b})
+APPROVES     2 (accepted as one list)
+  IDEA-TS-0001 reject rev 1  content {PH_A}
+  REQ-TOWER-0007 accept rev 2  content {PH_B}
+digest       {digest}
+CODE PHRASE  {phrase}
+",
+        signer = fp(&joshua()),
+        a = "a".repeat(64),
+        b = "b".repeat(64),
+        digest = e.what.digest,
+        phrase = code_phrase(e.to_canonical().as_bytes()),
+    );
+    assert_eq!(text, want);
+    // Deterministic: the same envelope, parsed back, shows the same text.
+    let again = Envelope::parse(&e.to_canonical()).unwrap();
+    assert_eq!(answer::render(&again).unwrap(), text);
+    // Other kinds and invalid envelopes are not drawn.
+    let g = guard_env(T0, N1);
+    assert_eq!(
+        answer::render(&g).unwrap_err(),
+        "not an answer envelope (kind guard)"
+    );
+    let mut bad = e.clone();
+    bad.nonce = "XYZ".into();
+    assert!(answer::render(&bad).unwrap_err().contains("nonce"));
+}
+
+/// Every override card already on main (all `flynn-guard/1`, signed with the
+/// FLYNN KEY in `locks/allowed_signers`) still verifies: the S5 change keeps
+/// the old format working for existing cards (bootstrap, MIGRATION.md).
+#[test]
+fn existing_cards_replay_under_the_new_verifier() {
+    let allowed = AllowedSigners::parse(include_str!("../../../locks/allowed_signers")).unwrap();
+    let pin = allowed.signers[0].key.fingerprint();
+    for (name, body) in [
+        (
+            "pr6",
+            include_str!("../../../locks/overrides/pr6-a769a07.card"),
+        ),
+        (
+            "pr7",
+            include_str!("../../../locks/overrides/pr7-33822e9.card"),
+        ),
+        (
+            "pr8",
+            include_str!("../../../locks/overrides/pr8-4781d7a.card"),
+        ),
+        (
+            "pr13",
+            include_str!("../../../locks/overrides/pr13-1f178d2.card"),
+        ),
+    ] {
+        let (text, _) = flynn::comment::parse(body).unwrap();
+        let m = Manifest::parse(&text).unwrap();
+        let ok = check_legacy_card(body, &allowed, &pin, &m.computed(), m.created_unix())
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(ok.format, "flynn-guard/1", "{name}");
+        assert_eq!(ok.nonce, m.nonce, "{name}");
+        assert_eq!(ok.code_phrase, code_phrase(text.as_bytes()), "{name}");
+        // Its legacy bytes are never an envelope, and it maps to one.
+        assert!(Envelope::parse(&text).is_err(), "{name}");
+        let e = from_manifest(&m, &pin).unwrap();
+        assert_eq!(to_manifest(&e).unwrap(), m, "{name}");
+        // A card for another change is refused.
+        let mut c = m.computed();
+        c.head = BASE.into();
+        assert!(
+            check_legacy_card(body, &allowed, &pin, &c, m.created_unix()).is_err(),
+            "{name}"
+        );
+    }
 }
