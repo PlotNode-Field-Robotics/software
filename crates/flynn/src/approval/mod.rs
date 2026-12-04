@@ -532,6 +532,9 @@ impl Envelope {
                 return Err(format!("policy {k} must be sha256:<hex>"));
             }
         }
+        if self.kind == Kind::Answer && !self.policy.is_empty() {
+            return Err("an answer envelope names no rule set (policy must be empty)".into());
+        }
         let guard_kind = matches!(self.kind, Kind::Guard | Kind::Miracle);
         if guard_kind && !self.policy.contains_key("protected-paths") {
             return Err("a guard or miracle envelope must name policy protected-paths".into());

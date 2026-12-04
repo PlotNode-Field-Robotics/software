@@ -373,6 +373,19 @@ pub fn verify(
     })
 }
 
+/// Steps 2 and 4 only: the SSHSIG parses, is in namespace `grid-approval`,
+/// its key is pinned and it verifies over `bytes`. For indexing stored
+/// envelopes (a file nobody signed must not count); never an approval.
+pub fn signature_ok(bytes: &[u8], sig: &str, keys: &PinnedKeys) -> bool {
+    let Ok(sig) = SshSig::from_armored(sig) else {
+        return false;
+    };
+    sig.namespace == NAMESPACE
+        && keys
+            .find(&sig.public_key.blob)
+            .is_some_and(|k| sig.verify(&k.key, bytes).is_ok())
+}
+
 /// The time checks of step 6 (exposed for the property tests).
 /// `first_seen`: [`Want::first_seen`].
 pub fn check_time(env: &Envelope, now: i64, first_seen: Option<i64>) -> Result<(), Refusal> {

@@ -90,6 +90,16 @@ verifier checks `now` at the time of use, and an envelope lives at most
   CARD record are on unprotected paths. The question-card tool that makes
   the envelope on the Mac comes with QUORRA (S7).
 
+**Stored approvals after expiry, for RAM cards [design, S5; Joshua can
+veto].** The rule left open in step 3 is settled for RAM only. An answer
+envelope is time-checked once, when the record it approves is judged against
+main. After that the record is in main's tree, and a replay under
+`--reverify-all` checks it as of the envelope's `created`. Everything else is
+checked again: signature, pinned key, role, scope, the exact list and the
+nonce. "In the base" comes from ram-check's own comparison with the base tree,
+never from the record. The base must be main's export (`--base-dir`), with
+main's `allowed_signers`. The MIRACLE keeps its own rule (step 3).
+
 ## Rotating the FLYNN KEY (D-043, D-044)
 
 - A `rotate` envelope is signed by `recovery` or `joshua`.
