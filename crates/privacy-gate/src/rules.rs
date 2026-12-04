@@ -946,6 +946,23 @@ mod tests {
         assert!(hits(&format!("card {off}")).is_empty());
     }
 
+    #[test]
+    fn phone_eleven_digits_only_with_the_one_prefix() {
+        // Built at run time: no literal phone number in this file.
+        let ten = ["303", "222", "4567"].join("-");
+        let at = |front: &str| hits(&format!("call {front}{ten} now"));
+        // The country code 1 in front: eleven digits, the one dropped.
+        assert_eq!(at("1-"), vec![ids::PHONE]);
+        assert_eq!(at("1"), vec![ids::PHONE]);
+        // Another digit in front is not a prefix: the ten digits after it still count.
+        assert_eq!(at("2-"), vec![ids::PHONE]);
+        // Glued to the ten digits it is a longer number, not a phone.
+        assert!(at("2").is_empty());
+        // Ten digits are the shortest form; nine are not a phone.
+        assert_eq!(at(""), vec![ids::PHONE]);
+        let nine = &ten[..ten.len() - 1];
+        assert!(hits(&format!("call {nine} now")).is_empty());
+    }
 
     #[test]
     fn coords_rejected_after_word_or_dot() {
