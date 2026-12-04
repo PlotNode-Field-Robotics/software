@@ -1,0 +1,16 @@
+v: 1
+seq: 0
+kind: 1
+sv: 1
+sver: 1
+prev: 0000000000000000000000000000000000000000000000000000000000000000
+phash: 389254f4748ca74acb7bd7b175f801a6a64e99a3af8cf0daeb5b160936713ed1
+
+id: IDEA-TOWER-0001
+op: propose
+rev: 1
+source: D-164
+text-sha256: 20058be8f2421370fde7e6807ac325344c34c9bb7fa80b879eb0492b4d951a96
+
+Every requirement the gate tracks is a plain record that a check can read,
+so nothing the owner asked for can be lost or quietly changed.
