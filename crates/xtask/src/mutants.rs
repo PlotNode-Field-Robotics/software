@@ -728,6 +728,22 @@ fn unit_of<'a>(units: &'a [Unit], m: &Value) -> Option<&'a Unit> {
         .min_by_key(|u| (u.end - u.start, u.end_col.abs_diff(u.start_col)))
 }
 
+/// The unviable mutants that count (review-2 P4): an unviable mutant the
+/// lock lacks passes only if its unit (the innermost of `units` its span
+/// starts in) has a caught mutant, because the unit is still pinned by the
+/// tests. Shared by the gate's verdict and the product night's (D-150).
+pub fn unpinned_unviable<'a>(
+    units: &[Unit],
+    caught: &[Value],
+    unviable: &'a [Value],
+) -> Vec<&'a Value> {
+    let caught_units: Vec<&Unit> = caught.iter().filter_map(|m| unit_of(units, m)).collect();
+    unviable
+        .iter()
+        .filter(|m| !unit_of(units, m).is_some_and(|u| caught_units.contains(&u)))
+        .collect()
+}
+
 /// A lock key matches only with a known position (`?` never matches,
 /// review-2 P4).
 fn locked(lock: &MissedLock, k: &MissedKey) -> bool {
@@ -876,16 +892,8 @@ pub fn judge_counted(
             }
         }
     }
-    // An unviable mutant main's baseline lacks passes only if its unit has
-    // a caught mutant (review-2 P4): the unit is still pinned by the tests.
-    let caught_units: Vec<&Unit> = caught
-        .iter()
-        .filter_map(|m| unit_of(&plan.head_units, m))
-        .collect();
-    for m in &unviable_new {
-        if !unit_of(&plan.head_units, m).is_some_and(|u| caught_units.contains(&u)) {
-            new_unviable.push(mutant_where(m));
-        }
+    for m in unpinned_unviable(&plan.head_units, &caught, &unviable_new) {
+        new_unviable.push(mutant_where(m));
     }
     capped(
         &mut errs,
