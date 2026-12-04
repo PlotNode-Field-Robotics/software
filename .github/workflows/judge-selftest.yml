@@ -676,8 +676,12 @@ jobs:
           #    any product code ran; and no file of the gate's tree, caches,
           #    build output, metadata, reader or results changed afterwards
           #    (ctime: a container cannot set it).
+          # Not newer (a tie is fine): the action copies the results out and
+          # makes the stamp in back-to-back commands, which the kernel's
+          # coarse file clock can give the same time.
           for f in "$W/meta/binaries.json" "$W/sealed-out/junit.xml" "$W/result/junit.xml" "$W/result/list.json"; do
-            [ "$W/gate-done" -nt "$f" ] || fail "the gate-done stamp is not newer than $f"
+            [ -f "$f" ] || fail "$f is missing"
+            if [ "$f" -nt "$W/gate-done" ]; then fail "$f is newer than the gate-done stamp"; fi
           done
           changed=$(sudo find "$W/src" "$W/registry" "$W/git" "$W/build" "$W/meta" "$W/reader" "$W/sealed-out" \
             "$W/result/list.json" "$W/result/junit.xml" -cnewer "$W/gate-done" -print -quit)
