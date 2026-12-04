@@ -71,6 +71,16 @@
 #                         `delete match arm "--require-uv"` alive and the
 #                         verdict must refuse it with mutant-missed and
 #                         nothing else.
+#   mutants-product, mutants-product-verdict
+#                         D-150: the product night's path (mutants-shard and
+#                         mutants-verdict with workspace: product, this
+#                         branch's xtask) over a commit made in the job from
+#                         crates/xtask/tests/fixtures/product-mutants (one
+#                         product crate whose test cannot tell `n * 2` from
+#                         `n + 2`). The verdict must list exactly that missed
+#                         mutant, keyed by its path in the repository (the
+#                         product root prefixed, S3; the expected line is
+#                         the fixture's expected-missed.txt), and nothing else.
 #
 # YAML because GitHub Actions requires it; the logic lives in the shared
 # actions and crates/xtask.
@@ -965,3 +975,125 @@ jobs:
           if grep -F '::error' "$O" | grep -vF "$want"; then
             echo "::error::the nightly verdict refused for another reason too (see above)"; exit 1
           fi
+
+  # D-150: the product night's own path (see the header): its shard and
+  # verdict steps in product mode, this branch's xtask, over a commit made
+  # here that holds only the fixture's product workspace (the same commit in
+  # every shard: fixed author, committer and dates). 4 shards, as the other
+  # mutation self-test (the lint wants one shard count per workflow): four
+  # mutants of one function, a few minutes each.
+  mutants-product:
+    strategy:
+      fail-fast: false
+      matrix:
+        k: [0, 1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # this branch: the shared actions and xtask under test
+      - name: Build xtask (this branch)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          CARGO_TARGET_DIR="$RUNNER_TEMP/xt" cargo build --release --locked -p xtask
+      - name: A commit holding the fixture's product workspace
+        id: fx
+        run: |
+          set -euo pipefail
+          S="$RUNNER_TEMP/product-mutants"
+          mkdir "$S"
+          # The fixture keeps its manifests and source as *.in, so that no
+          # scan of this repository reads it as a package; the commit needs
+          # the real names. Its expected finding stays outside the commit.
+          cp -a crates/xtask/tests/fixtures/product-mutants/. "$S/"
+          rm "$S/expected-missed.txt"
+          find "$S" -name '*.in' -exec sh -c 'mv "$1" "${1%.in}"' _ {} ';'
+          [ "$(find "$S" -name Cargo.toml | wc -l)" = 2 ] || { echo "::error::the fixture should hold two manifests"; exit 1; }
+          git -C "$S" init -q
+          git -C "$S" add -A
+          GIT_AUTHOR_DATE=2026-01-01T00:00:00Z GIT_COMMITTER_DATE=2026-01-01T00:00:00Z \
+            git -C "$S" -c user.name=selftest -c user.email=selftest -c commit.gpgsign=false commit -q -m fixture
+          echo "rev=$(git -C "$S" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/mutants-shard
+        with:
+          xtask: ${{ runner.temp }}/xt/release/xtask
+          src: ${{ runner.temp }}/product-mutants
+          rev: ${{ steps.fx.outputs.rev }}
+          mode: full
+          anchor: ""
+          seed-base: ${{ steps.fx.outputs.rev }}
+          k: ${{ matrix.k }}
+          shards: "4"
+          name: selftest-product-${{ matrix.k }}
+          out: ${{ runner.temp }}/ev
+          workspace: product
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: judge-selftest-product-mutants-${{ matrix.k }}
+          path: ${{ runner.temp }}/ev/
+          if-no-files-found: error
+          retention-days: 1
+
+  mutants-product-verdict:
+    needs: [mutants-product]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build xtask (this branch)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release --locked -p xtask
+      - name: A commit holding the fixture's product workspace
+        id: fx
+        run: |
+          set -euo pipefail
+          S="$RUNNER_TEMP/product-mutants"
+          mkdir "$S"
+          # The fixture keeps its manifests and source as *.in, so that no
+          # scan of this repository reads it as a package; the commit needs
+          # the real names. Its expected finding stays outside the commit.
+          cp -a crates/xtask/tests/fixtures/product-mutants/. "$S/"
+          rm "$S/expected-missed.txt"
+          find "$S" -name '*.in' -exec sh -c 'mv "$1" "${1%.in}"' _ {} ';'
+          [ "$(find "$S" -name Cargo.toml | wc -l)" = 2 ] || { echo "::error::the fixture should hold two manifests"; exit 1; }
+          git -C "$S" init -q
+          git -C "$S" add -A
+          GIT_AUTHOR_DATE=2026-01-01T00:00:00Z GIT_COMMITTER_DATE=2026-01-01T00:00:00Z \
+            git -C "$S" -c user.name=selftest -c user.email=selftest -c commit.gpgsign=false commit -q -m fixture
+          echo "rev=$(git -C "$S" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: judge-selftest-product-mutants-*
+          path: ${{ runner.temp }}/dl
+      - uses: ./.github/actions/mutants-verdict
+        with:
+          xtask: target/release/xtask
+          git-dir: ${{ runner.temp }}/product-mutants/.git
+          rev: ${{ steps.fx.outputs.rev }}
+          mode: full
+          anchor: ""
+          floor: ""
+          downloads: ${{ runner.temp }}/dl
+          artifact-prefix: judge-selftest-product-mutants-
+          shards: "4"
+          stats-out: ${{ runner.temp }}/stats.json
+          out: ${{ runner.temp }}/verdict.txt
+          workspace: product
+      - name: The known-weak test leaves exactly one missed mutant, keyed under the product root
+        run: |
+          set -euo pipefail
+          O="$RUNNER_TEMP/verdict.txt"; S="$RUNNER_TEMP/stats.json"; E=crates/xtask/tests/fixtures/product-mutants/expected-missed.txt
+          fail() { echo "::error::$1"; exit 1; }
+          grep -qxF -f "$E" "$O" || fail "the verdict does not list the expected missed mutant ($E)"
+          jq -e '.product == true and .tested == 4 and .caught == 3 and .missed == 1 and .unviable == 0 and .errors == 1' "$S" > /dev/null \
+            || fail "want 4 tested, 3 caught, 1 missed and nothing else: $(cat "$S")"
+          if grep -F -e '- error:' "$O"; then fail "the product verdict reported an evidence error"; fi
+          echo "mutants-product: the weak test's mutant is missed and keyed as $(cut -f1 "$E")" | tee -a "$GITHUB_STEP_SUMMARY"

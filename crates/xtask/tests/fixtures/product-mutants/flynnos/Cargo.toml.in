@@ -1,0 +1,7 @@
+# Self-test fixture (judge-selftest.yml, job mutants-product; D-150): the
+# product workspace the product mutation path runs over. Kept as
+# `Cargo.toml.in` so that no scan of this repository reads the fixture as a
+# workspace or package of its own; the self-test job renames it.
+[workspace]
+resolver = "2"
+members = ["crates/*"]
