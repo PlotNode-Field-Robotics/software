@@ -502,6 +502,21 @@ mod tests {
         assert_eq!(open(&name, body.as_bytes()).unwrap().0, t);
     }
 
+    /// The base's last seq no longer decides what is a base record: a
+    /// record at seq 0 that ram-check calls new is still time-checked.
+    #[test]
+    fn last_seq_of_the_base() {
+        let (_, mut rej) = idea_and_reject();
+        rej.seq = 0;
+        let list = vec![approval_of(&rej)];
+        let (t, name, body) = envelope(list.clone(), N1, NAMESPACE);
+        let v = EnvelopeVerifier::new(keys(), store(&[(&name, &body)]), T0 + 3600);
+        let c = card(&t, list.clone());
+        let e = v.verify(&c, &rej, &list[0], false).unwrap_err();
+        assert!(e.contains("[expired]"), "{e}");
+        assert_eq!(v.verify(&c, &rej, &list[0], true), Ok(()));
+    }
+
     #[test]
     fn the_store_is_append_only() {
         let base = store(&[
