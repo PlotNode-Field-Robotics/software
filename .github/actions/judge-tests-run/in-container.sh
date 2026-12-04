@@ -16,6 +16,12 @@
 #          toolchain file, below the product root. The container has the
 #          product's own cargo caches, target and metadata directory and none
 #          of the gate's (action.yml).
+#   baseline
+#          D-156: build main's probe crate ($SEALED_SRC, written by the
+#          action) from the product's tree ($SEALED_TREE), as product-build
+#          does, so the same cargo configuration applies, and copy its test
+#          program to $SEALED_TARGET/judge-baseline. No PR code, no network,
+#          no cache.
 #   (mutants: no phase here; the host runs cargo-mutants and starts one
 #    container per cargo call, `xtask mutants-run`, D-053.)
 #   zoo      rinzler-pr.yml only: build the target's judge (xtask,
@@ -25,7 +31,7 @@
 set -uo pipefail
 export CARGO_TARGET_DIR=/work/target CARGO_TERM_COLOR=never CARGO_INCREMENTAL=0
 case "${1:-}" in
-  build | product-build) ;; # the tree is at its host path ($SEALED_SRC), not /src
+  build | product-build | baseline) ;; # the tree is at its host path ($SEALED_SRC), not /src
   *) cd /src ;;
 esac
 case "${1:-}" in
@@ -61,6 +67,14 @@ case "${1:-}" in
       --all-features --no-deps --locked --offline > "$SEALED_META/cargo-metadata.json"
     echo "cargo metadata (product) exit: $?"
     ;;
+  baseline)
+    cd "$SEALED_TREE" || exit 2
+    export CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="$SEALED_TARGET"
+    exe=$(cargo test --manifest-path "$SEALED_SRC/Cargo.toml" --locked --no-run --message-format json |
+      jq -r 'select(.executable != null and .profile.test == true) | .executable')
+    [ -n "$exe" ] && cp -- "$exe" "$SEALED_TARGET/judge-baseline"
+    echo "baseline build exit: $?"
+    ;;
   zoo)
     # The PR's judge is PR code: it is built and run only here (no network,
     # no token). Main's rinzler and main's zoo are read-only mounts; what
@@ -76,7 +90,7 @@ case "${1:-}" in
     echo "rinzler exit: $?"
     ;;
   *)
-    echo "usage: in-container.sh fetch|build|product-fetch|product-build|zoo" >&2
+    echo "usage: in-container.sh fetch|build|product-fetch|product-build|baseline|zoo" >&2
     exit 2
     ;;
 esac
