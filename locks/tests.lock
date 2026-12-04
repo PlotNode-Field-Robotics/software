@@ -1187,6 +1187,14 @@ xtask::bin/xtask mutcover::tests::edges_follow_every_definition_by_name
 xtask::bin/xtask mutcover::tests::only_trait_impls_are_trait_impls
 xtask::bin/xtask mutcover::tests::ranges_merge_when_adjacent_and_render_exactly
 xtask::bin/xtask mutcover::tests::roots_take_test_code_of_every_kind_and_nothing_else
+xtask::bin/xtask mutprod::tests::a_mutant_in_two_shards_is_judged_once_and_a_bare_key_never_matches
+xtask::bin/xtask mutprod::tests::a_weak_test_leaves_a_missed_mutant_keyed_under_the_product_root
+xtask::bin/xtask mutprod::tests::missing_or_failing_evidence_and_a_bad_lock_are_findings
+xtask::bin/xtask mutprod::tests::no_product_workspace_means_nothing_to_judge
+xtask::bin/xtask mutprod::tests::nothing_that_can_block_a_pr_reads_the_product_marker
+xtask::bin/xtask mutprod::tests::product_paths_are_prefixed_with_the_root_before_keying
+xtask::bin/xtask mutprod::tests::the_plan_is_full_only_with_a_product_path
+xtask::bin/xtask mutprod::tests::the_report_lists_lock_lines_safely
 xtask::bin/xtask mutrun::tests::a_read_call_with_a_build_dir_must_run_inside_it
 xtask::bin/xtask mutrun::tests::a_shard_part_is_one_to_six_plain_digits
 xtask::bin/xtask mutrun::tests::an_unreadable_package_record_is_an_error_not_a_fresh_run
@@ -1485,6 +1493,8 @@ xtask::cli_commands mutants_marker_anchor_and_fresh_round_trip
 xtask::cli_commands mutants_marker_records_the_run_mode
 xtask::cli_commands mutants_nightly_judges_the_anchor_diff_and_the_full_run
 xtask::cli_commands mutants_plan_and_mutants_lock_read_the_sandbox_evidence
+xtask::cli_commands mutants_product_plan_and_verdict_key_product_mutants_under_the_root
+xtask::cli_commands mutants_run_takes_product_only_with_a_full_shard
 xtask::cli_commands prepare_scan_and_export_tree_read_the_object_store
 xtask::cli_commands resolve_pr_prints_the_matching_pr_number
 xtask::cli_commands rinzler_fresh_and_sealed_run_are_routed_and_fail_closed
@@ -1511,6 +1521,7 @@ xtask::mutrun_io a_shim_refusal_leaves_no_evidence_and_fails_the_run
 xtask::mutrun_io an_exit_0_without_output_is_an_empty_list_and_a_failure_writes_none
 xtask::mutrun_io mutants_run_needs_an_empty_scratch_dir
 xtask::mutrun_io mutants_run_writes_the_evidence_and_sweeps_up
+xtask::mutrun_io the_product_run_mutates_the_product_manifest
 xtask::mutrun_io the_shim_runs_each_cargo_call_in_a_fresh_container_and_returns_its_code
 xtask::product_ws a_product_workspace_needs_its_lock_file_and_its_own_report
 xtask::product_ws a_report_counts_for_its_own_workspace_only

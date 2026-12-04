@@ -124,6 +124,7 @@ crates/xtask/src/lint.rs
 crates/xtask/src/main.rs
 crates/xtask/src/mutants.rs
 crates/xtask/src/mutcover.rs
+crates/xtask/src/mutprod.rs
 crates/xtask/src/mutrun.rs
 crates/xtask/src/progcheck.rs
 crates/xtask/src/rustsrc.rs
@@ -150,6 +151,8 @@ locks/overrides/pr6-a769a07.card
 locks/overrides/pr7-33822e9.card
 locks/overrides/pr8-4781d7a.card
 locks/product/deny.toml
+locks/product/mutants-missed.lock
+locks/product/mutants-unviable.lock
 locks/product/startup-allow
 locks/product/test-attributes
 locks/product/vet/audits.toml
