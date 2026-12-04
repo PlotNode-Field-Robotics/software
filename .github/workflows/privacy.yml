@@ -3,13 +3,18 @@ name: privacy
 # One run per purpose (D-169): this is the feedback lane for every pushed
 # branch. It does not run on pull_request: the same commit would be built and
 # tested again, and the judge (DUMONT) does its own privacy scan with main's
-# tools on the PR's diff, commits and text.
+# tools on the PR's diff, commits and text. A fork PR therefore no longer gets
+# fmt, clippy, gitleaks or the tree scan before merge; main's push run catches
+# those after the merge (the judge still scans the diff, commits and text).
 on:
   push:
 
+# On main nothing is cancelled and up to 100 runs wait in line (queue: max, as
+# merge.yml does), so a quick second merge never drops the first commit's run.
 concurrency:
-  group: privacy-${{ github.event.pull_request.number || github.ref }}
+  group: privacy-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  queue: ${{ github.ref == 'refs/heads/main' && 'max' || 'single' }}
 
 # Read-only, no secrets, no pull_request_target.
 permissions: {}

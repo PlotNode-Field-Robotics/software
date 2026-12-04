@@ -31,9 +31,12 @@ on:
 permissions: {}
 
 # Superseded runs stop; never on main (D-169).
+# On main nothing is cancelled and up to 100 runs wait in line (queue: max, as
+# merge.yml does), so a quick second merge never drops the first commit's run.
 concurrency:
   group: courier-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  queue: ${{ github.ref == 'refs/heads/main' && 'max' || 'single' }}
 
 defaults:
   run:

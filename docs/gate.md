@@ -1341,7 +1341,10 @@ is merged once by a human; after that, protected changes go through cards.
     so the bot must ask again. (The changelog gives the date and the limit of
     100; the cancellation is stated in the docs.)
 - **Bootstrap.**
-  - GAMES runs on pull requests only (D-169). Branches pushed straight to this
+  - GAMES runs on pull requests only (D-169). A fork PR no longer gets fmt,
+    clippy, gitleaks or the whole-tree privacy scan before merge: privacy.yml
+    runs on pushes only, so main's push run catches those after the merge,
+    while the judge still scans the diff, commits and text. Branches pushed straight to this
     repo get their feedback from privacy.yml (build, test, clippy, scan on
     every push), judge selftest, rectifier, flynn and courier; DUMONT judges
     only the PR's GAMES run.
