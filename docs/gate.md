@@ -602,13 +602,181 @@ config plus every build input:
   `privacy/`, `toolbox/`, `tools/`, `zoo/`;
 - the build: `Cargo.toml`, `Cargo.lock`, toolchain/rustfmt/clippy files,
   `.cargo/`, `.config/` and `.gitattributes`;
-- any nested `*/.cargo/*` or `*/build.rs`.
+- any nested `*/.cargo/*`, `*/.config/*`, `*/rust-toolchain.toml` or
+  `*/rust-toolchain`, and a `build.rs` in a gate package root
+  (`crates/*/build.rs`, `experiments/*/build.rs`; the product workspace's
+  build scripts need no card, D-149, see "The product workspace").
 
 Beyond the list, guard-check (`flynn::buildscript`) also protects code that runs
 at compile time, wherever it is: any new or changed build script or manifest
 `build` key (D-061), and any new or changed proc-macro crate (D-101), each with
 everything it reaches (its package, files its source names, and the in-repo
 crates it depends on, transitively).
+
+## The product workspace (D-147)
+
+FlynnOS, the product, is its own Cargo workspace under one root directory,
+`flynnos/`, beside the gate's workspace. The name is held once, as
+`flynn::protected::PRODUCT_ROOT`, and a path is a product path only when its
+exact first component is that root (`flynn::protected::in_product`):
+`flynnos-evil/`, `flynnosx/`, `crates/flynnos/` and fixture trees that hold
+a `flynnos/` directory are not. The root `Cargo.toml` has
+`exclude = ["flynnos"]`. Owner decisions: D-147 (the split), D-148 (vet
+exemptions), D-149 (build scripts and proc macros), D-150 (the product
+mutation night is watch-only at first), D-151 (switching off or deleting a
+product test keeps its card), D-153 (the test rules), D-156 (the product's
+test programs are read before they run), D-157 (an accepted, watched gap),
+D-158 (start-up code allowances).
+
+The aim: ordinary product work (code, tests, dependencies, build scripts,
+proc macros, vet exemptions) merges without a card, while nothing in the
+product tree can change what the gate builds, reads or decides, and a
+product test still counts only if it really ran and passed.
+
+**Guard (`flynn::protected`, `flynn::buildscript`, `xtask guard-check`).**
+- A path whose first component differs from the product root only by letter
+  case is refused outright (rule `product-root-case`); no card approves it.
+- Protected paths (`locks/protected-paths.txt`) card a `build.rs` in a gate
+  package root (`crates/*/build.rs`, `experiments/*/build.rs`) instead of
+  every nested `*/build.rs`, and also card any nested `*/.config/*`,
+  `*/rust-toolchain.toml` and `*/rust-toolchain`.
+- Product build scripts and proc macros need no card (D-149). For a
+  manifest under the product root, the build key drops `[package] build`,
+  `[workspace.package] build`, `[build-dependencies]` and the proc-macro
+  switches; what a product build script or proc macro reaches needs no card
+  inside the product root. Anything a gate manifest or gate build script
+  reaches stays protected, also inside the product root.
+- What stays carded under the product root: in target tables (`[lib]`,
+  `[[bin]]`, `[[test]]`, `[[bench]]`, `[[example]]`) the keys that switch
+  tests off or redirect them, `harness`, `test`, `doctest`, `bench`,
+  `required-features` and `path`, and the `[package]` switches `autolib`,
+  `autobins`, `autotests`, `autobenches`, `autoexamples` when not `true`.
+  A custom harness (`harness = false`) can answer the test list with any
+  names and exit 0, so it keeps the whole build-script scope. A product
+  build script that names `rustc-link-arg` (both `cargo::` and `cargo:`
+  spellings, and `rustc-cdylib-link-arg`) needs a card when it changes
+  (D-153). Other target keys (`name`, `edition`, `crate-type`) are free.
+- `flynn::zoo`: a zoo entry under the product root never builds the judge
+  (`builds_judge` is false).
+
+**Source rules (`xtask check-tests`, `crates/xtask/src/rustsrc/`).** The
+scan reads both workspaces from git as data. Rules:
+- `product-escapes-root`: a product manifest names a path outside the
+  product root (path dependency, `[patch]`, `[replace]`,
+  `[workspace.dependencies]`, `package.workspace`, a workspace `members`,
+  `default-members` or `exclude` entry, a `..` in a member pattern), or a
+  build script or target `path` outside its package;
+- `gate-depends-on-product`: a gate manifest reaches into the product root
+  the same way (a path dependency on a product crate resolves silently);
+- `product-name-collision`: a product and a gate package (or lib or target)
+  share a name, both ways (test ids are `pkg::..` for both);
+- `product-profile`: any `[profile]` table in a product manifest
+  (debug-assertions and overflow-checks change what a test checks); lint
+  tables are free;
+- `product-edition`: product code is edition 2018 or later;
+- `product-no-main`: `#![no_main]` in product code (with a dependency's
+  `main` it is a custom harness without `harness = false`);
+- `product-test-attribute` (D-153): a product test function, test code, and
+  every module, `mod x;` declaration and file around them may carry only
+  `#[test]` and the attributes named in the carded list
+  `locks/product/test-attributes`. The list starts with `tokio::test`
+  (arguments `flavor`, `worker_threads`, `start_paused` only; never
+  `crate = ".."`, which swaps the runtime) and compiler built-ins that
+  change no test (`doc`, `should_panic`, `ignore`, `cfg`, `allow`,
+  `expect`, `deny`, `warn`, `forbid`, `no_std`, `derive`, `repr`, `inline`,
+  `must_use`). `cfg_attr(..)` and `unsafe(..)` are read through. Using a
+  listed attribute needs no card; adding a line does. The same rule refuses
+  rebinding a listed name: a `use` or `extern crate` that binds `test` or a
+  listed crate root, a module named like one, `#[macro_use] extern crate`,
+  external-crate glob imports into modules that hold tests, and in
+  manifests a rename, `[patch]`, `[replace]` or non-crates.io source of a
+  listed crate;
+- `should-panic-removed`: `#[should_panic]` taken off a product test that
+  stays. Each product `#[should_panic(expected = "..")]` is an escape hatch
+  of kind `should-panic` in `locks/escape-hatches.lock` (adding or changing
+  one needs a card), and `cfg`, `cfg_attr`, `cfg!` or `option_env!` inside a
+  product test body is a hatch of kind `test-cfg` (a build script's
+  `rustc-cfg` would otherwise decide what a test checks). A `cfg` on a whole
+  test is caught by `test-not-run`;
+- `#[global_allocator]` in product code is a linker hook (a card, like the
+  other `linker-hook` hatches).
+The gate's mutation plan never holds product code (D-150: the product's
+mutation night comes in a later PR). `xtask tcb --check` refuses any product
+path in the trusted base by name (`product-in-tcb`): product code is
+cardless, so it may never be a file that can turn a verdict.
+`xtask lint-workflows` refuses the product root named in a workflow or in a
+composite action other than the sandbox actions `judge-tests-run`,
+`judge-rectifier` and `mutants-shard` (`product-root-outside-sandbox`, a
+reminder, not a control).
+
+**Build and test (`judge-tests-run`, `xtask sealed-run`).** When the tree
+has `flynnos/`, the product is fetched, built and tested apart from the gate
+and after it (the action's header has the details):
+- its own registry, git cache and `CARGO_HOME`, empty for each job and never
+  restored from a cache; nothing of the gate's tree, caches, `build/` or
+  `meta/` is mounted into a product container (a product build script must
+  not change a file the gate's build reads: self-test `tests-run-product`);
+- the gate's build, room and reader finish, and its results are copied out,
+  before any product code runs; the product builds on its own copy of the
+  tree, taken before any PR code ran;
+- product commands run from the repository root with
+  `--manifest-path flynnos/Cargo.toml` (no cargo config or toolchain file
+  under the product root is read), with `RUSTUP_TOOLCHAIN` pinned;
+- a second sealed room and reader run the product's tests
+  (`sealed-run --product`); the reports go under `product/` in the artifact.
+No `flynnos/`: these phases are skipped. `flynnos/` without `Cargo.lock`:
+nothing of it is fetched, built or run, and tests-check refuses the tree
+(`product-lock-missing`).
+
+**Product test programs (D-156, `crates/xtask/src/progcheck.rs`).** Before
+the product room runs anything, main's xtask reads every product test
+program from the read-only build output, without running it, and compares
+it with a baseline: a fixed probe crate of main's, built in the same job by
+the same toolchain, never derived from the PR. A program is refused (rule
+`product-binary`) when it is not a dynamic ELF executable with a symbol
+table (static, text relocations or stripped are refused), when its entry is
+not libtest's (`e_entry` the C runtime's start, `main` defined once, as the
+baseline's), when it has start-up code beyond the baseline's
+(`DT_INIT`, `DT_PREINIT_ARRAY`, `DT_INIT_ARRAY`, `IRELATIVE` resolvers,
+compared as a multiset by symbol name), when `__rust_alloc` does not reach
+the default allocator, or when it names a `DT_NEEDED` library, `RPATH`,
+`RUNPATH` or interpreter the baseline does not. A refused program never
+runs. A library that needs start-up code beyond the baseline needs a card
+naming it and what it adds, in `locks/product/startup-allow` (D-158; empty
+at first). The inspected set must equal nextest's binary list of the run,
+and that list must match the source scan both ways: every product lib, bin
+and integration-test target, tests or not, is expected. Doctests are out of
+scope.
+
+**Evidence (`xtask check-tests`).** Each workspace's report counts for its
+own packages only: a gate report that holds a product test, or the reverse,
+is refused (`evidence-wrong-workspace`); product evidence missing, unusable,
+not all passed, or present for a tree without a product workspace is
+refused (`product-evidence`). D-157 tripwire: a product test counts as
+passed only if its captured output holds libtest's own success line
+(`test result: ok. 1 passed`); otherwise `product-libtest-line`. Product
+tests are in `locks/tests.lock` like the gate's: deleting one, a product
+crate or all of `flynnos/` is a test deletion and keeps its card (D-151).
+
+**Dependencies (`judge-rectifier`, `xtask vet-store`).** RECTIFIER's product
+pass runs when a PR changes a `Cargo.toml` or `Cargo.lock` under the product
+root, anything under `flynnos/supply-chain/`, or anything under
+`locks/product/`. It judges with main's policy: `cargo deny` with main's
+`locks/product/deny.toml`, and `cargo vet --locked` with a store that main's
+`xtask vet-store` builds from main's `locks/product/vet/` (no imports) plus
+the exemptions the PR lists in `flynnos/supply-chain/exemptions.toml`.
+Exemptions need no card (D-148), but that file may hold only
+`[[exemptions.NAME]]` tables with `version`, `criteria` and `notes`; each
+name must be a crates.io package of the product's `Cargo.lock`, criteria
+must be known, duplicates and any other table (`[imports]`, `[policy]`,
+audits) are refused, and no other file may sit in `flynnos/supply-chain/`
+(rule `product-vet-shape`). The store is written by main's code; no text of
+the PR's file reaches it except names, versions, known criteria and notes
+from a small alphabet. Every exemption is listed in the job summary with a
+count, its notes escaped and fenced under a stop-commands token. If main
+has no product policy, a product change fails closed ("RECTIFIER not
+configured"). Self-tests: job `rectifier-product` and the product steps of
+`rectifier-unconfigured`.
 
 ## Nightly mutation testing (D-115)
 
@@ -1114,6 +1282,14 @@ is merged once by a human; after that, protected changes go through cards.
 
 ## Stage-0 gaps (known, later stages)
 
+- **Product workspace (D-147).** Watched gaps: a free library that fakes a
+  passing product test (exit-time code, or a symbol a dependency interposes)
+  still has to print libtest's success line (D-157 tripwire) until the
+  product mutation night enforces. The test-attribute scan resolves no
+  names: a dependency whose lib name is `test` or a listed root, a foreign
+  module re-exported and globbed through a crate path, derive macros, and
+  function-like macros in test bodies are not seen by it. A product target
+  with `test = false` (carded) is still expected in the program inspection.
 - **Hostile test code.** The PR's tests run in `tests-run`'s sealed room.
   The report is the host-side reader's, but each test process can still end
   itself with success (and the PR's build scripts and proc macros shape the
