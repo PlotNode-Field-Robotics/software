@@ -758,7 +758,9 @@ runs. A library that needs start-up code beyond the baseline needs a card
 naming it and what it adds, in `locks/product/startup-allow` (D-158; empty
 at first). The inspected set must equal nextest's binary list of the run,
 and that list must match the source scan both ways: every product lib, bin
-and integration-test target, tests or not, is expected. Doctests are out of
+and integration-test target, tests or not, is expected, except one with
+`test = false` in its target table (cargo builds no test program for it; the
+key needs a card, and its tests are `test-not-run`'s). Doctests are out of
 scope.
 
 **Evidence (`xtask check-tests`).** Each workspace's report counts for its
