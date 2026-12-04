@@ -164,3 +164,26 @@ Run: `xtask ram-check --dir ram --today YYYY-MM-DD (--base-dir DIR |
 --paths ram --out DIR`); its `ram/` is the base, none = empty. `--genesis`
 says there is no base. Files over 64 KiB or more than 1,000,001 entries
 fail. Exit 0 clean, 1 findings, 2 usage. Watch-only: not part of `ci-ok`.
+
+## 8. The tracer: tags, `ids.lock`, `ids-check` (S2)
+
+A test names the REQ revision it checks with a doc comment, read with `syn`
+from the tests the inventory sees (both workspaces):
+`/// satisfies: REQ-TOWER-0007 rev 2`. `xtask ids-lock` writes `locks/ids.lock`,
+one line per tag, `ID@rev <nextest binary id> <test name>`, sorted. `xtask
+ids-check` (watch-only) reads `ram/` and the lock from the commit and refuses:
+`tracer-ram-unclean` (ram-check has findings), `tracer-malformed` (any doc line
+with `satisfies` and a colon that is not exactly the tag), `tracer-ambiguous`
+(two fns share the test's binary id and name), `tracer-conditional` (a `cfg`
+other than plain `cfg(test)` on the fn or a module around it), `tracer-phantom`,
+`tracer-stale-rev`, `tracer-req-not-live`, `tracer-test-not-run` (the test
+did not run and pass in this run's evidence) and `tracer-lock-stale`.
+
+What a link means, and does not:
+- A tag links a REQ to a test that ran and passed in this run. It does not
+  show the test checks anything: the tracer cannot catch a trivially passing
+  test. That is the job of requirement-anchored mutation (build-gate-tower.md
+  section 5.2, a nightly feature) and of card review.
+- Proposed and deferred REQs link too, on purpose: a tag may come before the
+  REQ is accepted. Only rejected, merged and tombstoned REQs refuse a tag.
+- A tag on code that is not a test is ignored.

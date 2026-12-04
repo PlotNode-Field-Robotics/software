@@ -2646,20 +2646,32 @@ The RAM check refuses a record whose text changed without a revision bump.
 
 // ---- ids-lock and ids-check (S2 tracer) ------------------------------------
 
-const IDS_MANIFEST: &str = "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
+/// The third seed record and `ram/HEAD`: with the two above, a RAM that
+/// `ram-check` accepts.
+const RAM_SEED_2: &str = "v: 1
+seq: 2
+kind: 4
+sv: 1
+sver: 1
+prev: 1dee2d410cbc8627bbdd03acb63087fdb4b9a27658fd18a0624fa878ab186fec
+phash: 42b52901b2f078ccaf6e72c765839efb5b4f732abbc865b5965f742bca2ec19d
 
-/// A one-commit repo whose tests carry tracer tags, with the RAM seed
-/// records as `ram/`. Returns (repo dir, head sha).
-fn ids_repo(src: &str) -> (PathBuf, String) {
-    let d = temp("ids");
-    put(&d, "crates/demo/Cargo.toml", IDS_MANIFEST);
-    put(&d, "crates/demo/src/lib.rs", src);
-    git(&d, &["init", "-q"]);
-    git(&d, &["add", "-A"]);
-    git(&d, &["commit", "-q", "-m", "fixture"]);
-    let head = git(&d, &["rev-parse", "HEAD"]);
-    (d, head)
-}
+id: TEST-TOWER-0001
+op: propose
+rev: 1
+covers: REQ-TOWER-0001@1
+test: crates/xtask/src/ram.rs::tests::reword_without_rev_bump_fails
+text-sha256: afe659f5b4578b9ce776812592c547eca9496044e44dbe91f868edf728e23863
+
+Rewording a requirement in a new record that keeps the old revision fails.
+";
+const RAM_HEAD: &str = "seq: 2
+head: 9a5364d3918b641a864873c7e50de0e68a3dc6b4bb6af81f8c91e2173b8a7e10
+";
+
+const IDS_MANIFEST: &str = "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
+const IDS_PRODUCT_MANIFEST: &str =
+    "[package]\nname = \"pdemo\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
 
 const IDS_SRC: &str = "#[cfg(test)]
 mod tests {
@@ -2668,8 +2680,72 @@ mod tests {
     fn holds() {}
 }
 ";
+const IDS_PRODUCT_SRC: &str = "/// satisfies: REQ-TOWER-0001 rev 1
+#[test]
+fn holds() {}
+";
 
-fn ids_list(names: &[&str]) -> String {
+/// How the fixture commits `locks/ids.lock`.
+enum IdsLock<'a> {
+    /// The one `ids-lock` writes for the commit.
+    Generated,
+    Text(&'a str),
+    Missing,
+}
+
+/// A repo with a gate crate (and, with `product`, a product crate) whose
+/// tests carry tracer tags, the RAM seed records as `ram/`, and the lock.
+/// Returns (repo dir, head sha).
+fn ids_repo(src: &str, product: bool, ram: bool, lock: IdsLock) -> (PathBuf, String) {
+    let d = temp("ids");
+    put(&d, "crates/demo/Cargo.toml", IDS_MANIFEST);
+    put(&d, "crates/demo/src/lib.rs", src);
+    if product {
+        put(
+            &d,
+            "flynnos/Cargo.toml",
+            "[workspace]\nresolver = \"2\"\nmembers = [\"crates/*\"]\n",
+        );
+        put(&d, "flynnos/Cargo.lock", "version = 4\n");
+        put(&d, "flynnos/crates/pdemo/Cargo.toml", IDS_PRODUCT_MANIFEST);
+        put(&d, "flynnos/crates/pdemo/src/lib.rs", IDS_PRODUCT_SRC);
+        put(&d, "locks/product/test-attributes", "builtin doc\n");
+    }
+    if ram {
+        put(&d, "ram/000000-IDEA-TOWER-0001.ram", RAM_SEED_0);
+        put(&d, "ram/000001-REQ-TOWER-0001.ram", RAM_SEED_1);
+        put(&d, "ram/000002-TEST-TOWER-0001.ram", RAM_SEED_2);
+        put(&d, "ram/HEAD", RAM_HEAD);
+    }
+    git(&d, &["init", "-q"]);
+    git(&d, &["add", "-A"]);
+    git(&d, &["commit", "-q", "-m", "source"]);
+    match lock {
+        IdsLock::Missing => {}
+        IdsLock::Text(t) => {
+            put(&d, "locks/ids.lock", t);
+        }
+        IdsLock::Generated => {
+            let (gd, head) = (p(&d, ".git"), git(&d, &["rev-parse", "HEAD"]));
+            let o = xtask(&[
+                "ids-lock",
+                "--git-dir",
+                &gd,
+                "--rev",
+                &head,
+                "--out",
+                &p(&d, "locks/ids.lock"),
+            ]);
+            assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+        }
+    }
+    git(&d, &["add", "-A"]);
+    git(&d, &["commit", "-q", "--allow-empty", "-m", "lock"]);
+    let head = git(&d, &["rev-parse", "HEAD"]);
+    (d, head)
+}
+
+fn ids_list(binary: &str, names: &[&str]) -> String {
     let cases: Vec<String> = names
         .iter()
         .map(|n| {
@@ -2677,22 +2753,64 @@ fn ids_list(names: &[&str]) -> String {
         })
         .collect();
     format!(
-        "{{\"rust-suites\":{{\"demo\":{{\"status\":\"listed\",\"testcases\":{{{}}}}}}}}}",
+        "{{\"rust-suites\":{{\"{binary}\":{{\"status\":\"listed\",\"testcases\":{{{}}}}}}}}}",
         cases.join(",")
     )
 }
 
-fn ids_junit(names: &[&str]) -> String {
+/// `product`: each case carries libtest's own success line (D-157).
+fn ids_junit(binary: &str, names: &[&str], product: bool) -> String {
+    let out = "<system-out>running 1 test\ntest x ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n</system-out>";
     let cases: String = names
         .iter()
-        .map(|n| format!("<testcase classname=\"demo\" name=\"{n}\"/>"))
+        .map(|n| {
+            let body = if product { out } else { "" };
+            format!("<testcase classname=\"{binary}\" name=\"{n}\">{body}</testcase>")
+        })
         .collect();
-    format!("<testsuites><testsuite name=\"demo\">{cases}</testsuite></testsuites>")
+    format!("<testsuites><testsuite name=\"{binary}\">{cases}</testsuite></testsuites>")
+}
+
+/// `ids-check` at `head` with the gate's evidence for `gate_ran` (listed and
+/// passed) and, when given, the product's.
+fn ids_check(d: &Path, head: &str, gate_ran: &[&str], product_ran: Option<&[&str]>) -> Out {
+    let (l, j) = (
+        put(d, "ev/list.json", &ids_list("demo", gate_ran)),
+        put(d, "ev/junit.xml", &ids_junit("demo", gate_ran, false)),
+    );
+    let work = p(d, &format!("work-{}", &head[..8]));
+    let _ = std::fs::remove_dir_all(&work);
+    let mut args = vec![
+        "ids-check",
+        "--git-dir",
+        d.join(".git").to_str().unwrap(),
+        "--rev",
+        head,
+        "--work",
+        &work,
+        "--list",
+        &l,
+        "--junit",
+        &j,
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect::<Vec<_>>();
+    if let Some(names) = product_ran {
+        args.extend([
+            "--product-list".to_string(),
+            put(d, "ev/plist.json", &ids_list("pdemo", names)),
+            "--product-junit".to_string(),
+            put(d, "ev/pjunit.xml", &ids_junit("pdemo", names, true)),
+        ]);
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    xtask(&refs)
 }
 
 #[test]
 fn ids_lock_writes_the_tags_and_refuses_a_malformed_one() {
-    let (d, head) = ids_repo(IDS_SRC);
+    let (d, head) = ids_repo(IDS_SRC, false, true, IdsLock::Missing);
     let gd = p(&d, ".git");
     let (a, b) = (p(&d, "a.lock"), p(&d, "b.lock"));
     for out in [&a, &b] {
@@ -2706,7 +2824,12 @@ fn ids_lock_writes_the_tags_and_refuses_a_malformed_one() {
         text.ends_with("REQ-TOWER-0001@1 demo tests::holds\n"),
         "{text}"
     );
-    let (d2, head2) = ids_repo(&IDS_SRC.replace("rev 1", "rev one"));
+    let (d2, head2) = ids_repo(
+        &IDS_SRC.replace("rev 1", "rev one"),
+        false,
+        true,
+        IdsLock::Missing,
+    );
     let o = xtask(&[
         "ids-lock",
         "--git-dir",
@@ -2722,94 +2845,112 @@ fn ids_lock_writes_the_tags_and_refuses_a_malformed_one() {
 
 #[test]
 fn ids_check_links_only_a_test_that_ran_and_passed() {
-    let (d, head) = ids_repo(IDS_SRC);
-    let gd = p(&d, ".git");
-    let ram = p(&d, "ram");
-    for (n, t) in [
-        ("000000-IDEA-TOWER-0001.ram", RAM_SEED_0),
-        ("000001-REQ-TOWER-0001.ram", RAM_SEED_1),
-    ] {
-        put(&d, &format!("ram/{n}"), t);
-    }
-    let lock = p(&d, "ids.lock");
-    let o = xtask(&["ids-lock", "--git-dir", &gd, "--rev", &head, "--out", &lock]);
-    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
-    let check = |list: &[&str], junit: &[&str], lock: &str| {
-        let (l, j) = (
-            put(&d, "list.json", &ids_list(list)),
-            put(&d, "junit.xml", &ids_junit(junit)),
-        );
-        xtask(&[
-            "ids-check",
-            "--git-dir",
-            &gd,
-            "--rev",
-            &head,
-            "--ram-dir",
-            &ram,
-            "--lock",
-            lock,
-            "--list",
-            &l,
-            "--junit",
-            &j,
-        ])
-    };
-    let o = check(&["tests::holds"], &["tests::holds"], &lock);
+    let (d, head) = ids_repo(IDS_SRC, false, true, IdsLock::Generated);
+    let o = ids_check(&d, &head, &["tests::holds"], None);
     assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
     assert!(o.stdout.contains("ids-check: ok (1 tag(s)"), "{}", o.stdout);
-    // Listed but not run: nothing links.
-    let o = check(&["tests::holds"], &[], &lock);
-    assert_error(&o, "ids-check", "tracer-test-not-run");
-    // Not even compiled.
-    let o = check(&["tests::other"], &["tests::other"], &lock);
-    assert_error(&o, "ids-check", "tracer-test-not-run");
-    // A lock that does not match the source.
-    put(&d, "old.lock", "# old\n");
-    let o = check(&["tests::holds"], &["tests::holds"], &p(&d, "old.lock"));
-    assert_error(&o, "ids-check", "tracer-lock-stale");
-    let o = check(&["tests::holds"], &["tests::holds"], &p(&d, "missing.lock"));
-    assert_error(&o, "ids-check", "tracer-lock-stale");
-    // A phantom ID: the same source against an empty ram/.
-    let empty = p(&d, "ram2");
-    std::fs::create_dir_all(&empty).unwrap();
+    // Listed but not run (no junit case), and not even compiled.
+    let gd = p(&d, ".git");
     let (l, j) = (
-        put(&d, "list.json", &ids_list(&["tests::holds"])),
-        put(&d, "junit.xml", &ids_junit(&["tests::holds"])),
+        put(&d, "ev/list.json", &ids_list("demo", &["tests::holds"])),
+        put(&d, "ev/junit.xml", "<testsuites/>"),
     );
+    let work = p(&d, "work-skipped");
     let o = xtask(&[
         "ids-check",
         "--git-dir",
         &gd,
         "--rev",
         &head,
-        "--ram-dir",
-        &empty,
-        "--lock",
-        &lock,
+        "--work",
+        &work,
         "--list",
         &l,
         "--junit",
         &j,
     ]);
-    assert_error(&o, "ids-check", "tracer-phantom");
-    // Usage: the product options go together.
+    assert_error(&o, "ids-check", "tracer-test-not-run");
+    let o = ids_check(&d, &head, &["tests::other"], None);
+    assert_error(&o, "ids-check", "tracer-test-not-run");
+    // The lock is read from the commit: a stale one, and a missing one.
+    let (d2, h2) = ids_repo(IDS_SRC, false, true, IdsLock::Text("# old\n"));
+    assert_error(
+        &ids_check(&d2, &h2, &["tests::holds"], None),
+        "ids-check",
+        "tracer-lock-stale",
+    );
+    let (d3, h3) = ids_repo(IDS_SRC, false, true, IdsLock::Missing);
+    assert_error(
+        &ids_check(&d3, &h3, &["tests::holds"], None),
+        "ids-check",
+        "tracer-lock-stale",
+    );
+    // Edits in the checkout do not count: only the commit does.
+    put(&d, "locks/ids.lock", "# edited after the commit\n");
+    let o = ids_check(&d, &head, &["tests::holds"], None);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+}
+
+#[test]
+fn ids_check_refuses_a_phantom_id_and_an_unclean_ram() {
+    // No ram/ at that commit: the ID is a phantom.
+    let (d, head) = ids_repo(IDS_SRC, false, false, IdsLock::Generated);
+    assert_error(
+        &ids_check(&d, &head, &["tests::holds"], None),
+        "ids-check",
+        "tracer-phantom",
+    );
+    // A ram/ that ram-check refuses (its HEAD does not match): the tracer
+    // refuses first, with its own rule.
+    let (d, head) = ids_repo(IDS_SRC, false, true, IdsLock::Generated);
+    put(&d, "ram/HEAD", "seq: 0\nhead: 00\n");
+    git(&d, &["add", "-A"]);
+    git(&d, &["commit", "-q", "-m", "bad head"]);
+    let bad = git(&d, &["rev-parse", "HEAD"]);
+    let o = ids_check(&d, &bad, &["tests::holds"], None);
+    assert_error(&o, "ids-check", "tracer-ram-unclean: ram-head");
+    assert!(!o.stdout.contains("tracer-phantom"), "{}", o.stdout);
+    let o = ids_check(&d, &head, &["tests::holds"], None);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+}
+
+#[test]
+fn ids_check_takes_product_tags_from_the_product_run_only() {
+    let (d, head) = ids_repo(IDS_SRC, true, true, IdsLock::Generated);
+    let lock = std::fs::read_to_string(d.join("locks/ids.lock")).unwrap();
+    assert!(lock.contains("REQ-TOWER-0001@1 pdemo holds\n"), "{lock}");
+    // Both runs report their own tests: both tags link.
+    let o = ids_check(&d, &head, &["tests::holds"], Some(&["holds"]));
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("ids-check: ok (2 tag(s)"), "{}", o.stdout);
+    // No product report: the product tag did not run.
+    let o = ids_check(&d, &head, &["tests::holds"], None);
+    assert_error(&o, "ids-check", "tracer-test-not-run");
+    // The product report is there but does not hold the test.
+    let o = ids_check(&d, &head, &["tests::holds"], Some(&["other"]));
+    assert_error(&o, "ids-check", "tracer-test-not-run");
+    // The gate's run reports a product test: it counts for nothing.
+    let gate_list = ids_list("pdemo", &["holds"]);
+    let l = put(&d, "ev/glist.json", &gate_list);
+    let j = put(&d, "ev/gjunit.xml", &ids_junit("pdemo", &["holds"], false));
+    let work = p(&d, "work-wrong");
     let o = xtask(&[
         "ids-check",
         "--git-dir",
-        &gd,
+        &p(&d, ".git"),
         "--rev",
         &head,
-        "--ram-dir",
-        &ram,
-        "--lock",
-        &lock,
+        "--work",
+        &work,
         "--list",
         &l,
         "--junit",
         &j,
-        "--product-list",
-        &l,
     ]);
-    assert_eq!(o.code, Some(2), "{}{}", o.stdout, o.stderr);
+    assert_error(
+        &o,
+        "ids-check",
+        "evidence-wrong-workspace: the gate run reports a test of product package pdemo",
+    );
+    assert_error(&o, "ids-check", "tracer-test-not-run");
 }

@@ -233,6 +233,7 @@ mod tests {
             hash: "0".into(),
             cases: false,
             satisfies: vec![],
+            conditional: false,
         }
     }
 
