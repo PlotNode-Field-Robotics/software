@@ -23,6 +23,7 @@ mod rustsrc;
 mod sealed;
 mod seed;
 mod tcb;
+mod tracer;
 mod util;
 mod vet_store;
 
@@ -137,6 +138,17 @@ const USAGE: &str = "usage: xtask <command> [options]
                  DIR being the base tree (no DIR/ram = an empty base); --genesis: no base.
                  --reverify-all: verify the card of every carded record, base ones too.
                  Lists every deferred item. Watch-only: not part of ci-ok)
+  ids-lock --git-dir DIR --rev SHA --out F
+                (D-164 #1, S2: write locks/ids.lock for that commit: one line per
+                 `/// satisfies: <REQ ID> rev <N>` doc comment on a test of either workspace,
+                 `ID@rev <binary id> <test name>`, sorted; same source, same bytes. A malformed
+                 tag is refused)
+  ids-check --git-dir DIR --rev SHA --ram-dir DIR --lock F --list LIST.json --junit JUNIT.xml
+              [--product-list LIST.json --product-junit JUNIT.xml] [--product-inspect INSPECT.json]
+                (the tags against ram/ and this run's evidence: rules tracer-malformed,
+                 tracer-phantom, tracer-stale-rev, tracer-req-not-live, tracer-test-not-run,
+                 tracer-lock-stale. A tag links only when its test ran and passed. Watch-only:
+                 not part of ci-ok)
   derezz-plan --graphql REFS.json --now YYYY-MM-DDTHH:MM:SSZ --max-age-days N --delete-out F --stale-out F
   sealed-run --nextest BIN --image IMG@sha256:.. --room NAME --src DIR --target DIR [--target-src DIR]
              --meta DIR --work DIR --out DIR [--pass-env NAME,NAME] [--product --baseline PROGRAM]
@@ -1156,6 +1168,94 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 "ram-check: ok ({} records, {} deferred)",
                 rep.records,
                 rep.deferred.len()
+            );
+        }
+        "ids-lock" => {
+            usage(a.only(&["git-dir", "rev", "out"], 0))?;
+            let s = bans::load(a.get("git-dir")?, a.sha("rev")?.as_str())?;
+            let (tags, bad) = tracer::collect(&s.scan.tests);
+            if !bad.is_empty() {
+                return Err(Fail::Check(bad));
+            }
+            write(a.get("out")?, &tracer::format_lock(&tags))?;
+            println!("ids-lock: {} tag(s)", tags.len());
+        }
+        "ids-check" => {
+            let known = [
+                "git-dir",
+                "rev",
+                "ram-dir",
+                "lock",
+                "list",
+                "junit",
+                "product-list",
+                "product-junit",
+                "product-inspect",
+            ];
+            usage(a.only(&known, 0))?;
+            let (git_dir, rev) = (a.get("git-dir")?, a.sha("rev")?);
+            let ram_dir = ram::read_dir(Path::new(a.get("ram-dir")?))?;
+            let committed = match std::fs::read_to_string(a.get("lock")?) {
+                Ok(t) => Some(t),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(format!("{}: {e}", a.get("lock")?).into()),
+            };
+            // The evidence is read as check-tests reads it: each workspace's
+            // results count for its own packages only.
+            let evidence = read_test_evidence(a.get("list")?, a.get("junit")?);
+            let (product_evidence, tripwire) =
+                match (a.opts.get("product-list"), a.opts.get("product-junit")) {
+                    (Some(l), Some(j)) => read_product_evidence(l, j),
+                    (None, None) => (evidence::ProductEvidence::Absent, vec![]),
+                    _ => {
+                        return Err(Fail::Usage(
+                            "--product-list and --product-junit go together".into(),
+                        ));
+                    }
+                };
+            let mut errs = tripwire;
+            let gate_results = match evidence {
+                Ok(t) => t,
+                Err(e) => {
+                    errs.push(format!("test evidence unusable: {e}"));
+                    vec![]
+                }
+            };
+            let head = bans::load(git_dir, rev.as_str())?;
+            let product_packages = product_package_names(&head.scan.packages);
+            let product_binaries = product_binary_ids(&head.scan.binaries, &product_packages);
+            let (results, e) = evidence::match_workspaces(
+                &gate_results,
+                evidence::ProductCheck {
+                    tree: evidence::product_tree_at(git_dir, rev.as_str())?,
+                    packages: &product_packages,
+                    demanded: false,
+                    evidence: product_evidence,
+                    inspection: a
+                        .opts
+                        .get("product-inspect")
+                        .map_or(evidence::Inspection::Absent, |f| read_inspection(f)),
+                    expected: &product_binaries,
+                },
+            );
+            errs.extend(e);
+            // Only the replayed items are used here; `ram-check` judges the
+            // records themselves. The date matters only to its stale check.
+            let opts = ram::Options {
+                today: "9999-12-31",
+                reverify_all: false,
+            };
+            let items = ram::check(&ram_dir, &BTreeMap::new(), opts, &ram::NoVerifierYet).items;
+            let (tags, bad) = tracer::collect(&head.scan.tests);
+            let rep = tracer::check(&tags, &bad, &items, &results);
+            errs.extend(tracer::lock_errors(committed.as_deref(), &tags));
+            errs.extend(rep.errors);
+            if !errs.is_empty() {
+                return Err(Fail::Check(errs));
+            }
+            println!(
+                "ids-check: ok ({} tag(s), all linked to tests that ran and passed)",
+                rep.linked.len()
             );
         }
         "check-tests" => {
