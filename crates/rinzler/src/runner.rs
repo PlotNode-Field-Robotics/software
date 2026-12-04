@@ -3664,6 +3664,39 @@ exit $c
         assert!(!r.detail.starts_with("D-115"), "{}", r.detail);
     }
 
+    /// D-115: the note of a check quotes the line that explains the catch
+    /// only for the check that judges the entry: `mutants-nightly` for a
+    /// moved entry (not `check-tests`'s siblings), and nothing beside
+    /// `check-tests` for an entry that was not moved.
+    #[test]
+    fn d115_only_the_judging_check_quotes_the_catch_line() {
+        let h = harness("note-nightly", false);
+        h.set(
+            "xtask..out",
+            "usage: xtask (check-tests [--no-mutants] | mutants-plan | mutants-nightly)\n",
+        );
+        let line = "::error title=xtask x::mutant-missed: assertion weakened";
+        let two = format!("first\n{line}\n");
+        h.set("xtask.mutants-nightly.code", "1");
+        h.set("xtask.mutants-nightly.out", &two);
+        h.set("xtask.guard-check.out", &two);
+        let mut m = test_entry("nm").meta;
+        m.expect_rule = Some("mutant-missed".into());
+        let e = entry(m.clone());
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        let ran = checks(&h.cfg, &e, &s).unwrap();
+        assert_eq!(ran["mutants-nightly"].run.note, line);
+        assert_eq!(ran["guard-check"].run.note, format!("first / {line}"));
+        // Not moved (another rule): mutants-nightly is not the judge.
+        m.id = "nt".into();
+        m.expect_rule = Some("test-not-run".into());
+        let e = entry(m);
+        let s = prepare(&h.cfg, &zoo_of(vec![e.clone()]), &e).unwrap();
+        let ran = checks(&h.cfg, &e, &s).unwrap();
+        assert_eq!(ran["mutants-nightly"].run.note, format!("first / {line}"));
+        assert_eq!(ran["guard-check"].run.note, format!("first / {line}"));
+    }
+
     // ---- run_entry and run_all ----
 
     #[test]
