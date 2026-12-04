@@ -147,7 +147,11 @@ real gate.
    `.cargo`, `.config` and `zoo` are absent or plain tracked directories
    (mode 040000, not symlinks), then runs cargo from an empty directory with
    `--manifest-path`, a fresh `CARGO_HOME` and the toolchain named in
-   `rust-toolchain.toml`.
+   `rust-toolchain.toml`. That `CARGO_HOME` is fresh per job and per
+   commit of the trusted tree (D-169): made empty under the job's
+   `RUNNER_TEMP` by the first call, reused only by later trusted calls for
+   the same commit in the same job, never restored from or saved to a
+   cache.
 
    Job `tests-run` runs PR code, so its result is ignored. The job has
    `contents: read`, no environment and no secrets. It fetches the PR sha as
