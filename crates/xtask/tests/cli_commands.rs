@@ -2911,3 +2911,142 @@ fn ram_check_exit_codes() {
         o.stdout
     );
 }
+
+#[test]
+fn ram_seal_exit_codes_and_files() {
+    let d = temp("ramseal");
+    let dir = p(&d, "ram");
+    std::fs::create_dir_all(&dir).unwrap();
+    let draft1 = put(
+        &d,
+        "d1.txt",
+        "record IDEA-TS-0001 propose\nsource: D-164\n| An idea.\n\
+         record REQ-TS-0001 propose\nsource: D-164\nfrom: IDEA-TS-0001\n| A requirement.\n",
+    );
+    let o = xtask(&[
+        "ram-seal",
+        "--dir",
+        &dir,
+        "--draft",
+        &draft1,
+        "--today",
+        "2026-12-04",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains("ram-seal: ok (2 records)"),
+        "{}",
+        o.stdout
+    );
+    assert!(d.join("ram/000000-IDEA-TS-0001.ram").is_file());
+    assert!(d.join("ram/000001-REQ-TS-0001.ram").is_file());
+    let head1 = std::fs::read_to_string(d.join("ram/HEAD")).unwrap();
+    assert!(head1.starts_with("seq: 1\nhead: "), "{head1}");
+    // What it wrote passes the check.
+    let o = xtask(&[
+        "ram-check",
+        "--dir",
+        &dir,
+        "--today",
+        "2026-12-04",
+        "--genesis",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    // A dry run writes nothing.
+    let draft2 = put(
+        &d,
+        "d2.txt",
+        "record REQ-TS-0002 propose\nsource: D-164\n| Another.\n",
+    );
+    let o = xtask(&[
+        "ram-seal",
+        "--dir",
+        &dir,
+        "--draft",
+        &draft2,
+        "--today",
+        "2026-12-04",
+        "--dry-run",
+        "true",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(!d.join("ram/000002-REQ-TS-0002.ram").exists());
+    assert_eq!(std::fs::read_to_string(d.join("ram/HEAD")).unwrap(), head1);
+    // An append adds the file and rewrites HEAD.
+    let o = xtask(&[
+        "ram-seal",
+        "--dir",
+        &dir,
+        "--draft",
+        &draft2,
+        "--today",
+        "2026-12-04",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains("ram-seal: ok (1 records)"),
+        "{}",
+        o.stdout
+    );
+    assert!(d.join("ram/000002-REQ-TS-0002.ram").is_file());
+    let head2 = std::fs::read_to_string(d.join("ram/HEAD")).unwrap();
+    assert!(head2.starts_with("seq: 2\nhead: "), "{head2}");
+    assert_ne!(head1, head2);
+    // A refused draft (the ID exists) writes nothing and exits 1.
+    let draft3 = put(
+        &d,
+        "d3.txt",
+        "record REQ-TS-0002 propose\nsource: D-164\n| Again.\n",
+    );
+    let o = xtask(&[
+        "ram-seal",
+        "--dir",
+        &dir,
+        "--draft",
+        &draft3,
+        "--today",
+        "2026-12-04",
+    ]);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains("ram-lifecycle") || o.stdout.contains("ram-id-reused"),
+        "{}",
+        o.stdout
+    );
+    assert!(!d.join("ram/000003-REQ-TS-0002.ram").exists());
+    assert_eq!(std::fs::read_to_string(d.join("ram/HEAD")).unwrap(), head2);
+    // Usage errors.
+    for args in [
+        vec!["ram-seal", "--dir", dir.as_str(), "--today", "2026-12-04"],
+        vec![
+            "ram-seal",
+            "--dir",
+            dir.as_str(),
+            "--draft",
+            draft2.as_str(),
+        ],
+        vec![
+            "ram-seal",
+            "--dir",
+            dir.as_str(),
+            "--draft",
+            draft2.as_str(),
+            "--today",
+            "2026-13-01",
+        ],
+        vec![
+            "ram-seal",
+            "--dir",
+            dir.as_str(),
+            "--draft",
+            draft2.as_str(),
+            "--today",
+            "2026-12-04",
+            "--bogus",
+            "x",
+        ],
+    ] {
+        let o = xtask(&args);
+        assert_eq!(o.code, Some(2), "{args:?}: {}{}", o.stdout, o.stderr);
+    }
+}
