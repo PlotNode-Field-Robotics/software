@@ -350,6 +350,7 @@ flynn::approval allowed_signers_accepts_the_migration_namespace_sets_only
 flynn::approval answer_card_text_is_drawn_from_the_envelope
 flynn::approval answer_envelope_canonical_round_trip
 flynn::approval answer_envelope_non_canonical_is_refused
+flynn::approval answer_envelope_with_a_policy_is_refused
 flynn::approval answer_what_rules
 flynn::approval approval_text_for_both_formats
 flynn::approval canonical_round_trip_and_field_order
@@ -378,12 +379,14 @@ flynn::approval ram_card_binds_the_exact_list
 flynn::approval ram_card_expiry
 flynn::approval ram_card_nonce_is_single_use
 flynn::approval ram_card_role_limits
+flynn::approval ram_card_signer_mismatch_and_up_required
 flynn::approval ram_card_verifies_and_shows_the_same_phrase
 flynn::approval ram_card_wrong_namespace_or_scope_is_refused
 flynn::approval recovery_enrolment_text_and_line
 flynn::approval refusal_ids_are_distinct_and_messages_say_why
 flynn::approval rotate_needs_the_24h_hold
 flynn::approval rotate_phone_notice
+flynn::approval signature_ok_is_only_namespace_key_and_signature
 flynn::approval structure_refusals
 flynn::approval the_card_shows_the_code_phrase_before_the_verdict
 flynn::approval the_judge_accepts_both_formats_with_the_same_outcome
@@ -1283,6 +1286,7 @@ xtask::bin/xtask ramcard::tests::last_seq_of_the_base
 xtask::bin/xtask ramcard::tests::missing_or_mismatched_store_files_are_refused
 xtask::bin/xtask ramcard::tests::read_the_store
 xtask::bin/xtask ramcard::tests::the_signed_list_must_equal_the_cards_list
+xtask::bin/xtask ramcard::tests::the_store_is_append_only
 xtask::bin/xtask ramcard::tests::wrong_namespace_is_refused
 xtask::bin/xtask rustsrc::product::tests::a_gate_manifest_may_not_reach_into_the_product
 xtask::bin/xtask rustsrc::product::tests::a_product_and_a_gate_package_may_not_share_a_name_either_way
