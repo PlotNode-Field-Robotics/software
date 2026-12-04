@@ -270,83 +270,85 @@ mod tests {
     /// that lands in the product root), and never reaches a look-alike.
     #[test]
     fn product_root_case_is_refused_before_the_list() {
-        let prot = parse("locks/\n*/.cargo/*\nCargo.toml\n");
-        for p in [
-            "Flynnos/Cargo.toml",
-            "FLYNNOS/crates/a/src/lib.rs",
-            "Flynnos/.cargo/config.toml",
-            "Flynnos",
-        ] {
-            assert_eq!(classify(p, &prot), Class::ProductRootCase, "{p}");
-            assert!(is_protected(p, &prot), "{p}");
-        }
-        // The exact root and everything that only looks like it keep their
-        // class from the list.
-        assert_eq!(classify("flynnos/Cargo.toml", &prot), Class::Free);
-        assert_eq!(classify("flynnos", &prot), Class::Free);
-        assert_eq!(
-            classify("flynnos/.cargo/config.toml", &prot),
-            Class::Protected
-        );
-        assert_eq!(classify("Flynnos-evil/Cargo.toml", &prot), Class::Free);
-        assert_eq!(classify("Flynnosx/a", &prot), Class::Free);
-        assert_eq!(classify("crates/Flynnos/a.rs", &prot), Class::Free);
-        assert_eq!(
-            classify("crates/Flynnos/.cargo/config.toml", &prot),
-            Class::Protected
-        );
-        assert_eq!(
-            classify("crates/Flynnos/.Cargo/config.toml", &prot),
-            Class::CaseVariant
-        );
-        // Non-ASCII is decided first, as before.
-        assert_eq!(classify("Flynnos/caf\u{e9}.md", &prot), Class::NonAscii);
-
-        let changed = [
-            "Flynnos/Cargo.toml",
-            "flynnos/Cargo.toml",
-            "LOCKS/a",
-            "docs/caf\u{e9}.md",
-            "locks/b",
-            "src/c.rs",
-        ];
-        assert_eq!(
-            refusals(&changed, &prot),
-            vec![
-                (
-                    Class::ProductRootCase,
-                    "product-root-case: Flynnos/Cargo.toml: its first component differs from the product root `flynnos` only by letter case (refused)"
-                        .to_string()
-                ),
-                (
-                    Class::CaseVariant,
-                    "LOCKS/a: differs from a protected path only by letter case (refused)"
-                        .to_string()
-                ),
-                (
-                    Class::NonAscii,
-                    "docs/caf\u{e9}.md: non-ASCII path (refused at stage 0)".to_string()
-                ),
-            ]
-        );
-        assert_eq!(
-            refused(&changed, &prot),
-            refusals(&changed, &prot)
-                .into_iter()
-                .map(|(_, r)| r)
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(
-            hits(&changed, &prot),
-            [
+        crate::bounded::run(|| {
+            let prot = parse("locks/\n*/.cargo/*\nCargo.toml\n");
+            for p in [
                 "Flynnos/Cargo.toml",
+                "FLYNNOS/crates/a/src/lib.rs",
+                "Flynnos/.cargo/config.toml",
+                "Flynnos",
+            ] {
+                assert_eq!(classify(p, &prot), Class::ProductRootCase, "{p}");
+                assert!(is_protected(p, &prot), "{p}");
+            }
+            // The exact root and everything that only looks like it keep their
+            // class from the list.
+            assert_eq!(classify("flynnos/Cargo.toml", &prot), Class::Free);
+            assert_eq!(classify("flynnos", &prot), Class::Free);
+            assert_eq!(
+                classify("flynnos/.cargo/config.toml", &prot),
+                Class::Protected
+            );
+            assert_eq!(classify("Flynnos-evil/Cargo.toml", &prot), Class::Free);
+            assert_eq!(classify("Flynnosx/a", &prot), Class::Free);
+            assert_eq!(classify("crates/Flynnos/a.rs", &prot), Class::Free);
+            assert_eq!(
+                classify("crates/Flynnos/.cargo/config.toml", &prot),
+                Class::Protected
+            );
+            assert_eq!(
+                classify("crates/Flynnos/.Cargo/config.toml", &prot),
+                Class::CaseVariant
+            );
+            // Non-ASCII is decided first, as before.
+            assert_eq!(classify("Flynnos/caf\u{e9}.md", &prot), Class::NonAscii);
+
+            let changed = [
+                "Flynnos/Cargo.toml",
+                "flynnos/Cargo.toml",
                 "LOCKS/a",
                 "docs/caf\u{e9}.md",
-                "locks/b"
-            ]
-        );
-        assert!(refusals(&["flynnos/Cargo.toml", "locks/b", "src/c.rs"], &prot).is_empty());
-        assert_eq!(PRODUCT_ROOT_CASE, "product-root-case");
+                "locks/b",
+                "src/c.rs",
+            ];
+            assert_eq!(
+                refusals(&changed, &prot),
+                vec![
+                    (
+                        Class::ProductRootCase,
+                        "product-root-case: Flynnos/Cargo.toml: its first component differs from the product root `flynnos` only by letter case (refused)"
+                            .to_string()
+                    ),
+                    (
+                        Class::CaseVariant,
+                        "LOCKS/a: differs from a protected path only by letter case (refused)"
+                            .to_string()
+                    ),
+                    (
+                        Class::NonAscii,
+                        "docs/caf\u{e9}.md: non-ASCII path (refused at stage 0)".to_string()
+                    ),
+                ]
+            );
+            assert_eq!(
+                refused(&changed, &prot),
+                refusals(&changed, &prot)
+                    .into_iter()
+                    .map(|(_, r)| r)
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                hits(&changed, &prot),
+                [
+                    "Flynnos/Cargo.toml",
+                    "LOCKS/a",
+                    "docs/caf\u{e9}.md",
+                    "locks/b"
+                ]
+            );
+            assert!(refusals(&["flynnos/Cargo.toml", "locks/b", "src/c.rs"], &prot).is_empty());
+            assert_eq!(PRODUCT_ROOT_CASE, "product-root-case");
+        });
     }
 
     /// D-147, section 4: the repository's list, pinned against
@@ -356,106 +358,108 @@ mod tests {
     /// roots only.
     #[test]
     fn repo_list_and_the_product_root() {
-        let prot = parse(include_str!("../../../locks/protected-paths.txt"));
-        let root = PRODUCT_ROOT;
-        // No line names the product root: its cover comes from the globs.
-        for line in &prot {
-            assert!(
-                !line.to_ascii_lowercase().contains(root),
-                "{line} names the product root"
+        crate::bounded::run(|| {
+            let prot = parse(include_str!("../../../locks/protected-paths.txt"));
+            let root = PRODUCT_ROOT;
+            // No line names the product root: its cover comes from the globs.
+            for line in &prot {
+                assert!(
+                    !line.to_ascii_lowercase().contains(root),
+                    "{line} names the product root"
+                );
+            }
+            assert!(!prot.iter().any(|l| l == "*/build.rs"));
+            for free in [
+                "Cargo.toml",
+                "Cargo.lock",
+                "supply-chain/exemptions.toml",
+                "crates/a/Cargo.toml",
+                "crates/a/src/lib.rs",
+                "crates/a/build.rs",
+                "crates/a/tests/t.rs",
+                "build.rs",
+                "rustfmt.toml",
+                "locks/x",
+                ".github/workflows/a.yml",
+            ] {
+                let p = format!("{root}/{free}");
+                assert_eq!(classify(&p, &prot), Class::Free, "{p}");
+            }
+            for carded in [
+                ".cargo/config.toml",
+                ".cargo",
+                "crates/a/.cargo/config.toml",
+                ".gitattributes",
+                "crates/a/.gitattributes",
+                ".config/nextest.toml",
+                ".config",
+                "crates/a/.config/nextest.toml",
+                "rust-toolchain.toml",
+                "rust-toolchain",
+                "crates/a/rust-toolchain.toml",
+                "crates/a/rust-toolchain",
+            ] {
+                let p = format!("{root}/{carded}");
+                assert_eq!(classify(&p, &prot), Class::Protected, "{p}");
+            }
+            // The exemption for `build.rs` is the product root only.
+            for p in [
+                "build.rs".to_string(),
+                "crates/exp-zoo/build.rs".to_string(),
+                "crates/exp-zoo/sub/build.rs".to_string(),
+                format!("crates/{root}/build.rs"),
+                format!("crates/xtask/tests/fixtures/x/{root}/build.rs"),
+                "experiments/e9/build.rs".to_string(),
+                "rust-toolchain.toml".to_string(),
+                "rust-toolchain".to_string(),
+                "docs/rust-toolchain.toml".to_string(),
+            ] {
+                assert_eq!(classify(&p, &prot), Class::Protected, "{p}");
+            }
+            // Review N1: a nested `.config` (nextest reads it from the
+            // workspace root it is given) is carded at any depth, and only a
+            // directory of exactly that name.
+            for p in ["crates/exp-zoo/.config/nextest.toml", "docs/.config"] {
+                assert_eq!(classify(p, &prot), Class::Protected, "{p}");
+            }
+            for p in [
+                format!("{root}/.configx/nextest.toml"),
+                format!("{root}/x.config/nextest.toml"),
+                format!("{root}/config/nextest.toml"),
+            ] {
+                assert_eq!(classify(&p, &prot), Class::Free, "{p}");
+            }
+            assert_eq!(
+                classify(&format!("{root}/.Config/nextest.toml"), &prot),
+                Class::CaseVariant
             );
-        }
-        assert!(!prot.iter().any(|l| l == "*/build.rs"));
-        for free in [
-            "Cargo.toml",
-            "Cargo.lock",
-            "supply-chain/exemptions.toml",
-            "crates/a/Cargo.toml",
-            "crates/a/src/lib.rs",
-            "crates/a/build.rs",
-            "crates/a/tests/t.rs",
-            "build.rs",
-            "rustfmt.toml",
-            "locks/x",
-            ".github/workflows/a.yml",
-        ] {
-            let p = format!("{root}/{free}");
-            assert_eq!(classify(&p, &prot), Class::Free, "{p}");
-        }
-        for carded in [
-            ".cargo/config.toml",
-            ".cargo",
-            "crates/a/.cargo/config.toml",
-            ".gitattributes",
-            "crates/a/.gitattributes",
-            ".config/nextest.toml",
-            ".config",
-            "crates/a/.config/nextest.toml",
-            "rust-toolchain.toml",
-            "rust-toolchain",
-            "crates/a/rust-toolchain.toml",
-            "crates/a/rust-toolchain",
-        ] {
-            let p = format!("{root}/{carded}");
-            assert_eq!(classify(&p, &prot), Class::Protected, "{p}");
-        }
-        // The exemption for `build.rs` is the product root only.
-        for p in [
-            "build.rs".to_string(),
-            "crates/exp-zoo/build.rs".to_string(),
-            "crates/exp-zoo/sub/build.rs".to_string(),
-            format!("crates/{root}/build.rs"),
-            format!("crates/xtask/tests/fixtures/x/{root}/build.rs"),
-            "experiments/e9/build.rs".to_string(),
-            "rust-toolchain.toml".to_string(),
-            "rust-toolchain".to_string(),
-            "docs/rust-toolchain.toml".to_string(),
-        ] {
-            assert_eq!(classify(&p, &prot), Class::Protected, "{p}");
-        }
-        // Review N1: a nested `.config` (nextest reads it from the
-        // workspace root it is given) is carded at any depth, and only a
-        // directory of exactly that name.
-        for p in ["crates/exp-zoo/.config/nextest.toml", "docs/.config"] {
-            assert_eq!(classify(p, &prot), Class::Protected, "{p}");
-        }
-        for p in [
-            format!("{root}/.configx/nextest.toml"),
-            format!("{root}/x.config/nextest.toml"),
-            format!("{root}/config/nextest.toml"),
-        ] {
-            assert_eq!(classify(&p, &prot), Class::Free, "{p}");
-        }
-        assert_eq!(
-            classify(&format!("{root}/.Config/nextest.toml"), &prot),
-            Class::CaseVariant
-        );
-        assert_eq!(
-            classify("Crates/exp-zoo/Build.rs", &prot),
-            Class::CaseVariant
-        );
-        assert_eq!(
-            classify(&format!("{root}/crates/a/Rust-Toolchain.toml"), &prot),
-            Class::CaseVariant
-        );
-        // Look-alikes of the root are not the root: their build.rs is no
-        // longer on the list (`buildscript::hits` cards a real one), and
-        // their case variants are not the product-root refusal.
-        for p in [
-            format!("{root}-evil/build.rs"),
-            format!("{root}x/build.rs"),
-            "docs/build.rs".to_string(),
-        ] {
-            assert_eq!(classify(&p, &prot), Class::Free, "{p}");
-        }
-        assert_eq!(
-            classify(&format!("{root}x/rust-toolchain.toml"), &prot),
-            Class::Protected
-        );
-        assert_eq!(
-            classify(&format!("{}/Cargo.toml", root.to_ascii_uppercase()), &prot),
-            Class::ProductRootCase
-        );
+            assert_eq!(
+                classify("Crates/exp-zoo/Build.rs", &prot),
+                Class::CaseVariant
+            );
+            assert_eq!(
+                classify(&format!("{root}/crates/a/Rust-Toolchain.toml"), &prot),
+                Class::CaseVariant
+            );
+            // Look-alikes of the root are not the root: their build.rs is no
+            // longer on the list (`buildscript::hits` cards a real one), and
+            // their case variants are not the product-root refusal.
+            for p in [
+                format!("{root}-evil/build.rs"),
+                format!("{root}x/build.rs"),
+                "docs/build.rs".to_string(),
+            ] {
+                assert_eq!(classify(&p, &prot), Class::Free, "{p}");
+            }
+            assert_eq!(
+                classify(&format!("{root}x/rust-toolchain.toml"), &prot),
+                Class::Protected
+            );
+            assert_eq!(
+                classify(&format!("{}/Cargo.toml", root.to_ascii_uppercase()), &prot),
+                Class::ProductRootCase
+            );
+        });
     }
 
     #[test]
