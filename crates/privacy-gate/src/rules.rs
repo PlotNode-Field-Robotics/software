@@ -329,7 +329,9 @@ fn phone_hit(line: &str) -> bool {
         let d = digits(m.as_str());
         let d = match d.len() {
             10 => &d[..],
-            11 if d[0] == 1 => &d[1..],
+            // Eleven ASCII digits only with the regex's literal `1` prefix (the area code
+            // and exchange hold at most three each, the line four): drop it.
+            11 => &d[1..],
             _ => return false,
         };
         let n11 = |a: u8, b: u8| a == 1 && b == 1;
@@ -943,6 +945,7 @@ mod tests {
         let off = ["4340", "4240", "4440", "4147"].concat();
         assert!(hits(&format!("card {off}")).is_empty());
     }
+
 
     #[test]
     fn coords_rejected_after_word_or_dot() {
