@@ -960,6 +960,7 @@ xtask::bin/xtask evidence::tests::no_product_workspace_needs_no_product_evidence
 xtask::bin/xtask evidence::tests::passing_bundle_verifies_and_round_trips
 xtask::bin/xtask evidence::tests::privacy_mismatch_fails
 xtask::bin/xtask evidence::tests::privacy_unavailable_fails
+xtask::bin/xtask evidence::tests::product_metadata_is_required_and_its_refusals_count
 xtask::bin/xtask evidence::tests::product_results_join_the_gates_when_each_run_names_its_own_packages
 xtask::bin/xtask evidence::tests::product_test_programs_must_be_inspected_and_accepted
 xtask::bin/xtask evidence::tests::product_tree_at_reads_a_commit_as_data
@@ -1247,11 +1248,14 @@ xtask::bin/xtask rustsrc::testattr::tests::a_manifest_binds_each_listed_crate_to
 xtask::bin/xtask rustsrc::testattr::tests::a_product_allocator_is_a_linker_hook
 xtask::bin/xtask rustsrc::testattr::tests::a_reserved_name_is_guarded_but_allows_no_attribute
 xtask::bin/xtask rustsrc::testattr::tests::a_standard_derive_name_may_not_come_from_another_crate
+xtask::bin/xtask rustsrc::testattr::tests::a_standard_derive_name_through_the_crate_path_must_be_a_local_item
 xtask::bin/xtask rustsrc::testattr::tests::a_test_function_may_carry_only_listed_attributes
 xtask::bin/xtask rustsrc::testattr::tests::a_written_attribute_matches_a_whole_entry_or_its_last_segment
 xtask::bin/xtask rustsrc::testattr::tests::attributes_inside_a_test_body_are_read_too
+xtask::bin/xtask rustsrc::testattr::tests::cfg_on_whole_helper_items_and_env_in_test_code_are_hatches
 xtask::bin/xtask rustsrc::testattr::tests::derive_in_product_test_code_takes_only_the_standard_derives
 xtask::bin/xtask rustsrc::testattr::tests::every_item_of_test_code_is_held_to_the_list
+xtask::bin/xtask rustsrc::testattr::tests::extern_names_are_bound_from_cargo_metadata
 xtask::bin/xtask rustsrc::testattr::tests::files_no_target_walks_are_read_as_tokens
 xtask::bin/xtask rustsrc::testattr::tests::flatten_reads_through_cfg_attr_and_unsafe
 xtask::bin/xtask rustsrc::testattr::tests::macro_use_on_a_crate_and_no_main_are_refused
@@ -1268,6 +1272,7 @@ xtask::bin/xtask rustsrc::testattr::tests::use_leaves_reads_every_shape
 xtask::bin/xtask rustsrc::tests::a_missing_target_file_is_no_target
 xtask::bin/xtask rustsrc::tests::a_root_is_one_target_per_kind
 xtask::bin/xtask rustsrc::tests::a_stub_renamed_in_a_use_group_is_a_hatch
+xtask::bin/xtask rustsrc::tests::a_target_with_test_false_is_no_expected_binary
 xtask::bin/xtask rustsrc::tests::a_test_target_and_a_lib_module_of_one_name_do_not_collide
 xtask::bin/xtask rustsrc::tests::allow_and_expect_count_only_when_std_like_and_shipped
 xtask::bin/xtask rustsrc::tests::attr_mentions_path_looks_inside_attribute_lists_only
@@ -1512,10 +1517,12 @@ xtask::mutrun_io an_exit_0_without_output_is_an_empty_list_and_a_failure_writes_
 xtask::mutrun_io mutants_run_needs_an_empty_scratch_dir
 xtask::mutrun_io mutants_run_writes_the_evidence_and_sweeps_up
 xtask::mutrun_io the_shim_runs_each_cargo_call_in_a_fresh_container_and_returns_its_code
+xtask::product_ws a_default_feature_change_that_drops_a_product_test_is_test_not_run
 xtask::product_ws a_product_workspace_needs_its_lock_file_and_its_own_report
 xtask::product_ws a_report_counts_for_its_own_workspace_only
 xtask::product_ws a_tree_without_a_product_workspace_is_judged_as_before
 xtask::product_ws inspect_programs_reports_each_program
+xtask::product_ws product_extern_names_are_bound_from_the_metadata
 xtask::product_ws product_results_apply_the_libtest_line_tripwire
 xtask::product_ws sealed_run_takes_the_product_flag
 xtask::product_ws the_two_product_options_go_together
