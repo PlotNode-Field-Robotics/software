@@ -1188,7 +1188,9 @@ xtask::bin/xtask mutcover::tests::only_trait_impls_are_trait_impls
 xtask::bin/xtask mutcover::tests::ranges_merge_when_adjacent_and_render_exactly
 xtask::bin/xtask mutcover::tests::roots_take_test_code_of_every_kind_and_nothing_else
 xtask::bin/xtask mutprod::tests::a_mutant_in_two_shards_is_judged_once_and_a_bare_key_never_matches
+xtask::bin/xtask mutprod::tests::a_product_lock_keeps_the_product_header_and_the_key_lines
 xtask::bin/xtask mutprod::tests::a_weak_test_leaves_a_missed_mutant_keyed_under_the_product_root
+xtask::bin/xtask mutprod::tests::an_unviable_mutant_in_a_unit_with_a_caught_one_does_not_count
 xtask::bin/xtask mutprod::tests::missing_or_failing_evidence_and_a_bad_lock_are_findings
 xtask::bin/xtask mutprod::tests::no_product_workspace_means_nothing_to_judge
 xtask::bin/xtask mutprod::tests::nothing_that_can_block_a_pr_reads_the_product_marker
