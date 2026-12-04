@@ -1226,6 +1226,8 @@ xtask::bin/xtask progcheck::tests::the_carded_allow_list_adds_to_the_baseline
 xtask::bin/xtask progcheck::tests::this_test_program_is_a_libtest_program
 xtask::bin/xtask ram::tests::a_clean_ledger_passes_and_lists_what_waits
 xtask::bin/xtask ram::tests::a_legal_carded_life
+xtask::bin/xtask ram::tests::accepted_tests_and_regs_are_not_emptied
+xtask::bin/xtask ram::tests::approvals_bind_the_approved_content
 xtask::bin/xtask ram::tests::broken_files_stop_the_replay
 xtask::bin/xtask ram::tests::canonical_bytes_round_trip
 xtask::bin/xtask ram::tests::card_rules
@@ -1237,6 +1239,7 @@ xtask::bin/xtask ram::tests::every_lifecycle_transition_and_illegal_ones_refused
 xtask::bin/xtask ram::tests::field_needs_per_kind_and_op
 xtask::bin/xtask ram::tests::file_names
 xtask::bin/xtask ram::tests::hashes_match_an_independent_writer
+xtask::bin/xtask ram::tests::head_names_the_last_record_and_chain_head
 xtask::bin/xtask ram::tests::id_format
 xtask::bin/xtask ram::tests::ids_are_never_reused
 xtask::bin/xtask ram::tests::illegal_moves_are_refused_in_a_replay
@@ -1245,14 +1248,18 @@ xtask::bin/xtask ram::tests::malformed_files_are_parse_errors
 xtask::bin/xtask ram::tests::merge_and_split_targets
 xtask::bin/xtask ram::tests::non_canonical_spellings_parse_but_are_reported
 xtask::bin/xtask ram::tests::non_text_ops_carry_the_current_rev
+xtask::bin/xtask ram::tests::one_envelope_backs_one_card
 xtask::bin/xtask ram::tests::op_and_state_names
 xtask::bin/xtask ram::tests::p1_missing_ids
 xtask::bin/xtask ram::tests::p1_req_deleted_against_the_base
 xtask::bin/xtask ram::tests::p1_req_untested
 xtask::bin/xtask ram::tests::p2_idea_orphan_and_deferred_stale
+xtask::bin/xtask ram::tests::parse_round_trip_over_generated_inputs
 xtask::bin/xtask ram::tests::public_text_guard
 xtask::bin/xtask ram::tests::public_text_rule_in_records
+xtask::bin/xtask ram::tests::read_base_reads_ram_under_the_base_tree
 xtask::bin/xtask ram::tests::read_dir_returns_files_and_flags_the_rest
+xtask::bin/xtask ram::tests::reverify_all_checks_base_cards_too
 xtask::bin/xtask ram::tests::reword_without_rev_bump_fails
 xtask::bin/xtask ram::tests::sver_counts_every_record_of_an_id
 xtask::bin/xtask rustsrc::product::tests::a_gate_manifest_may_not_reach_into_the_product
