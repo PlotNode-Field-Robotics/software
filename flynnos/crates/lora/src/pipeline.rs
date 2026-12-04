@@ -70,6 +70,7 @@ pub fn run(
     let quotes = check_quotes(&ideas, &utterances);
     let coverage = compute(&utterances, &quotes.links, &dispositions)?;
     let certificate = build(&state.leaves, &coverage, &quotes);
+    certificate.validate()?;
     Ok(Outcome {
         state,
         certificate,

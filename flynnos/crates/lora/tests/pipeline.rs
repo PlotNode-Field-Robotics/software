@@ -44,7 +44,10 @@ fn ids_are_stable_across_runs_and_change_with_the_key() {
     let b = first(KEY_B, "", "");
     assert_eq!(a1.utterance_count, 5);
     assert_eq!(ids(&a1), ids(&a2));
-    assert_eq!(a1.certificate.encode(), a2.certificate.encode());
+    assert_eq!(
+        a1.certificate.encode().unwrap(),
+        a2.certificate.encode().unwrap()
+    );
     for (x, y) in ids(&a1).iter().zip(ids(&b).iter()) {
         assert_ne!(x, y);
     }
@@ -125,7 +128,7 @@ fn certificate_and_report_hold_no_source_text() {
     );
     let o = first(KEY_A, &ideas, &format!("disp {} chatter\n", l[1].hex()));
     let signed = sign(
-        &o.certificate.encode(),
+        &o.certificate.encode().unwrap(),
         &TestSigner {
             key: b"synthetic-signer-key".to_vec(),
         },

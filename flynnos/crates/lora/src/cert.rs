@@ -18,7 +18,8 @@
 //!
 //! IDEA names are chosen by agents and printed as they are: they must be RAM
 //! ids and must never carry the owner's words. Only plain names pass
-//! [`crate::ideas::valid_name`]; the others are left out of the body.
+//! [`crate::ideas::valid_name`]; any other name makes `encode` fail, so the
+//! counts and the lines can never disagree.
 //!
 //! A signed certificate is the body, then `signer <name>` and `sig <hex>`
 //! lines. The signature covers `lora-cert/1\0` followed by the body bytes.
@@ -53,8 +54,34 @@ pub fn build(leaves: &[Id], coverage: &Coverage, quotes: &QuoteReport) -> Certif
 }
 
 impl Certificate {
-    /// The canonical body.
-    pub fn encode(&self) -> String {
+    /// Refuse what cannot be written faithfully: an IDEA name that is not a
+    /// plain RAM name (it would have to be dropped, and the counts would then
+    /// disagree with the lines), or a leaf id that appears twice.
+    pub fn validate(&self) -> Result<(), Error> {
+        let mut seen = BTreeSet::new();
+        for id in &self.leaves {
+            if !seen.insert(*id) {
+                return Err(Error::BadInput(format!("duplicate leaf id {}", id.hex())));
+            }
+        }
+        let names = self
+            .quotes
+            .links
+            .keys()
+            .chain(self.quotes.agent_suggestions.iter());
+        for name in names {
+            if !valid_name(name) {
+                return Err(Error::BadInput(
+                    "IDEA name is not a plain RAM name".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The canonical body, or an error from [`Certificate::validate`].
+    pub fn encode(&self) -> Result<String, Error> {
+        self.validate()?;
         let mut counts = [0usize; 4];
         for kind in self.coverage.disposed.values() {
             let slot = match kind {
@@ -86,22 +113,20 @@ impl Certificate {
             }
         }
         for (idea, ids) in &self.quotes.links {
-            if valid_name(idea) {
-                let hexes: Vec<String> = ids.iter().map(Id::hex).collect();
-                out.push_str(&format!("idea {} {}\n", idea, hexes.join(" ")));
-            }
+            let hexes: Vec<String> = ids.iter().map(Id::hex).collect();
+            out.push_str(&format!("idea {} {}\n", idea, hexes.join(" ")));
         }
         let suggestions: BTreeSet<&String> = self.quotes.agent_suggestions.iter().collect();
         for idea in suggestions {
-            if valid_name(idea) {
-                out.push_str(&format!("suggest {idea}\n"));
-            }
+            out.push_str(&format!("suggest {idea}\n"));
         }
-        out
+        Ok(out)
     }
 }
 
-/// Signs certificate bytes. The real key store is decided later; stage 5
+/// Signs certificate bytes. The gate verifier's contract: `sign` returns
+/// armored SSHSIG text bytes, namespace `lora-cert/1`, over `lora-cert/1\0`
+/// followed by the body (see [`signing_input`]). The real key store is decided later; stage 5
 /// moves LORA to aarch64-linux, so an implementation must not need a
 /// Mac-only API outside the key store (D-164).
 pub trait Signer {
@@ -185,7 +210,7 @@ mod tests {
     #[test]
     fn body_has_the_documented_shape() {
         let (cert, leaves) = fixture();
-        let body = cert.encode();
+        let body = cert.encode().unwrap();
         let lines: Vec<&str> = body.lines().collect();
         assert_eq!(lines[0], "lora-cert/1");
         assert_eq!(lines[1], format!("root {}", merkle::root(&leaves).hex()));
@@ -247,7 +272,7 @@ mod tests {
         let (mut cert, leaves) = fixture();
         cert.coverage.disposed.insert(leaves[0], DispKind::Chatter);
         cert.coverage.disposed.insert(leaves[2], DispKind::Question);
-        let body = cert.encode();
+        let body = cert.encode().unwrap();
         assert!(body.lines().count() > 10);
         for line in body.lines() {
             assert!(
@@ -263,7 +288,7 @@ mod tests {
     #[test]
     fn certificate_holds_no_source_text() {
         let (cert, _) = fixture();
-        let body = cert.encode();
+        let body = cert.encode().unwrap();
         for word in [
             "quokka", "alpha", "wombat", "beta", "numbat", "gamma", "f.md",
         ] {
@@ -273,8 +298,8 @@ mod tests {
 
     #[test]
     fn encoding_is_deterministic() {
-        let first = fixture().0.encode();
-        let second = fixture().0.encode();
+        let first = fixture().0.encode().unwrap();
+        let second = fixture().0.encode().unwrap();
         assert_eq!(first, second);
     }
 
@@ -285,7 +310,7 @@ mod tests {
         cert.coverage.disposed.insert(leaves[0], DispKind::Chatter);
         cert.coverage.disposed.insert(leaves[1], DispKind::Context);
         cert.coverage.disposed.insert(leaves[2], DispKind::Question);
-        let body = cert.encode();
+        let body = cert.encode().unwrap();
         assert!(body.contains("disposed chatter=1 context=1 question=1 superseded-by=0\n"));
         assert!(body.contains(&format!("disp {} chatter\n", leaves[0].hex())));
         assert!(body.contains(&format!("disp {} context\n", leaves[1].hex())));
@@ -311,14 +336,14 @@ mod tests {
         cert.quotes
             .links
             .insert("also bad".into(), BTreeSet::from([Id([1; 32])]));
-        let body = cert.encode();
+        let body = cert.encode().unwrap();
         assert!(!body.contains("words") && !body.contains("also bad"));
     }
 
     #[test]
     fn signed_form_appends_signer_and_signature_over_the_tagged_body() {
         let (cert, _) = fixture();
-        let body = cert.encode();
+        let body = cert.encode().unwrap();
         let signer = TestSigner {
             key: b"synthetic-signing-key".to_vec(),
         };
@@ -333,7 +358,7 @@ mod tests {
 
     #[test]
     fn a_different_key_gives_a_different_signature() {
-        let body = fixture().0.encode();
+        let body = fixture().0.encode().unwrap();
         let a = sign(
             &body,
             &TestSigner {
