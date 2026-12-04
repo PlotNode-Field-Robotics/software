@@ -1,0 +1,28 @@
+# E-G1 variant (throwaway branch only, never main): the only job asks for a
+# runner label that does not exist, so the run stays queued until cancelled.
+# Same name and triggers as evidence.yml. See PLAN.md.
+name: GAMES evidence
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: ["wip/**"]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash # -eo pipefail
+
+concurrency:
+  group: evidence-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  evidence:
+    runs-on: ubuntu-24.04-e-g1-no-such-runner
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: echo never runs
