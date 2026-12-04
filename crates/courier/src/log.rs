@@ -731,55 +731,57 @@ mod tests {
 
     #[test]
     fn the_flag_is_set_once_when_the_log_is_created() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = tmp("seal");
-        // A stand-in chflags that records its arguments.
-        let rec = d.join("args.txt");
-        let ok = d.join("chflags-ok");
-        fs::write(
-            &ok,
-            format!("#!/bin/sh\necho \"$@\" >> {}\n", rec.display()),
-        )
-        .unwrap();
-        let bad = d.join("chflags-bad");
-        fs::write(&bad, "#!/bin/sh\nexit 1\n").unwrap();
-        for f in [&ok, &bad] {
-            fs::set_permissions(f, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let p = d.join("published.log");
-        let sha = sha256_hex(b"r");
-        let ev = Event::Blocked {
-            findings: 1,
-            request_sha256: &sha,
-        };
-        assert_eq!(append(&p, 1, &ev, Some(&ok)).unwrap(), None);
-        assert_eq!(
-            fs::read_to_string(&rec).unwrap(),
-            format!("uappend {}\n", p.display())
-        );
-        // Only on creation.
-        assert_eq!(append(&p, 2, &ev, Some(&ok)).unwrap(), None);
-        assert_eq!(fs::read_to_string(&rec).unwrap().lines().count(), 1);
-        let q = d.join("other.log");
-        let w = append(&q, 1, &ev, Some(&bad)).unwrap();
-        assert_eq!(
-            w.as_deref(),
-            Some("could not set the append-only flag on published.log")
-        );
-        assert_eq!(verify(&q).unwrap().lines, 1, "the line is written anyway");
-        let r = d.join("third.log");
-        assert!(
-            append(&r, 1, &ev, Some(&d.join("missing")))
-                .unwrap()
-                .is_some()
-        );
-        assert_eq!(append(&d.join("fourth.log"), 1, &ev, None).unwrap(), None);
-        assert_eq!(
-            set_append_only(&p, &bad).as_deref(),
-            Some("could not set the append-only flag on published.log")
-        );
-        assert_eq!(set_append_only(&p, &ok), None);
-        fs::remove_dir_all(&d).unwrap();
+        crate::bounded::run(|| {
+            use std::os::unix::fs::PermissionsExt;
+            let d = tmp("seal");
+            // A stand-in chflags that records its arguments.
+            let rec = d.join("args.txt");
+            let ok = d.join("chflags-ok");
+            fs::write(
+                &ok,
+                format!("#!/bin/sh\necho \"$@\" >> {}\n", rec.display()),
+            )
+            .unwrap();
+            let bad = d.join("chflags-bad");
+            fs::write(&bad, "#!/bin/sh\nexit 1\n").unwrap();
+            for f in [&ok, &bad] {
+                fs::set_permissions(f, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let p = d.join("published.log");
+            let sha = sha256_hex(b"r");
+            let ev = Event::Blocked {
+                findings: 1,
+                request_sha256: &sha,
+            };
+            assert_eq!(append(&p, 1, &ev, Some(&ok)).unwrap(), None);
+            assert_eq!(
+                fs::read_to_string(&rec).unwrap(),
+                format!("uappend {}\n", p.display())
+            );
+            // Only on creation.
+            assert_eq!(append(&p, 2, &ev, Some(&ok)).unwrap(), None);
+            assert_eq!(fs::read_to_string(&rec).unwrap().lines().count(), 1);
+            let q = d.join("other.log");
+            let w = append(&q, 1, &ev, Some(&bad)).unwrap();
+            assert_eq!(
+                w.as_deref(),
+                Some("could not set the append-only flag on published.log")
+            );
+            assert_eq!(verify(&q).unwrap().lines, 1, "the line is written anyway");
+            let r = d.join("third.log");
+            assert!(
+                append(&r, 1, &ev, Some(&d.join("missing")))
+                    .unwrap()
+                    .is_some()
+            );
+            assert_eq!(append(&d.join("fourth.log"), 1, &ev, None).unwrap(), None);
+            assert_eq!(
+                set_append_only(&p, &bad).as_deref(),
+                Some("could not set the append-only flag on published.log")
+            );
+            assert_eq!(set_append_only(&p, &ok), None);
+            fs::remove_dir_all(&d).unwrap();
+        });
     }
 
     #[test]
