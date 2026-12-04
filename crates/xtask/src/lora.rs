@@ -1459,15 +1459,15 @@ mod tests {
             assert!(!rep.findings.is_empty(), "{what}");
             assert_eq!(rep.findings.len(), 1, "{what}");
         }
-        // Order: leaf after disp, idea before disp.
+        // Order: a leaf line after the disp lines.
         let leaf_line = good
             .lines()
             .find(|l| l.starts_with("leaf "))
             .unwrap()
             .to_string();
         let moved = good.replacen(&format!("{leaf_line}\n"), "", 1).replacen(
-            "\ndisp ",
-            &format!("\n{leaf_line}\ndisp "),
+            "\nidea ",
+            &format!("\n{leaf_line}\nidea "),
             1,
         );
         assert!(parse(moved.as_bytes()).is_err());
