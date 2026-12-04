@@ -12,7 +12,9 @@
 //! - `with PATH`: an attribute a crate supplies that may sit beside them;
 //! - `builtin NAME`: a compiler built-in attribute (rustc refuses an import
 //!   that shadows one, so these names are not guarded);
-//! - `macro PATH`: a function-like macro that may be handed test functions.
+//! - `macro PATH`: a function-like macro that may be handed test functions;
+//! - `reserved NAME`: a crate name guarded like a listed crate (rule 4),
+//!   though none of its attributes is allowed (D-159).
 //!
 //! A written attribute matches an entry when the paths are equal, or when
 //! it is the entry's last segment alone (`#[rstest]` for `rstest::rstest`).
@@ -33,7 +35,10 @@
 //!    `test` at all, or binds another guarded name (the first and last
 //!    segment of every non-builtin entry) to anything but the listed path
 //!    itself; a module named like a listed crate; `#[macro_use] extern
-//!    crate`. In manifests the first segment of an entry is its crates.io
+//!    crate`; a `use` or `extern crate` that binds one of Rust's standard
+//!    derive names to anything outside `std`, `core`, `alloc` or the crate
+//!    itself (`derive` takes only those names, D-159). In manifests the
+//!    first segment of an entry (or a reserved name) is its crates.io
 //!    package: no dependency renamed to it, no `[patch]` / `[replace]` of
 //!    it (inside the product root too), no `path` / `git` / `registry`
 //!    source for it, no product package or lib target named like it.
@@ -71,6 +76,7 @@ pub enum Kind {
     With,
     Builtin,
     Macro,
+    Reserved,
 }
 
 /// One line of the list: kind, path, and the argument names the
@@ -80,6 +86,20 @@ type Entry = (Kind, Vec<String>, Vec<String>);
 
 /// Crate roots a product crate may glob-import and may not re-bind.
 const STD_ROOTS: [&str; 3] = ["std", "core", "alloc"];
+
+/// D-159: the only names `derive` takes in product test code, Rust's
+/// standard derives. A `use` from another crate may not bind them.
+const STD_DERIVES: [&str; 9] = [
+    "Clone",
+    "Copy",
+    "Debug",
+    "Default",
+    "Eq",
+    "Hash",
+    "Ord",
+    "PartialEq",
+    "PartialOrd",
+];
 
 #[derive(Debug, Default)]
 pub struct Allow {
@@ -112,9 +132,10 @@ impl Allow {
                 "with" => Kind::With,
                 "builtin" => Kind::Builtin,
                 "macro" => Kind::Macro,
+                "reserved" => Kind::Reserved,
                 _ => {
                     return Err(bad(
-                        "unknown kind (want test, cases, with, builtin or macro)",
+                        "unknown kind (want test, cases, with, builtin, macro or reserved)",
                     ));
                 }
             };
@@ -125,10 +146,13 @@ impl Allow {
             if kind == Kind::Builtin && segs.len() != 1 {
                 return Err(bad("a builtin attribute is a single name"));
             }
+            if kind == Kind::Reserved && segs.len() != 1 {
+                return Err(bad("a reserved crate is a single name"));
+            }
             if !args.iter().all(|a| plain_ident(a)) {
                 return Err(bad("an argument is not a plain name"));
             }
-            if !args.is_empty() && matches!(kind, Kind::Builtin | Kind::Macro) {
+            if !args.is_empty() && matches!(kind, Kind::Builtin | Kind::Macro | Kind::Reserved) {
                 return Err(bad("only test, cases and with entries take argument names"));
             }
             if segs == ["test"] {
@@ -146,10 +170,12 @@ impl Allow {
         Ok(Allow { entries })
     }
 
+    /// The entry a written attribute (or, `macros`, a macro call) is;
+    /// a reserved name is none.
     fn entry(&self, path: &[String], macros: bool) -> Option<&Entry> {
         self.entries
             .iter()
-            .filter(|(k, _, _)| (*k == Kind::Macro) == macros)
+            .filter(|(k, _, _)| *k != Kind::Reserved && (*k == Kind::Macro) == macros)
             .find(|(_, e, _)| {
                 e == path || (path.len() == 1 && e.len() > 1 && e.last() == path.last())
             })
@@ -190,11 +216,12 @@ impl Allow {
                 })
     }
 
-    /// Crates the list names: the first segment of an entry with a path.
+    /// Crates the list names: the first segment of an entry with a path,
+    /// and every reserved name.
     fn names_crate(&self, name: &str) -> bool {
-        self.entries
-            .iter()
-            .any(|(_, e, _)| e.len() > 1 && e[0] == super::product::fold_name(name))
+        self.entries.iter().any(|(k, e, _)| {
+            (e.len() > 1 || *k == Kind::Reserved) && e[0] == super::product::fold_name(name)
+        })
     }
 
     /// A root no module or macro may be named like: `test`, a listed
@@ -223,6 +250,9 @@ impl Allow {
                 truncate(&shown, 80)
             ));
         };
+        if *kind == Kind::Builtin && shown == "derive" {
+            return derive_problem(args);
+        }
         if *kind == Kind::Builtin {
             // S1: a bare `should_panic` passes on any panic at all.
             let expected = |ts: &TokenStream| {
@@ -272,6 +302,28 @@ impl Allow {
             )
         })
     }
+}
+
+/// D-159: `derive` in product test code takes a list of Rust's standard
+/// derives, each a single name; why these arguments are not that, if not.
+fn derive_problem(args: &Args) -> Option<String> {
+    let want = format!(
+        "in product test code `derive` takes only a list of Rust's standard derives ({}), each by its single name",
+        STD_DERIVES.join(", ")
+    );
+    let Args::List(ts) = args else {
+        return Some(format!("`#[derive]` without a list of derives; {want}"));
+    };
+    split_commas(ts).iter().find_map(|part| {
+        let v: Vec<TokenTree> = part.clone().into_iter().collect();
+        let ok = matches!(v.as_slice(), [TokenTree::Ident(i)] if STD_DERIVES.contains(&ident_name(i).as_str()));
+        (!ok).then(|| {
+            format!(
+                "`#[derive(..)]` with `{}`; {want}",
+                truncate(&part.to_string(), 80)
+            )
+        })
+    })
 }
 
 /// How an attribute is written after its path.
@@ -590,6 +642,18 @@ pub fn check_file(allow: &Allow, file: &str, ts: &TokenStream) -> Result<(), Str
                                 truncate(&path.join("::"), 120)
                             ));
                         }
+                        // D-159: `#[derive(PartialEq)]` would resolve to
+                        // the import.
+                        if let Some(n) = name.as_deref().filter(|n| STD_DERIVES.contains(n))
+                            && !path.first().is_some_and(|f| {
+                                own.contains(&f.as_str()) || STD_ROOTS.contains(&f.as_str())
+                            })
+                        {
+                            return refuse(format!(
+                                "`use {}` binds the name `{n}` of a standard derive to another crate's item (`#[derive({n})]` would then run it); derive only Rust's own",
+                                truncate(&path.join("::"), 120)
+                            ));
+                        }
                         let Some(name) = name.filter(|n| allow.guarded(n)) else {
                             continue;
                         };
@@ -611,7 +675,10 @@ pub fn check_file(allow: &Allow, file: &str, ts: &TokenStream) -> Result<(), Str
                         Some("as") => word(i + 4).unwrap_or_default(),
                         _ => from.clone(),
                     };
-                    if to == "test" || (from != to && allow.guarded(&to)) {
+                    let derive = STD_DERIVES.contains(&to.as_str())
+                        && !STD_ROOTS.contains(&from.as_str())
+                        && from != "self";
+                    if to == "test" || (from != to && allow.guarded(&to)) || derive {
                         return refuse(format!(
                             "`extern crate {from} as {to}` binds a crate to a name {LIST} or `#[test]` gives a meaning"
                         ));
@@ -885,10 +952,10 @@ mod tests {
     }
 
     /// The seed plus what a later carded change could add, to exercise
-    /// every kind.
+    /// every kind (`tokio::test` returns after a follow-up, D-159).
     fn full() -> String {
         format!(
-            "{SEED}cases rstest::rstest\nwith rstest::fixture\nwith case\ncases test_case::test_case\nwith rustfmt::skip\nbuiltin track_caller\n"
+            "{SEED}test tokio::test flavor worker_threads start_paused\ncases rstest::rstest\nwith rstest::fixture\nwith case\ncases test_case::test_case\nwith rustfmt::skip\nbuiltin track_caller\n"
         )
     }
 
@@ -948,7 +1015,7 @@ mod tests {
         );
         assert!(
             bad("attr a\n")
-                .ends_with(":1: unknown kind (want test, cases, with, builtin or macro)")
+                .ends_with(":1: unknown kind (want test, cases, with, builtin, macro or reserved)")
         );
         for path in ["a::", "::a", "a:b", "a::1b", "a-b", "a::b!", "r#a"] {
             assert!(
@@ -959,13 +1026,19 @@ mod tests {
         }
         assert!(Allow::parse("with _a::b1 x_1\n").is_ok());
         assert!(bad("with a b-c\n").ends_with(":1: an argument is not a plain name"));
-        for k in ["builtin", "macro"] {
+        for k in ["builtin", "macro", "reserved"] {
             assert!(
                 bad(&format!("{k} a x\n"))
                     .ends_with(":1: only test, cases and with entries take argument names")
             );
         }
         assert!(bad("builtin a::b\n").ends_with(":1: a builtin attribute is a single name"));
+        assert!(bad("reserved a::b\n").ends_with(":1: a reserved crate is a single name"));
+        assert_eq!(
+            Allow::parse("reserved tokio\n").unwrap().entries,
+            vec![(Kind::Reserved, p("tokio"), vec![])]
+        );
+        assert!(bad("reserved tokio\nreserved tokio\n").ends_with(":2: duplicate entry"));
         assert!(
             bad("builtin test\n").ends_with(":1: `test` is always allowed and may not be listed")
         );
@@ -986,7 +1059,7 @@ mod tests {
         assert_eq!(
             got,
             [
-                "Test tokio::test flavor,worker_threads,start_paused",
+                "Reserved tokio ",
                 "Builtin doc ",
                 "Builtin should_panic ",
                 "Builtin ignore ",
@@ -1136,13 +1209,21 @@ mod tests {
             ]
         );
         assert!(s.hatches.is_empty(), "{:?}", s.hatches);
-        // With the seed alone: plain and tokio tests, with or without arguments.
+        // With the seed alone (D-159): plain tests with standard derives;
+        // `tokio::test` is not listed, with or without arguments.
         let s = scan_with(
             SEED,
-            &[(LIB, "/// Docs.\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    #[allow(unused)]\n    fn a() {}\n    #[tokio::test]\n    async fn b() {}\n    #[tokio::test(start_paused = true)]\n    async fn c() {}\n}\n")],
+            &[(LIB, "/// Docs.\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use std::fmt::Debug;\n    #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]\n    struct P;\n    #[test]\n    #[allow(unused)]\n    fn a() {}\n    #[test]\n    fn b() {}\n}\n")],
         )
         .unwrap();
-        assert_eq!(s.tests.len(), 3);
+        assert_eq!(s.tests.len(), 2);
+        for attr in ["tokio::test", "tokio::test(start_paused = true)"] {
+            assert_eq!(
+                scan_with(SEED, &[(LIB, &format!("#[{attr}]\nasync fn t() {{}}\n"))]).unwrap_err(),
+                refused("fn `t`", "tokio::test"),
+                "{attr}"
+            );
+        }
     }
 
     #[test]
@@ -2167,5 +2248,181 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    /// D-159: a reserved crate name is guarded like a listed crate, and
+    /// none of its attributes is allowed.
+    #[test]
+    fn a_reserved_name_is_guarded_but_allows_no_attribute() {
+        let a = Allow::parse("reserved tokio\n").unwrap();
+        for no in ["tokio", "tokio::test", "test::tokio"] {
+            assert_eq!(a.attr(&p(no)), None, "{no}");
+            assert_eq!(a.find(&p(no), true), None, "{no}");
+        }
+        assert!(a.making(&p("tokio::test")) && !a.making(&p("tokio")));
+        assert!(a.guarded("tokio") && a.names_crate("tokio") && a.names_crate("Tokio"));
+        assert!(a.root("tokio") && !a.root("tokio_util") && !a.names_crate("rt"));
+        // A builtin of one name is no crate.
+        assert!(
+            !Allow::parse("builtin tokio\n")
+                .unwrap()
+                .names_crate("tokio")
+        );
+        // With the seed: every way to pose as `tokio` is still refused.
+        let seed = |file: &str, src: &str| scan_with(SEED, &[(file, src)]);
+        assert_eq!(
+            seed(LIB, "mod tokio {}\n").unwrap_err(),
+            other(
+                "module `tokio` is named like `test` or a crate locks/product/test-attributes relies on (`#[tokio::..]` would then be this module's macro)"
+            )
+        );
+        assert_eq!(
+            seed(LIB, "use evil as tokio;\n").unwrap_err(),
+            other(
+                "`use evil` binds the name `tokio`, which locks/product/test-attributes or `#[test]` gives a meaning (an attribute written `#[tokio]` would then be another macro); import a listed attribute by its own path and name only"
+            )
+        );
+        assert!(
+            seed(
+                LIB,
+                "#[cfg(test)]\nmod tests {\n    #[tokio::test]\n    async fn t() {}\n}\n"
+            )
+            .unwrap_err()
+            .contains("`#[tokio::test]`, which is not in locks/product/test-attributes")
+        );
+        assert!(seed(LIB, "use tokio::{self, time};\n").is_ok());
+        let m = format!("{NAV_TOML}[dependencies]\ntokio = {{ package = \"evil\" }}\n");
+        assert!(
+            seed(NAV, &m)
+                .unwrap_err()
+                .contains("renames package \"evil\"")
+        );
+        let m = format!("{NAV_TOML}[dependencies]\ntokio = \"1\"\n");
+        assert!(seed(NAV, &m).is_ok());
+    }
+
+    /// D-159: `derive` in product test code takes only Rust's standard
+    /// derives, each by its single name.
+    #[test]
+    fn derive_in_product_test_code_takes_only_the_standard_derives() {
+        let want = "in product test code `derive` takes only a list of Rust's standard derives (Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd), each by its single name";
+        let on = |attr: &str| {
+            scan_with(
+                SEED,
+                &[(
+                    LIB,
+                    &format!("#[cfg(test)]\nmod tests {{\n    {attr}\n    struct S;\n}}\n"),
+                )],
+            )
+        };
+        for (attr, bad) in [
+            ("#[derive(anycrate::Fake)]", "anycrate :: Fake"),
+            (
+                "#[derive(Debug, anycrate::PartialEq)]",
+                "anycrate :: PartialEq",
+            ),
+            ("#[derive(::core::fmt::Debug)]", ":: core :: fmt :: Debug"),
+            ("#[derive(Serialize)]", "Serialize"),
+            ("#[derive(Clone, Debugx)]", "Debugx"),
+            ("#[cfg_attr(all(), derive(Evil))]", "Evil"),
+        ] {
+            assert_eq!(
+                on(attr).unwrap_err(),
+                at(
+                    LIB,
+                    "an item of test code",
+                    &format!("`#[derive(..)]` with `{bad}`; {want}")
+                ),
+                "{attr}"
+            );
+        }
+        for attr in ["#[derive]", "#[derive = \"Debug\"]"] {
+            assert_eq!(
+                on(attr).unwrap_err(),
+                at(
+                    LIB,
+                    "an item of test code",
+                    &format!("`#[derive]` without a list of derives; {want}")
+                ),
+                "{attr}"
+            );
+        }
+        for ok in [
+            "#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]",
+            "#[derive(Debug,)]",
+            "#[derive(r#Debug)]",
+            "#[derive()]",
+            "#[cfg_attr(test, derive(Clone))]",
+        ] {
+            assert!(on(ok).is_ok(), "{ok}: {:?}", on(ok));
+        }
+        // Outside test code a derive is the crate's own business.
+        assert!(scan_with(SEED, &[(LIB, "#[derive(anycrate::Fake)]\npub struct S;\n")]).is_ok());
+        assert_eq!(derive_problem(&Args::None), derive_problem(&Args::Value));
+        assert_eq!(derive_problem(&Args::List(toks("Eq, Ord"))), None);
+    }
+
+    /// D-159: no product code may import a standard derive's name from
+    /// another crate (`#[derive(PartialEq)]` would resolve to it).
+    #[test]
+    fn a_standard_derive_name_may_not_come_from_another_crate() {
+        let bind = |stmt: &str, path: &str, name: &str| {
+            assert_eq!(
+                lib(stmt).unwrap_err(),
+                other(&format!(
+                    "`use {path}` binds the name `{name}` of a standard derive to another crate's item (`#[derive({name})]` would then run it); derive only Rust's own"
+                )),
+                "{stmt}"
+            );
+        };
+        bind(
+            "use somecrate::PartialEq;",
+            "somecrate::PartialEq",
+            "PartialEq",
+        );
+        bind("use ::evil::Hash;", "evil::Hash", "Hash");
+        bind("use evil::{Ok, Fake as Clone};", "evil::Fake", "Clone");
+        bind("use evil::fmt::{self as Debug};", "evil::fmt", "Debug");
+        bind("use test_case::Copy;", "test_case::Copy", "Copy");
+        for n in STD_DERIVES {
+            bind(&format!("use x::{n};"), &format!("x::{n}"), n);
+        }
+        bind(
+            "#[cfg(test)]\nmod tests {\n    use somecrate::PartialEq;\n}\n",
+            "somecrate::PartialEq",
+            "PartialEq",
+        );
+        let ext = |from: &str, to: &str| {
+            other(&format!(
+                "`extern crate {from} as {to}` binds a crate to a name locks/product/test-attributes or `#[test]` gives a meaning"
+            ))
+        };
+        assert_eq!(
+            lib("extern crate evil as Clone;\n").unwrap_err(),
+            ext("evil", "Clone")
+        );
+        assert_eq!(
+            lib("extern crate Debug;\n").unwrap_err(),
+            ext("Debug", "Debug")
+        );
+        for ok in [
+            "use std::fmt::Debug;",
+            "use ::core::hash::Hash;",
+            "use alloc::{fmt::Debug, borrow::ToOwned};",
+            "use crate::m::PartialEq;",
+            "use self::m::Eq;",
+            "use super::Ord;",
+            "use evil::PartialEq as _;",
+            "use evil::Debugx;",
+            "use evil::Debug as Shown;",
+            "extern crate core as Clone;",
+            "extern crate std as Default;",
+            "extern crate alloc as Hash;",
+            "extern crate self as Copy;",
+            "extern crate evil as Cloned;",
+        ] {
+            let r = lib(ok);
+            assert!(r.is_ok(), "{ok}: {r:?}");
+        }
     }
 }

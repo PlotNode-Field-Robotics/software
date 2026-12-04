@@ -461,9 +461,14 @@ mod tests {
         "flynnos/Cargo.toml",
         "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"2\"\n",
     );
+    /// The seed plus `tokio::test`, as a later carded change could list it
+    /// again (D-159).
     const LIST: (&str, &str) = (
         crate::rustsrc::testattr::LIST,
-        include_str!("../../../../locks/product/test-attributes"),
+        concat!(
+            include_str!("../../../../locks/product/test-attributes"),
+            "test tokio::test flavor worker_threads start_paused\n"
+        ),
     );
     const NAV: &str = "flynnos/crates/nav/Cargo.toml";
     const NAV_LIB: (&str, &str) = ("flynnos/crates/nav/src/lib.rs", "pub fn n() {}\n");

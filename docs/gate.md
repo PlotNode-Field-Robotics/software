@@ -679,18 +679,25 @@ scan reads both workspaces from git as data. Rules:
 - `product-test-attribute` (D-153): a product test function, test code, and
   every module, `mod x;` declaration and file around them may carry only
   `#[test]` and the attributes named in the carded list
-  `locks/product/test-attributes`. The list starts with `tokio::test`
-  (arguments `flavor`, `worker_threads`, `start_paused` only; never
-  `crate = ".."`, which swaps the runtime) and compiler built-ins that
-  change no test (`doc`, `should_panic`, `ignore`, `cfg`, `allow`,
-  `expect`, `deny`, `warn`, `forbid`, `no_std`, `derive`, `repr`, `inline`,
-  `must_use`). `cfg_attr(..)` and `unsafe(..)` are read through. Using a
+  `locks/product/test-attributes`. The list starts with no crate's
+  attribute (D-159: product tests use plain `#[test]`; `tokio::test`
+  returns in a carded change once each dependency's lib name is bound from
+  cargo metadata resolve data, because a crates.io package with
+  `[lib] name = "tokio"` evades the manifest and Cargo.lock text checks).
+  It names `tokio` as `reserved`: guarded like a listed crate, none of its
+  attributes allowed. It also lists compiler built-ins that change no test
+  (`doc`, `should_panic`, `ignore`, `cfg`, `allow`, `expect`, `deny`,
+  `warn`, `forbid`, `no_std`, `derive`, `repr`, `inline`, `must_use`);
+  `derive` takes only Rust's standard derives (`Clone`, `Copy`, `Debug`,
+  `Default`, `Eq`, `Hash`, `Ord`, `PartialEq`, `PartialOrd`), each by its
+  single name. `cfg_attr(..)` and `unsafe(..)` are read through. Using a
   listed attribute needs no card; adding a line does. The same rule refuses
   rebinding a listed name: a `use` or `extern crate` that binds `test` or a
-  listed crate root, a module named like one, `#[macro_use] extern crate`,
-  external-crate glob imports into modules that hold tests, and in
-  manifests a rename, `[patch]`, `[replace]` or non-crates.io source of a
-  listed crate;
+  listed or reserved crate root, or binds a standard derive's name from
+  outside `std`, `core`, `alloc` and the crate itself, a module named like
+  a crate root, `#[macro_use] extern crate`, external-crate glob imports
+  into modules that hold tests, and in manifests a rename, `[patch]`,
+  `[replace]` or non-crates.io source of a listed or reserved crate;
 - `should-panic-removed`: `#[should_panic]` taken off a product test that
   stays. Each product `#[should_panic(expected = "..")]` is an escape hatch
   of kind `should-panic` in `locks/escape-hatches.lock` (adding or changing
