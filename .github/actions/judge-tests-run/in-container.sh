@@ -15,7 +15,9 @@
 #          with `--manifest-path`: cargo then reads no config, and rustup no
 #          toolchain file, below the product root. The container has the
 #          product's own cargo caches, target and metadata directory and none
-#          of the gate's (action.yml).
+#          of the gate's (action.yml). product-fetch also writes the
+#          product's `cargo metadata` with resolve data to $SEALED_META
+#          (its own directory, which no later container mounts).
 #   baseline
 #          D-156: build main's probe crate ($SEALED_SRC, written by the
 #          action) from the product's tree ($SEALED_TREE), as product-build
@@ -54,6 +56,14 @@ case "${1:-}" in
   product-fetch)
     cargo fetch --locked --manifest-path "$SEALED_PRODUCT/Cargo.toml"
     echo "cargo fetch (product) exit: $?"
+    # The product's metadata WITH resolve data (no --no-deps): the name
+    # each product crate sees each dependency under, bound by main's xtask
+    # to a crates.io package (check-tests --product-metadata). Made here,
+    # where no PR build code runs, into a directory no later container
+    # mounts.
+    cargo metadata --manifest-path "$SEALED_PRODUCT/Cargo.toml" --format-version 1 \
+      --all-features --locked --offline > "$SEALED_META/metadata.json"
+    echo "cargo metadata (product, resolve) exit: $?"
     ;;
   product-build)
     cd "$SEALED_SRC" || exit 2

@@ -84,6 +84,7 @@ const USAGE: &str = "usage: xtask <command> [options]
   check-tests --list LIST.json --junit JUNIT.xml --git-dir DIR --base SHA --head SHA
               [--mutants DIR [--mutants-shards N] | --no-mutants] [--packages P1,P2]
               [--product-list LIST.json --product-junit JUNIT.xml] [--product-inspect INSPECT.json]
+              [--product-metadata METADATA.json]
                 (results, plus the source state: test inventory, escape hatches, mutants;
                  D-115: the PR judge passes --no-mutants, the nightly on main mutates.
                  D-147: --product-*: the product workspace's own report; each workspace's
@@ -92,7 +93,10 @@ const USAGE: &str = "usage: xtask <command> [options]
                  the inspection of the built product test programs; refused or
                  uninspected programs are refused, rule product-binary. D-157: a product
                  test passes only with libtest's own success line in its output,
-                 rule product-libtest-line)
+                 rule product-libtest-line. --product-metadata: the product's cargo
+                 metadata with resolve data; the names each product crate sees its
+                 dependencies under are bound to crates.io packages, rule
+                 product-test-attribute; missing for a product tree: product-evidence)
   inventory --git-dir DIR --rev SHA --tests-out F --escapes-out F
                 (write locks/tests.lock and locks/escape-hatches.lock for that commit)
   mutants-plan --git-dir DIR --base SHA --head SHA --out-dir DIR
@@ -1124,6 +1128,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 "product-list",
                 "product-junit",
                 "product-inspect",
+                "product-metadata",
             ];
             usage(a.only(&known, 0))?;
             // Unusable evidence is reported, not returned early: the source
@@ -1183,6 +1188,12 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                         .opts
                         .get("product-inspect")
                         .map_or(evidence::Inspection::Absent, |f| read_inspection(f)),
+                    metadata: a
+                        .opts
+                        .get("product-metadata")
+                        .map_or(evidence::Metadata::Absent, |f| {
+                            read_metadata(f, &head.tree, &product_packages)
+                        }),
                     expected: &product_binaries,
                 },
             );
@@ -1650,6 +1661,31 @@ fn read_inspection(path: &str) -> evidence::Inspection {
     }) {
         Ok(r) => evidence::Inspection::Report(r),
         Err(e) => evidence::Inspection::Unusable(e),
+    }
+}
+
+/// The product's `cargo metadata` with resolve data, read against the
+/// judged tree's test-attribute list; absent when the file is.
+fn read_metadata(
+    path: &str,
+    tree: &rustsrc::Tree,
+    product: &std::collections::BTreeSet<String>,
+) -> evidence::Metadata {
+    use rustsrc::testattr;
+    if !Path::new(path).exists() {
+        return evidence::Metadata::Absent;
+    }
+    // A tree with product packages and no usable list fails the scan
+    // before this is read; an empty list binds only the compiler's names.
+    let allow = tree
+        .get(testattr::LIST)
+        .and_then(|t| testattr::Allow::parse(t).ok())
+        .unwrap_or_default();
+    match read(path).and_then(|t| {
+        testattr::check_metadata(&allow, &t, product).map_err(|e| format!("{path}: {e}"))
+    }) {
+        Ok(bad) => evidence::Metadata::Checked(bad),
+        Err(e) => evidence::Metadata::Unusable(e),
     }
 }
 

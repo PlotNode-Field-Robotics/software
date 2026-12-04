@@ -132,6 +132,7 @@ impl Repo {
 const LOCK_MISSING: &str = "product-lock-missing: the tree has a product workspace (flynnos/) without a Cargo.lock at its root: the judge fetches and builds it --locked, so the lock file must be committed";
 const EVIDENCE_MISSING: &str = "product-evidence: the tree has a product workspace (flynnos/) but the tests-run evidence holds no product report (its fetch or build did not finish)";
 const INSPECT_MISSING: &str = "product-binary: the tree has a product workspace (flynnos/) but the tests-run evidence holds no inspection of its test programs (D-156)";
+const METADATA_MISSING: &str = "product-evidence: the tree has a product workspace (flynnos/) but the tests-run evidence holds no product metadata (cargo metadata from the product fetch), so the names its crates see their dependencies under cannot be bound";
 
 #[test]
 fn a_tree_without_a_product_workspace_is_judged_as_before() {
@@ -193,7 +194,12 @@ fn a_product_workspace_needs_its_lock_file_and_its_own_report() {
     assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
     assert_eq!(
         errors(&o),
-        [LOCK_MISSING, INSPECT_MISSING, EVIDENCE_MISSING]
+        [
+            LOCK_MISSING,
+            INSPECT_MISSING,
+            METADATA_MISSING,
+            EVIDENCE_MISSING
+        ]
     );
     assert!(!o.stdout.contains("tests passed"), "{}", o.stdout);
     // The lock rule is the tree's state: it holds for a scoped check too.
@@ -203,7 +209,10 @@ fn a_product_workspace_needs_its_lock_file_and_its_own_report() {
     for extra in [&with[..], &[]] {
         let o = r.check(&r.locked, extra);
         assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
-        assert_eq!(errors(&o), [INSPECT_MISSING, EVIDENCE_MISSING]);
+        assert_eq!(
+            errors(&o),
+            [INSPECT_MISSING, METADATA_MISSING, EVIDENCE_MISSING]
+        );
     }
     // A check scoped to gate packages (RINZLER's zoo) does not demand it.
     let o = r.check(&r.locked, &["--packages", "demo"]);
@@ -221,6 +230,7 @@ fn a_product_workspace_needs_its_lock_file_and_its_own_report() {
         errors(&o),
         [
             INSPECT_MISSING.to_string(),
+            METADATA_MISSING.to_string(),
             format!(
                 "product-evidence: product test evidence unusable: nextest list: bad JSON: {}",
                 serde_json::from_str::<serde_json::Value>("{").unwrap_err()
@@ -239,7 +249,10 @@ fn a_product_workspace_needs_its_lock_file_and_its_own_report() {
     let o = r.check(&r.locked, &with_inspect);
     assert_eq!(
         errors(&o),
-        ["product-evidence: product workspace: no tests"]
+        [
+            METADATA_MISSING,
+            "product-evidence: product workspace: no tests"
+        ]
     );
     // D-156: refused programs, and one the scan does not know.
     put(
@@ -253,6 +266,7 @@ fn a_product_workspace_needs_its_lock_file_and_its_own_report() {
         [
             "product-binary: evil: entry point is not libtest's main: x (D-156)",
             "product-binary: evil: in the run's binary list, but not a test program of a product package the source scan knows (D-156)",
+            METADATA_MISSING,
             "product-evidence: product workspace: no tests",
         ]
     );
@@ -298,6 +312,7 @@ fn a_report_counts_for_its_own_workspace_only() {
         [
             "product-libtest-line: demo tests::adds: passed by its exit status, but its captured output does not end with libtest's own success line (D-157)",
             INSPECT_MISSING,
+            METADATA_MISSING,
             "evidence-wrong-workspace: the product run reports a test of demo, which is not a product package: demo tests::adds (a workspace's tests count only from its own run)",
             "product-evidence: product workspace: test not passed (Failed): demo tests::adds",
             "test-not-run: test in the source was not run (not compiled: cfg, target or manifest settings?): demo tests::adds",
@@ -393,6 +408,142 @@ fn inspect_programs_reports_each_program() {
     let o = xtask(&["inspect-programs", "--baseline", x]);
     assert_eq!(o.code, Some(2), "{}{}", o.stdout, o.stderr);
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The real `cargo metadata` fixtures (see rustsrc::testattr's test).
+const METADATA: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/product-metadata"
+);
+
+/// A product workspace of two crates, `nav` (one test, depending on `rt`
+/// by path, `nav_toml_extra` added to its manifest, `test_attr` on its
+/// test) and `rt`, committed on top of the gate-only commit, with every
+/// product report a clean run writes: the test passed with libtest's own
+/// lines, both lib programs inspected.
+fn product_head(r: &Repo, nav_toml_extra: &str, test_attr: &str) -> String {
+    let root = &r.root;
+    let git = |args: &[&str]| flynn_testkit::git(root, args);
+    put(
+        root,
+        &format!("{PRODUCT_ROOT}/crates/nav/Cargo.toml"),
+        &format!(
+            "[package]\nname = \"nav\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[dependencies]\nrt = {{ path = \"../rt\" }}\n{nav_toml_extra}"
+        ),
+    );
+    put(
+        root,
+        &format!("{PRODUCT_ROOT}/crates/nav/src/lib.rs"),
+        &format!(
+            "pub fn twice(a: u32) -> u32 {{\n    a * 2\n}}\n\n#[cfg(test)]\nmod tests {{\n    {test_attr}#[test]\n    fn twice_works() {{\n        assert_eq!(super::twice(2), 4);\n    }}\n}}\n"
+        ),
+    );
+    put(
+        root,
+        &format!("{PRODUCT_ROOT}/crates/rt/Cargo.toml"),
+        "[package]\nname = \"rt\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    );
+    put(
+        root,
+        &format!("{PRODUCT_ROOT}/crates/rt/src/lib.rs"),
+        "pub fn run() {}\n",
+    );
+    put(
+        root,
+        "locks/product/test-attributes",
+        "builtin cfg\nreserved tokio\n",
+    );
+    git(&["add", "-A", PRODUCT_ROOT, "locks"]);
+    git(&["commit", "-qm", "product crates"]);
+    put(
+        root,
+        "ev/product/list.json",
+        r#"{"rust-suites":{"nav":{"status":"listed","testcases":{"tests::twice_works":{"ignored":false,"filter-match":{"status":"matches"}}}},"rt":{"status":"listed","testcases":{}}}}"#,
+    );
+    put(
+        root,
+        "ev/product/junit.xml",
+        "<testsuites><testcase name=\"tests::twice_works\" classname=\"nav\"><system-out>\nrunning 1 test\ntest tests::twice_works ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n</system-out></testcase></testsuites>",
+    );
+    put(
+        root,
+        "ev/product/inspect.json",
+        r#"{"programs":[{"binary_id":"nav","sha256":"00","refusals":[]},{"binary_id":"rt","sha256":"00","refusals":[]}],"millis":1}"#,
+    );
+    git(&["rev-parse", "HEAD"])
+}
+
+/// `check-tests` with every product report and `metadata`.
+fn check_product(r: &Repo, head: &str, metadata: &str) -> Out {
+    let (pl, pj, pi) = (
+        r.f("ev/product/list.json"),
+        r.f("ev/product/junit.xml"),
+        r.f("ev/product/inspect.json"),
+    );
+    r.check(
+        head,
+        &[
+            "--product-list",
+            &pl,
+            "--product-junit",
+            &pj,
+            "--product-inspect",
+            &pi,
+            "--product-metadata",
+            metadata,
+        ],
+    )
+}
+
+/// B2 (d) (D-159): the names product crates see their
+/// dependencies under come from cargo's resolve data, not from manifest
+/// text. The tree's manifests are the same in both runs; the second
+/// metadata is what cargo resolves when `rt` says `[lib] name = "tokio"`
+/// (as a crates.io or git dependency could, where no product manifest
+/// shows it).
+#[test]
+fn product_extern_names_are_bound_from_the_metadata() {
+    let r = Repo::new("xt-pw-meta");
+    let head = product_head(&r, "", "");
+    let o = check_product(&r, &head, &format!("{METADATA}/clean.json"));
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.trim_end().ends_with("check-tests: 2 tests passed"),
+        "{}",
+        o.stdout
+    );
+    let o = check_product(&r, &head, &format!("{METADATA}/lib-name-tokio.json"));
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    assert_eq!(
+        errors(&o),
+        [
+            "product-test-attribute: product package `nav` sees package `rt 0.1.0` (a path) under the name `tokio`, which is a crate locks/product/test-attributes names, and the package is not that crates.io package (bound from cargo metadata resolve data); refused"
+        ]
+    );
+    // Missing (the file the option names is not there) or unusable.
+    let o = check_product(&r, &head, &r.f("ev/product/metadata.json"));
+    assert_eq!(errors(&o), [METADATA_MISSING]);
+    put(&r.root, "ev/product/metadata.json", "[]");
+    let o = check_product(&r, &head, &r.f("ev/product/metadata.json"));
+    assert_eq!(
+        errors(&o),
+        [format!(
+            "product-evidence: the product metadata is unusable: {}: no `packages` array",
+            r.f("ev/product/metadata.json")
+        )]
+    );
+    // Metadata for a tree without a product workspace.
+    let o = r.check(
+        &r.plain,
+        &["--product-metadata", &format!("{METADATA}/clean.json")],
+    );
+    assert_eq!(
+        errors(&o),
+        [
+            "product-evidence: the tests-run evidence holds a product report, but the tree has no product workspace (flynnos/)"
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&r.root);
 }
 
 /// D-157: `product-results` counts a pass only with libtest's own line.

@@ -29,6 +29,11 @@
 # Cargo workspace under the product root) beside the gate's. It is fetched,
 # built and tested like the gate's, but apart from it and after it:
 #   product-fetch  as fetch, into the product's own registry and git cache;
+#                  then `cargo metadata` with resolve data (no PR build code
+#                  runs there) into a host directory no later container
+#                  mounts; its sha256 is logged and it is uploaded as
+#                  product/metadata.json (check-tests binds each product
+#                  crate's extern names from it);
 #   baseline       D-156: main's known-good test crate (written by the first
 #                  step), built by the same toolchain with no network and no
 #                  cache: the program the product's are compared with;
@@ -123,7 +128,7 @@ runs:
         # D-147: the product workspace's own tree, caches, build output and
         # metadata; D-156: the baseline test program's crate and output.
         mkdir -p "$W/product/src" "$W/product/registry" "$W/product/git" "$W/product/build" \
-          "$W/product/meta" "$W/product/target" "$W/baseline/src/src" "$W/baseline/target"
+          "$W/product/meta" "$W/product/target" "$W/product/fetch-meta" "$W/baseline/src/src" "$W/baseline/target"
         export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
         git -C "$W/src" init -q
         git -C "$W/src" -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" \
@@ -185,7 +190,8 @@ runs:
         # git/), which nothing trusted runs. The product's four (D-147) are
         # separate directories: no container mounts both sets.
         sudo chown -R 10001:10001 "$W/src" "$W/fetch-src" "$W/registry" "$W/git" "$W/build" "$W/meta"
-        sudo chown -R 10001:10001 "$W/product/src" "$W/product/registry" "$W/product/git" "$W/product/build" "$W/product/meta"
+        sudo chown -R 10001:10001 "$W/product/src" "$W/product/registry" "$W/product/git" "$W/product/build" "$W/product/meta" \
+          "$W/product/fetch-meta"
         sudo chown -R 10001:10001 "$W/baseline/src" "$W/baseline/target"
 
     - id: sandbox
@@ -268,10 +274,24 @@ runs:
         if [ "$have_product" = yes ]; then
           phase product-fetch 10m "$NETWORK" "${product_caches[@]}" "${dns[@]}" \
             --mount "type=bind,src=$W/fetch-src,dst=/src,readonly" \
-            -e "SEALED_PRODUCT=$product" \
+            --mount "type=bind,src=$W/product/fetch-meta,dst=/meta" \
+            -e "SEALED_PRODUCT=$product" -e SEALED_META=/meta \
             -e "RUSTUP_TOOLCHAIN=$toolchain" -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= \
             -e CARGO_BUILD_RUSTC_WRAPPER= -e CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER= \
             -e CARGO_BUILD_RUSTC=rustc
+          # The product's metadata with resolve data, from a container no PR
+          # build code ran in; no later container mounts fetch-meta/. A
+          # regular file only (no link a container could point elsewhere);
+          # its sha256 is logged before it is uploaded.
+          m="$W/product/fetch-meta/metadata.json"
+          mkdir -p "$W/result/product"
+          if [ -f "$m" ] && [ ! -L "$m" ] && [ "$(stat -c %s "$m")" -le 67108864 ]; then
+            cp --no-dereference -- "$m" "$W/result/product/metadata.json"
+            sha256sum "$W/result/product/metadata.json" | cut -d' ' -f1 > "$W/product-metadata.sha256"
+            echo "product metadata sha256: $(cat "$W/product-metadata.sha256")"
+          else
+            echo "::warning::product metadata missing or not a regular file; tests-check will fail closed"
+          fi
         fi
         # D-156: the baseline test program, from main's probe crate (first
         # step), built before any PR code runs, in a container of its own with

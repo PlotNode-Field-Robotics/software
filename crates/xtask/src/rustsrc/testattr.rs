@@ -989,6 +989,135 @@ pub fn check_lock(allow: &Allow, path: &str, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The two spellings of crates.io as a package source in `cargo metadata`.
+const CRATES_IO_SOURCES: [&str; 2] = [
+    "registry+https://github.com/rust-lang/crates.io-index",
+    "sparse+https://index.crates.io/",
+];
+
+/// B2 (d) (D-159): why a product crate may not see package
+/// `pkg` (from `source`, `None` for a path) under the extern name `ext`,
+/// if it may not.
+fn extern_problem(allow: &Allow, ext: &str, pkg: &str, source: Option<&str>) -> Option<String> {
+    if ext == "test" || ext == "proc_macro" || STD_ROOTS.contains(&ext) {
+        return Some("is the name of a compiler crate".to_string());
+    }
+    let crates_io = source.is_some_and(|s| CRATES_IO_SOURCES.contains(&s));
+    let same = super::product::fold_name(pkg) == super::product::fold_name(ext);
+    (allow.names_crate(ext) && !(crates_io && same))
+        .then(|| format!("is a crate {LIST} names, and the package is not that crates.io package"))
+}
+
+/// B2 (d) (D-159): the names each product crate sees its
+/// dependencies under, bound from `cargo metadata` resolve data (made in
+/// the product-fetch container, where no PR build code runs): what a
+/// manifest's text does not show (a dependency whose own `[lib] name` is
+/// `tokio`, a rename through `[workspace.dependencies]`, a target-specific
+/// table) is in it. `product`: the product packages the source scan knows;
+/// the metadata's workspace members must be exactly those. `Err`: the
+/// metadata is unusable; `Ok`: the refusals (rule [`RULE`], or
+/// product-evidence for the members).
+pub fn check_metadata(
+    allow: &Allow,
+    text: &str,
+    product: &std::collections::BTreeSet<String>,
+) -> Result<Vec<String>, String> {
+    use serde_json::Value;
+    let v: Value = serde_json::from_str(text).map_err(|e| format!("bad JSON: {e}"))?;
+    let s = |x: Option<&Value>, what: &str| -> Result<String, String> {
+        x.and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or(format!("{what} is not a string"))
+    };
+    let arr = |x: Option<&Value>, what: &str| -> Result<Vec<Value>, String> {
+        x.and_then(Value::as_array)
+            .cloned()
+            .ok_or(format!("no {what} array"))
+    };
+    // id -> (name, version, source)
+    let mut by_id: std::collections::BTreeMap<String, (String, String, Option<String>)> =
+        std::collections::BTreeMap::new();
+    for p in arr(v.get("packages"), "`packages`")? {
+        let source = match p.get("source") {
+            None | Some(Value::Null) => None,
+            x => Some(s(x, "a package source")?),
+        };
+        by_id.insert(
+            s(p.get("id"), "a package id")?,
+            (
+                s(p.get("name"), "a package name")?,
+                s(p.get("version"), "a package version")?,
+                source,
+            ),
+        );
+    }
+    let mut members = std::collections::BTreeSet::new();
+    for m in arr(v.get("workspace_members"), "`workspace_members`")? {
+        let id = s(Some(&m), "a workspace member id")?;
+        if !by_id.contains_key(&id) {
+            return Err(format!(
+                "workspace member {} is not among the packages",
+                truncate(&id, 120)
+            ));
+        }
+        members.insert(id);
+    }
+    let names: std::collections::BTreeSet<String> =
+        members.iter().map(|id| by_id[id].0.clone()).collect();
+    let mut out = vec![];
+    if &names != product {
+        let list = |s: &std::collections::BTreeSet<String>| {
+            truncate(&s.iter().cloned().collect::<Vec<_>>().join(", "), 200)
+        };
+        out.push(format!(
+            "{}: the product metadata's workspace members ({}) are not the product packages the source scan knows ({})",
+            crate::evidence::PRODUCT_EVIDENCE,
+            list(&names),
+            list(product)
+        ));
+    }
+    let nodes = arr(
+        v.get("resolve").and_then(|r| r.get("nodes")),
+        "`resolve.nodes` (resolve data; was it made with --no-deps?)",
+    )?;
+    let mut seen = std::collections::BTreeSet::new();
+    for n in nodes {
+        let id = s(n.get("id"), "a resolve node id")?;
+        if !members.contains(&id) {
+            continue;
+        }
+        let member = &by_id[&id].0;
+        seen.insert(id);
+        for d in arr(n.get("deps"), "`deps`")? {
+            let ext = s(d.get("name"), "a dependency's extern name")?;
+            let pid = s(d.get("pkg"), "a dependency's package id")?;
+            let Some((pkg, version, source)) = by_id.get(&pid) else {
+                return Err(format!(
+                    "dependency {} is not among the packages",
+                    truncate(&pid, 120)
+                ));
+            };
+            if let Some(why) = extern_problem(allow, &ext, pkg, source.as_deref()) {
+                out.push(format!(
+                    "{RULE}: product package `{}` sees package `{} {}` ({}) under the name `{}`, which {why} (bound from cargo metadata resolve data); refused",
+                    truncate(member, 80),
+                    truncate(pkg, 80),
+                    truncate(version, 40),
+                    match source {
+                        Some(s) => truncate(s, 120),
+                        None => "a path".to_string(),
+                    },
+                    truncate(&ext, 80)
+                ));
+            }
+        }
+    }
+    if seen.len() != members.len() {
+        return Err("a workspace member has no resolve node".to_string());
+    }
+    Ok(out)
+}
+
 /// The names of the `macro_rules!` macros a file defines (any depth).
 pub fn local_macros(ts: &TokenStream, out: &mut Vec<String>) {
     let v: Vec<TokenTree> = ts.clone().into_iter().collect();
@@ -2868,6 +2997,163 @@ mod tests {
                 (p("top::q"), p("self::C"), "Eq".to_string()),
                 (p("top::q"), p("super::Hash"), "Hash".to_string()),
             ]
+        );
+    }
+    /// B2 (d) (D-159): each product crate's extern names,
+    /// bound from `cargo metadata` resolve data. The two fixtures are real
+    /// `cargo metadata --all-features --locked --offline` output (paths
+    /// rewritten) of a product crate `nav` depending on a path crate `rt`,
+    /// once plain and once with `[lib] name = "tokio"` in `rt`.
+    #[test]
+    fn extern_names_are_bound_from_cargo_metadata() {
+        use serde_json::json;
+        let allow = Allow::parse(SEED).unwrap();
+        let set = |v: &[&str]| -> std::collections::BTreeSet<String> {
+            v.iter().map(|x| x.to_string()).collect()
+        };
+        let clean = include_str!("../../tests/fixtures/product-metadata/clean.json");
+        let tokio = include_str!("../../tests/fixtures/product-metadata/lib-name-tokio.json");
+        assert_eq!(
+            check_metadata(&allow, clean, &set(&["nav", "rt"])),
+            Ok(vec![])
+        );
+        let refused = |member: &str, pkg: &str, src: &str, ext: &str, why: &str| {
+            format!(
+                "product-test-attribute: product package `{member}` sees package `{pkg}` ({src}) under the name `{ext}`, which {why} (bound from cargo metadata resolve data); refused"
+            )
+        };
+        let listed = "is a crate locks/product/test-attributes names, and the package is not that crates.io package";
+        let compiler = "is the name of a compiler crate";
+        assert_eq!(
+            check_metadata(&allow, tokio, &set(&["nav", "rt"])),
+            Ok(vec![refused("nav", "rt 0.1.0", "a path", "tokio", listed)])
+        );
+        // The members must be the product packages the scan knows.
+        assert_eq!(
+            check_metadata(&allow, clean, &set(&["nav"])),
+            Ok(vec![
+                "product-evidence: the product metadata's workspace members (nav, rt) are not the product packages the source scan knows (nav)".to_string()
+            ])
+        );
+        // Synthetic metadata: packages (id, name, source), members, nodes.
+        const CIO: &str = "registry+https://github.com/rust-lang/crates.io-index";
+        const SPARSE: &str = "sparse+https://index.crates.io/";
+        let meta = |pkgs: &[(&str, &str, Option<&str>)], deps: &[(&str, &str)]| {
+            let packages: Vec<_> = pkgs
+                .iter()
+                .map(|(id, name, src)| json!({"id": id, "name": name, "version": "1.0.0", "source": src}))
+                .collect();
+            let d: Vec<_> = deps
+                .iter()
+                .map(|(ext, pkg)| json!({"name": ext, "pkg": pkg}))
+                .collect();
+            json!({
+                "packages": packages,
+                "workspace_members": ["nav"],
+                "resolve": {"nodes": [
+                    {"id": "nav", "deps": d},
+                    {"id": "dep", "deps": [{"name": "tokio", "pkg": "dep"}]},
+                ]},
+            })
+            .to_string()
+        };
+        let nav = ("nav", "nav", None);
+        let one = |name: &str, src: Option<&str>, ext: &str| {
+            check_metadata(
+                &allow,
+                &meta(&[nav, ("dep", name, src)], &[(ext, "dep")]),
+                &set(&["nav"]),
+            )
+        };
+        let shown = |src: Option<&str>| src.unwrap_or("a path").to_string();
+        for (name, src, ext, why) in [
+            (
+                "tokio",
+                Some("git+https://example.invalid/t#0"),
+                "tokio",
+                listed,
+            ),
+            ("tokio", None, "tokio", listed),
+            ("tokio-macros", Some(CIO), "tokio", listed),
+            ("not-tokio", Some(SPARSE), "tokio", listed),
+            ("evil", Some(CIO), "std", compiler),
+            ("evil", Some(CIO), "core", compiler),
+            ("evil", Some(CIO), "alloc", compiler),
+            ("evil", Some(CIO), "test", compiler),
+            ("evil", Some(CIO), "proc_macro", compiler),
+        ] {
+            assert_eq!(
+                one(name, src, ext),
+                Ok(vec![refused(
+                    "nav",
+                    &format!("{name} 1.0.0"),
+                    &shown(src),
+                    ext,
+                    why
+                )]),
+                "{name} {src:?} {ext}"
+            );
+        }
+        for (name, src, ext) in [
+            ("tokio", Some(CIO), "tokio"),
+            ("tokio", Some(SPARSE), "tokio"),
+            ("serde", None, "serde"),
+            ("tokio", None, "rt"),
+            ("std_x", Some(CIO), "std_x"),
+        ] {
+            assert_eq!(one(name, src, ext), Ok(vec![]), "{name} {src:?} {ext}");
+        }
+        // With no crate listed, only the compiler's names are bound.
+        let empty = Allow::default();
+        let m = meta(&[nav, ("dep", "x", None)], &[("tokio", "dep")]);
+        assert_eq!(check_metadata(&empty, &m, &set(&["nav"])), Ok(vec![]));
+        // Unusable metadata.
+        let bad = |text: &str| check_metadata(&allow, text, &set(&["nav"])).unwrap_err();
+        assert!(bad("{").starts_with("bad JSON: "), "{}", bad("{"));
+        assert_eq!(bad("{}"), "no `packages` array");
+        assert_eq!(
+            bad(r#"{"packages": [{"id": 1}]}"#),
+            "a package id is not a string"
+        );
+        assert_eq!(
+            bad(r#"{"packages": [{"id": "a", "name": "a", "version": "1", "source": 3}]}"#),
+            "a package source is not a string"
+        );
+        assert_eq!(
+            bad(r#"{"packages": [{"id": "a", "name": "a", "version": "1"}]}"#),
+            "no `workspace_members` array"
+        );
+        assert_eq!(
+            bad(r#"{"packages": [], "workspace_members": ["a"]}"#),
+            "workspace member a is not among the packages"
+        );
+        assert_eq!(
+            bad(
+                r#"{"packages": [{"id": "nav", "name": "nav", "version": "1"}], "workspace_members": ["nav"], "resolve": null}"#
+            ),
+            "no `resolve.nodes` (resolve data; was it made with --no-deps?) array"
+        );
+        assert_eq!(
+            bad(
+                r#"{"packages": [{"id": "nav", "name": "nav", "version": "1"}], "workspace_members": ["nav"], "resolve": {"nodes": []}}"#
+            ),
+            "a workspace member has no resolve node"
+        );
+        assert_eq!(
+            bad(&meta(&[nav], &[("x", "gone")])),
+            "dependency gone is not among the packages"
+        );
+        assert_eq!(
+            bad(
+                r#"{"packages": [{"id": "nav", "name": "nav", "version": "1"}], "workspace_members": ["nav"], "resolve": {"nodes": [{"id": "nav"}]}}"#
+            ),
+            "no `deps` array"
+        );
+        assert_eq!(
+            bad(
+                r#"{"packages": [{"id": "nav", "name": "nav", "version": "1"}], "workspace_members": ["nav"], "resolve": {"nodes": [{"id": "nav", "deps": [{"pkg": "nav"}]}]}}"#
+            ),
+            "a dependency's extern name is not a string"
         );
     }
 }

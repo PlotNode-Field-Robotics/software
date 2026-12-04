@@ -541,6 +541,44 @@ fn inspection_errors(errs: &mut Vec<String>, p: &ProductCheck, ran: &BTreeSet<&s
     capped(errs, PRODUCT_BINARY, bad);
 }
 
+/// The product workspace's `cargo metadata` with resolve data (made in
+/// the product-fetch container, where no PR build code runs), as
+/// [`crate::rustsrc::testattr::check_metadata`] read it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Metadata {
+    Absent,
+    Unusable(String),
+    /// The refusals (none: every name binds as it should).
+    Checked(Vec<String>),
+}
+
+/// The metadata's refusals, or why it is missing or unusable.
+fn metadata_errors(errs: &mut Vec<String>, metadata: &Metadata, demanded: bool) {
+    match metadata {
+        Metadata::Absent => {
+            if demanded {
+                errs.push(format!(
+                    "{PRODUCT_EVIDENCE}: the tree has a product workspace ({PRODUCT_ROOT}/) but the tests-run evidence holds no product metadata (cargo metadata from the product fetch), so the names its crates see their dependencies under cannot be bound"
+                ));
+            }
+        }
+        Metadata::Unusable(e) => errs.push(format!(
+            "{PRODUCT_EVIDENCE}: the product metadata is unusable: {}",
+            truncate(e, 300)
+        )),
+        Metadata::Checked(bad) => {
+            let n = bad.len();
+            errs.extend(bad.iter().take(20).cloned());
+            if n > 20 {
+                errs.push(format!(
+                    "{PRODUCT_EVIDENCE}: ... and {} more refusals from the product metadata",
+                    n - 20
+                ));
+            }
+        }
+    }
+}
+
 /// What [`match_workspaces`] needs besides the two sets of results.
 pub struct ProductCheck<'a> {
     pub tree: ProductTree,
@@ -551,6 +589,8 @@ pub struct ProductCheck<'a> {
     pub demanded: bool,
     pub evidence: ProductEvidence,
     pub inspection: Inspection,
+    /// The product's `cargo metadata`, read against the tree's list.
+    pub metadata: Metadata,
     /// Nextest binary ids of the product's tests in the judged tree (scan).
     pub expected: &'a BTreeSet<String>,
 }
@@ -597,7 +637,10 @@ pub fn match_workspaces(gate: &[TestResult], p: ProductCheck) -> (Vec<TestResult
     );
     let mut results: Vec<TestResult> = gate.iter().filter(|t| !is_product(t)).cloned().collect();
     if !p.tree.present {
-        if p.evidence != ProductEvidence::Absent || p.inspection != Inspection::Absent {
+        if p.evidence != ProductEvidence::Absent
+            || p.inspection != Inspection::Absent
+            || p.metadata != Metadata::Absent
+        {
             errs.push(format!(
                 "{PRODUCT_EVIDENCE}: the tests-run evidence holds a product report, but the tree has no product workspace ({PRODUCT_ROOT}/)"
             ));
@@ -620,6 +663,7 @@ pub fn match_workspaces(gate: &[TestResult], p: ProductCheck) -> (Vec<TestResult
         };
         inspection_errors(&mut errs, &p, &ran);
     }
+    metadata_errors(&mut errs, &p.metadata, p.demanded);
     match p.evidence {
         ProductEvidence::Absent => {
             if p.demanded {
@@ -1037,9 +1081,72 @@ mod tests {
                 demanded,
                 evidence,
                 inspection,
+                // Clean metadata whenever the tree has a product.
+                metadata: if tree.present {
+                    Metadata::Checked(vec![])
+                } else {
+                    Metadata::Absent
+                },
                 expected: &BTreeSet::new(),
             },
         )
+    }
+
+    /// The product metadata (lib-name binding): required with a product
+    /// workspace when product evidence is, refused when there is none;
+    /// its refusals are passed on, at most 20 and a count.
+    #[test]
+    fn product_metadata_is_required_and_its_refusals_count() {
+        let ev = || ProductEvidence::Results(vec![passed("prod", "t::p")]);
+        let check = |tree: ProductTree, demanded: bool, metadata: Metadata| {
+            let evidence = if tree.present {
+                ev()
+            } else {
+                ProductEvidence::Absent
+            };
+            let inspection = clean_inspection(tree, &evidence);
+            match_workspaces(
+                &[],
+                ProductCheck {
+                    tree,
+                    packages: &pkgs(&["prod", "prod-two"]),
+                    demanded,
+                    evidence,
+                    inspection,
+                    metadata,
+                    expected: &BTreeSet::new(),
+                },
+            )
+            .1
+        };
+        let missing = "product-evidence: the tree has a product workspace (flynnos/) but the tests-run evidence holds no product metadata (cargo metadata from the product fetch), so the names its crates see their dependencies under cannot be bound";
+        assert_eq!(check(WITH_LOCK, true, Metadata::Absent), [missing]);
+        assert!(check(WITH_LOCK, false, Metadata::Absent).is_empty());
+        assert!(check(WITH_LOCK, true, Metadata::Checked(vec![])).is_empty());
+        assert_eq!(
+            check(WITH_LOCK, false, Metadata::Unusable("bad JSON: x".into())),
+            ["product-evidence: the product metadata is unusable: bad JSON: x"]
+        );
+        let bad: Vec<String> = (0..22)
+            .map(|i| format!("product-test-attribute: r{i}"))
+            .collect();
+        let got = check(WITH_LOCK, true, Metadata::Checked(bad.clone()));
+        assert_eq!(got.len(), 21);
+        assert_eq!(got[..20], bad[..20]);
+        assert_eq!(
+            got[20],
+            "product-evidence: ... and 2 more refusals from the product metadata"
+        );
+        let got = check(WITH_LOCK, true, Metadata::Checked(bad[..20].to_vec()));
+        assert_eq!(got, bad[..20]);
+        // Metadata for a tree without a product workspace.
+        assert_eq!(
+            check(NO_PRODUCT, false, Metadata::Checked(vec![])),
+            [
+                "product-evidence: the tests-run evidence holds a product report, but the tree has no product workspace (flynnos/)"
+            ]
+        );
+        assert!(check(NO_PRODUCT, true, Metadata::Absent).is_empty());
     }
 
     /// D-156: the inspection report is required with a product workspace;
@@ -1576,6 +1683,7 @@ mod tests {
                     demanded: true,
                     evidence: ProductEvidence::Results(vec![passed("prod", "t::p")]),
                     inspection: programs(ids),
+                    metadata: Metadata::Checked(vec![]),
                     expected: &expected,
                 },
             )
