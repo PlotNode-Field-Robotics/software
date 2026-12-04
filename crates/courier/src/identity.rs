@@ -82,83 +82,85 @@ mod tests {
 
     #[test]
     fn only_the_dedicated_user_with_a_private_home() {
-        let d = crate::test_dir("courier-id");
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        let home = d.join("home");
-        fs::create_dir(&home).unwrap();
-        fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
-        let my_uid = fs::metadata(&home).unwrap().uid();
-        // A stand-in `id` that claims to be the courier user.
-        let fake = |name: &str, uid: &str| {
-            let p = d.join(format!("id-{name}-{uid}"));
-            fs::write(
-                &p,
-                format!("#!/bin/sh\ncase \"$1\" in -un) echo {name};; -u) echo {uid};; *) exit 3;; esac\n"),
-            )
-            .unwrap();
-            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
-            p
-        };
-        let me = my_uid.to_string();
-        assert_eq!(
-            check(&fake("courier", &me), COURIER_USER, &home).unwrap(),
-            my_uid
-        );
-        // Anyone else is refused, with the name made inert.
-        let e = check(&fake("joshua", &me), COURIER_USER, &home).unwrap_err();
-        assert!(
-            e.contains("dedicated user `courier`") && e.contains("`joshua`"),
-            "{e}"
-        );
-        // The real `id` here is not the courier user.
-        assert!(
-            check(Path::new(ID), COURIER_USER, &home)
-                .unwrap_err()
-                .contains("dedicated user")
-        );
-        // HOME owned by someone else, open to others, or not a folder.
-        let other = (my_uid + 1).to_string();
-        assert!(
-            check(&fake("courier", &other), COURIER_USER, &home)
-                .unwrap_err()
-                .contains("not a folder owned")
-        );
-        assert!(
-            check(&fake("courier", "x"), COURIER_USER, &home)
-                .unwrap_err()
-                .contains("number")
-        );
-        fs::set_permissions(&home, fs::Permissions::from_mode(0o750)).unwrap();
-        assert!(
-            check(&fake("courier", &me), COURIER_USER, &home)
-                .unwrap_err()
-                .contains("chmod 700")
-        );
-        fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
-        let file = d.join("file");
-        fs::write(&file, b"").unwrap();
-        assert!(check(&fake("courier", &me), COURIER_USER, &file).is_err());
-        assert!(
-            check(&fake("courier", &me), COURIER_USER, &d.join("none"))
-                .unwrap_err()
-                .starts_with("HOME")
-        );
-        // A broken or missing `id`.
-        let bad = d.join("id-bad");
-        fs::write(&bad, "#!/bin/sh\nexit 1\n").unwrap();
-        fs::set_permissions(&bad, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(
-            check(&bad, COURIER_USER, &home)
-                .unwrap_err()
-                .contains("failed")
-        );
-        assert!(
-            check(&d.join("none"), COURIER_USER, &home)
-                .unwrap_err()
-                .starts_with("cannot run")
-        );
-        fs::remove_dir_all(&d).unwrap();
+        crate::bounded::run(|| {
+            let d = crate::test_dir("courier-id");
+            let _ = fs::remove_dir_all(&d);
+            fs::create_dir_all(&d).unwrap();
+            let home = d.join("home");
+            fs::create_dir(&home).unwrap();
+            fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+            let my_uid = fs::metadata(&home).unwrap().uid();
+            // A stand-in `id` that claims to be the courier user.
+            let fake = |name: &str, uid: &str| {
+                let p = d.join(format!("id-{name}-{uid}"));
+                fs::write(
+                    &p,
+                    format!("#!/bin/sh\ncase \"$1\" in -un) echo {name};; -u) echo {uid};; *) exit 3;; esac\n"),
+                )
+                .unwrap();
+                fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+                p
+            };
+            let me = my_uid.to_string();
+            assert_eq!(
+                check(&fake("courier", &me), COURIER_USER, &home).unwrap(),
+                my_uid
+            );
+            // Anyone else is refused, with the name made inert.
+            let e = check(&fake("joshua", &me), COURIER_USER, &home).unwrap_err();
+            assert!(
+                e.contains("dedicated user `courier`") && e.contains("`joshua`"),
+                "{e}"
+            );
+            // The real `id` here is not the courier user.
+            assert!(
+                check(Path::new(ID), COURIER_USER, &home)
+                    .unwrap_err()
+                    .contains("dedicated user")
+            );
+            // HOME owned by someone else, open to others, or not a folder.
+            let other = (my_uid + 1).to_string();
+            assert!(
+                check(&fake("courier", &other), COURIER_USER, &home)
+                    .unwrap_err()
+                    .contains("not a folder owned")
+            );
+            assert!(
+                check(&fake("courier", "x"), COURIER_USER, &home)
+                    .unwrap_err()
+                    .contains("number")
+            );
+            fs::set_permissions(&home, fs::Permissions::from_mode(0o750)).unwrap();
+            assert!(
+                check(&fake("courier", &me), COURIER_USER, &home)
+                    .unwrap_err()
+                    .contains("chmod 700")
+            );
+            fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+            let file = d.join("file");
+            fs::write(&file, b"").unwrap();
+            assert!(check(&fake("courier", &me), COURIER_USER, &file).is_err());
+            assert!(
+                check(&fake("courier", &me), COURIER_USER, &d.join("none"))
+                    .unwrap_err()
+                    .starts_with("HOME")
+            );
+            // A broken or missing `id`.
+            let bad = d.join("id-bad");
+            fs::write(&bad, "#!/bin/sh\nexit 1\n").unwrap();
+            fs::set_permissions(&bad, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(
+                check(&bad, COURIER_USER, &home)
+                    .unwrap_err()
+                    .contains("failed")
+            );
+            assert!(
+                check(&d.join("none"), COURIER_USER, &home)
+                    .unwrap_err()
+                    .starts_with("cannot run")
+            );
+            fs::remove_dir_all(&d).unwrap();
+        });
     }
 
     #[test]
