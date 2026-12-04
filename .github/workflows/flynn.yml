@@ -30,16 +30,19 @@ env:
   RUST_TOOLCHAIN: "1.97.0"
 
 jobs:
+  # macOS only, and only the two crates that are Mac-specific (Touch ID,
+  # ssh-keygen, the pty). Linux builds and tests the whole workspace in
+  # GAMES evidence, privacy and the judge, so a Linux leg here repeated them.
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 15
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [macos-15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,11 +51,14 @@ jobs:
       - name: Install pinned toolchain
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal -c rustfmt -c clippy
       - name: fmt
-        run: cargo fmt --all -- --check
+        run: cargo fmt -p flynn -p sshsig -- --check
       - name: clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked -p flynn -p sshsig --all-targets -- -D warnings
+      # The pty test now bounds its own wait (60 s); this step limit is a
+      # second fence so a stuck test can never again hold a slot for 30 min.
       - name: test
-        run: cargo test --locked --workspace
+        timeout-minutes: 8
+        run: cargo test --locked -p flynn -p sshsig
       # UNTRUSTED test builds. This workflow runs branch and PR code, so its
       # binaries must never be installed: the only flynn to install is the
       # attested main build from attest.yml (artifact `flynn-macos-arm64`,
