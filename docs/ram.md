@@ -159,9 +159,19 @@ give all four or none. It refuses the card (`ram-card-unverified`) unless:
   and its `approves` must equal the CARD's list exactly: one press accepts the
   whole list (D-166 #1);
 - the envelope is not expired at `--now` when the carded record is new in the
-  PR. A base record was time-checked when it landed, so it replays as of the
-  envelope's `created`;
-- no other stored envelope carries its nonce (single use).
+  PR. A record that ram-check finds in the base was time-checked when it
+  landed, so under `--reverify-all` it replays as of the envelope's
+  `created`. This holds only because the base is main's own export: the
+  blocking workflow must pass main's tree as `--base-dir` and main's
+  `allowed_signers`, never the PR's;
+- no other stored envelope with a valid pinned signature carries its nonce
+  (single use);
+- `approvals/` keeps every file of the base's `approvals/` byte for byte
+  (`ram-approvals-append-only`; checked whenever the four options are given).
+
+The envelope's `answers` are bound only through its digest: ram-check takes
+them from the envelope, and QUORRA checks them against its own cards. A
+`kind answer` envelope names no rule set (`policy` is empty).
 
 Without a pinned key, the stage-2 verifier refuses every card, so only
 proposals pass.
