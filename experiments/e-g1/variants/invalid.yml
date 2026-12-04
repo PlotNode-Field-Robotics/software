@@ -1,0 +1,15 @@
+# E-G1 variant (throwaway branch only, never main): an invalid workflow
+# (a job with no runs-on and no steps) under the GAMES name. GitHub should
+# fail it at start-up; does any workflow_run action reach the listener?
+# See PLAN.md.
+name: GAMES evidence
+
+on:
+  push:
+    branches: ["wip/**"]
+
+permissions: {}
+
+jobs:
+  evidence:
+    timeout-minutes: 5

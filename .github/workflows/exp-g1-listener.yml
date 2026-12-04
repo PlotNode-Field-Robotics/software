@@ -1,0 +1,129 @@
+# E-G1 (D-170): record what GitHub sends when GAMES evidence starts.
+#
+# Listens to every `workflow_run` action of "GAMES evidence" (requested,
+# in_progress, completed) and records the event's fields plus what the API
+# says about that run's attempt, its jobs and its artifacts at that moment.
+# It only RECORDS: no secrets, no checkout, no PR code, read-only token, no
+# write anywhere but its own step summary and artifact. `workflow_run` only
+# runs the copy of this file on the default branch, so it answers only after
+# it is on main. Method, cases and analysis: experiments/e-g1/PLAN.md.
+#
+# Only selected fields are kept (ids, states, times, shas): never names,
+# logins, emails, titles or commit messages, because the repo is public.
+name: exp-g1-listener
+
+on:
+  workflow_run:
+    workflows: ["GAMES evidence"]
+    types: [requested, in_progress, completed]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash # -eo pipefail
+
+jobs:
+  record:
+    # PR runs, plus push runs of throwaway experiment branches; ordinary
+    # wip pushes are skipped so they do not take a runner.
+    if: >-
+      github.event.workflow_run.event == 'pull_request' ||
+      startsWith(github.event.workflow_run.head_branch, 'wip/exp-g1')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read # read the triggering run's attempt, jobs and artifacts
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+      ACTION: ${{ github.event.action }}
+    steps:
+      - name: Record the event and the API view
+        id: rec
+        run: |
+          received_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || fail "bad run id"
+          [[ "$RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || fail "bad run attempt"
+          [[ "$ACTION" =~ ^[a-z_]+$ ]] || fail "bad action"
+          W="$RUNNER_TEMP/e-g1"; mkdir -p "$W"
+
+          # GET and keep only the fields below; an API error is recorded, not fatal.
+          get() { # <path> <jq filter> <out>
+            if gh api -H "X-GitHub-Api-Version: 2022-11-28" "repos/$REPO/$1" > "$W/raw.json" 2> "$W/err.txt" \
+              && jq "$2" "$W/raw.json" > "$3"; then :; else
+              jq -n --arg e "$(head -c 300 "$W/err.txt")" '{api_error: $e}' > "$3"
+            fi
+          }
+          RUNF='{id, run_attempt, status, conclusion, event, path, head_sha, head_branch,
+                 workflow_id, check_suite_id, created_at, updated_at, run_started_at,
+                 previous_attempt_url, repository_id: .repository.id,
+                 head_repository_id: .head_repository.id,
+                 pull_requests: [.pull_requests[]? | {number, head_sha: .head.sha}]}'
+          get "actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT" "$RUNF" "$W/attempt.json"
+          get "actions/runs/$RUN_ID" "$RUNF" "$W/latest.json"
+          get "actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
+            '{total_count, jobs: [.jobs[] | {id, name, run_attempt, status, conclusion,
+              created_at, started_at, completed_at, head_sha}]}' "$W/jobs.json"
+          get "actions/runs/$RUN_ID/artifacts?per_page=100" \
+            '{total_count, artifacts: [.artifacts[] | {id, name, size_in_bytes, expired,
+              digest, created_at, updated_at, expires_at,
+              workflow_run: (.workflow_run | {id, repository_id, head_repository_id,
+                                              head_branch, head_sha})}]}' "$W/artifacts.json"
+
+          jq -n \
+            --arg received_at "$received_at" \
+            --arg listener_run_id "$GITHUB_RUN_ID" \
+            --arg listener_run_attempt "$GITHUB_RUN_ATTEMPT" \
+            --slurpfile attempt "$W/attempt.json" \
+            --slurpfile latest "$W/latest.json" \
+            --slurpfile jobs "$W/jobs.json" \
+            --slurpfile artifacts "$W/artifacts.json" \
+            --slurpfile ev "$GITHUB_EVENT_PATH" '
+            ($ev[0]) as $e | ($e.workflow_run) as $r |
+            { schema: "e-g1/1",
+              received_at: $received_at,
+              listener: {run_id: $listener_run_id, run_attempt: $listener_run_attempt},
+              event: { action: $e.action,
+                       id: $r.id, run_attempt: $r.run_attempt, run_number: $r.run_number,
+                       status: $r.status, conclusion: $r.conclusion,
+                       event: $r.event, path: $r.path, name: $r.name,
+                       head_sha: $r.head_sha, head_branch: $r.head_branch,
+                       repository_id: $r.repository.id,
+                       head_repository_id: $r.head_repository.id,
+                       created_at: $r.created_at, updated_at: $r.updated_at,
+                       run_started_at: $r.run_started_at,
+                       pull_requests: [$r.pull_requests[]? | {number, head_sha: .head.sha}] },
+              api: { attempt: $attempt[0], latest: $latest[0],
+                     jobs: $jobs[0], artifacts: $artifacts[0] } }' > "$W/record.json"
+
+          name="e-g1-$RUN_ID-a$RUN_ATTEMPT-$ACTION-l$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          cp "$W/record.json" "$W/$name.json"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "dir=$W" >> "$GITHUB_OUTPUT"
+          {
+            echo "## E-G1: \`$ACTION\` for GAMES run $RUN_ID attempt $RUN_ATTEMPT"
+            echo
+            echo "| | event | API attempt | API latest |"
+            echo "|---|---|---|---|"
+            jq -r '. as $d | ["run_attempt","status","conclusion","run_started_at","updated_at"][] as $k
+                   | "| \($k) | \($d.event[$k]) | \($d.api.attempt[$k]) | \($d.api.latest[$k]) |"' "$W/record.json"
+            echo
+            echo "Jobs: $(jq -c '[.api.jobs.jobs[]? | [.name, .status, .conclusion]]' "$W/record.json")"
+            echo
+            echo "Artifacts: $(jq -c '[.api.artifacts.artifacts[]? | [.id, .name, .created_at, .workflow_run.id]]' "$W/record.json")"
+            echo
+            echo '```json'
+            jq . "$W/record.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.rec.outputs.name }}
+          path: ${{ steps.rec.outputs.dir }}/${{ steps.rec.outputs.name }}.json
+          if-no-files-found: error
+          retention-days: 3
