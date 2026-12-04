@@ -1096,6 +1096,8 @@ xtask::bin/xtask lint::tests::tests_check_needs_mutants_shards_only_with_mutants
 xtask::bin/xtask lint::tests::the_product_root_is_named_only_in_the_sandbox_actions
 xtask::bin/xtask lint::tests::toolbox_lock_parse
 xtask::bin/xtask lint::tests::unpinned_actions_fail
+xtask::bin/xtask lora::tests::a_body_written_by_the_lora_crate_is_read
+xtask::bin/xtask lora::tests::caps_are_consistent_with_each_other
 xtask::bin/xtask lora::tests::clean_control_passes
 xtask::bin/xtask lora::tests::findings_are_capped
 xtask::bin/xtask lora::tests::generated_round_trip
@@ -1116,6 +1118,8 @@ xtask::bin/xtask lora::tests::signed_but_inconsistent_is_refused
 xtask::bin/xtask lora::tests::signing_input_is_the_tag_then_the_body
 xtask::bin/xtask lora::tests::size_and_count_caps
 xtask::bin/xtask lora::tests::tampered_after_signing_is_refused
+xtask::bin/xtask lora::tests::the_leaf_cap_boundary
+xtask::bin/xtask lora::tests::the_previous_certificate_must_itself_be_good
 xtask::bin/xtask lora::tests::undisposed_are_reported_not_failed
 xtask::bin/xtask lora::tests::undisposed_lines_show_at_most_ten
 xtask::bin/xtask lora::tests::unreadable_ram_files_are_findings
