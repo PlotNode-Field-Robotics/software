@@ -734,8 +734,14 @@ mod tests {
 ";
         let s = scanned(src);
         let (tags, bad) = collect(&s.tests);
-        assert!(bad.is_empty());
-        assert_eq!(tags.len(), 2);
+        // `gone` is built only under a feature: its tag is refused outright.
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert!(
+            bad[0].starts_with("tracer-conditional: ") && bad[0].contains("tests::gone"),
+            "{}",
+            bad[0]
+        );
+        assert_eq!(tags.len(), 1);
         // The run compiled only `live`.
         let run = [res("demo", "tests::live", TestStatus::Passed)];
         let r = check(&tags, &[], &items(1, ram::State::Accepted), &run);
@@ -748,12 +754,7 @@ mod tests {
                 "tests::live".into()
             )]
         );
-        assert_eq!(r.errors.len(), 1);
-        assert!(
-            r.errors[0].starts_with("tracer-test-not-run: ") && r.errors[0].contains("tests::gone"),
-            "{:?}",
-            r.errors
-        );
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
     }
 
     fn first_tests(src: &str) -> (Vec<Tag>, Vec<String>) {
@@ -888,13 +889,10 @@ mod outer {
             assert!(bad[0].starts_with("tracer-conditional: "), "{}", bad[0]);
         }
         // Plain cfg(test) around it is the normal case.
-        let (tags, bad) = first_tests(
-            SRC.split("\n    /// satisfies: REQ-DEMO-0001\n")
-                .next()
-                .unwrap(),
-        );
+        let plain = "#[cfg(test)]\nmod tests {\n    /// satisfies: REQ-DEMO-0001 rev 1\n    #[test]\n    fn t() {}\n}\n";
+        let (tags, bad) = first_tests(plain);
         assert!(bad.is_empty(), "{bad:?}");
-        assert_eq!(tags.len(), 2);
+        assert_eq!(tags.len(), 1);
     }
 
     /// The lock does not depend on the order files or tests are found in.

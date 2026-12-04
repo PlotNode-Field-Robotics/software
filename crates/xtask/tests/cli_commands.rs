@@ -2726,6 +2726,7 @@ fn ids_repo(src: &str, product: bool, ram: bool, lock: IdsLock) -> (PathBuf, Str
             put(&d, "locks/ids.lock", t);
         }
         IdsLock::Generated => {
+            std::fs::create_dir_all(d.join("locks")).unwrap();
             let (gd, head) = (p(&d, ".git"), git(&d, &["rev-parse", "HEAD"]));
             let o = xtask(&[
                 "ids-lock",
