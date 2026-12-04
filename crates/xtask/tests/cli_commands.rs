@@ -3050,3 +3050,192 @@ fn ram_seal_exit_codes_and_files() {
         assert_eq!(o.code, Some(2), "{args:?}: {}{}", o.stdout, o.stderr);
     }
 }
+
+/// The second seed record (the REQ the tracer tags name).
+const RAM_SEED_1: &str = "v: 1
+seq: 1
+kind: 2
+sv: 1
+sver: 1
+prev: 1af7fae6c111263d323ba3e5b10f904c4cd3526e7061aa22cc7344a0e4304b5d
+phash: 93966327e214de99cac8d9248ab8270a84b09215893c49e9dd44960f8cff98f1
+
+id: REQ-TOWER-0001
+op: propose
+rev: 1
+source: D-072 D-164
+from: IDEA-TOWER-0001
+text-sha256: bda3a0214a76c0e70f420f4722aeea83ea2719a0cb8be01ff7e6d215de80b70b
+
+The RAM check refuses a record whose text changed without a revision bump.
+";
+
+// ---- ids-lock and ids-check (S2 tracer) ------------------------------------
+
+const IDS_MANIFEST: &str = "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
+
+/// A one-commit repo whose tests carry tracer tags, with the RAM seed
+/// records as `ram/`. Returns (repo dir, head sha).
+fn ids_repo(src: &str) -> (PathBuf, String) {
+    let d = temp("ids");
+    put(&d, "crates/demo/Cargo.toml", IDS_MANIFEST);
+    put(&d, "crates/demo/src/lib.rs", src);
+    git(&d, &["init", "-q"]);
+    git(&d, &["add", "-A"]);
+    git(&d, &["commit", "-q", "-m", "fixture"]);
+    let head = git(&d, &["rev-parse", "HEAD"]);
+    (d, head)
+}
+
+const IDS_SRC: &str = "#[cfg(test)]
+mod tests {
+    /// satisfies: REQ-TOWER-0001 rev 1
+    #[test]
+    fn holds() {}
+}
+";
+
+fn ids_list(names: &[&str]) -> String {
+    let cases: Vec<String> = names
+        .iter()
+        .map(|n| {
+            format!("\"{n}\":{{\"ignored\":false,\"filter-match\":{{\"status\":\"matches\"}}}}")
+        })
+        .collect();
+    format!(
+        "{{\"rust-suites\":{{\"demo\":{{\"status\":\"listed\",\"testcases\":{{{}}}}}}}}}",
+        cases.join(",")
+    )
+}
+
+fn ids_junit(names: &[&str]) -> String {
+    let cases: String = names
+        .iter()
+        .map(|n| format!("<testcase classname=\"demo\" name=\"{n}\"/>"))
+        .collect();
+    format!("<testsuites><testsuite name=\"demo\">{cases}</testsuite></testsuites>")
+}
+
+#[test]
+fn ids_lock_writes_the_tags_and_refuses_a_malformed_one() {
+    let (d, head) = ids_repo(IDS_SRC);
+    let gd = p(&d, ".git");
+    let (a, b) = (p(&d, "a.lock"), p(&d, "b.lock"));
+    for out in [&a, &b] {
+        let o = xtask(&["ids-lock", "--git-dir", &gd, "--rev", &head, "--out", out]);
+        assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+        assert_eq!(o.stdout.trim(), "ids-lock: 1 tag(s)");
+    }
+    let text = std::fs::read_to_string(&a).unwrap();
+    assert_eq!(text, std::fs::read_to_string(&b).unwrap());
+    assert!(
+        text.ends_with("REQ-TOWER-0001@1 demo tests::holds\n"),
+        "{text}"
+    );
+    let (d2, head2) = ids_repo(&IDS_SRC.replace("rev 1", "rev one"));
+    let o = xtask(&[
+        "ids-lock",
+        "--git-dir",
+        &p(&d2, ".git"),
+        "--rev",
+        &head2,
+        "--out",
+        &p(&d2, "x.lock"),
+    ]);
+    assert_error(&o, "ids-lock", "tracer-malformed");
+    assert!(!d2.join("x.lock").exists());
+}
+
+#[test]
+fn ids_check_links_only_a_test_that_ran_and_passed() {
+    let (d, head) = ids_repo(IDS_SRC);
+    let gd = p(&d, ".git");
+    let ram = p(&d, "ram");
+    for (n, t) in [
+        ("000000-IDEA-TOWER-0001.ram", RAM_SEED_0),
+        ("000001-REQ-TOWER-0001.ram", RAM_SEED_1),
+    ] {
+        put(&d, &format!("ram/{n}"), t);
+    }
+    let lock = p(&d, "ids.lock");
+    let o = xtask(&["ids-lock", "--git-dir", &gd, "--rev", &head, "--out", &lock]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    let check = |list: &[&str], junit: &[&str], lock: &str| {
+        let (l, j) = (
+            put(&d, "list.json", &ids_list(list)),
+            put(&d, "junit.xml", &ids_junit(junit)),
+        );
+        xtask(&[
+            "ids-check",
+            "--git-dir",
+            &gd,
+            "--rev",
+            &head,
+            "--ram-dir",
+            &ram,
+            "--lock",
+            lock,
+            "--list",
+            &l,
+            "--junit",
+            &j,
+        ])
+    };
+    let o = check(&["tests::holds"], &["tests::holds"], &lock);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("ids-check: ok (1 tag(s)"), "{}", o.stdout);
+    // Listed but not run: nothing links.
+    let o = check(&["tests::holds"], &[], &lock);
+    assert_error(&o, "ids-check", "tracer-test-not-run");
+    // Not even compiled.
+    let o = check(&["tests::other"], &["tests::other"], &lock);
+    assert_error(&o, "ids-check", "tracer-test-not-run");
+    // A lock that does not match the source.
+    put(&d, "old.lock", "# old\n");
+    let o = check(&["tests::holds"], &["tests::holds"], &p(&d, "old.lock"));
+    assert_error(&o, "ids-check", "tracer-lock-stale");
+    let o = check(&["tests::holds"], &["tests::holds"], &p(&d, "missing.lock"));
+    assert_error(&o, "ids-check", "tracer-lock-stale");
+    // A phantom ID: the same source against an empty ram/.
+    let empty = p(&d, "ram2");
+    std::fs::create_dir_all(&empty).unwrap();
+    let (l, j) = (
+        put(&d, "list.json", &ids_list(&["tests::holds"])),
+        put(&d, "junit.xml", &ids_junit(&["tests::holds"])),
+    );
+    let o = xtask(&[
+        "ids-check",
+        "--git-dir",
+        &gd,
+        "--rev",
+        &head,
+        "--ram-dir",
+        &empty,
+        "--lock",
+        &lock,
+        "--list",
+        &l,
+        "--junit",
+        &j,
+    ]);
+    assert_error(&o, "ids-check", "tracer-phantom");
+    // Usage: the product options go together.
+    let o = xtask(&[
+        "ids-check",
+        "--git-dir",
+        &gd,
+        "--rev",
+        &head,
+        "--ram-dir",
+        &ram,
+        "--lock",
+        &lock,
+        "--list",
+        &l,
+        "--junit",
+        &j,
+        "--product-list",
+        &l,
+    ]);
+    assert_eq!(o.code, Some(2), "{}{}", o.stdout, o.stderr);
+}

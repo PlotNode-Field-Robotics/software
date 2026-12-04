@@ -2233,6 +2233,7 @@ mod tests {
         assert_eq!(empty.records, 0);
     }
 
+    /// satisfies: REQ-TOWER-0001 rev 1
     #[test]
     fn reword_without_rev_bump_fails() {
         let mut r2 = req();

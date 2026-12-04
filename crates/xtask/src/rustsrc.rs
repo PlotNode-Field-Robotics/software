@@ -280,7 +280,46 @@ pub struct TestFn {
     /// then holds one test per case, named like the fn or under a module
     /// named like the fn (`name::case_1`); see `inventory`.
     pub cases: bool,
+    /// S2 tracer: the doc-comment lines of the fn that start with
+    /// `satisfies:` (trimmed, any letter case), unparsed; `tracer` reads them.
+    pub satisfies: Vec<String>,
 }
+
+/// The lines of an item's doc comments that start with `satisfies:`
+/// (D-164 #1: a tag is a structured doc comment, never an attribute macro).
+/// Block doc comments count line by line.
+pub fn satisfies_lines(attrs: &[syn::Attribute]) -> Vec<String> {
+    let mut out = vec![];
+    for a in attrs {
+        if path_segs(a.path()) != ["doc"] {
+            continue;
+        }
+        let syn::Meta::NameValue(syn::MetaNameValue {
+            value:
+                syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(v),
+                    ..
+                }),
+            ..
+        }) = &a.meta
+        else {
+            continue;
+        };
+        for line in v.value().lines() {
+            let line = line.trim().trim_start_matches('*').trim();
+            if line
+                .get(..SATISFIES.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(SATISFIES))
+            {
+                out.push(line.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The word that starts a tracer tag line.
+pub const SATISFIES: &str = "satisfies:";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Package {
@@ -2413,6 +2452,7 @@ impl Walker<'_> {
                         file: ctx.file.clone(),
                         hash,
                         cases: made == Some(testattr::Kind::Cases),
+                        satisfies: satisfies_lines(&f.attrs),
                     });
                 }
                 // S1: `should_panic` on a product test is a listed hatch,
