@@ -16,6 +16,10 @@
 //! suggest <name>        IDEA with no quote (agent suggestion)
 //! ```
 //!
+//! IDEA names are chosen by agents and printed as they are: they must be RAM
+//! ids and must never carry the owner's words. Only plain names pass
+//! [`crate::ideas::valid_name`]; the others are left out of the body.
+//!
 //! A signed certificate is the body, then `signer <name>` and `sig <hex>`
 //! lines. The signature covers `lora-cert/1\0` followed by the body bytes.
 
@@ -202,6 +206,58 @@ mod tests {
         assert_eq!(lines[10], format!("idea IDEA-1 {}", leaves[0].hex()));
         assert_eq!(lines[11], "suggest IDEA-2");
         assert_eq!(lines.len(), 12);
+    }
+
+    fn is_hex64(s: &str) -> bool {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+
+    fn is_count(s: &str) -> bool {
+        !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+    }
+
+    fn matches_a_documented_shape(line: &str) -> bool {
+        let t: Vec<&str> = line.split(' ').collect();
+        match t.as_slice() {
+            ["lora-cert/1"] => true,
+            ["root", h] | ["leaf", h] => is_hex64(h),
+            ["leaves", n] | ["covered", n] | ["undisposed", n] => is_count(n),
+            ["disposed", a, b, c, d] => [
+                (a, "chatter="),
+                (b, "context="),
+                (c, "question="),
+                (d, "superseded-by="),
+            ]
+            .iter()
+            .all(|(tok, key)| tok.strip_prefix(key).is_some_and(is_count)),
+            ["disp", h, "chatter" | "context" | "question"] => is_hex64(h),
+            ["disp", h, "superseded-by", by] => is_hex64(h) && is_hex64(by),
+            ["idea", name, rest @ ..] => {
+                valid_name(name) && !rest.is_empty() && rest.iter().all(|x| is_hex64(x))
+            }
+            ["suggest", name] => valid_name(name),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn every_body_line_has_a_documented_shape() {
+        let (mut cert, leaves) = fixture();
+        cert.coverage.disposed.insert(leaves[0], DispKind::Chatter);
+        cert.coverage.disposed.insert(leaves[2], DispKind::Question);
+        let body = cert.encode();
+        assert!(body.lines().count() > 10);
+        for line in body.lines() {
+            assert!(
+                matches_a_documented_shape(line),
+                "unexpected line shape: {line}"
+            );
+        }
+        assert!(!matches_a_documented_shape("note some words"));
+        assert!(!matches_a_documented_shape("leaf nothex"));
+        assert!(!matches_a_documented_shape("suggest two words"));
     }
 
     #[test]

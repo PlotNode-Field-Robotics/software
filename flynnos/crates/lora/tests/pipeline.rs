@@ -119,7 +119,10 @@ fn a_paraphrased_idea_is_a_quote_problem_and_does_not_cover() {
 #[test]
 fn certificate_and_report_hold_no_source_text() {
     let l = ids(&first(KEY_A, "", ""));
-    let ideas = format!("idea IDEA-1\nfrom {} quokka\nidea IDEA-2\n", l[0].hex());
+    let ideas = format!(
+        "idea IDEA-1\nfrom {} the quokka plans a fence\nidea IDEA-2\n",
+        l[0].hex()
+    );
     let o = first(KEY_A, &ideas, &format!("disp {} chatter\n", l[1].hex()));
     let signed = sign(
         &o.certificate.encode(),
@@ -128,7 +131,7 @@ fn certificate_and_report_hold_no_source_text() {
         },
     )
     .unwrap();
-    let state = o.state.encode();
+    let state = o.state.encode(KEY_A);
     for word in WORDS {
         assert!(!state.contains(word), "{word} leaked into the state file");
     }
@@ -145,7 +148,7 @@ fn certificate_and_report_hold_no_source_text() {
 #[test]
 fn state_file_round_trip_keeps_the_next_run_equivalent() {
     let a = first(KEY_A, "", "");
-    let reloaded = State::decode(&a.state.encode()).unwrap();
+    let reloaded = State::decode(KEY_A, &a.state.encode(KEY_A)).unwrap();
     let again = run(KEY_A, &reloaded, &fixture_sources(), "", "").unwrap();
     assert_eq!(again.state, a.state);
 }

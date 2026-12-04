@@ -9,7 +9,9 @@
 //! from <utterance id, 64 hex> <quoted words>
 //! ```
 //!
-//! In a quote `\n` means a newline and `\\` a backslash. Blank lines and
+//! A quote must be at least [`MIN_QUOTE_CHARS`] characters long, or the whole
+//! utterance when that is shorter, so a one-word quote cannot "cover" a long
+//! utterance. In a quote `\n` means a newline and `\\` a backslash. Blank lines and
 //! lines starting with `#` are skipped. An IDEA with no `from` line is an
 //! agent suggestion: it quotes nothing and may only be accepted by cards.
 
@@ -32,6 +34,9 @@ pub struct Idea {
     pub id: String,
     pub from: Vec<Span>,
 }
+
+/// Shortest quote that may stand for part of an utterance (in characters).
+pub const MIN_QUOTE_CHARS: usize = 8;
 
 /// An RAM-style name: ASCII letters, digits, `-` and `_`, at most 64.
 pub fn valid_name(s: &str) -> bool {
@@ -101,6 +106,8 @@ pub enum ProblemKind {
     UnknownUtterance,
     EmptyQuote,
     NotExact,
+    /// Exact, but shorter than [`MIN_QUOTE_CHARS`] and not the whole utterance.
+    TooShort,
 }
 
 /// One failed span. Carries ids only, never the quote.
@@ -136,6 +143,12 @@ pub fn check_quotes(ideas: &[Idea], utterances: &[Utterance]) -> QuoteReport {
                 None => Some(ProblemKind::UnknownUtterance),
                 Some(_) if span.quote.is_empty() => Some(ProblemKind::EmptyQuote),
                 Some(text) if !text.contains(span.quote.as_str()) => Some(ProblemKind::NotExact),
+                Some(text)
+                    if span.quote.chars().count() < MIN_QUOTE_CHARS
+                        && span.quote.as_str() != *text =>
+                {
+                    Some(ProblemKind::TooShort)
+                }
                 Some(_) => None,
             };
             match kind {
@@ -219,11 +232,27 @@ mod tests {
     }
 
     #[test]
+    fn short_quotes_pass_only_as_the_whole_utterance() {
+        let u = segment_file(KEY, "f.md", "> ok\n>\n> the zorblat sings\n");
+        let whole = check_quotes(&[idea("I", &[(u[0].id, "ok")])], &u);
+        assert!(whole.problems.is_empty());
+        let short = check_quotes(&[idea("I", &[(u[1].id, "sings")])], &u);
+        assert_eq!(short.problems[0].kind, ProblemKind::TooShort);
+        assert!(short.links.is_empty());
+        let eight = check_quotes(&[idea("I", &[(u[1].id, "zorblat ")])], &u);
+        assert!(eight.problems.is_empty());
+        let seven = check_quotes(&[idea("I", &[(u[1].id, "zorblat")])], &u);
+        assert_eq!(seven.problems[0].kind, ProblemKind::TooShort);
+        let wrong = check_quotes(&[idea("I", &[(u[1].id, "hums")])], &u);
+        assert_eq!(wrong.problems[0].kind, ProblemKind::NotExact);
+    }
+
+    #[test]
     fn empty_quote_and_unknown_utterance_are_refused() {
         let u = utts();
         let r = check_quotes(&[idea("I", &[(u[0].id, "")])], &u);
         assert_eq!(r.problems[0].kind, ProblemKind::EmptyQuote);
-        let r = check_quotes(&[idea("I", &[(Id([7; 32]), "zorblat")])], &u);
+        let r = check_quotes(&[idea("I", &[(Id([7; 32]), "zorblat sings")])], &u);
         assert_eq!(r.problems[0].kind, ProblemKind::UnknownUtterance);
         assert_eq!(r.problems[0].idea, "I");
         assert_eq!(r.problems[0].utterance, Id([7; 32]));
@@ -232,7 +261,10 @@ mod tests {
     #[test]
     fn idea_without_spans_is_an_agent_suggestion() {
         let u = utts();
-        let r = check_quotes(&[idea("S", &[]), idea("Q", &[(u[1].id, "plinth")])], &u);
+        let r = check_quotes(
+            &[idea("S", &[]), idea("Q", &[(u[1].id, "second plinth")])],
+            &u,
+        );
         assert_eq!(r.agent_suggestions, vec!["S".to_string()]);
         assert!(r.problems.is_empty());
         assert!(!r.links.contains_key("S"));
@@ -241,7 +273,10 @@ mod tests {
     #[test]
     fn one_bad_span_does_not_hide_a_good_one() {
         let u = utts();
-        let r = check_quotes(&[idea("I", &[(u[0].id, "zorblat"), (u[1].id, "nope")])], &u);
+        let r = check_quotes(
+            &[idea("I", &[(u[0].id, "zorblat sings"), (u[1].id, "nope")])],
+            &u,
+        );
         assert_eq!(r.problems.len(), 1);
         assert_eq!(r.links["I"], BTreeSet::from([u[0].id]));
     }
