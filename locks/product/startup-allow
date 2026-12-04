@@ -1,0 +1,11 @@
+# Start-up code a product test program may have beyond the baseline (D-156,
+# D-158). The judge builds a fixed probe crate of main's with the same
+# toolchain in the same job; a product test program whose start-up code
+# (DT_INIT, DT_PREINIT_ARRAY, DT_INIT_ARRAY, IRELATIVE resolvers) or
+# DT_NEEDED libraries go beyond that baseline is refused (rule
+# product-binary) unless a line here names the library that adds it.
+# This file is under locks/ (protected): adding a line needs a FLYNN KEY
+# card that names the library and what it adds.
+#
+# One `<library> <init|preinit|irelative|needed>:<name>` per line.
+# `#` comments and blank lines are ignored.
