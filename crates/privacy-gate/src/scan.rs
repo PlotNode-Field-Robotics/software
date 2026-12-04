@@ -764,45 +764,66 @@ mod tests {
         )
     }
 
+    /// Mutation timeout (D-058): the wrapped-base64 pass moves on from a line that starts
+    /// no block (one line on), so a text of plain lines is scanned to its end.
+    #[test]
+    fn plain_lines_are_each_scanned_once() {
+        crate::bounded::run(|| {
+            let ten = ["303", "222", "4567"].join("-");
+            let mut s = scanner();
+            s.scan_text(
+                "a.txt",
+                &format!("plain words\nmore words\ncall {ten} now"),
+                false,
+                true,
+            );
+            let (f, _) = s.finish(false);
+            let got: Vec<(usize, &str)> = f.iter().map(|x| (x.line, x.rule)).collect();
+            assert_eq!(got, [(3, ids::PHONE)]);
+        });
+    }
+
     /// R7 (review-final F8): decode work is bounded per unit and per scan;
     /// running out fails closed with `scan-budget`, once per unit.
     #[test]
     fn decode_work_has_a_budget_per_unit_and_per_scan() {
-        let line = "%41%42%43 QUJDREVGR0hJ &#67;&#68; 41424344aabbccdd ".repeat(200);
-        let budget_findings = |s: Scanner| -> Vec<String> {
-            let (f, _) = s.finish(false);
-            f.iter()
-                .filter(|x| x.rule == ids::SCAN_BUDGET)
-                .map(|x| x.path.clone())
-                .collect()
-        };
-        let mut s = scanner();
-        s.scan_text("a.txt", &line, false, true);
-        assert!(budget_findings(s).is_empty(), "the real budget holds it");
-        let mut s = scanner();
-        s.budget = 4096;
-        s.scan_text("a.txt", &line, false, true);
-        s.scan_text("a.txt", &line, false, true);
-        s.scan_text("b.txt", "plain words", false, true);
-        assert_eq!(budget_findings(s), ["a.txt"]);
-        // Each blob is its own unit, even under the same path.
-        let mut s = scanner();
-        s.budget = 4096;
-        s.scan_blob("a.txt", b"plain words\n");
-        s.scan_blob("a.txt", line.as_bytes());
-        assert_eq!(budget_findings(s), ["a.txt"]);
-        // The scan's total carries over units.
-        let mut s = scanner();
-        s.total_budget = 4096;
-        s.scan_text("a.txt", &line, false, true);
-        s.scan_text("b.txt", &line, false, true);
-        assert_eq!(budget_findings(s), ["a.txt", "b.txt"]);
-        let mut left = 64;
-        assert!(text::list_views_within(&line, &mut left).is_none());
-        assert_eq!(WORK_BUDGET, 16 << 20);
-        assert_eq!(TOTAL_WORK_BUDGET, 2 << 30);
-        let mut left = usize::MAX;
-        assert!(text::list_views_within(&line, &mut left).is_some());
+        crate::bounded::run(|| {
+            let line = "%41%42%43 QUJDREVGR0hJ &#67;&#68; 41424344aabbccdd ".repeat(200);
+            let budget_findings = |s: Scanner| -> Vec<String> {
+                let (f, _) = s.finish(false);
+                f.iter()
+                    .filter(|x| x.rule == ids::SCAN_BUDGET)
+                    .map(|x| x.path.clone())
+                    .collect()
+            };
+            let mut s = scanner();
+            s.scan_text("a.txt", &line, false, true);
+            assert!(budget_findings(s).is_empty(), "the real budget holds it");
+            let mut s = scanner();
+            s.budget = 4096;
+            s.scan_text("a.txt", &line, false, true);
+            s.scan_text("a.txt", &line, false, true);
+            s.scan_text("b.txt", "plain words", false, true);
+            assert_eq!(budget_findings(s), ["a.txt"]);
+            // Each blob is its own unit, even under the same path.
+            let mut s = scanner();
+            s.budget = 4096;
+            s.scan_blob("a.txt", b"plain words\n");
+            s.scan_blob("a.txt", line.as_bytes());
+            assert_eq!(budget_findings(s), ["a.txt"]);
+            // The scan's total carries over units.
+            let mut s = scanner();
+            s.total_budget = 4096;
+            s.scan_text("a.txt", &line, false, true);
+            s.scan_text("b.txt", &line, false, true);
+            assert_eq!(budget_findings(s), ["a.txt", "b.txt"]);
+            let mut left = 64;
+            assert!(text::list_views_within(&line, &mut left).is_none());
+            assert_eq!(WORK_BUDGET, 16 << 20);
+            assert_eq!(TOTAL_WORK_BUDGET, 2 << 30);
+            let mut left = usize::MAX;
+            assert!(text::list_views_within(&line, &mut left).is_some());
+        });
     }
 
     /// Judge round 1 (mutants): the exact cost of a line with no views is
@@ -810,62 +831,66 @@ mod tests {
     /// rot13'd and as is 3), so the budget's bounds are exact.
     #[test]
     fn decode_work_is_counted_exactly() {
-        let over = |budget: usize, total: usize, texts: &[(&str, &str)]| -> Vec<String> {
-            let mut s = scanner();
-            s.budget = budget;
-            s.total_budget = total;
-            for (l, t) in texts {
-                s.scan_text(l, t, false, true);
-            }
-            let (f, _) = s.finish(false);
-            f.iter()
-                .filter(|x| x.rule == ids::SCAN_BUDGET)
-                .map(|x| x.path.clone())
-                .collect()
-        };
-        let ten = "zzzzzzzzzz"; // 10 bytes, no decodings: costs 50
-        assert!(
-            over(50, usize::MAX, &[("a", ten)]).is_empty(),
-            "at the budget"
-        );
-        assert_eq!(over(49, usize::MAX, &[("a", ten)]), ["a"]);
-        // Many short lines add up (each line alone is far below the budget).
-        let many = format!("{ten}\n").repeat(10); // costs 500
-        assert_eq!(over(499, usize::MAX, &[("a", &many)]), ["a"]);
-        assert!(over(500, usize::MAX, &[("a", &many)]).is_empty());
-        // The scan's total, also exactly; a unit that starts with the total
-        // spent is over before it costs anything (an empty text).
-        assert_eq!(over(usize::MAX, 499, &[("a", &many)]), ["a"]);
-        assert!(over(usize::MAX, 500, &[("a", &many), ("b", "")]).is_empty());
-        assert_eq!(
-            over(usize::MAX, 499, &[("a", &many), ("b", "")]),
-            ["a", "b"]
-        );
+        crate::bounded::run(|| {
+            let over = |budget: usize, total: usize, texts: &[(&str, &str)]| -> Vec<String> {
+                let mut s = scanner();
+                s.budget = budget;
+                s.total_budget = total;
+                for (l, t) in texts {
+                    s.scan_text(l, t, false, true);
+                }
+                let (f, _) = s.finish(false);
+                f.iter()
+                    .filter(|x| x.rule == ids::SCAN_BUDGET)
+                    .map(|x| x.path.clone())
+                    .collect()
+            };
+            let ten = "zzzzzzzzzz"; // 10 bytes, no decodings: costs 50
+            assert!(
+                over(50, usize::MAX, &[("a", ten)]).is_empty(),
+                "at the budget"
+            );
+            assert_eq!(over(49, usize::MAX, &[("a", ten)]), ["a"]);
+            // Many short lines add up (each line alone is far below the budget).
+            let many = format!("{ten}\n").repeat(10); // costs 500
+            assert_eq!(over(499, usize::MAX, &[("a", &many)]), ["a"]);
+            assert!(over(500, usize::MAX, &[("a", &many)]).is_empty());
+            // The scan's total, also exactly; a unit that starts with the total
+            // spent is over before it costs anything (an empty text).
+            assert_eq!(over(usize::MAX, 499, &[("a", &many)]), ["a"]);
+            assert!(over(usize::MAX, 500, &[("a", &many), ("b", "")]).is_empty());
+            assert_eq!(
+                over(usize::MAX, 499, &[("a", &many), ("b", "")]),
+                ["a", "b"]
+            );
+        });
     }
 
     /// Judge round 1 (mutants): a fake signature body that decodes to an
     /// archive is an embedded binary; a short one is not.
     #[test]
     fn a_fake_signature_holding_an_archive_is_embedded_binary() {
-        let commit = |body: &[u8]| {
-            format!(
-                "tree 1\ngpgsig -----BEGIN SSH SIGNATURE-----\n {}\n -----END SSH SIGNATURE-----\n\nm\n",
-                b64(body)
-            )
-        };
-        let rules = |raw: &str| -> Vec<&'static str> {
-            let mut s = scanner();
-            s.scan_commit("commit:x", raw);
-            let (f, _) = s.finish(false);
-            f.iter().map(|x| x.rule).collect()
-        };
-        let mut gz = vec![0x1f, 0x8b, 8, 0];
-        gz.extend([0x11u8; 20]);
-        assert!(rules(&commit(&gz)).contains(&ids::BINARY_NOT_ALLOWED));
-        assert!(rules(&commit(&[1, 2, 3, 4, 5, 6])).is_empty());
-        assert!(
-            rules(&commit(&[1u8; 20])).is_empty(),
-            "long, but no container"
-        );
+        crate::bounded::run(|| {
+            let commit = |body: &[u8]| {
+                format!(
+                    "tree 1\ngpgsig -----BEGIN SSH SIGNATURE-----\n {}\n -----END SSH SIGNATURE-----\n\nm\n",
+                    b64(body)
+                )
+            };
+            let rules = |raw: &str| -> Vec<&'static str> {
+                let mut s = scanner();
+                s.scan_commit("commit:x", raw);
+                let (f, _) = s.finish(false);
+                f.iter().map(|x| x.rule).collect()
+            };
+            let mut gz = vec![0x1f, 0x8b, 8, 0];
+            gz.extend([0x11u8; 20]);
+            assert!(rules(&commit(&gz)).contains(&ids::BINARY_NOT_ALLOWED));
+            assert!(rules(&commit(&[1, 2, 3, 4, 5, 6])).is_empty());
+            assert!(
+                rules(&commit(&[1u8; 20])).is_empty(),
+                "long, but no container"
+            );
+        });
     }
 }
