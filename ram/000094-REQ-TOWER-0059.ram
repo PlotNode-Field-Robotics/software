@@ -1,0 +1,15 @@
+v: 1
+seq: 94
+kind: 2
+sv: 1
+sver: 1
+prev: 4cd8744cad3b79539416b155e9b986c41e5264af427e387c3f1da967f54abd10
+phash: 2d9c1c96b07722d2253d80ff5795780b06ed3e37adcf9e68e29ad7e2c37b22dd
+
+id: REQ-TOWER-0059
+op: propose
+rev: 1
+source: D-011 D-017
+text-sha256: 550c8b06bd9eacdee9866d667342267b748fde422542fde9d53bed31c9e81c63
+
+The attack suite uses at most ten of the twenty concurrent job slots until the cap is raised after measuring, and the judge and evidence jobs always win a slot.

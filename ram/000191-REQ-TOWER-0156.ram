@@ -1,0 +1,15 @@
+v: 1
+seq: 191
+kind: 2
+sv: 1
+sver: 1
+prev: 14e49125fdf803e89636ac8ca0cc1a5f794164040ae4fe13c1fe5cf6ede9bf2a
+phash: 56153b1c9e445611f45a7b609926bee7f254b8191ee59eef0093eb5cdf81689f
+
+id: REQ-TOWER-0156
+op: propose
+rev: 1
+source: D-027 D-164
+text-sha256: 980c67b14a3491e24b009a0ea62d32ade7ee9fe0ae81e488269951f16d6189b7
+
+Signed checkpoints of the ledger head and the certificate root are kept by the auditor, and each new head must extend the previous one.

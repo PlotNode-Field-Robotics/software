@@ -1,0 +1,15 @@
+v: 1
+seq: 109
+kind: 2
+sv: 1
+sver: 1
+prev: 9f32fca76880b3d609a72cc610cbfed5a3d5f5de404fadf085cdf6188e5e1839
+phash: 9964102c15a449e5324d65d9a1cf947cc06703dd6b2683efe3256acdd74c33e7
+
+id: REQ-TOWER-0074
+op: propose
+rev: 1
+source: D-035
+text-sha256: 0257c279f75023021aa830c4b988d600c2467b5507d6dabe73600364ac49ff7d
+
+A pull request that touches guarded paths needs a second approval on a second device, pinned to the owner, in addition to the signed card.

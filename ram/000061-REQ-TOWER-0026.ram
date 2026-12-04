@@ -1,0 +1,15 @@
+v: 1
+seq: 61
+kind: 2
+sv: 1
+sver: 1
+prev: 9135dd16b88e7c5ef1467bad4e30e8d81f10aed9260770189072db79c6cb8423
+phash: 45b4ae7f97238fc7d872ab2e6d9006f800c884a8556adb27ca692911b3c5bd16
+
+id: REQ-TOWER-0026
+op: propose
+rev: 1
+source: D-034
+text-sha256: 953f3c8b93f17e5ba12330b8da7605600b81f79f5a3b54b00d5e51a018c38845
+
+A hosted job that waits more than ten minutes in the queue may be run locally as a non-authoritative fast path, with the reason recorded and the local run logged. It is the only local run allowed in place of a hosted one.

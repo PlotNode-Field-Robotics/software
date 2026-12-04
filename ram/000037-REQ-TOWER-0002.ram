@@ -1,0 +1,15 @@
+v: 1
+seq: 37
+kind: 2
+sv: 1
+sver: 1
+prev: e258573a36444c188eca976683bd6251e6bfc0b5cfc2f31c2bade7ef96dc26bd
+phash: a756d5904ab6d09a5cdfe0ac8de112e0c44e127a6b4df01aa5d2b5ad34f4135c
+
+id: REQ-TOWER-0002
+op: propose
+rev: 1
+source: D-007 D-010
+text-sha256: 1e8ba2ab3d897c21a36c93de0e6f43bef6c5281a8afcf7e2d6b8e79bf03c4782
+
+The judge runs from the workflow definition and the tool binary on the protected default branch. A proposed change can never alter the judge that judges it.

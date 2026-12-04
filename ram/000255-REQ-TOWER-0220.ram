@@ -1,0 +1,15 @@
+v: 1
+seq: 255
+kind: 2
+sv: 1
+sver: 1
+prev: d8e25e36b513effc220ef32cbcff4a3ef400be4424bbcea6f0e18f96a17ca0c3
+phash: 44c71675ad81f136ba3feffd36657009b6914edc10e96706857396a4e4b9478d
+
+id: REQ-TOWER-0220
+op: propose
+rev: 1
+source: D-030
+text-sha256: 00c98332201ffda387d4212e59686d09946280f1574baf41b86f502b2bc6a186
+
+Private reads combined with network access are flagged in plain words on the install card and every call is logged.

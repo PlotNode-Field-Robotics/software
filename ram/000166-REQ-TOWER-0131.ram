@@ -1,0 +1,15 @@
+v: 1
+seq: 166
+kind: 2
+sv: 1
+sver: 1
+prev: b6040b97c4ead12fe08cd30cf20cdc30fcf5a8158b235851b005f9bf026c6478
+phash: d72ff664770e153c0f144876009f7ca93989299cb8e48090a4794af232371719
+
+id: REQ-TOWER-0131
+op: propose
+rev: 1
+source: D-095
+text-sha256: 39446b80c2706ab564a0cb3807a76b20403bc0fbfdc261d1a223499c1e302c2a
+
+Only the courier user holds the private list and the publishing login, and agents can only drop requests in its inbox.

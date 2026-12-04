@@ -1,0 +1,15 @@
+v: 1
+seq: 104
+kind: 2
+sv: 1
+sver: 1
+prev: fbb9d1a174e740807ff350fa268d14cc5db68f017c49c575c78834d3c22a3db0
+phash: cd1299bf3fc3d490cea565c0a34946e9d1abfa0a133c4a1a69859f0b185a7240
+
+id: REQ-TOWER-0069
+op: propose
+rev: 1
+source: D-008 D-019
+text-sha256: 01ec6d03805946e422c7417e50307824071106550e71040011305e8ff6cba288
+
+Touching the kernel, the data layout or the permission rules needs a card even when the change only adds something, and a new record kind is a data-layout change.

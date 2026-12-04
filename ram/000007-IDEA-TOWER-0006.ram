@@ -1,0 +1,15 @@
+v: 1
+seq: 7
+kind: 1
+sv: 1
+sver: 1
+prev: 6788d2bd8c08993dc4e1f0251ebe7daf7de86d6f1eefa777760ea69a3f256117
+phash: 5cf70467d67ad137bda1f3a38bb670b3f864d03a161d60bc105429db458190c4
+
+id: IDEA-TOWER-0006
+op: propose
+rev: 1
+source: D-085
+text-sha256: 3b0e464c949fdab79fce3934ad4ecbee22010427971ddffae8b5407ee21358bb
+
+Tuning a small attacker model belongs to the small-model runner team and is parked.

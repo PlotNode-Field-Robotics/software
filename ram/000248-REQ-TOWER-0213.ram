@@ -1,0 +1,15 @@
+v: 1
+seq: 248
+kind: 2
+sv: 1
+sver: 1
+prev: 6cdab473c3dd98db6c529df23dc930b707b137f3eafca4cc7a55b39d473ade42
+phash: 3c4d681cbeab26ab109623f7cca72063afad05389ff7adfceb8de09ba404e6cd
+
+id: REQ-TOWER-0213
+op: propose
+rev: 1
+source: D-018 D-025
+text-sha256: d2715c729674cfb6faa79f11ec05241b6fa6df80c359f75ef6207cb1b507d377
+
+Any disagreement between a rule and its blind twin becomes a question.

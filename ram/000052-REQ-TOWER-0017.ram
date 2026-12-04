@@ -1,0 +1,15 @@
+v: 1
+seq: 52
+kind: 2
+sv: 1
+sver: 1
+prev: 775f34186e14372512094c54feaf383e190bfcdecd1123d0c58142282f558ee0
+phash: 9286ccb31b738f7279f782fe832cf6066c5fea64567826c4579707ddbd5e8919
+
+id: REQ-TOWER-0017
+op: propose
+rev: 1
+source: D-120
+text-sha256: 6de001f98f88b12a0efa0ffc8ede912a650ac935169f9e957b76291397b01756
+
+The privacy workflow runs on every push to the upstream repository, work-in-progress branches included.

@@ -1,0 +1,15 @@
+v: 1
+seq: 178
+kind: 2
+sv: 1
+sver: 1
+prev: 2cf9da72119d51cac83f63e2082497083909a70dfe8b0332b6f5f035bddfa50f
+phash: ab68c8fc4978fc641d824f3b3f6dd221c7957830f5c77d285fad7dce2cd60a36
+
+id: REQ-TOWER-0143
+op: propose
+rev: 1
+source: D-007 D-015
+text-sha256: faf1d3209771e5b15c03dc675772838a03fec3d9757809c017dbf4096d141d2c
+
+A separate job signs the verdict over the artefact digest and runs no build code.

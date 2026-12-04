@@ -1,0 +1,15 @@
+v: 1
+seq: 118
+kind: 2
+sv: 1
+sver: 1
+prev: e545141803f82b6bbce56bdbdfb36900a8cf45c4d0c283ea59d6aa6081594a5c
+phash: 2ec0fe9e4acc28861b562626ee677644e2a1d4076f07b2aff2d711c64451ea96
+
+id: REQ-TOWER-0083
+op: propose
+rev: 1
+source: D-037 D-057
+text-sha256: 1bcaa425b3062821e53d3f36a9dce528e7287f8aedff1663436a999bdd95f276
+
+An old known-bad entry may be retired only by a swap that names a new entry both the old and the new judge catch.

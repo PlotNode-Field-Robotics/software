@@ -1,0 +1,15 @@
+v: 1
+seq: 60
+kind: 2
+sv: 1
+sver: 1
+prev: e9d5afb2c38c631b7ada8953f99e4c81bdb95abced6f3f64eb78b00ddfa8b44c
+phash: d12baf9825d7ba54430864317e023affd970e87d0aee40fc01320790aa3a8012
+
+id: REQ-TOWER-0025
+op: propose
+rev: 1
+source: D-034 D-162
+text-sha256: e804d3eae89fbf756eace20a3120714c40b43a7b0b91d7ee52d6ff3a0a82bf9b
+
+A local run never replaces a missing or failing hosted run for anything the gate counts.

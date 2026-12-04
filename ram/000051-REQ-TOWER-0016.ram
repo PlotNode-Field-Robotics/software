@@ -1,0 +1,15 @@
+v: 1
+seq: 51
+kind: 2
+sv: 1
+sver: 1
+prev: 92c2ad61ea9061fb4a62fadc8c65558e47dd6049a258b12c0dba65eadcbafb4e
+phash: cd577554a89d3d8305f499be022a03c5ac266941a8e39f487ab4ae8a08223650
+
+id: REQ-TOWER-0016
+op: propose
+rev: 1
+source: D-120
+text-sha256: c6efe27ed277ad1a967cf065eb67ea02f6fb7397ac7748ebe1e47cf1263b1db2
+
+Cloud agents may push work-in-progress branches to the upstream repository.

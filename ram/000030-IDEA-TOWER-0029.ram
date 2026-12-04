@@ -1,0 +1,15 @@
+v: 1
+seq: 30
+kind: 1
+sv: 1
+sver: 1
+prev: 4ee127d2f80f233679e96c2a00f0c2e308044a1422b82b611d11f831d1465b40
+phash: e0c653792988a2c648e03463eecc15ba8d837cd0b4d3a0092f8dded7af8275d9
+
+id: IDEA-TOWER-0029
+op: propose
+rev: 1
+source: D-166
+text-sha256: 609bebaa868b201cd63b9070f29d48206fa4b9483843cd694043ef26a290db57
+
+The approval envelope is built right after the mutation lock pull request and before any stage 2 card is signed.

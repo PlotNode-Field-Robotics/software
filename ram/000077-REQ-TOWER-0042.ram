@@ -1,0 +1,15 @@
+v: 1
+seq: 77
+kind: 2
+sv: 1
+sver: 1
+prev: 4fb30be38f143697b2c108296a476f6f3a6c141cf0c57bbf88dd8668aca633fb
+phash: 73e579d02e99309fc6bc617e2de367f0517d865bae45b359957194df7f0e799f
+
+id: REQ-TOWER-0042
+op: propose
+rev: 1
+source: D-101
+text-sha256: 6c242c5300d3da6473d958e9c3cffbad70a0f78c8f27448cd3bd5c3c95535814
+
+A new or changed proc-macro crate anywhere outside the product workspace needs a card, with the same scope as a build script.

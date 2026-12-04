@@ -1,0 +1,15 @@
+v: 1
+seq: 236
+kind: 2
+sv: 1
+sver: 1
+prev: 9fd9fb74d5d41ee24c7b3fd07e3c226257e120b5d5b40f6b005ff408d0004438
+phash: 090b3ab3f26f2d4af9eba587fc22e8fc329bb5adde20073a6b8787cd55270590
+
+id: REQ-TOWER-0201
+op: propose
+rev: 1
+source: D-013
+text-sha256: c90798803ef78b6a1d1ed94303068ea1d83a158db84c86ddd13b02f5fbc7dd20
+
+One small reference model is the single oracle, and a deterministic describe function renders states and commands so no model writes what the owner reads.

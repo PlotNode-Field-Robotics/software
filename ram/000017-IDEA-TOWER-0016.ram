@@ -1,0 +1,15 @@
+v: 1
+seq: 17
+kind: 1
+sv: 1
+sver: 1
+prev: 11c73181dc493806ce269126a77226d0538257f307f196c80679a77003a7c283
+phash: 52489f8b166bd849c260cbd73f2fe6e638fca3fe06701349db14273fcde623b9
+
+id: IDEA-TOWER-0016
+op: propose
+rev: 1
+source: D-047
+text-sha256: 063fcce99917b5754319f75a73b319ba59dffb5d2ed2222be5e3495902f36f01
+
+Splitting the check-posting identity from the merging identity may be tested before it is adopted.

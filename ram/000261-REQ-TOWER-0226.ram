@@ -1,0 +1,15 @@
+v: 1
+seq: 261
+kind: 2
+sv: 1
+sver: 1
+prev: 4fa2ba28b5293e653bb0031e0092658c19a9beb156058a2d913f8c3884ac03cc
+phash: 584934b2d9da2241e1651030f6bde16240b85c1521d294ae2a99d8273dc10b95
+
+id: REQ-TOWER-0226
+op: propose
+rev: 1
+source: D-020 D-028
+text-sha256: d5c98d1bb7cb89688068a6feaffe931e2e20e2982d151cb01e2a714f7b26eee4
+
+A plugin reads only through the query API and writes only through the kernel.

@@ -1,0 +1,15 @@
+v: 1
+seq: 5
+kind: 1
+sv: 1
+sver: 1
+prev: 74d2f3bf7ca46d0fa22b234d61ec7d86d2793128839721b40a61426b08715761
+phash: c241a2807361ded8a5c661a34c3c178996cadc675069b9739cb571f56df01e39
+
+id: IDEA-TOWER-0004
+op: propose
+rev: 1
+source: D-160
+text-sha256: 4d0e229377c623f47b193b839c60542bba798e843e3107651f3a10b4595f3929
+
+If scheduled night runs keep starting late, consider an outside alarm that starts the night runs at a fixed time.

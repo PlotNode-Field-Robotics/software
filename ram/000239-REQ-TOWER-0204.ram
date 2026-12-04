@@ -1,0 +1,15 @@
+v: 1
+seq: 239
+kind: 2
+sv: 1
+sver: 1
+prev: 83e936c59e0d37350ffeaffdd08622a36dbc9632e74a0f364c22c3df3db69220
+phash: ad9f09815bd975ab0cc0bdf7049b3a8fa93e31c9e971a4807e2a776a6c44b254
+
+id: REQ-TOWER-0204
+op: propose
+rev: 1
+source: D-014
+text-sha256: e7727c0016415e3462afdabadb9bbd6c3958f9e3b521347c5aa5ea02f8b04199
+
+A card that fails against the oracle blocks.

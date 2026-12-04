@@ -1,0 +1,15 @@
+v: 1
+seq: 74
+kind: 2
+sv: 1
+sver: 1
+prev: e16166a9062cdbab68749f9a0a3ebfd050301ab2b6ff37e3644f35c8935432f3
+phash: 4f2f256c0d9805a06adcfcc4825eb3802417a1e25b344602a03a4c9ebd26e169
+
+id: REQ-TOWER-0039
+op: propose
+rev: 1
+source: D-028
+text-sha256: 04aee039926711c7d3cf1ea9e163166e170b242f03e429f626e0547f1a9e48c2
+
+Each kernel part, core module, plugin and connector has its own contract and tests, and its tests pass when run standalone.

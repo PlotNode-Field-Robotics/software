@@ -1,0 +1,15 @@
+v: 1
+seq: 153
+kind: 2
+sv: 1
+sver: 1
+prev: 385f7ffaf818ac27d5618f8b8299a189d24d0d2b8ce9f9b6b1b739ea587fde74
+phash: 314fd64a57fceb2510369835dbc277348da0ece9ba04b2849d797ed06a10a778
+
+id: REQ-TOWER-0118
+op: propose
+rev: 1
+source: D-151
+text-sha256: 3443510070a78706b82494d26c8e27307243ff056069b2a95cb4b95ec5ce7d0e
+
+Deleting or switching off a product test needs a card.

@@ -1,0 +1,15 @@
+v: 1
+seq: 81
+kind: 2
+sv: 1
+sver: 1
+prev: cd6ceda25bc18918fd03be74bcbf59c42f44960a79dab281703711a845952061
+phash: f621a6328636f57ab758c206c4f19ffed2866c39c130114f24b47b37841fc54c
+
+id: REQ-TOWER-0046
+op: propose
+rev: 1
+source: D-146
+text-sha256: d0c37911a738106092b8b9be55068c865bd6dc70c8d70cb56fc77e2661a6e0f5
+
+A pull request waits only for the checks that run on that pull request. A pending, stale or missing night result never blocks it, and the newest completed genuine night run on the default branch decides.

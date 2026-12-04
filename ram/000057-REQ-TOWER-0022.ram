@@ -1,0 +1,15 @@
+v: 1
+seq: 57
+kind: 2
+sv: 1
+sver: 1
+prev: 0049e4eb69f0027e1f916a20056e3a42f58c76d0fead8c84b8ef6ac6295bf8e6
+phash: a15aa952ac6b22c517944b87bd8c35cc4bbde71b2941b1da2981defd8675025f
+
+id: REQ-TOWER-0022
+op: propose
+rev: 1
+source: D-014
+text-sha256: c5fb256d898777a94dca9a523dada26a9927344b07243e226b25869be2cf7bf1
+
+When the native evidence run and the sealed judge disagree on a change, the result is a failure and a telemetry event.

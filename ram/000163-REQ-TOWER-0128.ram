@@ -1,0 +1,15 @@
+v: 1
+seq: 163
+kind: 2
+sv: 1
+sver: 1
+prev: 4e6e970b44086a4bae084f89e32bac00e60d93e46afc9438dd95c66f9bd70e37
+phash: 5819a7dfc7232e28de2d56a728c78b62a97fbc2c999bf637eb0323e73f5c48f2
+
+id: REQ-TOWER-0128
+op: propose
+rev: 1
+source: D-050
+text-sha256: 2e435f594eb8c63c40fbe0e0dc92eecd074b4b6ab3b5159f21398b7b7ce2b9a2
+
+The courier blocks and names the location of a structural-pattern hit and never strips content silently.

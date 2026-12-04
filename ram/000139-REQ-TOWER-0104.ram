@@ -1,0 +1,15 @@
+v: 1
+seq: 139
+kind: 2
+sv: 1
+sver: 1
+prev: 29cf652e59990d364eb68bdf289d30ec1e459ff80703bfb0c4d3951ef53ac31d
+phash: a7c7d4fb4d9e021e98ca17867b03ecd23bd69fa62c743d9f47376770a8c9e38c
+
+id: REQ-TOWER-0104
+op: propose
+rev: 1
+source: D-006 D-010
+text-sha256: bea809103aa84d9b3bdb585c926fc3667335436005897b1b5062467cb7baf607
+
+One list of guarded paths defines both what the judge protects and what the door check verifies a card for.

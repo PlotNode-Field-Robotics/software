@@ -1,0 +1,15 @@
+v: 1
+seq: 145
+kind: 2
+sv: 1
+sver: 1
+prev: 60b752207001b400cdcbef78c6ef51af3de5d5b9d99f725ad2bc251f2ec8769b
+phash: 1ac71ac950fdd75f0a1c413c176fbb92fdfe5c19b8f71648edbbb47afedeb786
+
+id: REQ-TOWER-0110
+op: propose
+rev: 1
+source: D-010
+text-sha256: 6b660a57b1ab356845af18db0e0235d9c3b47d897758d26238c833b91b8159f1
+
+The toolbox image is pinned by digest.

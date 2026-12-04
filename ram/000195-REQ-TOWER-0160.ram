@@ -1,0 +1,15 @@
+v: 1
+seq: 195
+kind: 2
+sv: 1
+sver: 1
+prev: cf6d1cadf1a99ff1939b04fc61f94ea3591ed7d513bb29d99fe92cdf1eca7ff0
+phash: 857f61e1669b82438b7b25a9ba4822e33aaffbb24c01231c993358d0cf7bc0ee
+
+id: REQ-TOWER-0160
+op: propose
+rev: 1
+source: D-023
+text-sha256: 8b3fae386d52daf20c00bf4adb3d1856e1e099a650aa8fea037d2826d9e7ff3b
+
+The arm64 twin runs a full emulation of the home box hardware every night.

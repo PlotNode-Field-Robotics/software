@@ -1,0 +1,15 @@
+v: 1
+seq: 25
+kind: 1
+sv: 1
+sver: 1
+prev: cf07aa383de82fc1af41b5396d89ea2f21b61870da6cde69a02a43af4c19d3ef
+phash: ea0fb28a6fe47adb32e010e38dcce89e12d0d33da7c03043db4db1c27a8fffa4
+
+id: IDEA-TOWER-0024
+op: propose
+rev: 1
+source: D-064
+text-sha256: 8f729d46f6c5f765fe0c96138c8e4313d137bfb199093705121c09ff5bd01813
+
+Every question to the owner goes into one inbox ordered by what it blocks.

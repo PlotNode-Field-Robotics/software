@@ -1,0 +1,15 @@
+v: 1
+seq: 230
+kind: 2
+sv: 1
+sver: 1
+prev: 469a5ddef4e8594a1181097dd04917143f98fb04e2fddc2939198df3c79718b5
+phash: ef2d2308eab6a0072fc2ecef6ba7cfbb4c9b8a9a2bbf2d83d9060f0f38c58fa2
+
+id: REQ-TOWER-0195
+op: propose
+rev: 1
+source: D-164 D-167
+text-sha256: 8a841ac41ce7c2fa68550788c9180993b85aade542be760183d69dadeea6ce07
+
+When the extraction key is replaced, the certificate root carries over unchanged and stays append-only.

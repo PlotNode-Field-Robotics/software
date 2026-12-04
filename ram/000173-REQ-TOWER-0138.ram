@@ -1,0 +1,15 @@
+v: 1
+seq: 173
+kind: 2
+sv: 1
+sver: 1
+prev: 7e23d46bb2efaf75b495ae0fc19d374ddc422936a55900ea56b9c48a228ef088
+phash: 0044ba449adea62c9affabead3da045533ebaafedf971dbb6bb57eb7dd4f5c25
+
+id: REQ-TOWER-0138
+op: propose
+rev: 1
+source: D-005
+text-sha256: 45b1311cff2a5af85756d9ba1b2915c2d2d2f89af5312a9d63a3a1fa046ab938
+
+A scanner never prints the value it matched, and a redaction test enforces this.

@@ -1,0 +1,15 @@
+v: 1
+seq: 79
+kind: 2
+sv: 1
+sver: 1
+prev: 3d5d0d542d4fc962f03e6466f5f269ef35c2457a817c028094f9bbbbd7e25c2b
+phash: 9a03a3ed248f41dc348f98bdf3bc8d684fbf5f9dc8cc7105a10182e5cb6c13e9
+
+id: REQ-TOWER-0044
+op: propose
+rev: 1
+source: D-041
+text-sha256: eb4838e450d34ef1e230ff7338fafa40ff5f6a8fae820334d24dbac72f18fcf5
+
+The software signing-key stand-in used to test the real signer exists only inside the test toolbox image, and a workflow canary asserts it exists nowhere else.

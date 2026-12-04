@@ -1,0 +1,15 @@
+v: 1
+seq: 45
+kind: 2
+sv: 1
+sver: 1
+prev: d7d10a50d4d08aadb110ab5f5488a566baa082fc228a050172f9f441f4968ac8
+phash: f28c6180588853741b3b149804a141440c1718a57f884d7f6ae1395aca21df20
+
+id: REQ-TOWER-0010
+op: propose
+rev: 1
+source: D-010
+text-sha256: baafc89f1b360dccafcda083bf2849c54a297b89462c2232b355dcfe0de9c91b
+
+No AI model decides a blocking verdict. AI review is advisory only.

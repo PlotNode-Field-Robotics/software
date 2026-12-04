@@ -1,0 +1,15 @@
+v: 1
+seq: 237
+kind: 2
+sv: 1
+sver: 1
+prev: bb030dc94376d6b4bd6fb16694cd78b437e68ac147f9853f6ba70370212da636
+phash: 607648b1502f7f5972845f71f81504b160eaa001e4859088e55f16d174514b4e
+
+id: REQ-TOWER-0202
+op: propose
+rev: 1
+source: D-014
+text-sha256: 1aa7a9acabaf6ad02e19c1197543975832600a2ba648e3b98a7f3f1422f8e088
+
+There is no dependency path in either direction between the oracle and the kernel crates.

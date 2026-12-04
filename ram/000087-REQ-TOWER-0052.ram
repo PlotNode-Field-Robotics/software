@@ -1,0 +1,15 @@
+v: 1
+seq: 87
+kind: 2
+sv: 1
+sver: 1
+prev: 4bfb535f9ef68544afeb237f5721fe9e5118d7242ea0ca61e273cfb53986ac6a
+phash: 1a43508fa68e3fd619d2f89023a7618340f6c6ad33a1ae088b4733dec7c3f73e
+
+id: REQ-TOWER-0052
+op: propose
+rev: 1
+source: D-025 D-146
+text-sha256: 7c14686a4a56a7047ff386a06760dfe4851679287040bfd7fb1f4987e3a049ac
+
+A dead schedule fails closed. The judge restarts the runs on any push and opens an issue.

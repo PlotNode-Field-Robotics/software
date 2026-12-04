@@ -1,0 +1,15 @@
+v: 1
+seq: 40
+kind: 2
+sv: 1
+sver: 1
+prev: f5f0d8b848b524d050e55434ffa6eaeb57daa1301ecd270a9970cf7b9886bb17
+phash: 664386b00a4e4ffd6fad85fd7d4321a17f78ff9c8c3f9006fc371115dfebcdca
+
+id: REQ-TOWER-0005
+op: propose
+rev: 1
+source: D-007 D-132
+text-sha256: bb981d33728a3f20588b20087720dffeebd6a1d87b532324b5a48797e4d5e970
+
+The pass or fail report produced by a change's own tests is untrusted evidence. The judge accepts an evidence bundle only after it verifies it, and then accepts a test run that ended in failure only as evidence, never as a pass.

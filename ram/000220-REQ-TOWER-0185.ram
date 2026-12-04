@@ -1,0 +1,15 @@
+v: 1
+seq: 220
+kind: 2
+sv: 1
+sver: 1
+prev: f43097edaf2edb07e43d078a76a6a979832a8de94c0fabf7d4a6084b0bfee2bb
+phash: ea3ca525a1a3898c3e97fa80b495d33913038435ed0bc55f39dbc07cc1589ea4
+
+id: REQ-TOWER-0185
+op: propose
+rev: 1
+source: D-014
+text-sha256: f483026ab23b890ed3191b5fc6f1be4d7d60cf69d541a6027cdc0d5def87a3d5
+
+Every idea's quoted spans must match the source exactly, and an idea with no quote can only be accepted through a card.

@@ -1,0 +1,15 @@
+v: 1
+seq: 208
+kind: 2
+sv: 1
+sver: 1
+prev: 575896d6d4c8c9ee1d1a0a9ddb3a4b5003be7365c8741488f0854ac26982678e
+phash: 6a3816e940e02fae3adfd028a112a3f598134adc81a2749a4de5649110fcf3d2
+
+id: REQ-TOWER-0173
+op: propose
+rev: 1
+source: D-009 D-164
+text-sha256: 86032b8de800f1e7f7b1df6f3b54a51b8a49d9a2e9ae9ace4e710cac4c02ba66
+
+A tag counts only if the linked test ran and passed in this run on this commit, bound through the trusted test inventory.

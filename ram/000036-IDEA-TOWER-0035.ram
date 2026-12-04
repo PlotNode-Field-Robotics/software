@@ -1,0 +1,15 @@
+v: 1
+seq: 36
+kind: 1
+sv: 1
+sver: 1
+prev: 1102bc345ce96510243a67664bdfc22ab9d55bb8c8852d9772399ac911296a55
+phash: 12fa6aae9b2d39df3a11e0b9ceb827818a235a157e16080eee5ac097eed20ef0
+
+id: IDEA-TOWER-0035
+op: propose
+rev: 1
+source: D-167
+text-sha256: 9906c419cec882e0f7c4e482799a01ef9f3dd22f6f19de2c898115b8bbb85012
+
+When the extraction tool moves to the home box a new extraction key is made there and pinned by one card, and the old key is retired by the same card.

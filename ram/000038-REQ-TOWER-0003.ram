@@ -1,0 +1,15 @@
+v: 1
+seq: 38
+kind: 2
+sv: 1
+sver: 1
+prev: e09e7712bee57da83ec623a8726edd08dd10aeb9b0f2ac4fc16fc2969c8d0ebe
+phash: b8303ccd7aa594f5edef91331a6c508e71658e072c88cae13f0277d6d9267576
+
+id: REQ-TOWER-0003
+op: propose
+rev: 1
+source: D-007 D-014 D-053
+text-sha256: 011fe1891e97d270b712a42d871c7bb6f849442c23085514d1e4842b75a94c5a
+
+The judge reads a proposed change as data. It runs the change's own code only in sealed jobs that have no secrets, no write permissions and no network.

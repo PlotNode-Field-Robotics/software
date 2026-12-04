@@ -1,0 +1,15 @@
+v: 1
+seq: 90
+kind: 2
+sv: 1
+sver: 1
+prev: 976a13098e22e69068a72dec80874557bfd36aa9a10276adefb02492521d79fe
+phash: 55b73ff66a2598a5c2d8af24a2c3c2a96b69a0928ce67403d389c7145fa3ad11
+
+id: REQ-TOWER-0055
+op: propose
+rev: 1
+source: D-146
+text-sha256: e02d5b23a1b2a7607424d0931865ded26cc42b576a9437c1d89877ba1b96e763
+
+A re-run can never clear a red night; only the next first-attempt run or a card does.

@@ -1,0 +1,15 @@
+v: 1
+seq: 229
+kind: 2
+sv: 1
+sver: 1
+prev: a17be6b9a2811a3af8795d102542ca2edb60a954d0392f133cf77bfe3b18a6e4
+phash: c8090a4a6510e0e51bb1684cd0b082d73d5e86fd16c916cb3687936a7bbba69c
+
+id: REQ-TOWER-0194
+op: propose
+rev: 1
+source: D-014 D-167
+text-sha256: f9978a91eacb58582d2de84e80506f111e00cf792c6e36344ddf9aba06597528
+
+The public check refuses a change that touches the ledger when the certificate does not cover the source files saved at that time.

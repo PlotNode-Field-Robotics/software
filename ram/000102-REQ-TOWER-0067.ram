@@ -1,0 +1,15 @@
+v: 1
+seq: 102
+kind: 2
+sv: 1
+sver: 1
+prev: 109e364bf58522aaa9ec8bbc860f35f098a7ad96ce9b02356f07b7e5d549490f
+phash: 36d32aebe6d442448fe61652a554b17ea7f9c207e52c346609d7ee01ea5e98dd
+
+id: REQ-TOWER-0067
+op: propose
+rev: 1
+source: D-008
+text-sha256: 5a470c8f29facc79805f9a072e0bc7292a3235ef6796d1cb1839d2f6a154966b
+
+Accepting a requirement needs a signed card.

@@ -1,0 +1,15 @@
+v: 1
+seq: 20
+kind: 1
+sv: 1
+sver: 1
+prev: 2f6e871bbd92d4e679f33538dec666f7c570dd8dc019d75d1e65e173232f8786
+phash: 6355b8f3f7a5308263adc6ddbedc4443b05801478d6090a2207d26a6e020dcc6
+
+id: IDEA-TOWER-0019
+op: propose
+rev: 1
+source: D-042
+text-sha256: 2b1de2441a9d389b3dd504bbfe41f171285352a5c10c14c49d570bd1513e0011
+
+The signing key is invoked only by the approve tool and never by an agent.

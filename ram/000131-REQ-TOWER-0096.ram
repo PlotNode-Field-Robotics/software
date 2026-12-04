@@ -1,0 +1,15 @@
+v: 1
+seq: 131
+kind: 2
+sv: 1
+sver: 1
+prev: fc74761856d0e9888829850c63eaa6114975a0a873aaf72a51820002ffc750d9
+phash: 38eea6bb1614b8dbb162b4615c34b3743b1b0dde5337aa11388c66b2297e8988
+
+id: REQ-TOWER-0096
+op: propose
+rev: 1
+source: D-049 D-051
+text-sha256: 9de0e029db2dc66aa59c5e0d77d7a56a50db5005167b348cec6b41d4ff2c5b11
+
+Any push made while the main ruleset is off, without a signed override card, is flagged by the history check.

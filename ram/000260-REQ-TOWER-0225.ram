@@ -1,0 +1,15 @@
+v: 1
+seq: 260
+kind: 2
+sv: 1
+sver: 1
+prev: 25ffcd5be59fd6cd513d2116966ac4a9d05c83cb2069e6af5e4c1ec007646381
+phash: 3a07d10aa38c2c1cb2a5782fcd1cf27013a72bcaee46ca97e5e7db14cdafa6c3
+
+id: REQ-TOWER-0225
+op: propose
+rev: 1
+source: D-005
+text-sha256: cebd3b5589f0ed282d8d7219a30bce747a985330c9469ac7b4273e9334b07184
+
+The gate fails a feature that lacks plain-language help or lacks a machine-readable usage document.

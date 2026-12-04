@@ -1,0 +1,15 @@
+v: 1
+seq: 56
+kind: 2
+sv: 1
+sver: 1
+prev: 183bb1af78804a6c2aa550ac9892b82d595306ac4549dfe5f9c2bff61f89ec08
+phash: d34fbec7a172ada291032871b12320e225a307b0c1df70715a8209f3e1307a65
+
+id: REQ-TOWER-0021
+op: propose
+rev: 1
+source: D-011 D-016
+text-sha256: fe838d886a78ab92c7dccbddaad735d2ec0643242ff559d194a941cf18330f60
+
+Every judged run plants known-bad canary changes and fails if any is not caught, so a pipeline rigged to always report green is detected.

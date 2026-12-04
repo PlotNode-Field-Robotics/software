@@ -1,0 +1,15 @@
+v: 1
+seq: 76
+kind: 2
+sv: 1
+sver: 1
+prev: 531dfbc1edbbd542eef56620590af25700abdae74e27b760d734b6fdde94b6cb
+phash: 76f8582cab70924823bdd8dfdc50d3fc55003947165be4df8c9ac4b6a1499a11
+
+id: REQ-TOWER-0041
+op: propose
+rev: 1
+source: D-015 D-061
+text-sha256: 732ca2b8511a097dc5e95c3bc462a7e825c7586a5818c7c0c110d45210a8353f
+
+A new or changed build script anywhere outside the product workspace needs a card, including matching build keys in a manifest. The card is needed on add or change, not on every build.

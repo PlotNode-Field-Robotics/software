@@ -1,0 +1,15 @@
+v: 1
+seq: 144
+kind: 2
+sv: 1
+sver: 1
+prev: e9dd392e3e8e0ab8fbb4bb782daf00329bbb5afeeba987aaa3d3bd4a607409f7
+phash: c225d36bff3e4a0c932c8e3b14851cbb7c8d0e757d66aa65d312809d817e70c2
+
+id: REQ-TOWER-0109
+op: propose
+rev: 1
+source: D-005
+text-sha256: 4454cbe22a675acea242338637a8bfa8d97d738263e67e6abbd8228e61879880
+
+Action versions are pinned by commit hash.

@@ -1,0 +1,15 @@
+v: 1
+seq: 64
+kind: 2
+sv: 1
+sver: 1
+prev: f1f0df9397fe9769710b24da01ed8bdce6e139fd2f2dc833a3be505b7c315d04
+phash: 215637f4ff1cbcec8dce61b4e560a5bbc13ffd2388306c87c9d07c54c3433c09
+
+id: REQ-TOWER-0029
+op: propose
+rev: 1
+source: D-039
+text-sha256: 13a146deb34e9db713bad9f4c5542bff16793a577c7dd5d7a4802883e90f7623
+
+A mutant whose optimised machine code is identical to the original is recorded as proved equivalent without a card.

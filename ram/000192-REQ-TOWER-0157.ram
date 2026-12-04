@@ -1,0 +1,15 @@
+v: 1
+seq: 192
+kind: 2
+sv: 1
+sver: 1
+prev: 21bc08662f6d8bd7a44027aaa17ba467d8413b10af5b63763a4950548454ac86
+phash: c4e3b8874f6410c7420a21fe5e4434edc4fd5665bd35cfcbdc88aab902a7c200
+
+id: REQ-TOWER-0157
+op: propose
+rev: 1
+source: D-023
+text-sha256: 29ba9acb3d52c021097a1802891dfd060f421be28945e72cf6783a028b60f90d
+
+The arm64 twin of the home box builds and runs the tests under a two gigabyte memory cap on the matching operating system image.

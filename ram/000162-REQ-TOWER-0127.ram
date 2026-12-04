@@ -1,0 +1,15 @@
+v: 1
+seq: 162
+kind: 2
+sv: 1
+sver: 1
+prev: b16cb80baa048d6c198aead47acc6526734d177dccafc17da6cab16b6b1fd49b
+phash: a371fa70ceb85907290e53dc198b907b2ae13e53739547d2be16ed530702f281
+
+id: REQ-TOWER-0127
+op: propose
+rev: 1
+source: D-050 D-120
+text-sha256: 80319fd35afbe461a3c8949991d6450c363af4e6f4009d23364e42307efece0f
+
+Publishing to a public repository goes through one courier that runs the privacy gate with the private identifier list before anything is published, except work-in-progress branches pushed upstream.

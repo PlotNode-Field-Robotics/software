@@ -1,0 +1,15 @@
+v: 1
+seq: 246
+kind: 2
+sv: 1
+sver: 1
+prev: baa435b918e73bec25cab87429bf64098b9370a3ac91f604be4b7daf7b7e2ceb
+phash: 2c287a7c31297bf03db0047a378900390ce2292255d2d4a18e5dbc74bf9239d1
+
+id: REQ-TOWER-0211
+op: propose
+rev: 1
+source: D-025
+text-sha256: ea9edad72e4af6c61a8d837d4dfbe1c3eecf4acf7830b75f4feb7707d223b769
+
+Blind twins of critical rules live in their own protected folder.

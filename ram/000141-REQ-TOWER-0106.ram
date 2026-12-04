@@ -1,0 +1,15 @@
+v: 1
+seq: 141
+kind: 2
+sv: 1
+sver: 1
+prev: 45369620e69a9b646e9961dc44517ead95d80ee875494d2b009c5b62887c9bbe
+phash: cd22a39a6c44016fac9d49c1fd35e12f2978bdd581590d9d32c22c6ea0c9680b
+
+id: REQ-TOWER-0106
+op: propose
+rev: 1
+source: D-110 D-111
+text-sha256: ae60f441d95a54942cb67da8b0c41fa7923104512b7e1c6d59b0cd9e70624b27
+
+Only exactly named jobs may hold the identity-token write permission or use continue-on-error.

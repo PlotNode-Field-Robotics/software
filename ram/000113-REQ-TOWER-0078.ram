@@ -1,0 +1,15 @@
+v: 1
+seq: 113
+kind: 2
+sv: 1
+sver: 1
+prev: dc3ba9f314ba99aabd2b34acefb071859c21742e948325b14e53268ba582e349
+phash: e441e0d4f5ca1a400eb2326b96848c2b8a9de68a48295db56f13927b58fb2d3f
+
+id: REQ-TOWER-0078
+op: propose
+rev: 1
+source: D-043
+text-sha256: 398054a74c48ffbf0851fc9da1d60886b42f6b6375be9488ae692b8a4d8892f1
+
+A recovery key can replace the main signing key and nothing else.

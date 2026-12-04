@@ -1,0 +1,15 @@
+v: 1
+seq: 137
+kind: 2
+sv: 1
+sver: 1
+prev: e0e329943e0e667ee03c66274d2fb4a17b67e3f86203616efe2de61030e7157a
+phash: d52873ab56cbd831ba0f82c8d6db21d256b1df2c89957fa114c887e104eaae88
+
+id: REQ-TOWER-0102
+op: propose
+rev: 1
+source: D-152
+text-sha256: a68457b5f6436fca2bd7a68af674c1ce9fdafdbf9a4f2340c9eca9812d8f5b37
+
+A card is checked against the post-merge image: every guarded path whose content changes must land exactly as carded, and a new card is needed if both sides changed a guarded file.

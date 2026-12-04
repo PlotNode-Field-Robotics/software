@@ -1,0 +1,15 @@
+v: 1
+seq: 200
+kind: 2
+sv: 1
+sver: 1
+prev: 9ea66aa74c016de4c749b857282f2564c2d7df1bda6aeb2123b511c00173a754
+phash: b3763adf8315bcb40ccf398868cd491001fc5405d51b00ff065279c083b78bc9
+
+id: REQ-TOWER-0165
+op: propose
+rev: 1
+source: D-005
+text-sha256: 56fe04fa101b4937eb034297c41bf6e64b81d02895f1b6effd1eccd5cc32c24b
+
+The gate fails on an accepted requirement that has no test.

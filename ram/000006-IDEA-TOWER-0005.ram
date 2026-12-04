@@ -1,0 +1,15 @@
+v: 1
+seq: 6
+kind: 1
+sv: 1
+sver: 1
+prev: cdcda3ed181e61b596e3dd6d76e3d613842cc6157d4f2f634edbe8888c4963e2
+phash: 4c9962ab70806b562215e5310eccb42ff9cce515bc24fd0fd492eefb411d99cb
+
+id: IDEA-TOWER-0005
+op: propose
+rev: 1
+source: D-017
+text-sha256: c8352dbf6e4a2139a592863d24eba2363501c4c499a074935cfa14193ca73ed2
+
+A keepalive key for scheduled workflows is on the list for later.

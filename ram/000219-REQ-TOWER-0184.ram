@@ -1,0 +1,15 @@
+v: 1
+seq: 219
+kind: 2
+sv: 1
+sver: 1
+prev: 4c8d75d4c4acebd7265f4c879d4821a9178024d749a7e8df8425c81a81bd5d27
+phash: b3cd6996bae0367c1cab910894c9e6077701e6c90b9a958457ecee67a50e9058
+
+id: REQ-TOWER-0184
+op: propose
+rev: 1
+source: D-014
+text-sha256: 951027148b97a73454a46791c4942a1540307ee58531fd32cd11f400792f67c8
+
+Source files for the extraction tool are append-only, and an edit to an old source file is refused.

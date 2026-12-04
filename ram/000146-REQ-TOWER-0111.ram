@@ -1,0 +1,15 @@
+v: 1
+seq: 146
+kind: 2
+sv: 1
+sver: 1
+prev: 46582bea99a03ef78962b3906c4b1c0562c760e2b6f5d30eeb466110ca28c381
+phash: ad28ee2be958cb0ebaa239f804bb94c3bb40fccf2026fc5bd67d1f2dfc0e529c
+
+id: REQ-TOWER-0111
+op: propose
+rev: 1
+source: D-013 D-026
+text-sha256: 23db5643fb5ff65e4c57445c75cae2e87a2e5a64b63c01166600f5d3989d9f8a
+
+The verifier versions are pinned and bumped in one batched monthly card.

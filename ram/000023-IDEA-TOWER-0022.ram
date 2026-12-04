@@ -1,0 +1,15 @@
+v: 1
+seq: 23
+kind: 1
+sv: 1
+sver: 1
+prev: 2298072777723694af1a9cec75ebebf5e35e02bd54308c39074b419c4aa2c242
+phash: cc59f7f93ce449cb5cb47d3305dcb8261692970b5bbed317c832ed04be21efee
+
+id: IDEA-TOWER-0022
+op: propose
+rev: 1
+source: D-068 D-090
+text-sha256: efa874ff109e10d58a756772d039be2118bf6a5d0edb454e7e65dcba69043de4
+
+Only a signed card yields the label confirmed by the owner, and ledger labels run from lowest to highest as outside, AI guess, researched, from a document, confirmed, with the lowest label winning.

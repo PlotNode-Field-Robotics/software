@@ -1,0 +1,15 @@
+v: 1
+seq: 114
+kind: 2
+sv: 1
+sver: 1
+prev: 4df11c8ae19ca1f172ab3e30afa79ad87f1a4750cc781a7cf148401bbf00687e
+phash: 25b8ae12b22732e354b720339e3755a56a4a6981d520904374a63ad156b87649
+
+id: REQ-TOWER-0079
+op: propose
+rev: 1
+source: D-043
+text-sha256: 500fbdcb9d66f6f9ee3f87ff2e4a40ff494d8da19670c70c9ba54384894675b7
+
+The gate pins both the main signing key and the recovery key.

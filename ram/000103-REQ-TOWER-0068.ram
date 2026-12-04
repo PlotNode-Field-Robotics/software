@@ -1,0 +1,15 @@
+v: 1
+seq: 103
+kind: 2
+sv: 1
+sver: 1
+prev: 9b134e3540aae087ed54e5abbc38c7fa6f1565610a7feffec76cc4ebe13a5873
+phash: e36085d9cb30fb7aaa08341ec2844deaa886ce9c996501b8478c027495a92d02
+
+id: REQ-TOWER-0068
+op: propose
+rev: 1
+source: D-008
+text-sha256: 70d08681e86ae6068262893ac20a056abb059cc1c6229d30d284c4bf026d92ed
+
+Changing, narrowing or removing anything already accepted in the codebase, CI or rules needs a signed card.

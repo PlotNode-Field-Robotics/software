@@ -1,0 +1,15 @@
+v: 1
+seq: 46
+kind: 2
+sv: 1
+sver: 1
+prev: a16e1ecf12f57148f5ef5ed6a52992c4abcc1526dee0ba5ca67fd18b90060ff2
+phash: c9257b643e01808da17d8f666e6e0ebe45a4c97cb4802fc405487436343924d0
+
+id: REQ-TOWER-0011
+op: propose
+rev: 1
+source: D-009 D-017 D-059
+text-sha256: 41f9a49d8cc943d39ae7992a0bd21ecfd801d88e65ddf786459a86e73068f2b2
+
+No blocking verdict is a count or a ratio. A blocker is a named obligation or a state, and coverage and mutation scores are diagnostics only.

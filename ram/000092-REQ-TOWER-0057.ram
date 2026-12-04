@@ -1,0 +1,15 @@
+v: 1
+seq: 92
+kind: 2
+sv: 1
+sver: 1
+prev: 732c058a33ad1dbc9d9f244b0ab2fcf633608254a69d4cf2a4a8fee08812e7df
+phash: fbac67234de4f240798e0b2c3d494a917e7ce4ed3ce6210ecc763b449bf7268c
+
+id: REQ-TOWER-0057
+op: propose
+rev: 1
+source: D-016
+text-sha256: 0c54d2a9c76b12dfcae71e5ce3db035b774186ec6f6baea070c5f3ed7d981f15
+
+Every attack that survives becomes a permanent known-bad entry plus a guard change, and an unfixed hole turns the night red.

@@ -1,0 +1,15 @@
+v: 1
+seq: 28
+kind: 1
+sv: 1
+sver: 1
+prev: 948ac3533042cf3cd740f05dc85d73542b13cf2d8af1fc1aa5be00db6aaae821
+phash: 8c3a7aef2f059563eab1ab1cb674b03afbd20df426dec9f0454e41eb2d361001
+
+id: IDEA-TOWER-0027
+op: propose
+rev: 1
+source: D-027
+text-sha256: 9e97507b899fa29b91afbf8ebddd228a99bdbc77c791fd3488a9591ed742c9ca
+
+A session that has read private data publishes publicly only through the gate with the privacy check on.

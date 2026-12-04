@@ -1,0 +1,15 @@
+v: 1
+seq: 203
+kind: 2
+sv: 1
+sver: 1
+prev: bacdad6714cab4cb10b74a0f486a1dd44611e26b78c58545f76c536c3ea25c10
+phash: b968e68fa76332835478209673fd1957b64a854867ca24815e1b22f0909143d7
+
+id: REQ-TOWER-0168
+op: propose
+rev: 1
+source: D-005
+text-sha256: 468b3bce98c26a2c8b607b56b474aac027c3efdd2b7df844b0febed9482f6f97
+
+The gate flags an accepted idea that no live requirement cites as orphaned.

@@ -1,0 +1,15 @@
+v: 1
+seq: 245
+kind: 2
+sv: 1
+sver: 1
+prev: b129dc494338aa55a168a913947b814cdad469976ac85ab4992b89bcee764612
+phash: ebb5f2bdcca0a93dc7532e5f0eb4def56e5984d871386fa746844deb58837f8f
+
+id: REQ-TOWER-0210
+op: propose
+rev: 1
+source: D-018
+text-sha256: e4c7f429c16532167f69fb8c289930d2833e2b85b2de22331267ef6ab7d19096
+
+A rule cannot be enforced until exactly one candidate rule remains consistent with the signed examples.

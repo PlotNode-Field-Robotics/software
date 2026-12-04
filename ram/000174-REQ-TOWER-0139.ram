@@ -1,0 +1,15 @@
+v: 1
+seq: 174
+kind: 2
+sv: 1
+sver: 1
+prev: e7d0ba97d55c9ef7bf481dfb7ae0b46ffe3906a727ae0bb4c346701ee03c26b7
+phash: 041a767f2625aa6c8ce27a2d747d3c36594c0ce924156875f197941e4168aebd
+
+id: REQ-TOWER-0139
+op: propose
+rev: 1
+source: D-022
+text-sha256: 31160f42d2fefc73a4763e579eee582de09166cfb9f340e4fc5610c81b93f0ad
+
+Personal-life tickets never touch the public host.

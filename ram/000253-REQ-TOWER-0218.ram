@@ -1,0 +1,15 @@
+v: 1
+seq: 253
+kind: 2
+sv: 1
+sver: 1
+prev: cd7bff6a2beb5a03b121a6c15d284f44f2d9176452a51c980903077f9d859997
+phash: e0ae1cd4751fa2050f69d700e60eea374e7af51cd7781a44d73dbf56dc372c5e
+
+id: REQ-TOWER-0218
+op: propose
+rev: 1
+source: D-106
+text-sha256: d080881015718df59d77fad9a59f3c2472421a57c76abea07d29b608521e29ee
+
+A plugin that uses another plugin's rule pack needs a card.

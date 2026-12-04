@@ -1,0 +1,15 @@
+v: 1
+seq: 133
+kind: 2
+sv: 1
+sver: 1
+prev: 8c599f3d0d4605583363dd09c21cc6d911e18d3469f3215504be294f01ca1f3a
+phash: c2fafb3699163c476ac5232567008a288afb2e59cf840114ca059467f723695d
+
+id: REQ-TOWER-0098
+op: propose
+rev: 1
+source: D-051
+text-sha256: 638750f400bf1a34b9f2bc723c87ec67c17667a18851702e37d3e14b1c9f9d14
+
+The history check seals every judge verdict, keeps a record of every signed card and checks every commit on the default branch each night.

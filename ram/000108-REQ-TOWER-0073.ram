@@ -1,0 +1,15 @@
+v: 1
+seq: 108
+kind: 2
+sv: 1
+sver: 1
+prev: b32e64297b0d34a145f860b527c50d181a21ca261fe5b894c5e5b903898d7a8c
+phash: 2d805dae1c5f03635f05d8cab83bd76c08460680385ea1ddba4a30169cc4ad97
+
+id: REQ-TOWER-0073
+op: propose
+rev: 1
+source: D-023
+text-sha256: ed7156472d49b2a846605a849d7190b0cf39e800090514d833c90f2c2a91f01c
+
+All rule changes in one pull request are covered by one card.

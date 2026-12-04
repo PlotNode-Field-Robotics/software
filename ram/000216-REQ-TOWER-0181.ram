@@ -1,0 +1,15 @@
+v: 1
+seq: 216
+kind: 2
+sv: 1
+sver: 1
+prev: 3e7d42a42bab354e6bce04529a9f54a98872f128199c0fdc3b8bdd9ddca48b07
+phash: 9a702da1c27481bfa92172dfaf3173bd03cffd4d9b933b3f8ccf7201ddb774bc
+
+id: REQ-TOWER-0181
+op: propose
+rev: 1
+source: D-013
+text-sha256: ecc11b1696b8c811dc9e85dce10a07939c0084ce1974fe87c9666f25fa9a8810
+
+Each change carries a typed declaration of intent, every ledger item and artefact it affects is computed from the base, and an unexplained change is rejected.

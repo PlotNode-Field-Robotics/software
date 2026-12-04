@@ -1,0 +1,15 @@
+v: 1
+seq: 127
+kind: 2
+sv: 1
+sver: 1
+prev: 11b972517c0d2dd1bbef3bd34af9d873b5a4a1b00599fb287efe9931b455375b
+phash: 2536e142a828c5c06d8a95005abd8c4c67cf516464bc23e9bef7f9627c2fc7d8
+
+id: REQ-TOWER-0092
+op: propose
+rev: 1
+source: D-064
+text-sha256: f3e087c8807552be8216dcd5cf59bdaca206b66642924495d95453f5dde18eca
+
+The attention check repeats an already-signed case, and two cards with the same normalised situation but different answers go back to the owner as one question.

@@ -1,0 +1,15 @@
+v: 1
+seq: 63
+kind: 2
+sv: 1
+sver: 1
+prev: ad5ad544e8fb0ea9ea91a88f540307cd1e96e226a7ede852037a4b6bb5ceb3c6
+phash: f606c3c3d46b0510d35d2d99e5b7e24f05ff4900a75a4adf6f6eebb4fbd14848
+
+id: REQ-TOWER-0028
+op: propose
+rev: 1
+source: D-010
+text-sha256: 75a79753d280b305dd4cc42378dd9c5fea19d3a4e7b37a129f7f6316008ef6b7
+
+The Rust port of each checker runs side by side with the old checker and any disagreement fails, until the old checker is retired.

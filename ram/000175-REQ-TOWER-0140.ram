@@ -1,0 +1,15 @@
+v: 1
+seq: 175
+kind: 2
+sv: 1
+sver: 1
+prev: 591f561c56808b6165a7f0dc0632eb87babb21189b410744eec8e32e679670f0
+phash: ecf1ddbea5b79cbb12c2373ad491ff18a0887c20c9dccbd9f40fdb037ee686c7
+
+id: REQ-TOWER-0140
+op: propose
+rev: 1
+source: D-004
+text-sha256: 5413437e7671a69e43173f8981bb3dec7e370133bcf48a145559e0c0dd765531
+
+Planted public canary identifiers flag private context flowing into public channels and name the channel.
