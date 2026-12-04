@@ -286,7 +286,8 @@ pub fn luhn(d: &[u8]) -> bool {
         let mut v = u32::from(x);
         if i % 2 == 1 {
             v *= 2;
-            if v > 9 {
+            // A doubled digit is 0..=18: the two-digit ones (10..=18) lose 9.
+            if v >= 10 {
                 v -= 9;
             }
         }
@@ -923,6 +924,7 @@ mod tests {
             "scanner flags the doubled-digit case"
         );
     }
+
 
     #[test]
     fn coords_rejected_after_word_or_dot() {
