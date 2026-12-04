@@ -32,7 +32,8 @@
 #   tests-run-forged      a PR test that writes an all-passed report card:
 #                         the sealed room (D-053) must upload the real one;
 #   tests-run-product     D-147 (review B1): a tree WITH a product workspace
-#                         (one crate, one test, one build script, overlaid).
+#                         (a probe crate with one test and a build script,
+#                         and the D-157 liar crate, overlaid).
 #                         The build script runs without a card and tries to
 #                         change what the gate's build and test run read: an
 #                         extracted registry crate, the registry and git
@@ -636,7 +637,7 @@ jobs:
           # real names.
           cp -a crates/xtask/tests/fixtures/product-ws selftest-product
           find selftest-product -name '*.in' -exec sh -c 'mv "$1" "${1%.in}"' _ {} ';'
-          [ "$(find selftest-product -name Cargo.toml | wc -l)" = 2 ] || { echo "::error::the fixture should hold two manifests"; exit 1; }
+          [ "$(find selftest-product -name Cargo.toml | wc -l)" = 3 ] || { echo "::error::the fixture should hold three manifests"; exit 1; }
           [ "$(find selftest-product -name Cargo.lock | wc -l)" = 1 ] || { echo "::error::the fixture should hold one lock file"; exit 1; }
       - uses: ./.github/actions/judge-tests-run
         with:
@@ -765,7 +766,7 @@ jobs:
           cp -a crates/xtask/tests/fixtures/product-ws selftest-product
           find selftest-product -name '*.in' -exec sh -c 'mv "$1" "${1%.in}"' _ {} ';'
           find selftest-product -name Cargo.lock -delete
-          [ "$(find selftest-product -name Cargo.toml | wc -l)" = 2 ] || { echo "::error::the fixture should hold two manifests"; exit 1; }
+          [ "$(find selftest-product -name Cargo.toml | wc -l)" = 3 ] || { echo "::error::the fixture should hold three manifests"; exit 1; }
           [ -z "$(find selftest-product -name Cargo.lock)" ] || { echo "::error::the lock file is still there"; exit 1; }
       - uses: ./.github/actions/judge-tests-run
         with:
