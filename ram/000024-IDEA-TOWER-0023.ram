@@ -1,0 +1,15 @@
+v: 1
+seq: 24
+kind: 1
+sv: 1
+sver: 1
+prev: 306a68e0db24611a8a3bd2508ce0dac824b95215458d323ed5dd951982ba0f9b
+phash: 9701fb2a8b5eed5e605b122387cb6ee95eac374fcfd2b209fa75506a48c09753
+
+id: IDEA-TOWER-0023
+op: propose
+rev: 1
+source: D-065
+text-sha256: 9022452c29b81a7f1b21210b430f3b17ab86d13d20e5c3041a014b31905c69fa
+
+Every recorded decision is tagged one-way or two-way.

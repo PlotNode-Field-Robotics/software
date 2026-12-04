@@ -1,0 +1,15 @@
+v: 1
+seq: 95
+kind: 2
+sv: 1
+sver: 1
+prev: 0c7c5102fe57a717de1a518678d1b136d79233e152e216ea88d385a82dec5025
+phash: 5b4ed727f9381528f7530a0e5e100899477f4873fe4a92e901035881f5dd3d42
+
+id: REQ-TOWER-0060
+op: propose
+rev: 1
+source: D-125
+text-sha256: 7ada4441728b9b2aa5c3c2a10fe3121160522df4c5b3f6ceaab62adeec0395fb
+
+A new check runs in watch-only mode first, and one carded line change turns on enforcement.

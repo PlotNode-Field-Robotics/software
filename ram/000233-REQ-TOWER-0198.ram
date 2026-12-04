@@ -1,0 +1,15 @@
+v: 1
+seq: 233
+kind: 2
+sv: 1
+sver: 1
+prev: af16bf668f813585737bd14f014ae96da09325419a34857fdae4ba09ad7e32d3
+phash: 43a646b95f90352754462f7628fad5ae0265ff1d328a7976710f026e25dea88d
+
+id: REQ-TOWER-0198
+op: propose
+rev: 1
+source: D-007
+text-sha256: d4fba56611ac33477cea82a55f16967b845f6892f91fc52de1662fa68c2554d7
+
+No implementation ticket opens for a requirement while its disagreements are above zero.

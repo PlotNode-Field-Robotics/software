@@ -1,0 +1,15 @@
+v: 1
+seq: 262
+kind: 2
+sv: 1
+sver: 1
+prev: ed58bedc50316a2deb46ff727dbd098f1a9d3678792f99701634658e28a723ec
+phash: 6ff2b6974ed3d03e45d1fb275e993302fdcb23ead59d071049bb6e8038c816b7
+
+id: REQ-TOWER-0227
+op: propose
+rev: 1
+source: D-020
+text-sha256: 86662a05cd5b744f63fd21c85153ff01e322df3e0f43c1dad095869e82ebad70
+
+Each pair of modules is either declared interacting with scenarios or proven independent by commutativity tests, and the gate fails a blank cell or any observed behaviour that differs from what was declared.

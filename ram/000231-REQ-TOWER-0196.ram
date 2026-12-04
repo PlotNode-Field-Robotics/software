@@ -1,0 +1,15 @@
+v: 1
+seq: 231
+kind: 2
+sv: 1
+sver: 1
+prev: d5b5c9891e6859b60a3f43d4a6645f446cb95f60a4ad00a5b63b60645daa41c9
+phash: d6be48ddb38a506463250a89de198e6f4537012d15d8345a95b023f04f41481e
+
+id: REQ-TOWER-0196
+op: propose
+rev: 1
+source: D-007
+text-sha256: e886be948fce06be4432c172769d608dae74b8e76ef1fc2ed244ca58af7975f8
+
+Predict-first asks at least three independent formalisers to model a requirement from its English text alone, with one told to find a second plausible reading.

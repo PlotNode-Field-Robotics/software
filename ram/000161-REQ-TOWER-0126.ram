@@ -1,0 +1,15 @@
+v: 1
+seq: 161
+kind: 2
+sv: 1
+sver: 1
+prev: 7aa2816eeba8c4194f4abf7790f55d44486222cc73d072e63444c11defe07917
+phash: 25d78cf0cf25491afaf9a5b90c64d63a16aa81072c44362b9b925feee6d5b128
+
+id: REQ-TOWER-0126
+op: propose
+rev: 1
+source: D-004 D-005
+text-sha256: 7eca33afa92bc16701b5cf0dc14b107d5a6af4e72b162365c567737816d9dd29
+
+The public repositories hold code, tests and app design documents only, with no personal data, and fixtures are synthetic.

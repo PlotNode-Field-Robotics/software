@@ -1,0 +1,15 @@
+v: 1
+seq: 152
+kind: 2
+sv: 1
+sver: 1
+prev: 1ee3dbc37a9bef7c02fd2d8ab1f31f7fbc617ee6399dc036b07fb387e6465b5e
+phash: d9bd4481f3dcb4e967f9957f4c0a1f219dc7b1e237d02e8308a799b2e82fbd15
+
+id: REQ-TOWER-0117
+op: propose
+rev: 1
+source: D-149 D-153
+text-sha256: af1a1e6f0d10a31698102661c6552b433178a4416680d68dd34ae8d33e9efa34
+
+Product build scripts and proc macros need no card because they run only in the sealed test room, except for the early-exit tricks, custom test harnesses and linker arguments that need a card.

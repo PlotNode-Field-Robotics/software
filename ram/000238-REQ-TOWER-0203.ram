@@ -1,0 +1,15 @@
+v: 1
+seq: 238
+kind: 2
+sv: 1
+sver: 1
+prev: 6b5070ca15f45f4f72400328261bd20a348e398a64b3076956d8cce58034a5d7
+phash: 311c0666a314d5536ca4ce45a61a417624dfd7a8cd841bf0b6acd375def7de26
+
+id: REQ-TOWER-0203
+op: propose
+rev: 1
+source: D-014
+text-sha256: b7a444e330c5da640a9ccbb237227f4a84534ba653089a74c86df9de34c533af
+
+An oracle decision that no card kills becomes a question to the owner.

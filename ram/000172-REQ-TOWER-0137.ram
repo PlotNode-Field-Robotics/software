@@ -1,0 +1,15 @@
+v: 1
+seq: 172
+kind: 2
+sv: 1
+sver: 1
+prev: afc86cf06b67a0bf2804c7091dbd5e2fc5edb8990479fd6617b5cd70d66239d3
+phash: b562bac4765302907d22e46805d2240286778cbdba333c5388685646d02a710b
+
+id: REQ-TOWER-0137
+op: propose
+rev: 1
+source: D-005
+text-sha256: b3d2adc534e3d032792d4e63e545b542a4576b89872032ae18f081a8fd0f5b3d
+
+The privacy gate checks commit authorship, pull request text, logs and artefacts for side-channel leaks.

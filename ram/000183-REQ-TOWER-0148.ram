@@ -1,0 +1,15 @@
+v: 1
+seq: 183
+kind: 2
+sv: 1
+sver: 1
+prev: d2688d16e30c78a3373e3cd4d61dede8c178a6632fdf3a00b26e528db6ef497f
+phash: 521a4b558a7ea309638f16ec2f48a100406ac34cfb7cd4c2e23cee1db721a59e
+
+id: REQ-TOWER-0148
+op: propose
+rev: 1
+source: D-025
+text-sha256: a21a4e7d9f4c75583949ba02edfd4e538e81f7a54d2f40c0c10cca72ba59088f
+
+At boot the door check verifies the signature and the judge hash and refuses to start and alerts on a mismatch.

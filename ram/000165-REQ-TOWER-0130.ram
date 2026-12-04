@@ -1,0 +1,15 @@
+v: 1
+seq: 165
+kind: 2
+sv: 1
+sver: 1
+prev: 58eb07c9388d98e2637d143c08f11610ea4d639dafd314b2cb2e20601e07a3b2
+phash: e6e46b41322283a244720de9fe72f46449fe3f8af58f9f23461826f7f220571b
+
+id: REQ-TOWER-0130
+op: propose
+rev: 1
+source: D-094
+text-sha256: 7a33efc769d5fa4b9c0208256bb90d908d22c2fdaa409786039c603949f5b0a1
+
+A private-list hit stops the whole batch, names no location or request, freezes the courier and alerts the owner.

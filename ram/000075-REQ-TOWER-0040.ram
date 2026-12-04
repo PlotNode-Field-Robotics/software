@@ -1,0 +1,15 @@
+v: 1
+seq: 75
+kind: 2
+sv: 1
+sver: 1
+prev: 325a9a2444cbc029449a9c061be4d2f7aa6115ec4d7b5d2d6156b486fcf0f3a5
+phash: 7908c41bb102d7b22c95d496ead168030930c0aa2bbc5d31a28a84e725a5e3ff
+
+id: REQ-TOWER-0040
+op: propose
+rev: 1
+source: D-099
+text-sha256: 310e053c264072cc99ab0a3571c9315f59c968718b1e62f99705dc475ad9d277
+
+New or changed early-exit and linker tricks in any code need a card. This covers process exit and abort, link-section, used, no-mangle, export-name and assembly macros, including aliases.

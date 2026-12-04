@@ -1,0 +1,15 @@
+v: 1
+seq: 159
+kind: 2
+sv: 1
+sver: 1
+prev: cb79434e7054ebb11f792d3ca7e81b611b8c5ffc122b334466485f9c51cc7b57
+phash: f3928ec00f0952baa04f2c532765c56da421630faac17fd957431ce93b2fc8e1
+
+id: REQ-TOWER-0124
+op: propose
+rev: 1
+source: D-157
+text-sha256: d659fbbcc6ab638fa0d6004fe4c6758006b244929ff43c5e738c06db4823f906
+
+A product test counts as passed only if it prints the test runner's own success line.

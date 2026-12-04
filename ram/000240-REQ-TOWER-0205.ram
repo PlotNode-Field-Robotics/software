@@ -1,0 +1,15 @@
+v: 1
+seq: 240
+kind: 2
+sv: 1
+sver: 1
+prev: ab100e63cc1cb1fdfa23ddc518f94041162f9d1cc632b274748add5537ab2fe3
+phash: b46f92e08dfc6da09bfd87d4fd849c07481067252f13a244d7b4e59a530fa76e
+
+id: REQ-TOWER-0205
+op: propose
+rev: 1
+source: D-014
+text-sha256: 25e9df95e9f0dacd43450669dbbf9160dfb628f194911e199481882bfc2ed714
+
+A breach of the oracle and kernel firewall blocks.

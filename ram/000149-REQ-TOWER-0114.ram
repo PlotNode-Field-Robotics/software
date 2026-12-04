@@ -1,0 +1,15 @@
+v: 1
+seq: 149
+kind: 2
+sv: 1
+sver: 1
+prev: 36c0c767b232e5ef9e218137246d3b8d5509f100c1d435784c4bf42d24db5ba4
+phash: b88520413e0db6a6fad7cb3c073423c88368805f12574b4dcfb5cffb2a5dac84
+
+id: REQ-TOWER-0114
+op: propose
+rev: 1
+source: D-147
+text-sha256: 4728b464bdb662d7630453b9976bd6839bd4b0bdb39a5e749eeb0b78c468282b
+
+Product code lives in its own workspace with its own manifest, lock and dependency policy, and adding product crates needs no card.

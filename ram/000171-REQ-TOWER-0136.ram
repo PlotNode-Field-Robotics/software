@@ -1,0 +1,15 @@
+v: 1
+seq: 171
+kind: 2
+sv: 1
+sver: 1
+prev: 0ae52b1a883bc839dd78a0339e5151fca4e9b271144198a547f1e6ed49c6131c
+phash: f1ad06ddf84dc1031f65c56da8f363c15c88ee73dcbabcda29840f252ccb39d4
+
+id: REQ-TOWER-0136
+op: propose
+rev: 1
+source: D-005
+text-sha256: 3fef0ae925d4b9c83c5477dc0b06b14e043ac681fb1aa3ab33507c3309057a22
+
+The privacy gate rejects images that carry location or maker metadata and rejects binaries in code paths.

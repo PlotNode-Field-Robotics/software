@@ -1,0 +1,15 @@
+v: 1
+seq: 101
+kind: 2
+sv: 1
+sver: 1
+prev: 466d24552fc003bbc8142f8c533a98619723aa9a4a3e4583666c082313f85044
+phash: 155da1c7d8540403a07ddc6b1ed36c8a0d4674e249e741360009ccaec3cfe626
+
+id: REQ-TOWER-0066
+op: propose
+rev: 1
+source: D-008
+text-sha256: f802caccdb12c9befa2d85ed6226f2bb0a84537c9dc60edce4d59cafed0ccc06
+
+Agents may freely propose ideas and requirements and add tests and checks, without a card.

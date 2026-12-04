@@ -1,0 +1,15 @@
+v: 1
+seq: 138
+kind: 2
+sv: 1
+sver: 1
+prev: e0554f1e4204893bad35e1c5801d9fba17d751384ba7f0da0b829773e028a31b
+phash: 8cce4131c3d74eca38eaa75809389965226b97d2ec5c9a40d04f4abdb8e0db45
+
+id: REQ-TOWER-0103
+op: propose
+rev: 1
+source: D-006 D-023
+text-sha256: 1f4eac942837f10f25b826cd1e15763a04843207dd41f92f34af51877efd1aca
+
+New or edited workflow files need a card.

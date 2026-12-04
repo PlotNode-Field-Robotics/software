@@ -1,0 +1,15 @@
+v: 1
+seq: 59
+kind: 2
+sv: 1
+sver: 1
+prev: 6141c22a778d604fcec72d06d50e639f83c9366565aeb21fa378267e839fc200
+phash: 3fea5b3d7b4c08f83e7fa121dd0de2f72f0f848360c308f12181d6634d94a9b0
+
+id: REQ-TOWER-0024
+op: propose
+rev: 1
+source: D-004 D-162
+text-sha256: 14e2c66069c554520d3ffce73f89ee573dd3340a95c6b70ec9cd17fa90224bd4
+
+Every check that can run on free hosted runners runs there.

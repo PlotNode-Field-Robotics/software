@@ -1,0 +1,15 @@
+v: 1
+seq: 71
+kind: 2
+sv: 1
+sver: 1
+prev: 03428ac844e11405ad73c4972f13fc9fdabe608c0241bae60575557f4ae9607c
+phash: 3c1958cf64bade7b94c02261f040a8452c7584ac1bb12233f8157b09217ee417
+
+id: REQ-TOWER-0036
+op: propose
+rev: 1
+source: D-013 D-024
+text-sha256: c8d80a82f31bb23036bf1a1576b04c5587876964ee0f66f0c77865f75c557f23
+
+The kernel has zero dependencies and no build script, takes time and randomness by injection, and reaches storage only through the store trait.

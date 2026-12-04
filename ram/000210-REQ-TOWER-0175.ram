@@ -1,0 +1,15 @@
+v: 1
+seq: 210
+kind: 2
+sv: 1
+sver: 1
+prev: 774c46d9fd900bfcef66eddf0a91307f7bd13ae32acaa8a21c59d93b0e531a90
+phash: e6cdafb17daf5a3898e5792b510dc65734a9cbcc2199332a2b2113188a59468f
+
+id: REQ-TOWER-0175
+op: propose
+rev: 1
+source: D-009
+text-sha256: 531edff655aefe0e123f29d90015deebcb179dd3a95c126c1368dabbc908476f
+
+The tracer refuses an accepted requirement that has no tag.

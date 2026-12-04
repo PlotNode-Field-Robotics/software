@@ -1,0 +1,15 @@
+v: 1
+seq: 205
+kind: 2
+sv: 1
+sver: 1
+prev: 5821e9e0784613136999ee4f656774a0a16b568717e060ce5a965015b2df8251
+phash: a9387aa7706f6d7d20fc56ccf12091a767274309d0e7392c37befdff6228bf7a
+
+id: REQ-TOWER-0170
+op: propose
+rev: 1
+source: D-013
+text-sha256: b86aa4ed37325862f30b2e010e4af64473321a9250bb1b30e06b2cb9eef632d6
+
+Requirement status is computed from evidence and never set by hand.

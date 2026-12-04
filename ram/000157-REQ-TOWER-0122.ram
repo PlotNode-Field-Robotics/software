@@ -1,0 +1,15 @@
+v: 1
+seq: 157
+kind: 2
+sv: 1
+sver: 1
+prev: a4b563adf4ea7268153e3e9ecf1492bc493728bea5b9ec372499dca1b6cad71d
+phash: 9a1a1f4419a3f66de9fffb1e790bb35ed6a1b078bb4b8836a3a7242f92ef2258
+
+id: REQ-TOWER-0122
+op: propose
+rev: 1
+source: D-159
+text-sha256: f2e9184afd0ff8a47315518d98dcd30f3557dbb35956e3efdd10fa996116ac2e
+
+Derive in product test code is allowed only for the standard built-in derives.

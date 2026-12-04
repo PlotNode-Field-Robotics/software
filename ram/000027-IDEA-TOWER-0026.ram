@@ -1,0 +1,15 @@
+v: 1
+seq: 27
+kind: 1
+sv: 1
+sver: 1
+prev: ea9b8e78442d6da2ddbbf5d73b148a6d4146bcef6c9b32fa93d6bea220f6e5c9
+phash: 857c2824e95b9671fd012e98caac2b956f1ab4e12d0955859ea6407092b9d470
+
+id: IDEA-TOWER-0026
+op: propose
+rev: 1
+source: D-124
+text-sha256: a0a9b51f3cd226e6aaf460c4370cc1085630ddf0a7223933b2cdea98ca042ef2
+
+Break-glass is used only when the merger cannot merge.

@@ -1,0 +1,15 @@
+v: 1
+seq: 78
+kind: 2
+sv: 1
+sver: 1
+prev: a20f5d2ced72cccad1b1452709d2347990a2b4a169d1dde91410f1257aa50d3c
+phash: 867048e3bc031a06017f421a41c816bfd2642f89a7f06365965321a102a86803
+
+id: REQ-TOWER-0043
+op: propose
+rev: 1
+source: D-013 D-015
+text-sha256: 5bb76761b3292100e7220c60b04a1c38c7f0a54a7f225446891c0a9cb2d17c50
+
+Building and signing happen in separate jobs, and the build job never holds the signing token.

@@ -1,0 +1,15 @@
+v: 1
+seq: 241
+kind: 2
+sv: 1
+sver: 1
+prev: 2cc586767826d378bcbbde4185564fe38e77f98fae2df612a1ca87449a2a17da
+phash: b94b666767e0762c59b70d921c0f0ff026f34ba34018ab8c27dbf1eada58edcf
+
+id: REQ-TOWER-0206
+op: propose
+rev: 1
+source: D-014
+text-sha256: ee4e24ea1399b93a8daefe4c681273b83e1b168cf8766b01a7a0dc41360b185b
+
+A new unratified kernel or permission decision without a card or signed waiver blocks.

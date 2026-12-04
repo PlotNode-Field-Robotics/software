@@ -1,0 +1,15 @@
+v: 1
+seq: 235
+kind: 2
+sv: 1
+sver: 1
+prev: 489047aee5689daa185258d848725e07c9f748f73929550fa71eacaacc50e0ae
+phash: 9783e36f9055d8b282e8d257b70021e059a0509203a72ad2da5024c3103f07eb
+
+id: REQ-TOWER-0200
+op: propose
+rev: 1
+source: D-007 D-009
+text-sha256: 6e3df953c0d522515b138617b877d6da82f61f9355d4f795d63f5a0395847a2c
+
+Signed cards are replayed on every pull request by the trusted runner against the oracle and the kernel, and by the door check on the home box.

@@ -1,0 +1,15 @@
+v: 1
+seq: 180
+kind: 2
+sv: 1
+sver: 1
+prev: 076251b27063d3a6b2a9da9c8f1cdc2a3863854b70eccb14aa793d061a02744f
+phash: fd338ab33f0fbf073e5597ca9d1151713c81348646a3ff2f3dc9535830ec9c7f
+
+id: REQ-TOWER-0145
+op: propose
+rev: 1
+source: D-007 D-025
+text-sha256: 5183df62b47b3a33f60c6919bc1906e595a35f21885bdee1314692e9ad6a4db0
+
+At install the door check verifies the attestation and the guard hash against the signature chain.

@@ -1,0 +1,15 @@
+v: 1
+seq: 252
+kind: 2
+sv: 1
+sver: 1
+prev: 09fa7768bb4c37a67e1d42ab18c70b8d4a0db6b08a46d01c39d07c6fc21d9d47
+phash: d9e67a93b8f3ec700ea93f97c1b6beb6ef676c5b4ec61926b8e843e56baac825
+
+id: REQ-TOWER-0217
+op: propose
+rev: 1
+source: D-105
+text-sha256: 9024b6c2c5da0c5b743bb867f8cd9adc548311459c3e8b8a83adea2010c52df0
+
+Updating a plugin needs a card even when its rule pack is unchanged.

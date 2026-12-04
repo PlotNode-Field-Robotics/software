@@ -1,0 +1,15 @@
+v: 1
+seq: 41
+kind: 2
+sv: 1
+sver: 1
+prev: c4c3f5b30823ed22fffa5c4cd001abcc557b0d1b76671686e6aa754fd2c19ec8
+phash: 1f32c896905a80575dc23e1d722a984fabb04b2e1c9d086d1b5ae87ea7a2f6f7
+
+id: REQ-TOWER-0006
+op: propose
+rev: 1
+source: D-007 D-152
+text-sha256: f25d17ca02857df58750edf072cd3a7579c22b3fd04d914d61238f2fdd6360ad
+
+Only the merger app can write to the default branch. It lands only what the judge passed for the exact head the judge judged, and the merge fails if that head has moved.

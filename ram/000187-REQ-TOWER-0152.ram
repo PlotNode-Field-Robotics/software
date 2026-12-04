@@ -1,0 +1,15 @@
+v: 1
+seq: 187
+kind: 2
+sv: 1
+sver: 1
+prev: 583006bad420d0f594dc377ea4d783597ac2f0c8b76e3b8d71e806452c0990ed
+phash: c0aded52decfa0fe65f5f0825e99251dfc0a1a513bb20526737e344013204015
+
+id: REQ-TOWER-0152
+op: propose
+rev: 1
+source: D-052 D-096
+text-sha256: 6a5a5dddfa1426e436d785364ab605d7e2a331636edb5bb6546b159c9b7bd593
+
+A nightly audit compares the live repository and organisation settings with a signed baseline and alerts on any drift.

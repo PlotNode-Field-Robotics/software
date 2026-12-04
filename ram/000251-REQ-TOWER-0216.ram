@@ -1,0 +1,15 @@
+v: 1
+seq: 251
+kind: 2
+sv: 1
+sver: 1
+prev: d9bbf214174849efdb332b2e26e1caea773994ff061032cf39895242f5e5bdfb
+phash: 8a2b668e3d655971c1dcb2ffa4da53646d90a11490741699fd29a9923cff31e2
+
+id: REQ-TOWER-0216
+op: propose
+rev: 1
+source: D-029
+text-sha256: 9d12952ba056736903e225503a1cbc521141ae03c77b21c68e7630a66f0dc0fc
+
+Installing a plugin that brings its own rule pack needs a card, and a plugin with no rule pack installs without one.

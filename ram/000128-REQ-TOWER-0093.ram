@@ -1,0 +1,15 @@
+v: 1
+seq: 128
+kind: 2
+sv: 1
+sver: 1
+prev: fd2cb964ded09f2411469b5c1c92f660357f484e50e6ba624d97cc6585e307af
+phash: 680833fba658e9b6658d927ba67113cec899340dd2e60995b93b71695f6e8098
+
+id: REQ-TOWER-0093
+op: propose
+rev: 1
+source: D-008 D-166
+text-sha256: 4f298e32c1cd90888e669ccd47df7834b81eac8b5a637892c56390936b69074d
+
+One signed card may accept, as one list, many requirements that have zero disagreements.

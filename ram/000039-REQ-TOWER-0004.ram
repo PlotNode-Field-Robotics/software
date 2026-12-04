@@ -1,0 +1,15 @@
+v: 1
+seq: 39
+kind: 2
+sv: 1
+sver: 1
+prev: bdae8f1a620200fff246f392500d49cd8dddcbc31e9145a77ab2ede192dc1154
+phash: 012eae43238d3a542983693c36128dafe42d06ee35bc2a92e945886700e9363c
+
+id: REQ-TOWER-0004
+op: propose
+rev: 1
+source: D-007 D-137
+text-sha256: 9bff7f6451fafda3d545eeaab90f439c6774059df4bc99b4a12b5fb92e29a34f
+
+A change from a fork runs its evidence job with a read-only token and no secrets, and no workflow in the repository uses the pull_request_target trigger.

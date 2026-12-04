@@ -1,0 +1,15 @@
+v: 1
+seq: 117
+kind: 2
+sv: 1
+sver: 1
+prev: 4c8d97dccc80288cc447da6d9ee2a660e81bcc5bf88af8a8de817f692282024d
+phash: c0905007e679b0721cb42c0d8f0b1c3607af955c606430fa90d991e92caf3aba
+
+id: REQ-TOWER-0082
+op: propose
+rev: 1
+source: D-037 D-057
+text-sha256: 050dd62c175b258cba03088f9a4af95204231a25eb69a5984638b2cada5f4cc9
+
+No existing known-bad entry or its setup may be edited or removed, even with a card.

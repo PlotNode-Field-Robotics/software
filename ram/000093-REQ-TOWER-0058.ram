@@ -1,0 +1,15 @@
+v: 1
+seq: 93
+kind: 2
+sv: 1
+sver: 1
+prev: 74ca7e252dff0c5bac16a5ed9cd82c470701938cdfa240fb873fd9d6ee7da671
+phash: 65644cf94b59d6ff381bb4eeeba2d906d4060710f505061670ba18d4b04ef011
+
+id: REQ-TOWER-0058
+op: propose
+rev: 1
+source: D-017
+text-sha256: 5b6c9eaf5c872fb289b51937e746afe0dcb204d3a8b97f34a8b7283b69a09320
+
+Attack-suite scoreboard numbers are informational. The only blockers are that every known-bad entry is caught and that no hole is open.

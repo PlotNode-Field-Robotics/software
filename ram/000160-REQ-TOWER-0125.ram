@@ -1,0 +1,15 @@
+v: 1
+seq: 160
+kind: 2
+sv: 1
+sver: 1
+prev: e2b4dcec56a7005a34409d22d46b171a45cd6f3932c6c3557f4b9e466d4508a7
+phash: d218e77ec37defc1036e103d7125ac6ddf89a32a389cdb8a23403518dcf8997a
+
+id: REQ-TOWER-0125
+op: propose
+rev: 1
+source: D-158
+text-sha256: 598676f2d338f4d4c3f5ff6765ec06030b161b630558c8b595ed8492f754040d
+
+A library whose start-up code the judge refuses may be used only with a card that names the library and the start-up code it adds.

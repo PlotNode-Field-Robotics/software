@@ -1,0 +1,15 @@
+v: 1
+seq: 257
+kind: 2
+sv: 1
+sver: 1
+prev: 2c58ab05267a0419953191dc10e5d59b6c07e78be1a2709439f48d802174c82b
+phash: df498dba13165211351fccf981dfee8e3e0b408add81b537c17501cfacf42a02
+
+id: REQ-TOWER-0222
+op: propose
+rev: 1
+source: D-005
+text-sha256: 79528c3910e4cc864b04cad98ccd4e8c7d724bd20ac87f216cc6ad3c9523251a
+
+Every stored format has a version.

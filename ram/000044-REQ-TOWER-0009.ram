@@ -1,0 +1,15 @@
+v: 1
+seq: 44
+kind: 2
+sv: 1
+sver: 1
+prev: 9720e1d82aebfa883d467deb5c327699fabf32ea4eb0eda4656c7d77f1ae4e78
+phash: 244f832542746322f97dcb7c8b2bd8714ff4971eb6b76f8466b261e6db3d3ea6
+
+id: REQ-TOWER-0009
+op: propose
+rev: 1
+source: D-005 D-048
+text-sha256: 3f78373d5b78d371b117f4943aaba6d0061aa1af5c9e851be21154d6ab75326f
+
+An agent cannot request the merge of its own work. A different reviewing agent reviews every agent change before it is merged.

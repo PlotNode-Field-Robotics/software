@@ -1,0 +1,15 @@
+v: 1
+seq: 111
+kind: 2
+sv: 1
+sver: 1
+prev: a88dd9da2dc6d2aa034d149f9df9a731c1799eb46d640cf79cb968a50766c9ea
+phash: 9395cb5c919908a502530ac32807be6c417db68383829ec9b581ab29344c4718
+
+id: REQ-TOWER-0076
+op: propose
+rev: 1
+source: D-035 D-065
+text-sha256: c5d10995d275874066121b1dc4ee28507a55f8e4382c9bd0138da0a4dd00db89
+
+A weakening change is labelled on the card as information only, and no guard change waits for a time delay except replacing the main signing key alone.

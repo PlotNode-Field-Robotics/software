@@ -1,0 +1,15 @@
+v: 1
+seq: 155
+kind: 2
+sv: 1
+sver: 1
+prev: 89768e5371cfe02cee04ca56a3e615e69787ababc2ce8926b3d41e78545beebb
+phash: a4be2ce85d6562aae3af04d65aa380df76093231d3ae7774e0ca7cfbfc095b7b
+
+id: REQ-TOWER-0120
+op: propose
+rev: 1
+source: D-153
+text-sha256: bab2442791af6ac646ec7ce6816803ba8dc729a107eaa0270c977ecd99f821d5
+
+A custom test harness in the product workspace needs a card.

@@ -1,0 +1,15 @@
+v: 1
+seq: 214
+kind: 2
+sv: 1
+sver: 1
+prev: 9127eddd9b0a78a0887c7ee7f5771cdb73b555cbbaf33f00bc67e70022d16c0a
+phash: f7bc4acaed47a62476ecb96e615091b7d621024f42fc9ffef0666291cb715ef0
+
+id: REQ-TOWER-0179
+op: propose
+rev: 1
+source: D-009 D-013 D-115
+text-sha256: 4b4a5fdc949a4857172d7c22ce1e0d215d34ed7b70c59842afc95bf8f67b9cbe
+
+In the nightly run, tests tagged for a requirement must kill mutants in code tagged for the same requirement, so a changed assertion re-runs that requirement's mutants.

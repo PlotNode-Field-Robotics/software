@@ -1,0 +1,15 @@
+v: 1
+seq: 70
+kind: 2
+sv: 1
+sver: 1
+prev: 34c2da0e64379df34806276c995dc5d6de9c89f11f397079528ee9abf8db956b
+phash: b10a3e62f822c962739fce9781bfc22618252ed72e6e54cacee1fc59fa1a7ae0
+
+id: REQ-TOWER-0035
+op: propose
+rev: 1
+source: D-013 D-014
+text-sha256: 1a994e29ccb912e0e39f448b03f031b14a55ff11021597eb49629642f3b9d757
+
+A proof that uses assume, admit or an external body is refused.

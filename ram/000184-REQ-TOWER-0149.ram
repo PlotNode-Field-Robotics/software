@@ -1,0 +1,15 @@
+v: 1
+seq: 184
+kind: 2
+sv: 1
+sver: 1
+prev: d427593f0d3876ed9e9b2a5292ca95eea3921ce4b7ea760e64bf05e5b7c102aa
+phash: 8d8a2d0a906b4551dc4dc60b174ea13191844db1b4d3b9cd767c1b1e552c581a
+
+id: REQ-TOWER-0149
+op: propose
+rev: 1
+source: D-007
+text-sha256: d4127d55f5b33b32337c20aa36d22cce7641fd1b18937ea98fc6715bbab8b228
+
+Nothing runs on the home box unless the door check accepts it, and the hosting platform is transport and never authority.

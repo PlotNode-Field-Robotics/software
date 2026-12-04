@@ -1,0 +1,15 @@
+v: 1
+seq: 19
+kind: 1
+sv: 1
+sver: 1
+prev: fae7399b9a6d3cc47d913436284a5848ab9f3b292a35e935c1b919b75881141f
+phash: 39a47f97dd9325514ccce661f404bc635e8965c0a7e7138be9e8abcb728a5bda
+
+id: IDEA-TOWER-0018
+op: propose
+rev: 1
+source: D-154
+text-sha256: 95cbb05adeb6c0ec70dd31570f98723d2ec0487422c8026c220243ccb09c202e
+
+Outside AI review of large design decisions remains available but is skipped when the owner decides it is not needed.

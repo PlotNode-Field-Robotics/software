@@ -1,0 +1,15 @@
+v: 1
+seq: 154
+kind: 2
+sv: 1
+sver: 1
+prev: d8130579cad1dc732fcab5482dbb22ff26acc74f66424470d88e51d93f227b62
+phash: 5d145e7473c83b3009c8ad594a9381bfa987e2f785c02e4fca8f6fa4d8f2b170
+
+id: REQ-TOWER-0119
+op: propose
+rev: 1
+source: D-153 D-159
+text-sha256: e39a9168feab972a4b9ed232ab09f8176505b490c000eec9116e8f0c7942b2b7
+
+A product test or test module may carry only the plain test attribute plus names on a carded list, and the list starts empty.

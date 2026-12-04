@@ -1,0 +1,15 @@
+v: 1
+seq: 98
+kind: 2
+sv: 1
+sver: 1
+prev: dd3d1fc91cfa4b04b5b1e27b1d75ed0f034cc09a832e0fa2f97e22879bd6ec16
+phash: 494596d425541a0ea99d440cf074b08492a2688e5512617329a9e6464cc2c52d
+
+id: REQ-TOWER-0063
+op: propose
+rev: 1
+source: D-150 D-155
+text-sha256: bd83c5c15de06a00e646f3087d16c842eefbe33f0068a8b60380d4ac5cf8fe96
+
+The product mutation night is watch-only at first, and its gap is listed with a review date.

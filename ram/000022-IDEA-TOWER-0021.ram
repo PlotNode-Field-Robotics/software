@@ -1,0 +1,15 @@
+v: 1
+seq: 22
+kind: 1
+sv: 1
+sver: 1
+prev: 9b9fea65f82e415982cbe02639399bd1fe675d2e2bc9277254bf029fd0d5e47b
+phash: 6befd662950a72b9e00d4793547b66fd3564c1aca0bd5a36b3925b988d3547eb
+
+id: IDEA-TOWER-0021
+op: propose
+rev: 1
+source: D-004 D-007
+text-sha256: f2b413639cd64f29968191093a27980473adef95889c696a7f51f39e14b07381
+
+Output from a model counts only after a deterministic program has re-run it, for example it compiles and passes every signed example.

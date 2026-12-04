@@ -1,0 +1,15 @@
+v: 1
+seq: 14
+kind: 1
+sv: 1
+sver: 1
+prev: 25adc4ce24b5daad141afbc153603dab572d97a2e02a41bbdfd15bbb9e829d2d
+phash: 1cc80247629d6e4066f2709f024980a2ed31d07ef07f7ca0e2467e1564443afe
+
+id: IDEA-TOWER-0013
+op: propose
+rev: 1
+source: D-017 D-019
+text-sha256: ee80e4cc32d7f85fa653658300f4907dea676651424ff23c16c97131a9118381
+
+A public dashboard of attack results may be built on a static pages host once data exists.

@@ -1,0 +1,15 @@
+v: 1
+seq: 259
+kind: 2
+sv: 1
+sver: 1
+prev: dd203b29adabd8410a6737cb0d4988e73b13150cd9c3e03f1348332319be3f62
+phash: a6ad88f9c8ad72d3ad2e6bb43d1126651573f8422e9a62b82a22d125af1f3936
+
+id: REQ-TOWER-0224
+op: propose
+rev: 1
+source: D-004
+text-sha256: 3e78aeb473a811e2669b5ae79ab5fd3a954387847f491c37420f16f7e22a259c
+
+The gate fails a runbook that does not follow the standard template.

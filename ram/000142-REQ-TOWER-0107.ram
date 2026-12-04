@@ -1,0 +1,15 @@
+v: 1
+seq: 142
+kind: 2
+sv: 1
+sver: 1
+prev: 1aa48e101062119796686884513f90b1eebc5c4d20d84ce9a7117bc17d311004
+phash: 94d16bdb6123bb15701397f59298b35b50220580fd2a053b0a6ee2302c410777
+
+id: REQ-TOWER-0107
+op: propose
+rev: 1
+source: D-033
+text-sha256: a741a4d6291305da960cc7e151802ec208ac252b27e032c18358d0f751f6b111
+
+The container job declares its shell, and a lint rule requires it.

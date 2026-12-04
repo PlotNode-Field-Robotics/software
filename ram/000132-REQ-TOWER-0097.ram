@@ -1,0 +1,15 @@
+v: 1
+seq: 132
+kind: 2
+sv: 1
+sver: 1
+prev: 15d2a4647d0f050ed15dd116784dc74f47583129ae37951212f1783500557a03
+phash: 58a1de480b0fcb2e6acf17b1c017b2081525018cd4b7e976db6ec20a179bb68e
+
+id: REQ-TOWER-0097
+op: propose
+rev: 1
+source: D-049
+text-sha256: c9e454c281f3b16f4b3b47f75a44e73cb55d16d27a42f4c694ad20d775648518
+
+No login, the owner's included, can push to the default branch.

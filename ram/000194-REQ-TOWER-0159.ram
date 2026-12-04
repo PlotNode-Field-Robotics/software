@@ -1,0 +1,15 @@
+v: 1
+seq: 194
+kind: 2
+sv: 1
+sver: 1
+prev: c7ebb27c97da12eed5bfbc1dc3057e243003e20e215b72d0751d79862cfdcdd3
+phash: 6eb0a24434cb3d3a984ebcce999f02fcbe7a502d9fe277e5af8fbba7904210c6
+
+id: REQ-TOWER-0159
+op: propose
+rev: 1
+source: D-023
+text-sha256: ad56df0d734b892ca7174fb07611b6fcf9c7879a20efe561a52efb87175cc82a
+
+The arm64 twin runs power-loss crash tests.

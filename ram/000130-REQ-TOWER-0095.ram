@@ -1,0 +1,15 @@
+v: 1
+seq: 130
+kind: 2
+sv: 1
+sver: 1
+prev: fb2a9a1d1e6d61b1bb5412980b961b8e50360ed29492079d046c035d4e1db823
+phash: e00f95e79fc940873ae777987f22581a3d90d05f254933110832f83ae4183a9b
+
+id: REQ-TOWER-0095
+op: propose
+rev: 1
+source: D-010 D-033
+text-sha256: 77076c84e7d86897187f9db95fb9f036c6734a2ad32f9b69ace11c3fe1e46fe2
+
+Every break-glass writes a loud log entry and an automatic review follows it.

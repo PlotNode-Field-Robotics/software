@@ -1,0 +1,15 @@
+v: 1
+seq: 190
+kind: 2
+sv: 1
+sver: 1
+prev: 873e3f08ec4b7a4954330448c5269a36ed74a5523d5f643d4cf46f1fd95853c4
+phash: f930e27b5db6eb368acc08099a4cb15296da39a76e62100c52d6d50f85df6b0e
+
+id: REQ-TOWER-0155
+op: propose
+rev: 1
+source: D-142
+text-sha256: df2394d34ba77314717289afe9b15c9976292c88bbd65f13f67927c7d0690ce9
+
+A ruleset blocks any tag named main and blocks creating, updating and deleting it, with no bypass.

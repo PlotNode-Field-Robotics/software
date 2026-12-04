@@ -1,0 +1,15 @@
+v: 1
+seq: 100
+kind: 2
+sv: 1
+sver: 1
+prev: f74848188068f2eff83614fbf6ebd13846c1ac98a055a26f2b7d5783336a720a
+phash: b452d7c5bbbf9f4087c82b0fdd2dd574ee3f73debae0c06a924736146af22809
+
+id: REQ-TOWER-0065
+op: propose
+rev: 1
+source: D-006 D-023
+text-sha256: e071c7b0bc78c1985d339458aecd855474e5e5fac652a7314f335c57df0995a3
+
+A change to a guarded path is blocked unless it carries a valid, unexpired signed card for the exact head commit.

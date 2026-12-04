@@ -1,0 +1,15 @@
+v: 1
+seq: 126
+kind: 2
+sv: 1
+sver: 1
+prev: 405acff63b6d8e99eb3d0903e335bab5e8cfddea638ea66129085971ec2d14dd
+phash: 2ede4c8a0b0e1e905fccb836e9840a3b49d76d63d22f0cef6d70f8b42f41294a
+
+id: REQ-TOWER-0091
+op: propose
+rev: 1
+source: D-067
+text-sha256: 6cbe1e2251c83f7d54f0ea34a6b76966f81dc9f73c337d71e6ab4261119dfe30
+
+The approval envelope binds an approval to exactly what was shown, and a refused or altered request is not accepted.

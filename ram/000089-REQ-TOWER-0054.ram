@@ -1,0 +1,15 @@
+v: 1
+seq: 89
+kind: 2
+sv: 1
+sver: 1
+prev: 5d860ff797c86a451f0e12fbdb5881fdc698c628a07126a010af7e6ce8dbbd07
+phash: e2491fd09a08685275c054d705a48afd3f6cfa59a43fd86a4b3b91e39b4355c7
+
+id: REQ-TOWER-0054
+op: propose
+rev: 1
+source: D-146
+text-sha256: 3a487b0259efdfce9923be6b194f80e72b4f3ee43a1a67c48f4cefe6fd984eef
+
+The run classifier keeps green, unknown, skipped, pending and red distinct.

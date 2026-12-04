@@ -1,0 +1,15 @@
+v: 1
+seq: 26
+kind: 1
+sv: 1
+sver: 1
+prev: dea7095fbfc9baf62f35f21841c432b9a1e641a7702f266771c930f8dbbe5674
+phash: 0d22aadd1b58b35d1e82791b7b7bf78c87eb0ed568344953467fee737d083e40
+
+id: IDEA-TOWER-0025
+op: propose
+rev: 1
+source: D-008 D-064
+text-sha256: 46f8e491f20d1ffc589ab6c23c2714cbe9d7282078d6c2780d8d36be272543d2
+
+Questions are put in groups of about five, in plain yes or no form, with the recommendation and the position of each outside reviewer.

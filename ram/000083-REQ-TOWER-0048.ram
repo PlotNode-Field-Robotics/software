@@ -1,0 +1,15 @@
+v: 1
+seq: 83
+kind: 2
+sv: 1
+sver: 1
+prev: 1b6e817e68abe2f7d4324ab1dc786dee6dc55bf705181d53315c8d7c1e5e90b4
+phash: e4517a8fcb759242fbe2acbbd584e1795bb0fe7bd5b89515886de2b0b716a74a
+
+id: REQ-TOWER-0048
+op: propose
+rev: 1
+source: D-016 D-146
+text-sha256: 7be637b8074b2559e537963f2af21817f1ba4c3da17212a4db210e5ba16bf33c
+
+A red attack-suite night stops every pull request that carries no card, at once.

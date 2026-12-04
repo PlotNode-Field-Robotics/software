@@ -1,0 +1,15 @@
+v: 1
+seq: 9
+kind: 1
+sv: 1
+sver: 1
+prev: 3b85d6f8adf83dca161a86fd780b2adedbffeceb9e3192ad7a1978c4a64e6e3b
+phash: 049769db845bacdb78d347b82a51fff569a555dec5572c240412bf6b424ba5fb
+
+id: IDEA-TOWER-0008
+op: propose
+rev: 1
+source: D-148
+text-sha256: 9ab023f0226d62ae4ce59a89d946c0b209d1a195f0fd7c25983e24836be68960
+
+Before the product is installed on real hardware, the owner may sign the product exemption list once.

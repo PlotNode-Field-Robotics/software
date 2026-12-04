@@ -1,0 +1,15 @@
+v: 1
+seq: 209
+kind: 2
+sv: 1
+sver: 1
+prev: d2eefaa7a0313c293dcd09eb5c6a4f851bb1bf44c6c51edbfd437f3442b5b7fa
+phash: dc2d208196ab520b2fdd629cc74e905b068f9a0f50506baa6c6d376bcb0084a0
+
+id: REQ-TOWER-0174
+op: propose
+rev: 1
+source: D-009
+text-sha256: ae5af5e99b59e27870489a9c5d41002b1a8376241bba7ea7aad73af4ae65a144
+
+The tracer refuses a tag naming a phantom ID.

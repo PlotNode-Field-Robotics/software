@@ -1,0 +1,15 @@
+v: 1
+seq: 18
+kind: 1
+sv: 1
+sver: 1
+prev: d11b67d60c7eb4b65bdf152b98b5e2781b3e9be1d71eb36f36d988d169ed7574
+phash: 7a4a53cc281211fad247af6d531fce846c2c244ebff14aafa8a6b14da44781f7
+
+id: IDEA-TOWER-0017
+op: propose
+rev: 1
+source: D-018
+text-sha256: bab53a2fa7c2de4521ceede6b0ce83e074ebe4549f9f7dded3a2d3c8c4e195ae
+
+A Datalog oracle is held in reserve and is added only if attack testing shows specification errors slipping through.

@@ -1,0 +1,15 @@
+v: 1
+seq: 110
+kind: 2
+sv: 1
+sver: 1
+prev: f32ffce11489bdbaf7afd55b2fafe39dcf4ebfb5d33e70aab1f302ffdb7a6495
+phash: fbb61784e859918d2681c0180f50887b9a5287cfaf8496888d59ea40efb98e6c
+
+id: REQ-TOWER-0075
+op: propose
+rev: 1
+source: D-045
+text-sha256: 72fc4e0e1a276d8dec1523afb8a4a83d577750bbd0506e7cfffaaafe145c1531
+
+The signed card and the second-device approval show the same short code word derived from the manifest.

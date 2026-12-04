@@ -1,0 +1,15 @@
+v: 1
+seq: 129
+kind: 2
+sv: 1
+sver: 1
+prev: 276ef898dca5ef58c323821a43e352b8ba6b793382d2506afbe6bfdcaef37540
+phash: 724f8b486f49d7fd80b50bf85afee07c8d4d867690f32702c435638583258046
+
+id: REQ-TOWER-0094
+op: propose
+rev: 1
+source: D-010 D-033 D-124
+text-sha256: c4de26806cafe4531668f9b2e430678558b111baa4e1aa21fb555615037add28
+
+Break-glass is a signed override for one exact commit with a reason and an expiry.

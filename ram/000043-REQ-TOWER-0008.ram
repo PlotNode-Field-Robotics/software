@@ -1,0 +1,15 @@
+v: 1
+seq: 43
+kind: 2
+sv: 1
+sver: 1
+prev: 3b8ce28d259600ae2939bde165eb9930b94f6b9c76eaf250d21cfbafc43cbb55
+phash: 1928148f848770ad823f5150caec2dc03c6c7d496c386a4c1836a95655c1f654
+
+id: REQ-TOWER-0008
+op: propose
+rev: 1
+source: D-010 D-023
+text-sha256: 0a025ff1a53f1da2a3ecf5eda5db83c2fe048fe36acedd282f6f9b07a1e1d4ec
+
+A merge request from the lead agent can only withhold a merge. It can never turn a failing judge verdict into a pass.

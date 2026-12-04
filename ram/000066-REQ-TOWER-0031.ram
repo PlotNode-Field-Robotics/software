@@ -1,0 +1,15 @@
+v: 1
+seq: 66
+kind: 2
+sv: 1
+sver: 1
+prev: 3254d856ba589c7a0f81cfffed88e7515bbc6b01d7bae3ebaebde047f0b53231
+phash: 06cd16d8840727aa7249896fde9d9a064c35bf9a5409a391e122c5e16453e5da
+
+id: REQ-TOWER-0031
+op: propose
+rev: 1
+source: D-039 D-040
+text-sha256: 43dc89d2c1f9b1a31d7b9e2b8b279afdf4cd1431a7c5e7b7a887f3b9671860aa
+
+A mutant that cannot be killed is cleared in this order of preference: refactor so it cannot be expressed, identical compiled code, a checked certificate, then a card.

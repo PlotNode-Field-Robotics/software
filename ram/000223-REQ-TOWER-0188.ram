@@ -1,0 +1,15 @@
+v: 1
+seq: 223
+kind: 2
+sv: 1
+sver: 1
+prev: 8d8ff537035c3ac3da647932a260483a5389da2ee94b65515fe97a2985c2abf2
+phash: 28f2f0e6eb3e6c4902655a834fe5da22f50419fc0df5ec48290cbca66f8f96cd
+
+id: REQ-TOWER-0188
+op: propose
+rev: 1
+source: D-014 D-164
+text-sha256: 08cd9804695c635af1d362ab2ee450b4a653f5c76915d89509eae58ff83305c5
+
+The public check verifies the certificate signature.

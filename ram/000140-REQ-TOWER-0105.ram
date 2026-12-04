@@ -1,0 +1,15 @@
+v: 1
+seq: 140
+kind: 2
+sv: 1
+sver: 1
+prev: e0dcea301901b6758431823c547d852fe576a2694e6f9b927621c17c68c59a4b
+phash: 865e716abf2988c08d3e6e8b2a2804e060ef583f369ce2b9d9da48f5d9e7047e
+
+id: REQ-TOWER-0105
+op: propose
+rev: 1
+source: D-078 D-129
+text-sha256: cf6b56576e82a3751720bb2a29215df53f1df35f31263a0e3347e2c6c3f7f46e
+
+A trusted-base lock lists every file that can turn a failing verdict into a pass, and a call-graph check confirms it is complete and every listed file is protected.

@@ -1,0 +1,15 @@
+v: 1
+seq: 206
+kind: 2
+sv: 1
+sver: 1
+prev: 1f04618cfad699ce80ceaaa210e0f4be363ad2fe5b71e745dc4e950f6354330d
+phash: 97c3befe3505404b814ca5261936173d18961816f654e816dd3a7b9dae4ff273
+
+id: REQ-TOWER-0171
+op: propose
+rev: 1
+source: D-005
+text-sha256: db1e186c1c54ff1a101e574f64223ff7c734bd110b4c9df613b32f714a10aac5
+
+Requirement IDs are permanent and never reused, even after a tombstone.

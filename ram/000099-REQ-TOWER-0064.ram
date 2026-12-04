@@ -1,0 +1,15 @@
+v: 1
+seq: 99
+kind: 2
+sv: 1
+sver: 1
+prev: a158360be5a50e6d24dcd44a419784b02399c4287241e562ca573620117b6c1d
+phash: fb403edc4795b80a88c00c56e99ce7629b72899efdd3b725c1fccd2cb3254886
+
+id: REQ-TOWER-0064
+op: propose
+rev: 1
+source: D-087 D-134
+text-sha256: 1f12b47da7b65fb0994e553b389c8396430bd983854bf98589fd69c367e0d05e
+
+A pull request that carries a valid card passes a red or stale night run, and the card says so.

@@ -1,0 +1,15 @@
+v: 1
+seq: 106
+kind: 2
+sv: 1
+sver: 1
+prev: 4abcbb4a08900784106d6de3d299cf58e3719a57b3b1abd5dbf62d4c74831dda
+phash: a0c4688fcf5a25296983cc6b8f8a0671540223a1c0c06f358a5eaa7397208742
+
+id: REQ-TOWER-0071
+op: propose
+rev: 1
+source: D-067 D-128
+text-sha256: 1d2a807129f2b3797bd71936f3e941b9f7196d05c01d5add4716ef7af8d863a9
+
+A card binds one fingerprint of the whole change.

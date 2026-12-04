@@ -1,0 +1,15 @@
+v: 1
+seq: 68
+kind: 2
+sv: 1
+sver: 1
+prev: c2cf647a53bc0c181d917b664636fd9469f8c3d783fcbef0bab129c8fbc9053a
+phash: 8ad60205f40d77957ad69efdff25116ebeb2d751e76042f4f07391cfe5002d38
+
+id: REQ-TOWER-0033
+op: propose
+rev: 1
+source: D-013 D-014 D-025
+text-sha256: 3afd45831e399610beab422625f7c88de95b13404edb275ae55c4af39825b732
+
+Kernel proofs run on changes that touch the kernel and every night.

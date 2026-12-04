@@ -1,0 +1,15 @@
+v: 1
+seq: 215
+kind: 2
+sv: 1
+sver: 1
+prev: 9a251ef0d818dab35739e623f0ef55ae8e6c311b71a69b38c6b670524e299b62
+phash: 483bdd52d0a0ef3863042f10eaa33866f7079ff00286b7a75798aeb7afc0ffe0
+
+id: REQ-TOWER-0180
+op: propose
+rev: 1
+source: D-072
+text-sha256: 461a47f9fcbb72aea2812051334389800e439b347109f57f87830331a86e3ac8
+
+Every requirement text carries a SHA-256 hash and the hash function is supplied from outside the kernel.

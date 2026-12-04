@@ -1,0 +1,15 @@
+v: 1
+seq: 199
+kind: 2
+sv: 1
+sver: 1
+prev: 69537a69729e76bba3fadb18f8300dd787340454c70e104a65a6de9b77b72f69
+phash: 9f7fd67abf023b3a9395b7a915bba6d2a3ffddc543187a863c757af0ced437d2
+
+id: REQ-TOWER-0164
+op: propose
+rev: 1
+source: D-054 D-164
+text-sha256: c49c3383a5a6e4c8663d32f819149b02885f84dc66abd2cb0a65f0341c72942c
+
+Every ledger record carries a fixed set of envelope fields, and the records form one append-only hash chain with tombstones instead of deletes.

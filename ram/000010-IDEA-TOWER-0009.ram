@@ -1,0 +1,15 @@
+v: 1
+seq: 10
+kind: 1
+sv: 1
+sver: 1
+prev: 8abc72c8cb2306ecbd3b1e70591833c1ab4409aaa47742d6f3f3bd7fca8cd9e3
+phash: 5d6f229552bfbf423cec438f89145bb163d89ca2d3bee65c0d2f69fa266e75bb
+
+id: IDEA-TOWER-0009
+op: propose
+rev: 1
+source: D-062
+text-sha256: ad98aef8e84abd3b94ea2d6508699aebc8df4aa9756bb93b4ce7f0c33653f93a
+
+Reusing a signed check answer after a rebase is parked until rebase rerun counts and durations are measured.

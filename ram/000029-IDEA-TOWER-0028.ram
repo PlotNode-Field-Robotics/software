@@ -1,0 +1,15 @@
+v: 1
+seq: 29
+kind: 1
+sv: 1
+sver: 1
+prev: 2c14c3a46d3770e50930c89b7a990e0d8d4c16ef7d643f3e92e59d46cfc89bb6
+phash: 270c625e1c6054acd889042cbfc2cf1cc62163d4fb104cc8c010b6e994d50fee
+
+id: IDEA-TOWER-0028
+op: propose
+rev: 1
+source: D-005
+text-sha256: 31350de4daf02f0e11faf4b52f56ba00f6e563c89d4ce559f3906a88b6474d5e
+
+Every captured idea ends in built, deferred with a reason, rejected by the owner, or merged into another ID.

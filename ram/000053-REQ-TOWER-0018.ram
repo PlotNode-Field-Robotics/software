@@ -1,0 +1,15 @@
+v: 1
+seq: 53
+kind: 2
+sv: 1
+sver: 1
+prev: f215e8c09240e047900fffb9a8259d04318afc070ca0ebe7d39780de890a4e44
+phash: 5224e96396e70d795f8935b5b6eb9748581d3b82c2c1171370be6954bf0b51e5
+
+id: REQ-TOWER-0018
+op: propose
+rev: 1
+source: D-009 D-013 D-056
+text-sha256: 02aa6d817f978449517bf5eba7a913f6d0861a645011253b53d429288717373c
+
+A test random seed is derived from the commit history after the head of a change is fixed, so pushing the same content again cannot re-roll a lucky pass.

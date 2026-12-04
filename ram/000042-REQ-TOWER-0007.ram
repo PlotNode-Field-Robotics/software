@@ -1,0 +1,15 @@
+v: 1
+seq: 42
+kind: 2
+sv: 1
+sver: 1
+prev: 0c33de7cf3a7630c5ebb89267cd26afd8460ff9e2ba70051fdb97f7f057c38a9
+phash: 9ac92cbd5bb081f18323bac147646e2be0a463c35e4a98a20ea204890e06955d
+
+id: REQ-TOWER-0007
+op: propose
+rev: 1
+source: D-007
+text-sha256: 0a443806fa5997db0091e01db76c834f65ded097c065f34ed6a24c9fcf854324
+
+The merger lands one change at a time and the judge re-judges each waiting change against the new base after every landing.

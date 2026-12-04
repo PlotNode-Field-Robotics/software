@@ -1,0 +1,15 @@
+v: 1
+seq: 204
+kind: 2
+sv: 1
+sver: 1
+prev: 563d67555c2caa45c02e36383db1d6b96ed9c565e8f04cbc6eaf11d6e52457fc
+phash: 68a7740b9a11e4fe5ef6940c52b1a1e049a005274f9129212a0b436400f513d8
+
+id: REQ-TOWER-0169
+op: propose
+rev: 1
+source: D-108
+text-sha256: 76052eee08ac14732106f926afd81da90f7766e1bc07382ca9081084ee5fea8d
+
+A partly built idea is split: the built part closes and the rest becomes a new deferred ID. The check lists every deferred idea, and nothing may auto-close or hide one.

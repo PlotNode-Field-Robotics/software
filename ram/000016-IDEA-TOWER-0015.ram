@@ -1,0 +1,15 @@
+v: 1
+seq: 16
+kind: 1
+sv: 1
+sver: 1
+prev: eac9b164b2b33aeaefeb7ff88fe3f3994d15741834d01b158abfef0bea1bcd9f
+phash: 2a4d4032bfce99b5ca171e4b1fe40c5680f084d95cfa6e4557e13a817664982c
+
+id: IDEA-TOWER-0015
+op: propose
+rev: 1
+source: D-075
+text-sha256: 0f32c0c982b14916e329421e5c8bc4e17f7f30531d837c360a5ba8f9aae62b74
+
+A private rule tier for the owner's own life may be checked by the public tools with only a fingerprint public.

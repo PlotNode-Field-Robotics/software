@@ -1,0 +1,15 @@
+v: 1
+seq: 150
+kind: 2
+sv: 1
+sver: 1
+prev: 45a5e0796851ec7bd48798e7ae5bb57aa9cbc93b43646348bb1794241fe54956
+phash: 1479c22a0d44819e82e79c5397e8847d0f317df6337e382f23701989ce33d853
+
+id: REQ-TOWER-0115
+op: propose
+rev: 1
+source: D-147
+text-sha256: b851655bc5be78cca195938da6766a41818c86da7bf658b7ee2db0fdba1e177a
+
+The gate crates, the locks, the workflow files, the toolbox, the gate supply-chain files and the toolchain stay behind the card when the product workspace exists.

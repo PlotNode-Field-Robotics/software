@@ -1,0 +1,15 @@
+v: 1
+seq: 120
+kind: 2
+sv: 1
+sver: 1
+prev: 77f7184327b471f8691fab0184e61a8777d4e9e0c645720cae41dab579a2708d
+phash: 43775b6df22d351d8255df2c5f12069515b2c0ced8fd1ded0d42cf13329402b1
+
+id: REQ-TOWER-0085
+op: propose
+rev: 1
+source: D-124 D-131
+text-sha256: 79c761c89c606a1ed63e454b5eb6f7ea6b4679b0bd7d12fa42a9bfe9fed4a7c3
+
+A signed card may name checks to skip for one exact head commit, and the merger app still performs the merge.

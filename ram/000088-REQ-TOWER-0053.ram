@@ -1,0 +1,15 @@
+v: 1
+seq: 88
+kind: 2
+sv: 1
+sver: 1
+prev: e6602572ceb24e043c0d1f30107b0f3c0eef278db017983cb7812306f0dd62ed
+phash: e4967fa4c39815e0a8f9a229f1fb8c3305f9d71c332ffbdc175f7f1a73d5ed40
+
+id: REQ-TOWER-0053
+op: propose
+rev: 1
+source: D-146
+text-sha256: 42853f8ada4d0d9a2b56f0a972eba5a9df7e563b5c8edbf738f5a12c9bfbfa3c
+
+The run classifier counts an unknown run status as red.

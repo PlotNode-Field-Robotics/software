@@ -1,0 +1,15 @@
+v: 1
+seq: 221
+kind: 2
+sv: 1
+sver: 1
+prev: dda657f55b835d625685b2c8ece67b6c8076b0177a878d3958e67ce6ee96b81c
+phash: c7a2446742200c4698581a71c286d76b9902dfbb465ceb2c805e84b491982ed6
+
+id: REQ-TOWER-0186
+op: propose
+rev: 1
+source: D-014
+text-sha256: 014950121091cc723338a54ce32c7bea0ac04972d36170df8db5d6492e90579d
+
+Every utterance is covered by an idea or carries a disposition of chatter, context, question or superseded.

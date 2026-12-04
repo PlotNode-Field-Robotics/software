@@ -1,0 +1,15 @@
+v: 1
+seq: 33
+kind: 1
+sv: 1
+sver: 1
+prev: cc01ab8f1f1e1bd741cc4f2fd8d8f4acc19879103e8e87b4233e9d14826d8123
+phash: 98d2ed9ce5c82a34faaf04b4b2f7a3adf64c39144863faae1b348a8702bb0c3a
+
+id: IDEA-TOWER-0032
+op: propose
+rev: 1
+source: D-167
+text-sha256: 28d628efec00c5cb8ff99be00413382b23eb08822ec579c2b4df98a1dcf24573
+
+The matrix, the owner-rights design and the core commands' checks run on free hosted runners on a regular schedule.

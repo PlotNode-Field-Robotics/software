@@ -1,0 +1,15 @@
+v: 1
+seq: 164
+kind: 2
+sv: 1
+sver: 1
+prev: 19d29aec2b9c1820e604a39e7adf2817d76c3c736a2be9d0f3e5dd3b1e2bbd7c
+phash: 39eb2758e976f445ae2862108c2e54b830594cacd7a0db8a5bb28c8d54210224
+
+id: REQ-TOWER-0129
+op: propose
+rev: 1
+source: D-103
+text-sha256: 6c2ba39cdc1ba60a8c6870f892d53389d8589abb676e7af1d318296474eef532
+
+A canary hit blocks only that request and names the location.

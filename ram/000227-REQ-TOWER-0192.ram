@@ -1,0 +1,15 @@
+v: 1
+seq: 227
+kind: 2
+sv: 1
+sver: 1
+prev: bd2b992b5b50df96da358e1bbc4b0cfd76500100e8ef212b5e6f35249fd873b0
+phash: 1aabc8788a0bd58a615f954238e44453a84d75f3452431f828587d95cdbdb82c
+
+id: REQ-TOWER-0192
+op: propose
+rev: 1
+source: D-167
+text-sha256: c1046a0d90c98fe56ec9ab07c009fce0df4586ac117593c3c30448a9595dd222
+
+The public check accepts a certificate only if it is signed by the pinned extraction key.

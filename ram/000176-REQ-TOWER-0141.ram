@@ -1,0 +1,15 @@
+v: 1
+seq: 176
+kind: 2
+sv: 1
+sver: 1
+prev: 46fb969634fcbb55eda108ac38b3d1713ca6c7ffebcdeba82ae38214c95043c0
+phash: 62d73841a0e00a6ade19848b51ccfbf046379d905e3063f5b0eb68cffdce5583
+
+id: REQ-TOWER-0141
+op: propose
+rev: 1
+source: D-002 D-166
+text-sha256: 449076acd79eef806ef772dcca433a063f8ae5c827e16fd726bf6aef5b265f58
+
+A guard fails when a message from the owner has not been captured as a source file.

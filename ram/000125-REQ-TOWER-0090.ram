@@ -1,0 +1,15 @@
+v: 1
+seq: 125
+kind: 2
+sv: 1
+sver: 1
+prev: 0c0d28d99f9d35d3db2e41d16ee6bb72f642f7202c52962d2519f16489cb2de7
+phash: 2413a12dea50542237abe63d6dec0c016b550668a7531e3c18541a4b6f6fd621
+
+id: REQ-TOWER-0090
+op: propose
+rev: 1
+source: D-113
+text-sha256: b888db0e089eb238522de68e83352e6a4a5e268c24f73506e9dc31bd3b0ff93e
+
+When a card would exceed the comment size limit it is emitted in a packed form, and the guard and the history check read both forms.

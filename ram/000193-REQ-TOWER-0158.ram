@@ -1,0 +1,15 @@
+v: 1
+seq: 193
+kind: 2
+sv: 1
+sver: 1
+prev: fa41c8477d8d5f0f4d7f15da6427f6bd9788e8421f10181d19cca64d08529ef8
+phash: 598ba86dac789ae6cfc3cf33c7748a27e0a657ff06ac2ae659c13666fc937295
+
+id: REQ-TOWER-0158
+op: propose
+rev: 1
+source: D-023
+text-sha256: f6b583f8845f2501d7bfacf78148e12ffce393229a9883d296f45d165e071a3e
+
+The arm64 twin runs install and boot tests of the door check, including tampered and unattested builds, on every change that touches the door check or the release.
