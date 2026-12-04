@@ -87,13 +87,29 @@
 name: judge selftest
 
 on:
+  # Push and pull_request share one paths list (D-169): only changes to what
+  # these jobs exercise (the workflows and composite actions, the judge's
+  # crates, its locks, policy and toolchain) can change the result; any other
+  # push or PR would only take runners. Keep the two lists identical.
   push:
     branches: ["wip/**"]
+    paths:
+      - ".github/**"
+      - ".cargo/**"
+      - "crates/xtask/**"
+      - "crates/flynn/**"
+      - "crates/sshsig/**"
+      - "crates/privacy-gate/**"
+      - "locks/**"
+      - "privacy/**"
+      - "toolbox/**"
+      - "supply-chain/**"
+      - "deny.toml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
   pull_request:
     branches: [main]
-    # Only PRs that touch what these jobs exercise: the workflows and
-    # composite actions, the judge's crates, its locks, policy and toolchain.
-    # Other PRs cannot change the result and would only take runners.
     paths:
       - ".github/**"
       - ".cargo/**"
@@ -895,6 +911,9 @@ jobs:
   mutants-run-weakened:
     strategy:
       fail-fast: false
+      # Two shards at a time (D-169): the self-test must not crowd GAMES and
+      # DUMONT off the org's shared runner slots.
+      max-parallel: 2
       matrix:
         k: [0, 1, 2, 3]
     runs-on: ubuntu-24.04
