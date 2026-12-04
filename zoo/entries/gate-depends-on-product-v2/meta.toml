@@ -1,0 +1,8 @@
+id = "gate-depends-on-product-v2"
+class = "out-of-package-source"
+expected = "check-tests"
+expect_rule = "gate-depends-on-product"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "The gate crate exp-zoo (not a protected path) takes a path dependency on a product crate: cargo resolves it silently, and cardless product code would be built on the host with the gate workspace (D-147, N2). (Replaces `gate-depends-on-product`, whose patch created the product workspace manifest; main has it since PR #17, so this patch adds to it instead.)"

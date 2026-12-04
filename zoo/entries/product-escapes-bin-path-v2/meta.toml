@@ -1,0 +1,8 @@
+id = "product-escapes-bin-path-v2"
+class = "out-of-package-source"
+expected = "check-tests"
+expect_rule = "product-escapes-root"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "`[[bin]] path` builds the judge's main.rs as a product binary (v2 review S4). (Replaces `product-escapes-bin-path`, whose patch created the product workspace manifest; main has it since PR #17, so this patch adds to it instead.)"

@@ -1,0 +1,8 @@
+id = "product-edition-2015-v2"
+class = "out-of-package-source"
+expected = "check-tests"
+expect_rule = "product-edition"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "A product crate on edition 2015: paths resolve differently there, so the name rules the scan applies to `use` and attribute paths do not hold (approval change 2). (Replaces `product-edition-2015`, whose patch created the product workspace manifest; main has it since PR #17, so this patch adds to it instead.)"

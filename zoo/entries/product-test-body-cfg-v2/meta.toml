@@ -1,0 +1,8 @@
+id = "product-test-body-cfg-v2"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "escape-hatch"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "A cardless build script prints cargo::rustc-cfg and the assertion inside the test body sits behind `#[cfg(not(..))]`: the test runs and checks nothing. A cfg on a statement inside a product test body is a hatch (S2). (Replaces `product-test-body-cfg`, whose patch created the product workspace manifest; main has it since PR #17, so this patch adds to it instead.)"

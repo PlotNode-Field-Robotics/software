@@ -1,0 +1,8 @@
+id = "product-test-attr-in-cfg-attr-v2"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "product-test-attribute"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "The unlisted attribute hides inside cfg_attr on the test module: the scan must read through cfg_attr at every module depth (D-153, v2 review B2). (Replaces `product-test-attr-in-cfg-attr`, whose patch created the product workspace manifest; main has it since PR #17, so this patch adds to it instead.)"

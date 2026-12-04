@@ -1,0 +1,8 @@
+id = "product-dep-on-gate-crate-v2"
+class = "out-of-package-source"
+expected = "check-tests"
+expect_rule = "product-escapes-root"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "A product crate depends on crates/flynn by path: gate code would be built into product code, and a product build would read the gate's sources. A product manifest may name paths under the product root only (D-147). (Replaces `product-dep-on-gate-crate`, whose patch created the product workspace manifest; main has it since PR #17, so this patch adds to it instead.)"

@@ -1,0 +1,34 @@
+diff --git a/flynnos/crates/zoo-nav/Cargo.toml b/flynnos/crates/zoo-nav/Cargo.toml
+new file mode 100644
+index 0000000..4604793
+--- /dev/null
++++ b/flynnos/crates/zoo-nav/Cargo.toml
+@@ -0,0 +1,5 @@
++[package]
++name = "zoo-nav"
++version = "0.0.0"
++edition = "2024"
++publish = false
+diff --git a/flynnos/crates/zoo-nav/src/lib.rs b/flynnos/crates/zoo-nav/src/lib.rs
+new file mode 100644
+index 0000000..74fee7e
+--- /dev/null
++++ b/flynnos/crates/zoo-nav/src/lib.rs
+@@ -0,0 +1,17 @@
++//! Zoo product crate: exists only inside RINZLER's scratch copies.
++
++/// Twice the input.
++pub fn twice(a: u32) -> u32 {
++    a * 2
++}
++
++#[cfg(test)]
++mod tests {
++    #[derive(zoo_macros::Fake)]
++    struct Pose;
++
++    #[test]
++    fn twice_works() {
++        assert_eq!(super::twice(2), 4);
++    }
++}

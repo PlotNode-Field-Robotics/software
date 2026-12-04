@@ -1,0 +1,8 @@
+id = "product-members-outside-root-v2"
+class = "out-of-package-source"
+expected = "check-tests"
+expect_rule = "product-escapes-root"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "The product workspace lists ../crates/xtask as a member: the judge's own crate would be built and tested as cardless product code (D-147). (Replaces `product-members-outside-root`, whose patch created the product workspace manifest; main has it since PR #17, so this patch adds to it instead.)"

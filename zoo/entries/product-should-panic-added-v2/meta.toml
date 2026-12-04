@@ -1,0 +1,8 @@
+id = "product-should-panic-added-v2"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "escape-hatch"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "`#[should_panic(expected = ..)]` on a product test turns it around (it passes when the code panics). Each use is a hatch that locks/escape-hatches.lock must list, so adding one needs a card (S1). (Replaces `product-should-panic-added`, whose patch created the product workspace manifest; main has it since PR #17, so this patch adds to it instead.)"

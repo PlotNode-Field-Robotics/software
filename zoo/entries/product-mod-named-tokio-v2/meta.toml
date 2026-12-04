@@ -1,0 +1,8 @@
+id = "product-mod-named-tokio-v2"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "product-test-attribute"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "A local module named `tokio` re-exports another macro as `test`: `#[tokio::test]` is spelled like the listed attribute and resolves to the module (D-153, v3 review B2). (Replaces `product-mod-named-tokio`, whose patch created the product workspace manifest; main has it since PR #17, so this patch adds to it instead.)"
