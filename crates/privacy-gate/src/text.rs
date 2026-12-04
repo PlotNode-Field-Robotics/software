@@ -1097,6 +1097,23 @@ mod tests {
             .collect()
     }
 
+    /// Mutation timeouts (D-058): the percent decoder steps over an escape (3 bytes) and
+    /// over a plain byte (1), from the first byte on; a step that stands still or goes
+    /// back never ends, so the run is bounded.
+    #[test]
+    fn percent_decoding_steps_over_escapes_and_plain_bytes() {
+        crate::bounded::run(|| {
+            // An escape at byte 0, then another right after it (byte 3).
+            assert_eq!(texts("%41%42"), ["AB"]);
+            // A plain byte after an escape, and before one.
+            assert_eq!(texts("%41x"), ["Ax"]);
+            assert_eq!(texts("x%41"), ["xA"]);
+            // A `%` without two hex digits after it is a plain byte; the escape after it is not.
+            assert_eq!(texts("%4G%41"), ["%4GA"]);
+            assert_eq!(texts("%41%4"), ["A%4"]);
+        });
+    }
+
     #[test]
     fn decodes_base64_hex_entities_percent_escapes() {
         // "secret message here" in base64, built from pieces.
