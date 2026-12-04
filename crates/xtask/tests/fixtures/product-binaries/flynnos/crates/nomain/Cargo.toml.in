@@ -1,0 +1,9 @@
+# Self-test fixture (D-156), see the workspace manifest.
+[package]
+name = "hostile-nomain"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+hostile-mainprov = { path = "../mainprov" }

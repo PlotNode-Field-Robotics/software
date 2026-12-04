@@ -1,0 +1,6 @@
+//! D-156 fixture: a build script that strips its package's programs, so no
+//! symbol names their start-up code. A stripped test program is refused.
+
+fn main() {
+    println!("cargo::rustc-link-arg=-Wl,--strip-all");
+}

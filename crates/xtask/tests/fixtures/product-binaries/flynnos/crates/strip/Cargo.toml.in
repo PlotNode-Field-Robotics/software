@@ -1,0 +1,7 @@
+# Self-test fixture (D-156), see the workspace manifest.
+[package]
+name = "hostile-strip"
+version = "0.0.0"
+edition = "2024"
+publish = false
+build = "build.rs"

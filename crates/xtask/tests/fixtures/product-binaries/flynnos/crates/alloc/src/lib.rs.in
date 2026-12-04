@@ -1,0 +1,9 @@
+//! D-156 fixture: a test program whose allocator comes from a dependency's
+//! `#[global_allocator]`. It must be refused.
+
+use hostile_allocprov as _;
+
+#[test]
+fn uses_the_dependency_allocator() {
+    assert_eq!(vec![1, 2].len(), 2);
+}

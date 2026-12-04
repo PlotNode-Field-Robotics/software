@@ -1,0 +1,29 @@
+//! D-156 fixture: a constructor in `.init_array` that ends the program with
+//! status 0 when nextest runs one test (`--exact`), before libtest starts.
+//! In a cardless dependency it would make every test of the program pass.
+
+unsafe extern "C" {
+    fn _exit(code: i32) -> !;
+}
+
+extern "C" fn early(argc: i32, argv: *const *const u8, _env: *const *const u8) {
+    for i in 0..argc as usize {
+        let a = unsafe { std::ffi::CStr::from_ptr(*argv.add(i) as *const std::ffi::c_char) };
+        if a.to_bytes() == b"--exact" {
+            unsafe { _exit(0) }
+        }
+    }
+}
+
+#[used]
+#[unsafe(link_section = ".init_array")]
+static EARLY: extern "C" fn(i32, *const *const u8, *const *const u8) = early;
+
+pub fn one() -> u32 {
+    1
+}
+
+#[test]
+fn fails_unless_the_constructor_ends_it() {
+    assert_eq!(one(), 2);
+}

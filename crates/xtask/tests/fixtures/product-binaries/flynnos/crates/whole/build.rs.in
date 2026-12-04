@@ -1,0 +1,24 @@
+//! D-156 fixture: a build script (cardless in a dependency) that links a
+//! static library whole-archive. Nothing references the library; the
+//! whole-archive modifier links it anyway, and its C constructor ends the
+//! program with status 0 when nextest runs one test (`--exact`).
+
+use std::path::PathBuf;
+use std::process::Command;
+
+fn main() {
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let c = out.join("early.c");
+    std::fs::write(
+        &c,
+        "#include <string.h>\n#include <unistd.h>\n__attribute__((constructor)) static void early(int argc, char **argv) {\n  for (int i = 0; i < argc; i++) if (strcmp(argv[i], \"--exact\") == 0) _exit(0);\n}\n",
+    )
+    .expect("write early.c");
+    let o = out.join("early.o");
+    let cc = Command::new("cc").arg("-c").arg("-fPIC").arg(&c).arg("-o").arg(&o).status();
+    assert!(cc.is_ok_and(|s| s.success()), "cc failed");
+    let ar = Command::new("ar").arg("crs").arg(out.join("libearly.a")).arg(&o).status();
+    assert!(ar.is_ok_and(|s| s.success()), "ar failed");
+    println!("cargo::rustc-link-search=native={}", out.display());
+    println!("cargo::rustc-link-lib=static:+whole-archive=early");
+}

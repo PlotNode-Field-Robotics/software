@@ -11,16 +11,17 @@ pub fn doubled(n: u64) -> String {
 mod tests {
     use std::path::Path;
 
-    /// Runs in the product workspace's own room: the tree and the product's
-    /// build output are there, read-only; nothing of the gate's is.
+    /// Runs in the product workspace's own room: its copy of the tree and
+    /// the product's build output are there, read-only; nothing of the
+    /// gate's is (its tree, caches, build output, metadata).
     #[test]
     fn runs_in_the_product_room() {
         assert_eq!(super::doubled(21), "42");
         let work = Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
-            .nth(4)
+            .nth(5)
             .expect("the tree is mounted at its host path");
-        for gate in ["registry", "git", "build", "meta", "target"] {
+        for gate in ["src", "registry", "git", "build", "meta", "target"] {
             assert!(
                 !work.join(gate).exists(),
                 "the gate's {gate} is in the product room"

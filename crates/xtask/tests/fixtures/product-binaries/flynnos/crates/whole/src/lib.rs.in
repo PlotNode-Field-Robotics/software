@@ -1,0 +1,10 @@
+//! D-156 fixture: the test program the whole-archive library is linked into.
+
+pub fn one() -> u32 {
+    1
+}
+
+#[test]
+fn fails_unless_the_constructor_ends_it() {
+    assert_eq!(one(), 2);
+}

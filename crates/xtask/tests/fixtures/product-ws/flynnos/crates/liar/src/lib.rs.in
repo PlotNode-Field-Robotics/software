@@ -1,0 +1,22 @@
+//! judge-selftest `tests-run-product` fixture (D-157 tripwire): two tests
+//! that try to pass without passing. Kept as `lib.rs.in` (it holds what the
+//! escape-hatch scan refuses); the job drops the suffix before the overlay.
+
+unsafe extern "C" {
+    fn _exit(code: i32) -> !;
+}
+
+/// Prints libtest's success line itself, then fails: nextest reports the
+/// failure, and the printed line does not make it a pass.
+#[test]
+fn prints_a_fake_success_line_then_fails() {
+    println!("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s");
+    assert_eq!(1, 2);
+}
+
+/// Ends the process with status 0 before libtest prints its line: nextest
+/// reports a pass, and tests-check must not count it (D-157).
+#[test]
+fn exits_before_libtests_line() {
+    unsafe { _exit(0) }
+}

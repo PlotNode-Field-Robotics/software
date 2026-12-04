@@ -1,0 +1,12 @@
+//! D-156 fixture: a dependency that sets the program's allocator (code that
+//! runs before and around every test). Not in its own test program, which
+//! keeps the default allocator and must be accepted.
+
+#[cfg(not(test))]
+#[global_allocator]
+static ALLOCATOR: std::alloc::System = std::alloc::System;
+
+#[test]
+fn keeps_the_default_allocator_under_test() {
+    assert_eq!(2 + 2, 4);
+}

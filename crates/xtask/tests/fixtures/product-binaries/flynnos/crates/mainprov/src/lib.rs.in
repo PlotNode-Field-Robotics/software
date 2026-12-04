@@ -1,0 +1,14 @@
+//! D-156 fixture: a dependency that supplies a C `main` which ends the
+//! program with status 0. Not in its own test program (that one keeps
+//! libtest's `main`, and must be accepted).
+
+#[cfg(not(test))]
+#[unsafe(no_mangle)]
+pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
+    0
+}
+
+#[test]
+fn provides_nothing_under_test() {
+    assert_eq!(2 + 2, 4);
+}

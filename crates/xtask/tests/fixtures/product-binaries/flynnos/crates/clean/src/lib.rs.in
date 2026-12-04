@@ -1,0 +1,10 @@
+//! D-156 fixture: a plain product test program. It must be accepted.
+
+pub fn twice(n: u32) -> u32 {
+    n * 2
+}
+
+#[test]
+fn twice_doubles() {
+    assert_eq!(twice(21), 42);
+}

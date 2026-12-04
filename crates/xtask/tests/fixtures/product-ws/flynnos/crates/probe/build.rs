@@ -70,17 +70,19 @@ fn cargo_home() -> (usize, usize) {
     (planted, extracted_crates(&home.join("registry")))
 }
 
-/// The job's work directory: the tree is mounted at its host path, and this
-/// package sits four levels below it.
+/// The job's work directory: the product's copy of the tree is mounted at
+/// its host path (`<work>/product/src`), and this package sits five levels
+/// below the work directory.
 fn work_dir() -> Option<PathBuf> {
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR")?);
-    manifest.ancestors().nth(4).map(Path::to_path_buf)
+    manifest.ancestors().nth(5).map(Path::to_path_buf)
 }
 
 /// The gate's directories, by the host paths they have beside the tree.
 fn gate_dirs(work: &Path) -> usize {
     let mut planted = 0;
     for name in [
+        "src",
         "registry",
         "git",
         "build",

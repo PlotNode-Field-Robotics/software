@@ -1,0 +1,7 @@
+# Self-test fixture (judge-selftest.yml, job tests-run-product; D-157).
+# Kept as Cargo.toml.in, like the probe's manifest.
+[package]
+name = "product-liar"
+version = "0.0.0"
+edition = "2024"
+publish = false
