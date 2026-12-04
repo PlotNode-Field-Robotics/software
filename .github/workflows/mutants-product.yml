@@ -13,13 +13,15 @@
 # after it. The gate's 24-shard run starts at 08:00 with at most 12 shards
 # at once (two waves of about 30 min) and normally ends by about 09:30;
 # 10:30 leaves an hour's margin, clear of RINZLER (06:17) and FLYNN LIVES
-# (08:41). Even if a slow gate night overlaps it, this run takes at most
-# SHARDS (4) of the org's 20 concurrent jobs: 12 + 4 leaves 4 for PR checks.
+# (08:41). Even if a slow gate night overlaps it, this run takes at most 2
+# of the org's 20 concurrent jobs at once (max-parallel): 12 + 2 leaves 6
+# for PR checks.
 #
 # Jobs:
 #   plan     main's xtask reads the tree at the commit from git
 #            (`xtask mutants-product-plan`): mode=full when it holds the
-#            product workspace, mode=none when it does not. mode=none: no
+#            product workspace (its Cargo.toml and Cargo.lock), mode=none
+#            when it does not, and says why. mode=none: no
 #            shard runs, the verdict finds nothing, the run succeeds.
 #   shard    a matrix of SHARDS runners, each `--shard k/N` of the whole
 #            product workspace, through the sealed mutants path
@@ -42,7 +44,9 @@
 #            failure makes the run red, for the owner to see.
 #
 # Only this repository's code at the dispatched commit runs here, never PR
-# code: schedule and manual dispatch only. No secrets; every job has a
+# code: schedule and manual dispatch only, on refs/heads/main only (job
+# plan fails on any other ref, and the marker step refuses to write a
+# marker there, as in mutants-nightly.yml). No secrets; every job has a
 # read-only token. Self-test: judge-selftest.yml, job mutants-product.
 #
 # YAML because GitHub Actions requires it; the logic is crates/xtask
@@ -83,6 +87,10 @@ jobs:
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
     steps:
+      - name: On refs/heads/main only
+        run: |
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::mutants-product runs on refs/heads/main only, not $GITHUB_REF"; exit 1; }
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -108,7 +116,7 @@ jobs:
     if: needs.plan.outputs.mode == 'full'
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 2 # see the header: room for PR checks beside the gate's night
       matrix:
         k: [0, 1, 2, 3]
     runs-on: ubuntu-24.04
@@ -197,11 +205,16 @@ jobs:
           CHECK_OUTCOME: ${{ steps.check.outcome }}
         run: |
           set -euo pipefail
-          ok=false; if [ "$CHECK_OUTCOME" = success ]; then ok=true; fi
-          mode="$MODE"; [[ "$mode" =~ ^(full|none)$ ]] || mode=plan-failed
+          # Never a marker from another ref (as mutants-nightly.yml).
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::no marker from $GITHUB_REF (refs/heads/main only)"; exit 1; }
+          # Green only when the plan gave a mode and the verdict step
+          # succeeded: a failed plan skips the shards and finds nothing.
+          ok=false mode=plan-failed
+          if [[ "$MODE" =~ ^(full|none)$ ]]; then
+            mode="$MODE"
+            if [ "$CHECK_OUTCOME" = success ]; then ok=true; fi
+          fi
           mkdir -p "$RUNNER_TEMP/marker"
-          # The marker records its ref: a reader (none yet, D-150) must take
-          # one from refs/heads/main only.
           target/release/xtask mutants-marker --mode "$mode" --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
             --run-attempt "$GITHUB_RUN_ATTEMPT" --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --now "$(date -u +%s)" --anchor "" --shards "$SHARDS" \
             --ok "$ok" --stats "$RUNNER_TEMP/stats.json" --out "$RUNNER_TEMP/marker/last-run.json"
