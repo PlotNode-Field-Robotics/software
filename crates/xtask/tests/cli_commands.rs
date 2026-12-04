@@ -3381,3 +3381,80 @@ fn ids_check_takes_product_tags_from_the_product_run_only() {
     );
     assert_error(&o, "ids-check", "tracer-test-not-run");
 }
+
+/// S5: the card options come as a group of four. With a pinned
+/// `grid-approval` key the envelope verifier is used; without one (today's
+/// allowed_signers) no card is trusted, as before.
+#[test]
+fn ram_check_card_verifier_options() {
+    let d = temp("ram-cards");
+    let dir = p(&d, "ram");
+    put(&d, "ram/000000-IDEA-TOWER-0001.ram", RAM_SEED_0);
+    put(&d, "ram/HEAD", RAM_SEED_HEAD);
+    let key = flynn_testkit::TestKey::sk(1).pub_line("");
+    let pinned = put(
+        &d,
+        "pinned",
+        &format!("joshua namespaces=\"grid-approval\" {key}"),
+    );
+    let legacy = put(
+        &d,
+        "legacy",
+        &format!("flynn namespaces=\"grid-guard,grid-miracle\" {key}"),
+    );
+    let fp = flynn::signers::AllowedSigners::parse(&std::fs::read_to_string(&pinned).unwrap())
+        .unwrap()
+        .signers[0]
+        .key
+        .fingerprint();
+    let store = p(&d, "approvals");
+    let run = |signers: &str, extra: &[&str]| {
+        let mut a = vec![
+            "ram-check",
+            "--dir",
+            dir.as_str(),
+            "--genesis",
+            "--today",
+            "2026-12-04",
+            "--approvals",
+            store.as_str(),
+            "--allowed-signers",
+            signers,
+            "--flynn-key-fp",
+            fp.as_str(),
+        ];
+        a.extend(extra);
+        xtask(&a)
+    };
+    let o = run(&pinned, &["--now", "1796119200"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout
+            .contains("ram-check: cards are verified as grid-approval/1 envelopes"),
+        "{}",
+        o.stdout
+    );
+    let o = run(&legacy, &["--now", "1796119200"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout
+            .contains("ram-check: no pinned grid-approval key (the pinned keys must hold exactly one joshua key (found 0)); no card is trusted"),
+        "{}",
+        o.stdout
+    );
+    // Three of the four: a usage error.
+    let o = run(&pinned, &[]);
+    assert_eq!(o.code, Some(2), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stderr.contains(
+            "give all of --approvals, --allowed-signers, --flynn-key-fp and --now, or none"
+        ),
+        "{}",
+        o.stderr
+    );
+    // A bad time or an unreadable signers file fails.
+    let o = run(&pinned, &["--now", "soon"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    let o = run(&p(&d, "nope"), &["--now", "1"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+}
