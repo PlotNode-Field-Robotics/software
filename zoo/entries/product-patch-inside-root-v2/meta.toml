@@ -1,0 +1,8 @@
+id = "product-patch-inside-root-v2"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "product-escapes-root"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "[patch] inside the product root swaps tokio-macros for a product directory under a package rename: the listed `#[tokio::test]` then expands through cardless product code. Product manifests may hold no [patch] or [replace] table at all (D-153, v3 review B2). (Replaces `product-patch-inside-root`, whose patch created the product workspace manifest; main has it since PR #17, so this patch adds to it instead.)"

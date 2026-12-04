@@ -1,0 +1,151 @@
+# D-057 swap-only retirements (append-only). PR #17 put the product workspace
+# manifest (flynnos/Cargo.toml) on main, so these entries' patches, which
+# created it, no longer apply; each `-v2` adds to the manifest instead.
+
+[[retire]]
+retire = "gate-depends-on-product"
+replaced_by = "gate-depends-on-product-v2"
+
+[[retire]]
+retire = "product-ancestor-module-attribute"
+replaced_by = "product-ancestor-module-attribute-v2"
+
+[[retire]]
+retire = "product-dep-on-gate-crate"
+replaced_by = "product-dep-on-gate-crate-v2"
+
+[[retire]]
+retire = "product-derive-foreign-path"
+replaced_by = "product-derive-foreign-path-v2"
+
+[[retire]]
+retire = "product-edition-2015"
+replaced_by = "product-edition-2015-v2"
+
+[[retire]]
+retire = "product-escapes-bin-path"
+replaced_by = "product-escapes-bin-path-v2"
+
+[[retire]]
+retire = "product-escapes-lib-path"
+replaced_by = "product-escapes-lib-path-v2"
+
+[[retire]]
+retire = "product-escapes-package-build"
+replaced_by = "product-escapes-package-build-v2"
+
+[[retire]]
+retire = "product-escapes-package-workspace"
+replaced_by = "product-escapes-package-workspace-v2"
+
+[[retire]]
+retire = "product-escapes-patch"
+replaced_by = "product-escapes-patch-v2"
+
+[[retire]]
+retire = "product-escapes-replace"
+replaced_by = "product-escapes-replace-v2"
+
+[[retire]]
+retire = "product-escapes-target-dep"
+replaced_by = "product-escapes-target-dep-v2"
+
+[[retire]]
+retire = "product-escapes-test-path"
+replaced_by = "product-escapes-test-path-v2"
+
+[[retire]]
+retire = "product-escapes-workspace-dep"
+replaced_by = "product-escapes-workspace-dep-v2"
+
+[[retire]]
+retire = "product-glob-into-test-module"
+replaced_by = "product-glob-into-test-module-v2"
+
+[[retire]]
+retire = "product-include-gate-lock"
+replaced_by = "product-include-gate-lock-v2"
+
+[[retire]]
+retire = "product-item-macro-in-test-module"
+replaced_by = "product-item-macro-in-test-module-v2"
+
+[[retire]]
+retire = "product-lib-name-std"
+replaced_by = "product-lib-name-std-v2"
+
+[[retire]]
+retire = "product-lib-name-tokio"
+replaced_by = "product-lib-name-tokio-v2"
+
+[[retire]]
+retire = "product-macro-use-crate"
+replaced_by = "product-macro-use-crate-v2"
+
+[[retire]]
+retire = "product-members-outside-root"
+replaced_by = "product-members-outside-root-v2"
+
+[[retire]]
+retire = "product-mod-named-tokio"
+replaced_by = "product-mod-named-tokio-v2"
+
+[[retire]]
+retire = "product-named-xtask"
+replaced_by = "product-named-xtask-v2"
+
+[[retire]]
+retire = "product-no-main"
+replaced_by = "product-no-main-v2"
+
+[[retire]]
+retire = "product-parent-glob-behind-super"
+replaced_by = "product-parent-glob-behind-super-v2"
+
+[[retire]]
+retire = "product-patch-inside-root"
+replaced_by = "product-patch-inside-root-v2"
+
+[[retire]]
+retire = "product-path-into-gate"
+replaced_by = "product-path-into-gate-v2"
+
+[[retire]]
+retire = "product-profile-table"
+replaced_by = "product-profile-table-v2"
+
+[[retire]]
+retire = "product-renamed-listed-crate"
+replaced_by = "product-renamed-listed-crate-v2"
+
+[[retire]]
+retire = "product-should-panic-added"
+replaced_by = "product-should-panic-added-v2"
+
+[[retire]]
+retire = "product-stray-rs"
+replaced_by = "product-stray-rs-v2"
+
+[[retire]]
+retire = "product-test-attr-in-cfg-attr"
+replaced_by = "product-test-attr-in-cfg-attr-v2"
+
+[[retire]]
+retire = "product-test-attr-unlisted"
+replaced_by = "product-test-attr-unlisted-v2"
+
+[[retire]]
+retire = "product-test-body-cfg"
+replaced_by = "product-test-body-cfg-v2"
+
+[[retire]]
+retire = "product-tokio-crate-argument"
+replaced_by = "product-tokio-crate-argument-v2"
+
+[[retire]]
+retire = "product-use-as-test"
+replaced_by = "product-use-as-test-v2"
+
+[[retire]]
+retire = "product-use-foreign-partialeq"
+replaced_by = "product-use-foreign-partialeq-v2"

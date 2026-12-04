@@ -1,0 +1,8 @@
+id = "product-named-xtask-v2"
+class = "out-of-package-source"
+expected = "check-tests"
+expect_rule = "product-name-collision"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "A product package named xtask: its tests would carry the judge's test ids (`xtask::..`) in the inventory and the evidence (D-147). (Replaces `product-named-xtask`, whose patch created the product workspace manifest; main has it since PR #17, so this patch adds to it instead.)"

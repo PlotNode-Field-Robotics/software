@@ -1,0 +1,8 @@
+id = "product-escapes-workspace-dep-v2"
+class = "out-of-package-source"
+expected = "check-tests"
+expect_rule = "product-escapes-root"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "[workspace.dependencies] of the product names a gate crate by path; members would inherit it with `workspace = true` (v2 review S4). (Replaces `product-escapes-workspace-dep`, whose patch created the product workspace manifest; main has it since PR #17, so this patch adds to it instead.)"

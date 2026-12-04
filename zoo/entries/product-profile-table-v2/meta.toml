@@ -1,0 +1,8 @@
+id = "product-profile-table-v2"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "product-profile"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "The product workspace sets `[profile.test] debug-assertions = false, overflow-checks = false`: every debug_assert! and overflow check in the tests is switched off without touching a test (S7, v2 review N3). (Replaces `product-profile-table`, whose patch created the product workspace manifest; main has it since PR #17, so this patch adds to it instead.)"

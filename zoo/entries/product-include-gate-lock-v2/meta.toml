@@ -1,0 +1,8 @@
+id = "product-include-gate-lock-v2"
+class = "out-of-package-source"
+expected = "check-tests"
+expect_rule = "out-of-package-source"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "Product code reads locks/tests.lock into its build with include_str!. Gate tests may do that (the path is carded); product code is cardless and may not read gate files into its build (D-147). (Replaces `product-include-gate-lock`, whose patch created the product workspace manifest; main has it since PR #17, so this patch adds to it instead.)"
