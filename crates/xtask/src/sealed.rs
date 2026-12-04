@@ -40,8 +40,14 @@
 //! - `room-exec` refuses to start a test when a loader variable is set or
 //!   an `LD_LIBRARY_PATH` entry lies outside the target (a tripwire: the
 //!   loader has run by then, so the barrier is the rebuild).
+//!
+//! D-147: the tree may hold two Cargo workspaces, the gate's at the source
+//! root and the product's under [`PRODUCT_ROOT`]. Each gets its own build
+//! container, target, metadata, room and reader run ([`Workspace`]); a run's
+//! `cargo metadata` must describe exactly its own workspace.
 
 use crate::util::truncate;
+use flynn::protected::PRODUCT_ROOT;
 use serde_json::Value;
 use std::path::Path;
 
@@ -474,28 +480,74 @@ pub fn check_runner_env(env: &[(String, String)], target: &str) -> Result<(), St
 /// The variable `sealed-run` sets for `room-exec`: the reader's target.
 pub const TARGET_ENV: &str = "GRID_ROOM_TARGET";
 
+/// Which Cargo workspace of the sealed source a run builds and tests
+/// (D-147). One `sealed-run` per workspace, each with its own target,
+/// metadata, room, scratch and output directories.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Workspace {
+    /// The gate's workspace: the source root.
+    Gate,
+    /// The product workspace: [`PRODUCT_ROOT`] under the source root.
+    Product,
+}
+
+impl Workspace {
+    /// The directory `cargo metadata` must name as `workspace_root` for the
+    /// sealed source `src`.
+    pub fn root(self, src: &str) -> String {
+        match self {
+            Workspace::Gate => src.to_string(),
+            Workspace::Product => product_root(src),
+        }
+    }
+}
+
+/// The product workspace's directory in the sealed source `src`.
+fn product_root(src: &str) -> String {
+    format!("{src}/{PRODUCT_ROOT}")
+}
+
 /// `cargo metadata --format-version 1 --no-deps`, written by the build
-/// container: the workspace is the sealed source and every package (each
-/// test's working directory) lies inside it.
-pub fn check_cargo_metadata(text: &str, src: &str) -> Result<usize, String> {
+/// container: the workspace is the one this run tests (`ws`: the sealed
+/// source itself, or the product workspace in it) and every package (each
+/// test's working directory) lies inside it. A gate run holds no package of
+/// the product workspace (D-147: evidence is matched per workspace).
+pub fn check_cargo_metadata(text: &str, src: &str, ws: Workspace) -> Result<usize, String> {
     let v = parse(text, "cargo metadata")?;
     let root = v.get("workspace_root").and_then(Value::as_str);
-    if root != Some(src) {
-        return Err(format!(
-            "{RULE}: cargo metadata workspace_root {:?} is not the sealed source {src:?}",
-            truncate(root.unwrap_or(""), 120)
-        ));
+    let want = ws.root(src);
+    if root != Some(want.as_str()) {
+        let shown = truncate(root.unwrap_or(""), 120);
+        return Err(match ws {
+            Workspace::Gate => format!(
+                "{RULE}: cargo metadata workspace_root {shown:?} is not the sealed source {src:?}"
+            ),
+            Workspace::Product => format!(
+                "{RULE}: cargo metadata workspace_root {shown:?} is not the product workspace {want:?}"
+            ),
+        });
     }
     let pkgs = v
         .get("packages")
         .and_then(Value::as_array)
         .ok_or(format!("{RULE}: cargo metadata has no packages"))?;
+    let product = product_root(src);
     for p in pkgs {
         let m = p.get("manifest_path").and_then(Value::as_str).unwrap_or("");
-        if !inside(m, src) {
+        let shown = truncate(m, 160);
+        if !inside(m, &want) {
+            return Err(match ws {
+                Workspace::Gate => {
+                    format!("{RULE}: package manifest {shown:?} is outside the sealed source")
+                }
+                Workspace::Product => {
+                    format!("{RULE}: package manifest {shown:?} is outside the product workspace")
+                }
+            });
+        }
+        if ws == Workspace::Gate && inside(m, &product) {
             return Err(format!(
-                "{RULE}: package manifest {:?} is outside the sealed source",
-                truncate(m, 160)
+                "{RULE}: package manifest {shown:?} is in the product workspace; the gate run tests the gate workspace only"
             ));
         }
     }
@@ -635,10 +687,19 @@ pub fn room_argv(s: &RoomSpec) -> Result<Vec<String>, String> {
 /// `.config/nextest.toml` (whose setup scripts would run on the host), keeps
 /// the store (and so `junit.xml`) in a host-only directory, and matches the
 /// `gate` profile the judge has always used.
-pub fn reader_config(store: &str) -> String {
+///
+/// D-157: for the product run (`outputs`), the JUnit report also keeps each
+/// passing test's captured output, which tests-check reads for libtest's own
+/// success line.
+pub fn reader_config(store: &str, outputs: bool) -> String {
     format!(
-        "[store]\ndir = {}\n\n[profile.gate]\nretries = 0\nfail-fast = false\nfailure-output = \"final\"\n\n[profile.gate.junit]\npath = \"junit.xml\"\n",
-        toml_string(store)
+        "[store]\ndir = {}\n\n[profile.gate]\nretries = 0\nfail-fast = false\nfailure-output = \"final\"\n\n[profile.gate.junit]\npath = \"junit.xml\"\n{}",
+        toml_string(store),
+        if outputs {
+            "store-success-output = true\nstore-failure-output = true\n"
+        } else {
+            ""
+        }
     )
 }
 
@@ -715,6 +776,84 @@ pub struct RunOpts {
     /// Where `list.json` and `junit.xml` go (host-only).
     pub out: PathBuf,
     pub pass_env: Vec<(String, String)>,
+    /// The workspace the build container's metadata must describe (D-147).
+    pub workspace: Workspace,
+    /// D-156: the known-good test program the product's test programs are
+    /// compared with before any of them runs. Required for the product run,
+    /// refused for the gate run.
+    pub baseline: Option<PathBuf>,
+}
+
+/// The test programs of checked binaries metadata: (binary id, path).
+pub fn test_programs(text: &str) -> Result<Vec<(String, String)>, String> {
+    let v = parse(text, "binaries metadata")?;
+    let bins = v
+        .get("rust-binaries")
+        .and_then(Value::as_object)
+        .ok_or(format!("{RULE}: binaries metadata has no rust-binaries"))?;
+    Ok(bins
+        .iter()
+        .map(|(id, b)| {
+            let p = b.get("binary-path").and_then(Value::as_str).unwrap_or("");
+            (id.clone(), p.to_string())
+        })
+        .collect())
+}
+
+/// What [`inspect_product`] found: the log note, the report and the
+/// programs, which are checked again just before the room starts.
+type Inspection = (String, crate::progcheck::Report, Vec<(String, String)>);
+
+/// D-156: inspect the product's test programs (read, never run) against the
+/// baseline plus the carded `locks/product/startup-allow` of the sealed
+/// tree (D-158), and write `inspect.json` to `out`. `None` for the gate run.
+/// Refusals are errors: then no program of the product may run.
+fn inspect_product(o: &RunOpts, built: &str) -> Result<Option<Inspection>, Vec<String>> {
+    let one = |e: String| vec![e];
+    let baseline = match (o.workspace, &o.baseline) {
+        (Workspace::Product, Some(b)) => b,
+        (Workspace::Product, None) => {
+            return Err(one(format!(
+                "{RULE}: the product run needs --baseline (D-156: its test programs are inspected before any runs)"
+            )));
+        }
+        (Workspace::Gate, Some(_)) => {
+            return Err(one(format!(
+                "{RULE}: --baseline is for the product run only"
+            )));
+        }
+        (Workspace::Gate, None) => return Ok(None),
+    };
+    let programs = test_programs(built).map_err(one)?;
+    let allow = crate::progcheck::read_allow(Path::new(&o.src)).map_err(one)?;
+    let report = crate::progcheck::inspect(baseline, &allow, &programs).map_err(one)?;
+    mkdir(&o.out).map_err(one)?;
+    let f = o.out.join("inspect.json");
+    let text = serde_json::to_string(&report).map_err(|e| one(format!("{RULE}: {e}")))?;
+    std::fs::write(&f, text).map_err(|e| one(format!("{RULE}: {}: {e}", f.display())))?;
+    let note = format!(
+        "{}: inspected {} test program(s) in {} ms (D-156)",
+        crate::progcheck::RULE,
+        report.programs.len(),
+        report.millis
+    );
+    if !report.refused() {
+        return Ok(Some((note, report, programs)));
+    }
+    let mut errs = vec![note];
+    for p in &report.programs {
+        for w in &p.refusals {
+            errs.push(format!(
+                "{}: {}: {w}",
+                crate::progcheck::RULE,
+                truncate(&p.binary_id, 80)
+            ));
+        }
+    }
+    errs.push(format!(
+        "{RULE}: product test programs refused (D-156); none of them runs"
+    ));
+    Err(errs)
 }
 
 /// Read an untrusted regular file (no symlink), size-capped.
@@ -761,6 +900,15 @@ impl Drop for Room<'_> {
     }
 }
 
+/// How a run names its workspace in its first note: nothing for the gate
+/// (the line every earlier log has), a tag for the product.
+fn run_label(ws: Workspace) -> &'static str {
+    match ws {
+        Workspace::Gate => "",
+        Workspace::Product => " (product workspace)",
+    }
+}
+
 /// Start the room, list and run every test from the host through it, and
 /// write `list.json` and `junit.xml` to `out`. Returns notes for the log; an
 /// error means some evidence is missing (tests-check then fails closed).
@@ -782,11 +930,18 @@ pub fn sealed_run(o: &RunOpts) -> Result<Vec<String>, Vec<String>> {
     // host-only directory, never the build container's file.
     let (clean, lib_dirs) = sanitize_binaries_metadata(&built, &o.target, triple).map_err(one)?;
     check_lib_dirs(Path::new(&o.target), &lib_dirs).map_err(one)?;
-    let npkgs = check_cargo_metadata(&read_meta(&cargo_meta).map_err(one)?, &o.src).map_err(one)?;
+    let npkgs = check_cargo_metadata(&read_meta(&cargo_meta).map_err(one)?, &o.src, o.workspace)
+        .map_err(one)?;
     let mut notes = vec![format!(
-        "sealed-run: {nbins} test binaries, {npkgs} packages; reader on the host, tests in room {}",
+        "sealed-run{}: {nbins} test binaries, {npkgs} packages; reader on the host, tests in room {}",
+        run_label(o.workspace),
         o.room
     )];
+    // D-156: before the room exists, so a refused program never starts.
+    let inspected = inspect_product(o, &built)?;
+    if let Some((note, _, _)) = &inspected {
+        notes.push(note.clone());
+    }
 
     let (home, cwd, store) = (
         o.work.join("home"),
@@ -800,8 +955,11 @@ pub fn sealed_run(o: &RunOpts) -> Result<Vec<String>, Vec<String>> {
     std::fs::write(&binaries, clean)
         .map_err(|e| one(format!("{RULE}: {}: {e}", binaries.display())))?;
     let config = o.work.join("gate.toml");
-    std::fs::write(&config, reader_config(s(&store).map_err(one)?))
-        .map_err(|e| one(format!("{RULE}: {}: {e}", config.display())))?;
+    std::fs::write(
+        &config,
+        reader_config(s(&store).map_err(one)?, o.workspace == Workspace::Product),
+    )
+    .map_err(|e| one(format!("{RULE}: {}: {e}", config.display())))?;
 
     let _ = Command::new(&o.docker)
         .args(["rm", "--force", &o.room])
@@ -818,6 +976,10 @@ pub fn sealed_run(o: &RunOpts) -> Result<Vec<String>, Vec<String>> {
         cpus,
     })
     .map_err(one)?;
+    // D-156: the programs are still the bytes that were inspected.
+    if let Some((_, report, programs)) = &inspected {
+        crate::progcheck::verify_unchanged(report, programs)?;
+    }
     let _room = Room(&o.docker, &o.room);
     let st = Command::new(&o.docker)
         .args(&argv)
@@ -1038,6 +1200,8 @@ mod tests {
             work: d.join("work"),
             out: d.join("out"),
             pass_env: vec![("GRID_TEST_SEED".into(), "ab".into())],
+            workspace: Workspace::Gate,
+            baseline: None,
         }
     }
 
@@ -1584,28 +1748,176 @@ mod tests {
         let ok = json!({"workspace_root": SRC, "packages": [
             {"name": "v", "manifest_path": "/w/src/crates/v/Cargo.toml"}
         ]});
-        assert_eq!(check_cargo_metadata(&ok.to_string(), SRC), Ok(1));
+        let gate = |v: &Value| check_cargo_metadata(&v.to_string(), SRC, Workspace::Gate);
+        assert_eq!(gate(&ok), Ok(1));
         let mut v = ok.clone();
         v["workspace_root"] = json!("/w");
-        assert!(
-            check_cargo_metadata(&v.to_string(), SRC)
-                .unwrap_err()
-                .contains("workspace_root")
+        assert_eq!(
+            gate(&v).unwrap_err(),
+            "sealed-room: cargo metadata workspace_root \"/w\" is not the sealed source \"/w/src\""
         );
         let mut v = ok.clone();
         v["packages"][0]["manifest_path"] = json!("/w/src/../evil/Cargo.toml");
-        assert!(
-            check_cargo_metadata(&v.to_string(), SRC)
-                .unwrap_err()
-                .contains("outside")
+        assert_eq!(
+            gate(&v).unwrap_err(),
+            "sealed-room: package manifest \"/w/src/../evil/Cargo.toml\" is outside the sealed source"
         );
         let mut v = ok;
         v.as_object_mut().unwrap().remove("packages");
-        assert!(
-            check_cargo_metadata(&v.to_string(), SRC)
-                .unwrap_err()
-                .contains("no packages")
+        assert!(gate(&v).unwrap_err().contains("no packages"));
+    }
+
+    /// D-147: one run per workspace, and each run's metadata is its own
+    /// workspace's and nothing else.
+    #[test]
+    fn cargo_metadata_is_matched_per_workspace() {
+        let root = format!("{SRC}/{PRODUCT_ROOT}");
+        assert_eq!(Workspace::Gate.root(SRC), "/w/src");
+        assert_eq!(Workspace::Product.root(SRC), "/w/src/flynnos");
+        assert_eq!(Workspace::Product.root(SRC), root);
+        let member = format!("{root}/crates/p/Cargo.toml");
+        let ok = json!({"workspace_root": root, "packages": [
+            {"name": "p", "manifest_path": member}
+        ]});
+        let gate = |v: &Value| check_cargo_metadata(&v.to_string(), SRC, Workspace::Gate);
+        let product = |v: &Value| check_cargo_metadata(&v.to_string(), SRC, Workspace::Product);
+        assert_eq!(product(&ok), Ok(1));
+        // The product run refuses the gate's workspace, and the gate run the product's.
+        let gate_meta = json!({"workspace_root": SRC, "packages": [
+            {"name": "v", "manifest_path": "/w/src/crates/v/Cargo.toml"}
+        ]});
+        assert_eq!(
+            product(&gate_meta).unwrap_err(),
+            format!(
+                "sealed-room: cargo metadata workspace_root \"/w/src\" is not the product workspace {root:?}"
+            )
         );
+        assert_eq!(
+            gate(&ok).unwrap_err(),
+            format!(
+                "sealed-room: cargo metadata workspace_root {root:?} is not the sealed source \"/w/src\""
+            )
+        );
+        // A product package outside the product root: a gate crate, a
+        // look-alike directory, the root manifest itself.
+        for m in [
+            "/w/src/crates/v/Cargo.toml".to_string(),
+            format!("{root}-evil/crates/p/Cargo.toml"),
+            format!("{root}/../crates/v/Cargo.toml"),
+            root.clone(),
+        ] {
+            let mut v = ok.clone();
+            v["packages"][0]["manifest_path"] = json!(m);
+            assert_eq!(
+                product(&v).unwrap_err(),
+                format!("sealed-room: package manifest {m:?} is outside the product workspace"),
+            );
+        }
+        // A gate run whose workspace reaches into the product root.
+        let mut v = gate_meta.clone();
+        v["packages"][0]["manifest_path"] = json!(member);
+        assert_eq!(
+            gate(&v).unwrap_err(),
+            format!(
+                "sealed-room: package manifest {member:?} is in the product workspace; the gate run tests the gate workspace only"
+            )
+        );
+        // Look-alikes of the product root are gate paths like any other.
+        for m in [
+            format!("{root}-evil/Cargo.toml"),
+            format!("{SRC}/crates/{PRODUCT_ROOT}/Cargo.toml"),
+        ] {
+            let mut v = gate_meta.clone();
+            v["packages"][0]["manifest_path"] = json!(m);
+            assert_eq!(gate(&v), Ok(1), "{m}");
+        }
+    }
+
+    /// D-147: the product run end to end with stand-ins: its metadata must be
+    /// the product workspace's, and its first note says which run it is.
+    #[test]
+    fn sealed_run_of_the_product_workspace() {
+        let d = exec_dir("run-product");
+        let mut o = sealed_setup(&d);
+        o.workspace = Workspace::Product;
+        // The gate's metadata is refused for a product run, before the room starts.
+        let e = sealed_run(&o).unwrap_err();
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("is not the product workspace"), "{e:?}");
+        assert!(calls(&d, "docker").is_empty());
+        let root = Workspace::Product.root(&o.src);
+        let cm = json!({"workspace_root": root, "packages": [
+            {"manifest_path": format!("{root}/crates/p/Cargo.toml")}
+        ]});
+        std::fs::write(d.join("meta/cargo-metadata.json"), cm.to_string()).unwrap();
+        // D-156: no baseline, no run.
+        assert_eq!(
+            sealed_run(&o).unwrap_err(),
+            [
+                "sealed-room: the product run needs --baseline (D-156: its test programs are inspected before any runs)"
+            ]
+        );
+        assert!(calls(&d, "docker").is_empty());
+        // The baseline and both programs are this test program: accepted,
+        // inspect.json written, then the run as before.
+        let exe = std::env::current_exe().unwrap();
+        for b in ["v-1", "w-1"] {
+            std::fs::copy(&exe, d.join("target/debug/deps").join(b)).unwrap();
+        }
+        o.baseline = Some(exe.clone());
+        let notes = sealed_run(&o).unwrap();
+        assert_eq!(
+            notes[0],
+            "sealed-run (product workspace): 2 test binaries, 1 packages; reader on the host, tests in room room-1"
+        );
+        assert!(
+            notes[1].starts_with("product-binary: inspected 2 test program(s) in ")
+                && notes[1].ends_with(" ms (D-156)"),
+            "{notes:?}"
+        );
+        assert_eq!(notes[2], "sealed-run: nextest run exit Some(0)");
+        let r: crate::progcheck::Report =
+            serde_json::from_str(&std::fs::read_to_string(o.out.join("inspect.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            r.programs
+                .iter()
+                .map(|p| (p.binary_id.as_str(), p.refusals.len()))
+                .collect::<Vec<_>>(),
+            [("v", 0), ("w", 0)]
+        );
+        // The product reader keeps passing tests' output (D-157).
+        let cfg = std::fs::read_to_string(o.work.join("gate.toml")).unwrap();
+        assert!(cfg.contains("store-success-output = true"), "{cfg}");
+        let started = calls(&d, "docker").len();
+        // A refused program: nothing starts, the report says why.
+        std::fs::write(d.join("target/debug/deps/w-1"), b"not a program").unwrap();
+        let e = sealed_run(&o).unwrap_err();
+        assert!(
+            e[0].starts_with("product-binary: inspected 2 test program(s)"),
+            "{e:?}"
+        );
+        assert_eq!(
+            e[1..],
+            [
+                "product-binary: w: cannot be read as a test program: not an ELF file",
+                "sealed-room: product test programs refused (D-156); none of them runs"
+            ]
+        );
+        assert_eq!(calls(&d, "docker").len(), started, "the room was started");
+        // A baseline for the gate run is refused; without one it inspects nothing.
+        o.workspace = Workspace::Gate;
+        assert_eq!(
+            inspect_product(&o, "{}").unwrap_err(),
+            ["sealed-room: --baseline is for the product run only"]
+        );
+        o.baseline = None;
+        assert!(inspect_product(&o, "{}").unwrap().is_none());
+        // And that metadata is refused for a gate run.
+        o.workspace = Workspace::Gate;
+        let e = sealed_run(&o).unwrap_err();
+        assert!(e[0].contains("is not the sealed source"), "{e:?}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1764,7 +2076,13 @@ mod tests {
 
     #[test]
     fn reader_config_and_args() {
-        let c = reader_config("/w/reader/store");
+        // D-157: only the product reader keeps passing tests' output.
+        let p: toml::Table = reader_config("/w/r", true).parse().unwrap();
+        let j = &p["profile"]["gate"]["junit"];
+        assert_eq!(j["store-success-output"].as_bool(), Some(true));
+        assert_eq!(j["store-failure-output"].as_bool(), Some(true));
+        let c = reader_config("/w/reader/store", false);
+        assert!(!c.contains("store-success-output"));
         let t: toml::Table = c.parse().unwrap();
         assert_eq!(t["store"]["dir"].as_str(), Some("/w/reader/store"));
         assert_eq!(t["profile"]["gate"]["retries"].as_integer(), Some(0));

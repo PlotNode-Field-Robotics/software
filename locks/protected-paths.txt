@@ -36,5 +36,9 @@ clippy.toml
 .gitleaksignore
 .gitleaks.toml
 */.cargo/*
+*/.config/*
 build.rs
-*/build.rs
+crates/*/build.rs
+experiments/*/build.rs
+*/rust-toolchain.toml
+*/rust-toolchain

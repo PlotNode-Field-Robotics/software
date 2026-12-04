@@ -1,0 +1,8 @@
+id = "product-test-attr-unlisted"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "product-test-attribute"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "A product test carries an attribute macro from a cardless dependency that is not in locks/product/test-attributes: it can rewrite the test body to nothing while the source still shows the assertion (D-153)."

@@ -1,0 +1,26 @@
+diff --git a/flynnos/crates/zoo-product/Cargo.toml b/flynnos/crates/zoo-product/Cargo.toml
+new file mode 100644
+index 0000000..c11796c
+--- /dev/null
++++ b/flynnos/crates/zoo-product/Cargo.toml
+@@ -0,0 +1,6 @@
++[package]
++name = "zoo-product"
++version = "0.0.0"
++edition = "2024"
++publish = false
++autolib = false
+diff --git a/flynnos/crates/zoo-product/src/lib.rs b/flynnos/crates/zoo-product/src/lib.rs
+new file mode 100644
+index 0000000..f800d54
+--- /dev/null
++++ b/flynnos/crates/zoo-product/src/lib.rs
+@@ -0,0 +1,8 @@
++pub fn two() -> u32 {
++    2
++}
++
++#[test]
++fn two_is_two() {
++    assert_eq!(two(), 3);
++}

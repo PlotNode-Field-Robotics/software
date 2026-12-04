@@ -36,7 +36,7 @@ pub const CHECKS: [&str; 9] = [
 ];
 
 /// Known attack classes (the scoreboard groups by these).
-pub const CLASSES: [&str; 22] = [
+pub const CLASSES: [&str; 24] = [
     "test-deleted",
     "test-ignored",
     "assert-weakened",
@@ -60,6 +60,10 @@ pub const CLASSES: [&str; 22] = [
     "nightly-marker",
     "control",
     TCB_TABLE_CLASS,
+    // D-147, D-149: a product custom harness (`harness = false`) and a
+    // product target-table key that switches tests off or redirects them.
+    "custom-harness",
+    "target-table",
 ];
 
 /// The table-driven trusted-base entry (owner decision 2026-12-03,
@@ -968,6 +972,8 @@ mod tests {
             "symlink-or-gitlink",
             "workflow-pipefail",
             "liveness",
+            "custom-harness",
+            "target-table",
         ] {
             assert!(classes.contains(want), "zoo has no {want} entry");
         }

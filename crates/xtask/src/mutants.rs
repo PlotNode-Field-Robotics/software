@@ -137,6 +137,9 @@ impl Plan {
 }
 
 pub fn plan(base_tree: &Tree, head_tree: &Tree, base: &Scan, head: &Scan) -> Plan {
+    // D-147, D-150: the gate's plan never holds product code (its own
+    // night mutates it; the gate's run cannot build it).
+    let (base, head) = (&base.gate(), &head.gate());
     let rs = |t: &Tree| -> BTreeMap<String, String> {
         t.files
             .iter()
@@ -990,6 +993,64 @@ pub mod tests {
     fn plan_of(lib: &str) -> Plan {
         let (b, h) = trees(lib);
         plan(&b, &h, &scan(&b).unwrap(), &scan(&h).unwrap())
+    }
+
+    /// D-147, D-150: product code changes (tests, helpers, shipped fns,
+    /// fixtures, a build script) plan nothing for the gate's night; the
+    /// same change in a gate crate does.
+    #[test]
+    fn product_code_is_never_in_the_gate_s_plan() {
+        let list = (
+            crate::rustsrc::testattr::LIST,
+            include_str!("../../../locks/product/test-attributes"),
+        );
+        let files = |root: &str, lib: &str, data: &str| -> Vec<(String, String)> {
+            vec![
+                (
+                    format!("{root}/v/Cargo.toml"),
+                    format!("{MANIFEST}edition = \"2021\"\n"),
+                ),
+                (format!("{root}/v/src/lib.rs"), lib.to_string()),
+                (
+                    format!("{root}/v/tests/fixtures/data.txt"),
+                    data.to_string(),
+                ),
+            ]
+        };
+        let plan_in = |root: &str| {
+            let weak = LIB
+                .replace(
+                    "assert_eq!(super::add(2, 3), 5)",
+                    "assert!(super::add(2, 3) > 0)",
+                )
+                .replace("a + b", "b + a");
+            let own = |v: &[(String, String)]| {
+                let mut f: Vec<(&str, &str)> =
+                    v.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+                f.push(list);
+                tree(&f)
+            };
+            let (b, h) = (
+                own(&files(root, LIB, "1\n")),
+                own(&files(root, &weak, "2\n")),
+            );
+            let (bs, hs) = (scan(&b).unwrap(), scan(&h).unwrap());
+            assert_eq!(hs.tests.len(), 1, "{root}: the scan itself sees the test");
+            assert_eq!(hs.packages[0].dir, format!("{root}/v"));
+            plan(&b, &h, &bs, &hs)
+        };
+        let gate = plan_in("crates");
+        assert_eq!(gate.packages, ["v".to_string()].into());
+        assert_eq!(gate.diff_files, vec!["crates/v/src/lib.rs".to_string()]);
+        assert_eq!(gate.changed_units.len(), 1);
+        assert_eq!(gate.head_units.len(), 1);
+        let product = plan_in("flynnos/crates");
+        assert!(product.is_empty(), "{product:?}");
+        assert!(product.packages.is_empty() && product.diff_files.is_empty());
+        assert!(product.changed_units.is_empty() && product.head_units.is_empty());
+        assert!(product.package_dirs.is_empty() && product.whole_packages.is_empty());
+        assert_eq!(product.cover_diff, "");
+        assert!(product.runs().is_empty());
     }
 
     #[test]

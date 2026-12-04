@@ -1,0 +1,65 @@
+# The test-attribute allowlist for product code (D-153). Under the product
+# root a test function, test code and every module and file around them
+# may carry only `#[test]` and the attributes named here; anything else is
+# refused (rule product-test-attribute,
+# crates/xtask/src/rustsrc/testattr.rs). Using a listed attribute needs no
+# card. Adding a line does: this file is under locks/ (protected), because
+# a listed name is trusted to leave the test it sits on intact.
+#
+# One `<kind> <path> [argument ..]` per line:
+#   test     makes one test, named like its fn
+#   cases    makes one test per case, named like the fn or under a module
+#            named like the fn
+#   with     an attribute a crate supplies that may sit beside them
+#   builtin  a compiler built-in attribute (a single name)
+#   macro    a function-like macro that may be handed test functions
+#   reserved a crate name (a single name) that is guarded like a listed
+#            crate, though none of its attributes is allowed on tests
+# The names after a test, cases or with path are the only arguments the
+# attribute may be written with. The first segment of a path is the
+# crates.io package it comes from (`tokio::test` is package `tokio`): a
+# product manifest may not rename it or take it from anywhere else.
+# `cfg_attr(..)` and `unsafe(..)` are read through and need no line.
+
+# No crate supplies a test attribute yet (D-159): product tests use plain
+# `#[test]`. The scan checks a listed crate's source by manifest and
+# Cargo.lock text, which a crates.io package with `[lib] name = ".."` of
+# a listed crate evades; with nothing listed there is nothing to pose as.
+# `tokio::test` returns in a carded change after a follow-up binds each
+# dependency's lib name from cargo metadata resolve data. Until then the
+# name `tokio` stays reserved: no product crate, module, macro, import,
+# rename, lib or target may take it, and it may come only from crates.io.
+reserved tokio
+
+# Built into the compiler; they change no test body.
+# - `should_panic` only as `should_panic(expected = "..")`; each use is
+#   also a hatch in locks/escape-hatches.lock (a card to add or change).
+# - `ignore` is listed so that the hatch lock decides: every use needs a
+#   card (D-151), also through `cfg_attr(.., ignore)`.
+# - `cfg` on a whole item: a test it removes is refused as test-not-run.
+# - `allow` and `expect` only decide whether a build fails.
+builtin doc
+builtin should_panic
+builtin ignore
+builtin cfg
+builtin allow
+builtin expect
+
+# Built into the compiler; they leave what a test checks unchanged, so an
+# ordinary product crate needs no card for them on day one (D-153).
+# On crate roots and modules around tests: lint levels decide only whether
+# a build fails; `no_std` says what the crate is built with. Not `feature`:
+# an unstable feature can switch on a custom test framework or custom
+# inner attributes, which change how tests are made and run.
+builtin deny
+builtin warn
+builtin forbid
+builtin no_std
+# On items in test code: layout, inlining and lint hints, and derives.
+# `derive` only of Rust's standard derives, each by its single name
+# (Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd);
+# product code may not import any of those names from another crate.
+builtin derive
+builtin repr
+builtin inline
+builtin must_use

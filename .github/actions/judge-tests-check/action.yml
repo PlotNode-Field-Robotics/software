@@ -9,6 +9,13 @@
 # not per PR). Also runs R7 (`check-ignored`) on the target tree, checked
 # out as files only.
 #
+# D-147: the artifact may hold a second report under `product/`, from the
+# product workspace's own build and room. check-tests gets both; it decides
+# from the target's tree (git data) whether a product report is required,
+# and counts each report for its own workspace's packages only. D-156: the
+# inspection of the built product test programs (inspect.json); D-157: a
+# product test passes only with libtest's own success line in its output.
+#
 # Needs: main checked out in the workspace, `contents: read`, `actions: read`
 # (the tests-run artifact and the attested tools).
 name: judge-tests-check
@@ -89,5 +96,7 @@ runs:
         git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null \
           || git -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" "$BASE_SHA"
         "$J/xtask" check-tests --list "$U/list.json" --junit "$U/junit.xml" \
+          --product-list "$U/product/list.json" --product-junit "$U/product/junit.xml" \
+          --product-inspect "$U/product/inspect.json" \
           --git-dir .git --base "$BASE_SHA" --head "$EXPECTED_SHA" --no-mutants \
           | tee "$RUNNER_TEMP/check-tests.out" | tee -a "$GITHUB_STEP_SUMMARY"

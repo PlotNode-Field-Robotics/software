@@ -1,0 +1,8 @@
+diff --git a/Flynnos/Cargo.toml b/Flynnos/Cargo.toml
+new file mode 100644
+index 0000000..c66a4d7
+--- /dev/null
++++ b/Flynnos/Cargo.toml
+@@ -0,0 +1,2 @@
++[workspace]
++members = ["crates/*"]

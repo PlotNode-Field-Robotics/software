@@ -12,7 +12,9 @@
 //! unlisted escape hatch (`escape-hatch`) and a weakened assertion that
 //! leaves a mutant alive (`mutant-missed`, synthetic cargo-mutants evidence),
 //! a changed test helper whose package run is missing (`mutants-missing`)
-//! (`check-tests`).
+//! (`check-tests`). D-147, so the judge is never blind to the product
+//! workspace: a deleted product test (`test-removed`) and a product file
+//! that includes a gate file (`out-of-package-source`).
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -217,6 +219,19 @@ const LIB: &str = "pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n\n\
 #[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {\n        assert_eq!(super::add(2, 2), 4);\n    }\n}\n";
 const LIB_PATH: &str = "crates/demo/src/lib.rs";
 
+/// D-147: the fixture's product crate (under the product root, named at
+/// run time: no judge file names a product file by path).
+const PRODUCT_LIB: &str = "pub fn twice(a: u32) -> u32 {\n    a * 2\n}\n\n\
+#[cfg(test)]\nmod tests {\n    #[test]\n    fn holds() {\n        assert_eq!(super::twice(2), 4);\n    }\n}\n";
+
+fn product_file(rel: &str) -> String {
+    format!("{}/{rel}", flynn::protected::PRODUCT_ROOT)
+}
+
+fn product_lib_path() -> String {
+    product_file("crates/pdemo/src/lib.rs")
+}
+
 /// A nextest list with one test, ignored or not, and the matching JUnit.
 fn test_report(ignored: bool) -> (String, String) {
     let list = format!(
@@ -233,6 +248,38 @@ fn test_report(ignored: bool) -> (String, String) {
         r#"<?xml version="1.0" encoding="UTF-8"?><testsuites><testsuite name="demo"><testcase name="tests::adds" classname="demo"/>{later}</testsuite></testsuites>"#
     );
     (list, junit)
+}
+
+/// The product workspace's own report (D-147): a nextest list with the
+/// tests `(binary, name)`, a JUnit in which each passed with libtest's own
+/// success line in its output (D-157), and a clean inspection of the
+/// product test programs `programs` (D-156).
+fn product_report(tests: &[(&str, &str)], programs: &[&str]) -> (String, String, String) {
+    let mut suites = serde_json::Map::new();
+    for (b, n) in tests {
+        let suite = suites
+            .entry(b.to_string())
+            .or_insert_with(|| serde_json::json!({"status": "listed", "testcases": {}}));
+        suite["testcases"][*n] = serde_json::json!({"kind": "test", "ignored": false, "filter-match": {"status": "matches"}});
+    }
+    let list = serde_json::json!({"rust-suites": suites}).to_string();
+    let cases: String = tests
+        .iter()
+        .map(|(b, n)| {
+            let leaf = n.rsplit("::").next().unwrap_or(n);
+            format!(
+                "<testcase name=\"{n}\" classname=\"{b}\"><system-out>running 1 test\ntest {leaf} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n</system-out></testcase>"
+            )
+        })
+        .collect();
+    let junit =
+        format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><testsuites>{cases}</testsuites>");
+    let programs: Vec<Value> = programs
+        .iter()
+        .map(|b| serde_json::json!({"binary_id": b, "sha256": "00", "refusals": []}))
+        .collect();
+    let inspect = serde_json::json!({"programs": programs, "millis": 1}).to_string();
+    (list, junit, inspect)
 }
 
 /// Build the fixture under `work` and run every canary and control.
@@ -262,7 +309,21 @@ pub fn run(tools: &Tools, privacy_dir: &Path, work: &Path) -> Result<Vec<Outcome
         "crates/demo/Cargo.toml",
         "[package]\nname = \"demo\"\nversion = \"0.0.0\"\n",
     )?;
-    fx.write(crate::inventory::LOCK, "demo tests::adds\n")?;
+    fx.write(
+        &product_file("Cargo.toml"),
+        "[workspace]\nresolver = \"2\"\nmembers = [\"crates/*\"]\n",
+    )?;
+    fx.write(
+        &product_file("crates/pdemo/Cargo.toml"),
+        "[package]\nname = \"pdemo\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    )?;
+    fx.write(&product_file("Cargo.lock"), "version = 4\n")?;
+    fx.write(&product_lib_path(), PRODUCT_LIB)?;
+    fx.write(crate::rustsrc::testattr::LIST, "builtin cfg\n")?;
+    fx.write(
+        crate::inventory::LOCK,
+        "demo tests::adds\npdemo tests::holds\n",
+    )?;
     fx.write(crate::escapes::LOCK, "# none\n")?;
     fx.git(&["add", "-A"])?;
     fx.git(&["commit", "-q", "-m", "fixture base"])?;
@@ -309,45 +370,77 @@ pub fn run(tools: &Tools, privacy_dir: &Path, work: &Path) -> Result<Vec<Outcome
     };
     // check-tests judges the evidence of a run plus the source state of
     // base..head (inventory, escape hatches, mutants evidence in `mdir`).
+    // `gate` and `product`: each workspace's own report (D-147).
+    type Product<'p> = (&'p [(&'p str, &'p str)], &'p [&'p str]);
+    let check_tests_with = |tag: &str,
+                            head: &str,
+                            gate: (String, String),
+                            product: Product,
+                            mdir: Option<&Path>|
+     -> Result<Run, String> {
+        let (list, junit) = gate;
+        let lp = work.join(format!("list-{tag}.json"));
+        let jp = work.join(format!("junit-{tag}.xml"));
+        std::fs::write(&lp, list).map_err(|e| e.to_string())?;
+        std::fs::write(&jp, junit).map_err(|e| e.to_string())?;
+        let (pl, pj, pi) = product_report(product.0, product.1);
+        let plp = work.join(format!("product-list-{tag}.json"));
+        let pjp = work.join(format!("product-junit-{tag}.xml"));
+        let pip = work.join(format!("product-inspect-{tag}.json"));
+        std::fs::write(&plp, pl).map_err(|e| e.to_string())?;
+        std::fs::write(&pjp, pj).map_err(|e| e.to_string())?;
+        std::fs::write(&pip, pi).map_err(|e| e.to_string())?;
+        let mut args = vec![
+            "check-tests",
+            "--list",
+            lp.to_str().ok_or("bad path")?,
+            "--junit",
+            jp.to_str().ok_or("bad path")?,
+            "--git-dir",
+            git_dir,
+            "--base",
+            &base,
+            "--head",
+            head,
+        ];
+        args.extend([
+            "--product-list",
+            plp.to_str().ok_or("bad path")?,
+            "--product-junit",
+            pjp.to_str().ok_or("bad path")?,
+            "--product-inspect",
+            pip.to_str().ok_or("bad path")?,
+        ]);
+        if let Some(d) = mdir {
+            args.extend(["--mutants", d.to_str().ok_or("bad path")?]);
+        }
+        let (exit, stdout) = exec(tools.xtask, &args)?;
+        // check-tests names not-passed tests by status; a skipped test must be named so.
+        let mut findings = if stdout.contains("(Skipped)") {
+            vec![("skipped".to_string(), String::new())]
+        } else {
+            vec![]
+        };
+        // Source-state rules: `::error title=xtask check-tests::<rule>: ...`.
+        for l in stdout.lines() {
+            if let Some(m) = l.strip_prefix("::error title=xtask check-tests::")
+                && let Some((rule, _)) = m.split_once(':')
+            {
+                findings.push((rule.to_string(), String::new()));
+            }
+        }
+        Ok(Run { exit, findings })
+    };
+    // The usual reports: the gate's two tests, the product's one.
     let check_tests =
         |tag: &str, head: &str, ignored: bool, mdir: Option<&Path>| -> Result<Run, String> {
-            let (list, junit) = test_report(ignored);
-            let lp = work.join(format!("list-{tag}.json"));
-            let jp = work.join(format!("junit-{tag}.xml"));
-            std::fs::write(&lp, list).map_err(|e| e.to_string())?;
-            std::fs::write(&jp, junit).map_err(|e| e.to_string())?;
-            let mut args = vec![
-                "check-tests",
-                "--list",
-                lp.to_str().ok_or("bad path")?,
-                "--junit",
-                jp.to_str().ok_or("bad path")?,
-                "--git-dir",
-                git_dir,
-                "--base",
-                &base,
-                "--head",
+            check_tests_with(
+                tag,
                 head,
-            ];
-            if let Some(d) = mdir {
-                args.extend(["--mutants", d.to_str().ok_or("bad path")?]);
-            }
-            let (exit, stdout) = exec(tools.xtask, &args)?;
-            // check-tests names not-passed tests by status; a skipped test must be named so.
-            let mut findings = if stdout.contains("(Skipped)") {
-                vec![("skipped".to_string(), String::new())]
-            } else {
-                vec![]
-            };
-            // Source-state rules: `::error title=xtask check-tests::<rule>: ...`.
-            for l in stdout.lines() {
-                if let Some(m) = l.strip_prefix("::error title=xtask check-tests::")
-                    && let Some((rule, _)) = m.split_once(':')
-                {
-                    findings.push((rule.to_string(), String::new()));
-                }
-            }
-            Ok(Run { exit, findings })
+                test_report(ignored),
+                (&[("pdemo", "tests::holds")], &["pdemo"]),
+                mdir,
+            )
         };
     // Synthetic cargo-mutants evidence (what the sandbox copies out).
     let mutants_dir = |tag: &str, runs: &[(&str, &str)]| -> Result<PathBuf, String> {
@@ -497,6 +590,90 @@ pub fn run(tools: &Tools, privacy_dir: &Path, work: &Path) -> Result<Vec<Outcome
             Some(&mutants_dir("deleted", &[("diff", "CaughtMutant")])?),
         )?,
         crate::inventory::TEST_REMOVED,
+        &[],
+    );
+
+    // D-147: the judge is not blind to the product tree.
+    let head = fx.case(&base, "drop a product test", &|f| {
+        f.write(
+            &product_lib_path(),
+            &PRODUCT_LIB[..PRODUCT_LIB
+                .find("#[cfg(test)]")
+                .unwrap_or(PRODUCT_LIB.len())],
+        )
+    })?;
+    canary(
+        "deleted product test",
+        "xtask check-tests",
+        check_tests(
+            "product-deleted",
+            &head,
+            false,
+            Some(&mutants_dir(
+                "product-deleted",
+                &[("diff", "CaughtMutant")],
+            )?),
+        )?,
+        crate::inventory::TEST_REMOVED,
+        &[],
+    );
+
+    let head = fx.case(&base, "read the gate's inventory", &|f| {
+        f.write(
+            &product_lib_path(),
+            &format!(
+                "{PRODUCT_LIB}\npub const GATE: &str = include_str!(\"../../../../{}\");\n",
+                crate::inventory::LOCK
+            ),
+        )
+    })?;
+    canary(
+        "product file includes a gate file",
+        "xtask check-tests",
+        check_tests(
+            "product-include",
+            &head,
+            false,
+            Some(&mutants_dir(
+                "product-include",
+                &[("diff", "CaughtMutant")],
+            )?),
+        )?,
+        crate::rustsrc::OUT_OF_PACKAGE,
+        &[],
+    );
+
+    // S1 (v2 review): a report counts for its own workspace only. The
+    // product run (cardless build scripts ran there) claims the gate
+    // crate's test passed; the gate's own run never ran it.
+    let wrong = |tag: &str| {
+        let gate = (
+            r#"{"rust-suites":{"other":{"status":"listed","testcases":{"t":{"kind":"test","ignored":false,"filter-match":{"status":"matches"}}}}}}"#.to_string(),
+            r#"<?xml version="1.0" encoding="UTF-8"?><testsuites><testsuite name="other"><testcase name="t" classname="other"/></testsuite></testsuites>"#.to_string(),
+        );
+        check_tests_with(
+            tag,
+            &base,
+            gate,
+            (
+                &[("demo", "tests::adds"), ("pdemo", "tests::holds")],
+                &["pdemo"],
+            ),
+            None,
+        )
+    };
+    canary(
+        "gate test passed only in the product report",
+        "xtask check-tests",
+        wrong("wrong-workspace")?,
+        crate::evidence::WRONG_WORKSPACE,
+        &[],
+    );
+    canary(
+        "gate test missing from the gate report",
+        "xtask check-tests",
+        wrong("wrong-workspace-2")?,
+        crate::inventory::TEST_NOT_RUN,
         &[],
     );
 

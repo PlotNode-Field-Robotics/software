@@ -876,12 +876,19 @@ fn check_tests_judges_a_clean_run_and_a_skipped_test() {
             &fx.head,
             "--mutants",
             &w("mutants-clean"),
+            // The fixture has a product workspace (D-147): its own report.
+            "--product-list",
+            &w("product-list-clean.json"),
+            "--product-junit",
+            &w("product-junit-clean.xml"),
+            "--product-inspect",
+            &w("product-inspect-clean.json"),
         ])
     };
     let o = common("list-clean.json", "junit-clean.xml");
     assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
     assert!(
-        o.stdout.trim_end().ends_with("check-tests: 2 tests passed"),
+        o.stdout.trim_end().ends_with("check-tests: 3 tests passed"),
         "{}",
         o.stdout
     );
@@ -926,11 +933,11 @@ fn inventory_writes_both_locks() {
         &e,
     ]);
     assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
-    assert_eq!(o.stdout.trim(), "inventory: 1 test(s), 0 escape hatch(es)");
+    assert_eq!(o.stdout.trim(), "inventory: 2 test(s), 0 escape hatch(es)");
     assert!(
         std::fs::read_to_string(&t)
             .unwrap()
-            .ends_with("demo tests::adds\n")
+            .ends_with("demo tests::adds\npdemo tests::holds\n")
     );
     assert!(
         std::fs::read_to_string(&e)
@@ -2328,6 +2335,12 @@ fn check_tests_no_mutants_leaves_mutation_to_the_nightly() {
     let g = gd(fx);
     let run = |list: &str, junit: &str, head: &str, extra: &[&str]| {
         let (l, j) = (w(list), w(junit));
+        // The fixture has a product workspace (D-147): its own report.
+        let (pl, pj, pi) = (
+            w("product-list-clean.json"),
+            w("product-junit-clean.xml"),
+            w("product-inspect-clean.json"),
+        );
         let mut a = vec![
             "check-tests",
             "--list",
@@ -2340,6 +2353,12 @@ fn check_tests_no_mutants_leaves_mutation_to_the_nightly() {
             &fx.base,
             "--head",
             head,
+            "--product-list",
+            &pl,
+            "--product-junit",
+            &pj,
+            "--product-inspect",
+            &pi,
         ];
         a.extend(extra);
         xtask(&a)

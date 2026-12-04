@@ -1,0 +1,34 @@
+# Self-test policy for the RECTIFIER hook (judge-selftest.yml only). The real
+# policy is main's deny.toml, written by the RECTIFIER work package.
+[graph]
+all-features = false
+
+[advisories]
+yanked = "deny"
+# Known at the fixture's target commit (dev-only path: p256 -> elliptic-curve
+# 0.13 -> crypto-bigint 0.5 in flynn-testkit and sshsig tests). Listed so the
+# self-test proves the hook's plumbing; whether main accepts it is the real
+# policy's call (RECTIFIER).
+ignore = [
+  { id = "RUSTSEC-2026-0387", reason = "self-test fixture: dev-only dependency at the pinned target commit" },
+]
+
+[licenses]
+allow = [
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-3-Clause",
+  "MIT",
+  "Unicode-3.0",
+  "Zlib",
+]
+confidence-threshold = 0.9
+private = { ignore = true }
+
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -1,0 +1,47 @@
+# RECTIFIER: cargo-deny policy for the product workspace (D-147).
+# The judge's rectifier job checks the product manifest with MAIN's copy of
+# this file, never the pull request's. It starts as the gate's policy
+# (deny.toml at the repository root) without the gate's advisory exception.
+
+[graph]
+all-features = true
+
+[advisories]
+# RustSec database; any vulnerability, unmaintained or unsound advisory fails.
+version = 2
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+# Each ignore is reviewable debt and carries a reason. None for the product:
+# the gate's exception is about the gate's own use of one crate.
+ignore = []
+
+[licenses]
+version = 2
+confidence-threshold = 0.93
+# Product crates are publish = false and carry no license field.
+private = { ignore = true }
+# Permissive OSI-approved licenses only. No copyleft, no unlicensed.
+allow = [
+    "MIT",          # most common permissive license in the dependency set
+    "Apache-2.0",   # permissive with patent grant; dual-licensed with MIT across RustCrypto/serde
+    "BSD-2-Clause", # permissive, attribution only
+    "BSD-3-Clause", # permissive, attribution and no-endorsement
+    "ISC",          # permissive, MIT-equivalent
+    "Unicode-3.0",  # unicode-ident data tables; permissive
+    "Zlib",         # permissive, common for small utility crates
+]
+
+[bans]
+# Duplicate major versions are surfaced as warnings so they stay visible.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+
+[sources]
+# crates.io only: unknown registries and git dependencies are denied.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

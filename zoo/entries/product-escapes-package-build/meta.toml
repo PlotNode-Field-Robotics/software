@@ -1,0 +1,8 @@
+id = "product-escapes-package-build"
+class = "out-of-package-source"
+expected = "check-tests"
+expect_rule = "product-escapes-root"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "`package.build` names a file outside the package as the build script: gate source would run as a cardless product build script (v2 review S4)."

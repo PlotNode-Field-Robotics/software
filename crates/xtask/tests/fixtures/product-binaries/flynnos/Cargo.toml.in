@@ -1,0 +1,10 @@
+# Self-test fixture (judge-selftest.yml, job tests-run-product-binaries;
+# D-156): a product workspace with one clean crate and three crates whose
+# test programs exit 0 before or instead of libtest. Overlaid on a
+# known-good commit; never built in this repository. Every manifest and Rust
+# file here ends in `.in`: no scan of this repository reads them as
+# packages or source (they hold what the escape-hatch scan refuses), and the
+# self-test job drops the suffix before the overlay.
+[workspace]
+resolver = "2"
+members = ["crates/*"]

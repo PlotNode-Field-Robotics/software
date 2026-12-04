@@ -17,11 +17,13 @@ mod lint;
 mod mutants;
 mod mutcover;
 mod mutrun;
+mod progcheck;
 mod rustsrc;
 mod sealed;
 mod seed;
 mod tcb;
 mod util;
+mod vet_store;
 
 // Mutation-gap tests (stage 1 burn-down): one file per module under test.
 #[cfg(test)]
@@ -81,8 +83,16 @@ const USAGE: &str = "usage: xtask <command> [options]
                  key; prints the id of the accepted comment)
   check-tests --list LIST.json --junit JUNIT.xml --git-dir DIR --base SHA --head SHA
               [--mutants DIR [--mutants-shards N] | --no-mutants] [--packages P1,P2]
+              [--product-list LIST.json --product-junit JUNIT.xml] [--product-inspect INSPECT.json]
                 (results, plus the source state: test inventory, escape hatches, mutants;
-                 D-115: the PR judge passes --no-mutants, the nightly on main mutates)
+                 D-115: the PR judge passes --no-mutants, the nightly on main mutates.
+                 D-147: --product-*: the product workspace's own report; each workspace's
+                 results count for its own packages only, and a tree with a product
+                 workspace needs its lock file and its report. D-156: --product-inspect:
+                 the inspection of the built product test programs; refused or
+                 uninspected programs are refused, rule product-binary. D-157: a product
+                 test passes only with libtest's own success line in its output,
+                 rule product-libtest-line)
   inventory --git-dir DIR --rev SHA --tests-out F --escapes-out F
                 (write locks/tests.lock and locks/escape-hatches.lock for that commit)
   mutants-plan --git-dir DIR --base SHA --head SHA --out-dir DIR
@@ -122,9 +132,21 @@ const USAGE: &str = "usage: xtask <command> [options]
   check-ignored [--repo .]   (R7: no tracked file may be gitignored)
   derezz-plan --graphql REFS.json --now YYYY-MM-DDTHH:MM:SSZ --max-age-days N --delete-out F --stale-out F
   sealed-run --nextest BIN --image IMG@sha256:.. --room NAME --src DIR --target DIR [--target-src DIR]
-             --meta DIR --work DIR --out DIR [--pass-env NAME,NAME]
+             --meta DIR --work DIR --out DIR [--pass-env NAME,NAME] [--product --baseline PROGRAM]
                 (sealed test room, D-053: the reader on the host lists and runs every test
-                 through room-exec; writes list.json and junit.xml to --out)
+                 through room-exec; writes list.json and junit.xml to --out. D-147: one run
+                 per workspace; --product = the metadata in --meta must be the product
+                 workspace's, without it the gate's. D-156: the product run first reads
+                 every test program and compares it with --baseline (inspect.json in
+                 --out); a refused program never runs)
+  inspect-programs --baseline PROGRAM [--tree DIR] PROGRAM...
+                (D-156: read test programs, never run them, and compare their entry
+                 point, constructors, libraries and interpreter with the baseline
+                 program's plus DIR's locks/product/startup-allow (D-158); prints each
+                 program's facts and refusals)
+  product-results --list LIST.json --junit JUNIT.xml
+                (D-157: each product test's status as check-tests counts it: a pass needs
+                 libtest's own success line in its output; rule product-libtest-line)
   room-exec ROOM PROGRAM [ARGS...]
                 (nextest's target runner for sealed-run: one test process in the room)
   mutants-run --cargo-mutants BIN --image IMG@sha256:.. --src DIR --scratch DIR --state DIR
@@ -132,7 +154,11 @@ const USAGE: &str = "usage: xtask <command> [options]
               (--plan DIR | --full K/N) [--jobs N] [--memory 6g] [--pass-env NAME,NAME]
                 (sealed mutants path, D-053: main's cargo-mutants on the host, every cargo
                  call in a fresh container through mutants-cargo; evidence to --out)
-  mutants-cargo ARGS...   (cargo-mutants' $CARGO for mutants-run; also run as a `cargo` symlink)";
+  mutants-cargo ARGS...   (cargo-mutants' $CARGO for mutants-run; also run as a `cargo` symlink)
+  vet-store --base DIR --src DIR --product-root NAME --out DIR --summary FILE
+                (D-147: the cargo-vet store for the product workspace: main's policy in --base
+                 plus the exemptions the PR's tree in --src lists, each shown in the summary;
+                 rule product-vet-shape for anything else in that file)";
 
 /// Where `.github/actions/judge-guard` fetches the judged head.
 const ZOO_PR_REF: &str = "refs/remotes/guard-target";
@@ -257,6 +283,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
         "derive-seed" => &["judge"],
         "tcb" => &["check", "explain", "zoo", "table"],
         "check-tests" => &["no-mutants"],
+        "sealed-run" => &["product"],
         "mutants-anchor" | "mutants-nightly" => &["full"],
         _ => &[],
     };
@@ -1094,20 +1121,25 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 "mutants",
                 "mutants-shards",
                 "packages",
+                "product-list",
+                "product-junit",
+                "product-inspect",
             ];
             usage(a.only(&known, 0))?;
             // Unusable evidence is reported, not returned early: the source
             // checks below still run, so every reason shows.
-            let (list_path, junit_path) = (a.get("list")?, a.get("junit")?);
-            let evidence = (|| -> Result<Vec<evidence::TestResult>, String> {
-                let list = evidence::parse_nextest_list(&read(list_path)?)?;
-                let junit = if Path::new(junit_path).exists() {
-                    evidence::parse_junit(&read(junit_path)?)?
-                } else {
-                    BTreeMap::new()
+            let evidence = read_test_evidence(a.get("list")?, a.get("junit")?);
+            // D-147: the product workspace's report, when the run made one.
+            let (product_evidence, tripwire) =
+                match (a.opts.get("product-list"), a.opts.get("product-junit")) {
+                    (Some(l), Some(j)) => read_product_evidence(l, j),
+                    (None, None) => (evidence::ProductEvidence::Absent, vec![]),
+                    _ => {
+                        return Err(Fail::Usage(
+                            "--product-list and --product-junit go together".into(),
+                        ));
+                    }
                 };
-                evidence::combine(&list, &junit)
-            })();
             let (tests, mut errs) = match evidence {
                 Ok(t) => {
                     let e = evidence::check_all_passed(&t).err().unwrap_or_default();
@@ -1115,6 +1147,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 }
                 Err(e) => (vec![], vec![format!("test evidence unusable: {e}")]),
             };
+            errs.extend(tripwire);
             // Source state (bans.rs): main's and the PR's trees, read from git as data.
             let git_dir = a.get("git-dir")?;
             let base = bans::load(git_dir, a.sha("base")?.as_str())?;
@@ -1129,6 +1162,31 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 .opts
                 .get("packages")
                 .map(|p| p.split(',').map(str::to_string).collect());
+            // D-147: each workspace's results count for its own packages only.
+            let product_packages = product_package_names(&head.scan.packages);
+            let product_binaries = product_binary_ids(&head.scan.binaries, &product_packages);
+            let product_tree = match evidence::product_tree_at(git_dir, a.sha("head")?.as_str()) {
+                Ok(t) => t,
+                Err(e) => {
+                    errs.push(e);
+                    return Err(Fail::Check(errs));
+                }
+            };
+            let (tests, e) = evidence::match_workspaces(
+                &tests,
+                evidence::ProductCheck {
+                    tree: product_tree,
+                    packages: &product_packages,
+                    demanded: product_in_scope(packages.as_ref(), &product_packages),
+                    evidence: product_evidence,
+                    inspection: a
+                        .opts
+                        .get("product-inspect")
+                        .map_or(evidence::Inspection::Absent, |f| read_inspection(f)),
+                    expected: &product_binaries,
+                },
+            );
+            errs.extend(e);
             let no_mutants = a.flags.iter().any(|f| f == "no-mutants");
             if no_mutants
                 && (a.opts.contains_key("mutants") || a.opts.contains_key("mutants-shards"))
@@ -1319,6 +1377,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     "work",
                     "out",
                     "pass-env",
+                    "baseline",
                 ],
                 0,
             ))?;
@@ -1345,10 +1404,58 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 work: a.get("work")?.into(),
                 out: a.get("out")?.into(),
                 pass_env,
+                workspace: sealed_workspace(&a.flags),
+                baseline: a.opts.get("baseline").map(Into::into),
             };
             match sealed::sealed_run(&o) {
                 Ok(notes) => notes.iter().for_each(|n| println!("{n}")),
                 Err(errs) => return Err(Fail::Check(errs)),
+            }
+        }
+        "inspect-programs" => {
+            usage(a.only(&["baseline", "tree"], a.positional.len().max(1)))?;
+            let allow = match a.opts.get("tree") {
+                Some(t) => progcheck::read_allow(Path::new(t))?,
+                None => progcheck::Allow::default(),
+            };
+            let programs: Vec<(String, String)> = a
+                .positional
+                .iter()
+                .map(|f| (f.clone(), f.clone()))
+                .collect();
+            let r = progcheck::inspect(Path::new(a.get("baseline")?), &allow, &programs)?;
+            let errs: Vec<String> = r
+                .programs
+                .iter()
+                .flat_map(|p| {
+                    p.refusals
+                        .iter()
+                        .map(move |w| format!("{}: {}: {w}", progcheck::RULE, p.binary_id))
+                })
+                .collect();
+            println!(
+                "inspect-programs: {} program(s) read in {} ms",
+                r.programs.len(),
+                r.millis
+            );
+            if !errs.is_empty() {
+                return Err(Fail::Check(errs));
+            }
+        }
+        "product-results" => {
+            usage(a.only(&["list", "junit"], 0))?;
+            let (ev, errs) = read_product_evidence(a.get("list")?, a.get("junit")?);
+            match ev {
+                evidence::ProductEvidence::Results(t) => {
+                    for r in &t {
+                        println!("{} {} {:?}", r.binary, r.name, r.status);
+                    }
+                }
+                evidence::ProductEvidence::Absent => return Err("no product report".into()),
+                evidence::ProductEvidence::Unusable(e) => return Err(e.into()),
+            }
+            if !errs.is_empty() {
+                return Err(Fail::Check(errs));
             }
         }
         "mutants-run" => {
@@ -1437,6 +1544,20 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 stale.len()
             );
         }
+        "vet-store" => {
+            usage(a.only(&["base", "src", "product-root", "out", "summary"], 0))?;
+            let log = vet_store::run(
+                &vet_store::Opts {
+                    base: Path::new(a.get("base")?),
+                    src: Path::new(a.get("src")?),
+                    product_root: a.get("product-root")?,
+                    out: Path::new(a.get("out")?),
+                    summary: Path::new(a.get("summary")?),
+                },
+                &vet_store::random_token()?,
+            )?;
+            print!("{log}");
+        }
         _ => return Err(Fail::Usage(format!("unknown command {cmd:?}"))),
     }
     Ok(())
@@ -1482,6 +1603,96 @@ fn main() -> ExitCode {
             }
             ExitCode::from(1)
         }
+    }
+}
+
+/// One workspace's tests-run evidence: nextest's list plus the JUnit report
+/// (absent: nothing ran), combined per test.
+fn read_test_evidence(list: &str, junit: &str) -> Result<Vec<evidence::TestResult>, String> {
+    let l = evidence::parse_nextest_list(&read(list)?)?;
+    let j = if Path::new(junit).exists() {
+        evidence::parse_junit(&read(junit)?)?
+    } else {
+        BTreeMap::new()
+    };
+    evidence::combine(&l, &j)
+}
+
+/// D-147: the product workspace's evidence. Neither file there: the run made
+/// no product report. Either one there: it must be usable. D-157: a passed
+/// test whose captured output lacks libtest's own success line is not
+/// passed; the second value names each.
+fn read_product_evidence(list: &str, junit: &str) -> (evidence::ProductEvidence, Vec<String>) {
+    if !Path::new(list).exists() && !Path::new(junit).exists() {
+        return (evidence::ProductEvidence::Absent, vec![]);
+    }
+    let outputs = if Path::new(junit).exists() {
+        read(junit).and_then(|x| evidence::parse_junit_outputs(&x))
+    } else {
+        Ok(BTreeMap::new())
+    };
+    match read_test_evidence(list, junit).and_then(|t| Ok((t, outputs?))) {
+        Ok((mut t, o)) => {
+            let errs = evidence::libtest_tripwire(&mut t, &o);
+            (evidence::ProductEvidence::Results(t), errs)
+        }
+        Err(e) => (evidence::ProductEvidence::Unusable(e), vec![]),
+    }
+}
+
+/// D-156: the product programs' inspection report; absent when the file is.
+fn read_inspection(path: &str) -> evidence::Inspection {
+    if !Path::new(path).exists() {
+        return evidence::Inspection::Absent;
+    }
+    match read(path).and_then(|t| {
+        serde_json::from_str::<progcheck::Report>(&t).map_err(|e| format!("{path}: bad JSON: {e}"))
+    }) {
+        Ok(r) => evidence::Inspection::Report(r),
+        Err(e) => evidence::Inspection::Unusable(e),
+    }
+}
+
+/// D-147: names of the packages under the product root.
+fn product_package_names(packages: &[rustsrc::Package]) -> std::collections::BTreeSet<String> {
+    packages
+        .iter()
+        .filter(|p| flynn::protected::in_product(&p.dir))
+        .map(|p| p.name.clone())
+        .collect()
+}
+
+/// D-156: every nextest binary id of a product package's lib, bin and
+/// integration-test targets (`pkg`, `pkg::bin/name`, `pkg::test-name`), with
+/// or without tests in it: nextest builds and lists a test program for each,
+/// so a target without tests must still be in the inspection.
+fn product_binary_ids(
+    binaries: &std::collections::BTreeSet<String>,
+    product: &std::collections::BTreeSet<String>,
+) -> std::collections::BTreeSet<String> {
+    binaries
+        .iter()
+        .filter(|b| product.contains(b.split("::").next().unwrap_or(b)))
+        .cloned()
+        .collect()
+}
+
+/// D-147: product evidence is required when the check covers the whole tree
+/// (no `--packages`) or names a product package.
+fn product_in_scope(
+    scope: Option<&std::collections::BTreeSet<String>>,
+    product: &std::collections::BTreeSet<String>,
+) -> bool {
+    scope.is_none_or(|s| !s.is_disjoint(product))
+}
+
+/// D-147: which workspace a `sealed-run` tests: the product's with
+/// `--product`, else the gate's.
+fn sealed_workspace(flags: &[String]) -> sealed::Workspace {
+    if flags.iter().any(|f| f == "product") {
+        sealed::Workspace::Product
+    } else {
+        sealed::Workspace::Gate
     }
 }
 
@@ -1568,6 +1779,188 @@ mod tests {
         );
         assert!(!is_rule_id("Mutants") && !is_rule_id("-x") && !is_rule_id(""));
         assert!(is_rule_id("include-own-source"));
+    }
+
+    /// D-147: `sealed-run --product` tests the product workspace, and
+    /// nothing else does.
+    #[test]
+    fn sealed_run_picks_its_workspace_from_the_product_flag() {
+        assert_eq!(sealed_workspace(&v(&[])), sealed::Workspace::Gate);
+        assert_eq!(
+            sealed_workspace(&v(&["no-mutants", "products"])),
+            sealed::Workspace::Gate
+        );
+        assert_eq!(
+            sealed_workspace(&v(&["x", "product"])),
+            sealed::Workspace::Product
+        );
+    }
+
+    /// D-147: the product packages are the ones under the product root
+    /// (exact first path component), by name.
+    #[test]
+    fn product_packages_are_the_ones_under_the_product_root() {
+        let root = flynn::protected::PRODUCT_ROOT;
+        let pkg = |name: &str, dir: String| rustsrc::Package {
+            name: name.into(),
+            dir,
+        };
+        let all = [
+            pkg("gate", "crates/gate".into()),
+            pkg("prod", format!("{root}/crates/prod")),
+            pkg(
+                "fixture",
+                format!("crates/gate/tests/fixtures/x/{root}/crates/f"),
+            ),
+            pkg("lookalike", format!("{root}-x/crates/l")),
+            pkg("other", format!("{root}/other")),
+        ];
+        let names: Vec<String> = product_package_names(&all).into_iter().collect();
+        assert_eq!(names, ["other", "prod"]);
+        assert!(product_package_names(&all[..1]).is_empty());
+    }
+
+    /// D-156: the expected product test programs are every product target
+    /// the scan knows, tests or not, and nothing of the gate.
+    #[test]
+    fn product_binary_ids_are_every_product_target() {
+        let set = |xs: &[&str]| -> std::collections::BTreeSet<String> {
+            xs.iter().map(|s| s.to_string()).collect()
+        };
+        let all = set(&[
+            "gate",
+            "gate::bin/g",
+            "prod",
+            "prod::bin/tool",
+            "prod::it",
+            "prod-two",
+            "prod-two::bin/x",
+        ]);
+        let got: Vec<String> = product_binary_ids(&all, &set(&["prod"]))
+            .into_iter()
+            .collect();
+        assert_eq!(got, ["prod", "prod::bin/tool", "prod::it"]);
+        let got: Vec<String> = product_binary_ids(&all, &set(&["prod", "prod-two"]))
+            .into_iter()
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "prod",
+                "prod-two",
+                "prod-two::bin/x",
+                "prod::bin/tool",
+                "prod::it"
+            ]
+        );
+        assert!(product_binary_ids(&all, &set(&[])).is_empty());
+        assert!(product_binary_ids(&set(&[]), &set(&["prod"])).is_empty());
+    }
+
+    /// D-147: product evidence is demanded for the whole tree, or when the
+    /// scope names a product package.
+    #[test]
+    fn product_evidence_is_in_scope_for_the_whole_tree_or_a_product_package() {
+        let set = |xs: &[&str]| -> std::collections::BTreeSet<String> {
+            xs.iter().map(|s| s.to_string()).collect()
+        };
+        let product = set(&["prod"]);
+        assert!(product_in_scope(None, &product));
+        assert!(product_in_scope(None, &set(&[])));
+        assert!(product_in_scope(Some(&set(&["gate", "prod"])), &product));
+        assert!(!product_in_scope(Some(&set(&["gate"])), &product));
+        assert!(!product_in_scope(Some(&set(&[])), &product));
+        assert!(!product_in_scope(Some(&set(&["gate"])), &set(&[])));
+    }
+
+    /// D-147: no product report at all is "absent"; one file of the two is a
+    /// report that must be usable. D-157: a pass needs libtest's own line.
+    #[test]
+    fn product_evidence_is_absent_only_when_neither_file_exists() {
+        use evidence::{ProductEvidence, TestResult, TestStatus};
+        let d = flynn_testkit::tempdir("xt-product-evidence");
+        let f = |n: &str| d.join(n).to_str().unwrap().to_string();
+        let list = r#"{"rust-suites":{"prod":{"status":"listed","testcases":{"t::p":{"ignored":false,"filter-match":{"status":"matches"}}}}}}"#;
+        let line = "running 1 test\ntest t::p ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
+        let junit = format!(
+            r#"<testsuites><testcase name="t::p" classname="prod"><system-out>{line}</system-out></testcase></testsuites>"#
+        );
+        let read_ev = || read_product_evidence(&f("list.json"), &f("junit.xml"));
+        assert_eq!(read_ev(), (ProductEvidence::Absent, vec![]));
+        // Only the JUnit file: a report without its list.
+        std::fs::write(d.join("junit.xml"), &junit).unwrap();
+        assert_eq!(
+            read_ev(),
+            (
+                ProductEvidence::Unusable(format!(
+                    "{}: No such file or directory (os error 2)",
+                    f("list.json")
+                )),
+                vec![]
+            )
+        );
+        // Both: the combined results.
+        std::fs::write(d.join("list.json"), list).unwrap();
+        let result = |status| TestResult {
+            binary: "prod".into(),
+            name: "t::p".into(),
+            status,
+        };
+        assert_eq!(
+            read_ev(),
+            (
+                ProductEvidence::Results(vec![result(TestStatus::Passed)]),
+                vec![]
+            )
+        );
+        assert_eq!(
+            read_test_evidence(&f("list.json"), &f("junit.xml")),
+            Ok(vec![result(TestStatus::Passed)])
+        );
+        // D-157: a pass by exit status alone is not a pass.
+        std::fs::write(
+            d.join("junit.xml"),
+            r#"<testsuites><testcase name="t::p" classname="prod"><system-out>running 1 test
+</system-out></testcase></testsuites>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_ev(),
+            (
+                ProductEvidence::Results(vec![result(TestStatus::Failed)]),
+                vec!["product-libtest-line: prod t::p: passed by its exit status, but its captured output does not end with libtest's own success line (D-157)".to_string()]
+            )
+        );
+        // A JUnit file whose outputs do not parse.
+        std::fs::write(
+            d.join("junit.xml"),
+            "<testsuites><testcase name=\"t::p\" classname=\"prod\"/></x>",
+        )
+        .unwrap();
+        assert!(matches!(read_ev(), (ProductEvidence::Unusable(_), e) if e.is_empty()));
+        // Only the list: listed, never run.
+        std::fs::remove_file(d.join("junit.xml")).unwrap();
+        assert_eq!(
+            read_ev(),
+            (
+                ProductEvidence::Results(vec![result(TestStatus::NotRun)]),
+                vec![]
+            )
+        );
+        // A list that does not parse.
+        std::fs::write(d.join("list.json"), "{").unwrap();
+        assert_eq!(
+            read_ev(),
+            (
+                ProductEvidence::Unusable(format!(
+                    "nextest list: bad JSON: {}",
+                    serde_json::from_str::<serde_json::Value>("{").unwrap_err()
+                )),
+                vec![]
+            )
+        );
+        assert!(read_test_evidence(&f("list.json"), &f("junit.xml")).is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

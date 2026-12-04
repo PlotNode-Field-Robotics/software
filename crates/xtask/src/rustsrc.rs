@@ -3,7 +3,11 @@
 //! inventory (`locks/tests.lock`), the escape-hatch inventory
 //! (`locks/escape-hatches.lock`) and the mutation plan.
 //!
-//! - Packages: every `Cargo.toml` under `crates/` with a `[package]` table.
+//! - Packages: every `Cargo.toml` with a `[package]` table under `crates/`
+//!   (the gate workspace) and under the product root (D-147: the FlynnOS
+//!   workspace, `flynn::protected::PRODUCT_ROOT`). The rules that keep the
+//!   two apart are in `product`; the product's test-attribute allowlist
+//!   (D-153) is in `testattr`.
 //! - Targets: lib, bins and integration tests (what nextest runs), named the
 //!   way nextest names them (`pkg`, `pkg::bin/name`, `pkg::test-name`), plus
 //!   examples and benches (scanned, not inventoried).
@@ -26,6 +30,10 @@
 //! - Escape hatches are found on tokens, so a `todo!()` inside another
 //!   macro's arguments or a `macro_rules!` body still counts.
 
+pub mod product;
+pub mod testattr;
+
+use flynn::protected::{PRODUCT_ROOT, in_product};
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
 use sha2::{Digest, Sha256};
@@ -38,11 +46,19 @@ const MAX_TOTAL: usize = 256 * 1024 * 1024;
 /// Deepest module nesting followed.
 const MAX_DEPTH: usize = 48;
 
+/// Whether the scans read `path` as package source: under `crates/` (gate)
+/// or under the product root.
+fn scanned_root(path: &str) -> bool {
+    path.starts_with("crates/") || in_product(path)
+}
+
 /// The files of one commit that the scans need: Rust sources and manifests
-/// under `crates/`, and the lock files under `locks/`.
+/// under `crates/` and under the product root, the root `Cargo.toml`, the
+/// lock files under `locks/` and the product's test-attribute list.
 pub struct Tree {
     pub files: BTreeMap<String, String>,
-    /// Every blob under `crates/` (path -> blob id), read or not: a change
+    /// Every blob under `crates/` and the product root (path -> blob id),
+    /// read or not: a change
     /// to a fixture or other non-Rust file is still a change to its package.
     pub oids: BTreeMap<String, String>,
     /// Every `.rs` path in the whole tree (read or not), for `unreached-source`.
@@ -50,8 +66,9 @@ pub struct Tree {
 }
 
 impl Tree {
-    /// Read `crates/` and `locks/` at `rev` from the object store. A symlink
-    /// or submodule under `crates/` is refused (cargo would follow it).
+    /// Read `crates/`, the product root and `locks/` at `rev` from the
+    /// object store. A symlink or submodule under `crates/` or the product
+    /// root is refused (cargo would follow it).
     pub fn from_git(git_dir: &str, rev: &str) -> Result<Tree, String> {
         let mut a = crate::gitscan::base_args(git_dir);
         a.extend(
@@ -79,24 +96,35 @@ impl Tree {
                 return Err("bad ls-tree line".into());
             }
             let shown = crate::util::truncate(path, 200);
-            if path.starts_with("crates/") && (f[1] != "blob" || f[0] == "120000") {
+            if scanned_root(path) && (f[1] != "blob" || f[0] == "120000") {
+                let root = if in_product(path) {
+                    PRODUCT_ROOT
+                } else {
+                    "crates"
+                };
                 return Err(format!(
-                    "{shown}: symlink or submodule under crates/ (mode {}); refused",
+                    "{shown}: symlink or submodule under {root}/ (mode {}); refused",
                     f[0]
                 ));
             }
-            if path.starts_with("crates/") {
+            if scanned_root(path) {
                 oids.insert(path.to_string(), f[2].to_string());
             }
             if path.ends_with(".rs") {
                 rs_paths.insert(path.to_string());
             }
-            if !(path.starts_with("crates/") || path.starts_with("locks/")) {
-                continue;
-            }
-            let wanted = path.ends_with(".rs")
-                || path.ends_with("/Cargo.toml")
-                || (path.starts_with("locks/") && path.ends_with(".lock"));
+            let wanted = if scanned_root(path) {
+                path.ends_with(".rs")
+                    || path.ends_with("/Cargo.toml")
+                    || path.strip_prefix(PRODUCT_ROOT) == Some("/Cargo.lock")
+            } else if path.starts_with("locks/") {
+                path.ends_with(".rs")
+                    || path.ends_with("/Cargo.toml")
+                    || path.ends_with(".lock")
+                    || path == testattr::LIST
+            } else {
+                path == product::ROOT_MANIFEST
+            };
             if !wanted || f[1] != "blob" {
                 continue;
             }
@@ -166,10 +194,20 @@ pub enum Hatch {
     /// mutant from the baseline, so every mutant reads as caught. Listing
     /// one needs a FLYNN card (rule `test-reads-own-source`).
     OwnSource,
+    /// Product test code (S1 of the v3 review): `#[should_panic(expected
+    /// = "..")]`. The hash is the attribute's: adding one, or changing
+    /// what it expects, needs a card; taking one off a test that stays is
+    /// rule `should-panic-removed`.
+    ShouldPanic,
+    /// Product test code (S2 of the v3 review): a fn body that switches
+    /// statements or expressions off (`#[cfg]`, `#[cfg_attr]`, `cfg!`,
+    /// `option_env!`): a build script's `rustc-cfg` then decides what a
+    /// test checks.
+    TestCfg,
 }
 
 impl Hatch {
-    pub const ALL: [Hatch; 11] = [
+    pub const ALL: [Hatch; 13] = [
         Hatch::Todo,
         Hatch::Unimplemented,
         Hatch::Ignore,
@@ -181,6 +219,8 @@ impl Hatch {
         Hatch::LinkerHook,
         Hatch::Asm,
         Hatch::OwnSource,
+        Hatch::ShouldPanic,
+        Hatch::TestCfg,
     ];
 
     /// The D-099 kinds: listing one needs a FLYNN card (rule
@@ -202,6 +242,8 @@ impl Hatch {
             Hatch::LinkerHook => "linker-hook",
             Hatch::Asm => "asm",
             Hatch::OwnSource => "own-source",
+            Hatch::ShouldPanic => "should-panic",
+            Hatch::TestCfg => "test-cfg",
         }
     }
 
@@ -232,6 +274,11 @@ pub struct TestFn {
     pub file: String,
     /// Hash of the test fn's tokens (body and attributes).
     pub hash: String,
+    /// D-153, product code only: made by a `cases` attribute of
+    /// `locks/product/test-attributes` (`rstest`, `test_case`). The run
+    /// then holds one test per case, named like the fn or under a module
+    /// named like the fn (`name::case_1`); see `inventory`.
+    pub cases: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -241,7 +288,14 @@ pub struct Package {
     pub dir: String,
 }
 
-#[derive(Debug, Default)]
+impl Package {
+    /// A package of the product workspace (D-147).
+    pub fn is_product(&self) -> bool {
+        product::in_root(&self.dir)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct Scan {
     pub packages: Vec<Package>,
     pub tests: Vec<TestFn>,
@@ -257,6 +311,11 @@ pub struct Scan {
     pub shipped: BTreeSet<String>,
     /// Shipped code cargo-mutants must mutate (see [`Unit`]).
     pub units: Vec<Unit>,
+    /// The nextest binary id of every lib, bin and integration-test target
+    /// of every package, with or without tests in it (`pkg`,
+    /// `pkg::bin/name`, `pkg::test-name`): which workspace a reported
+    /// binary belongs to is decided per target (D-147, S1).
+    pub binaries: BTreeSet<String>,
 }
 
 /// A piece of shipped code (lib or bin target, not test code) that the
@@ -368,9 +427,9 @@ fn inside(pkg_dir: &str, path: &str) -> bool {
     path.starts_with(&format!("{pkg_dir}/"))
 }
 
-/// Protected data directories (locks/protected-paths.txt) that tests may
-/// read with `include_str!`/`include_bytes!` from outside their package: a
-/// change there needs a FLYNN KEY card anyway.
+/// Protected data directories (locks/protected-paths.txt) that tests of a
+/// gate package may read with `include_str!`/`include_bytes!` from outside
+/// their package: a change there needs a FLYNN KEY card anyway.
 const SHARED_DATA: [&str; 2] = ["locks/", "privacy/"];
 
 /// `include!`/`include_str!`/`include_bytes!` targets in a token stream,
@@ -529,7 +588,12 @@ fn check_includes(file: &str, ts: &TokenStream, pkg_dir: &str) -> Result<Refs, S
                     reached.push(p);
                 }
             }
-            Ok(p) if mac != "include" && SHARED_DATA.iter().any(|d| p.starts_with(d)) => {}
+            // Gate packages only (D-147): product code may not read the
+            // gate's locks or privacy data into its build.
+            Ok(p)
+                if mac != "include"
+                    && !product::in_root(pkg_dir)
+                    && SHARED_DATA.iter().any(|d| p.starts_with(d)) => {}
             Ok(p) => {
                 return Err(format!(
                     "{OUT_OF_PACKAGE}: {}: {mac}! of {} resolves outside package {pkg_dir}; refused",
@@ -1042,6 +1106,61 @@ pub fn allowed_unreached(path: &str) -> bool {
 }
 
 impl Scan {
+    /// The gate workspace alone: this scan without the product's packages,
+    /// tests, hatches and units. The gate's mutation plan is made from it
+    /// (D-150: product code is mutated by its own night, never by the
+    /// gate's `--workspace` run, which cannot build it).
+    pub fn gate(&self) -> Scan {
+        let keep = |f: &str| !in_product(f);
+        let set = |s: &BTreeSet<String>| s.iter().filter(|f| keep(f)).cloned().collect();
+        Scan {
+            packages: self
+                .packages
+                .iter()
+                .filter(|p| !p.is_product())
+                .cloned()
+                .collect(),
+            tests: self
+                .tests
+                .iter()
+                .filter(|t| keep(&t.file))
+                .cloned()
+                .collect(),
+            hatches: self
+                .hatches
+                .iter()
+                .filter(|h| keep(&h.file))
+                .cloned()
+                .collect(),
+            test_code: self
+                .test_code
+                .iter()
+                .filter(|(f, _)| keep(f))
+                .map(|(f, h)| (f.clone(), h.clone()))
+                .collect(),
+            reached: set(&self.reached),
+            shipped: set(&self.shipped),
+            units: self
+                .units
+                .iter()
+                .filter(|u| keep(&u.file))
+                .cloned()
+                .collect(),
+            binaries: self
+                .binaries
+                .iter()
+                .filter(|b| {
+                    let pkg = b.split("::").next().unwrap_or(b);
+                    !self
+                        .packages
+                        .iter()
+                        .any(|p| p.is_product() && p.name == pkg)
+                })
+                .cloned()
+                .collect(),
+        }
+    }
+
     /// Package that owns `path` (longest package directory prefix).
     pub fn package_of(&self, path: &str) -> Option<&Package> {
         self.packages
@@ -1549,6 +1668,8 @@ enum Kind {
     Test,
     Example,
     Bench,
+    /// A product package's build script (D-149: no card; still scanned).
+    Build,
 }
 
 struct Target {
@@ -1654,6 +1775,20 @@ fn targets(tree: &Tree, pkg: &Package, manifest: &toml::Table) -> Vec<Target> {
     auto_dir(&mut out, "autotests", Kind::Test, "tests");
     auto_dir(&mut out, "autoexamples", Kind::Example, "examples");
     auto_dir(&mut out, "autobenches", Kind::Bench, "benches");
+    // The build script of a product package: the file `package.build`
+    // names, or `build.rs` unless it is switched off (`build = false`).
+    // (A gate build script is not a target: none exists, and one would be
+    // refused as unreached-source.)
+    if pkg.is_product() {
+        let rel = match table(manifest, "package").and_then(|p| p.get("build")) {
+            None | Some(toml::Value::Boolean(true)) => Some("build.rs".to_string()),
+            Some(toml::Value::String(s)) => Some(s.clone()),
+            Some(_) => None,
+        };
+        if let Some(rel) = rel {
+            push(&mut out, Kind::Build, "build-script".into(), rel);
+        }
+    }
     out
 }
 
@@ -1679,6 +1814,11 @@ struct Ctx {
     /// Under a `#[mutants::skip]` module or file: no units.
     skip_mutants: bool,
     depth: usize,
+    /// D-153, product code: the first attribute on an enclosing module
+    /// that `locks/product/test-attributes` does not allow (`module:
+    /// attribute`). Refused as soon as a test function or test code is
+    /// found inside.
+    mod_bad: Option<String>,
 }
 
 struct Walker<'a> {
@@ -1702,9 +1842,19 @@ struct Walker<'a> {
     /// `include!` targets inside its test items.
     followed: usize,
     test_includes: Vec<String>,
+    /// D-153: the product's test-attribute allowlist (None: the tree has
+    /// no product package).
+    allow: Option<testattr::Allow>,
+    /// D-153: the `macro_rules!` names each walked file defines.
+    local_macros: BTreeMap<String, Vec<String>>,
 }
 
 impl Ctx {
+    /// The allowlist, when this is product code (D-153).
+    fn allow<'a>(&self, w: &'a Walker) -> Option<&'a testattr::Allow> {
+        w.allow.as_ref().filter(|_| product::in_root(&self.pkg_dir))
+    }
+
     fn label(&self, name: &str) -> String {
         let mut p = self.modpath.clone();
         p.push(name.to_string());
@@ -1748,6 +1898,21 @@ impl Walker<'_> {
         // Review-final F3: test code that reads its own package's source.
         if in_test && reads_own_source(&ts, &ctx.pkg_dir) {
             k.push(Hatch::OwnSource);
+        }
+        if product::in_root(&ctx.pkg_dir) {
+            // S3: an allocator of the product's own runs under every test.
+            let mut groups = vec![];
+            testattr::attr_groups(&ts, &mut groups);
+            if groups
+                .iter()
+                .any(|g| testattr::names_attr(g, "global_allocator"))
+            {
+                k.push(Hatch::LinkerHook);
+            }
+            // S2: test code that switches statements off.
+            if in_test && testattr::body_cfg(&ts, false) {
+                k.push(Hatch::TestCfg);
+            }
         }
         if !k.is_empty() {
             let h = hash_str(&ts.to_string());
@@ -1802,6 +1967,21 @@ impl Walker<'_> {
         if record {
             check_macro_aliases(&ctx.file, &f.to_token_stream())?;
             check_early_exit_aliases(&ctx.file, &f.to_token_stream())?;
+            if let Some(allow) = ctx.allow(self) {
+                testattr::check_file(allow, &ctx.file, &f.to_token_stream())?;
+            }
+        }
+        // D-153 (e): a file's inner attributes sit around every test in it.
+        if ctx.mod_bad.is_none()
+            && let Some(allow) = ctx.allow(self)
+        {
+            ctx.mod_bad =
+                testattr::bad_attr(allow, &f.attrs).map(|why| format!("file {}: {why}", ctx.file));
+        }
+        if ctx.allow(self).is_some() && !self.local_macros.contains_key(&ctx.file) {
+            let mut names = vec![];
+            testattr::local_macros(&f.to_token_stream(), &mut names);
+            self.local_macros.insert(ctx.file.clone(), names);
         }
         let refs = if record {
             Some(check_includes(
@@ -1872,6 +2052,76 @@ impl Walker<'_> {
         Ok(())
     }
 
+    /// D-153 for one product item that is a test function or test code:
+    /// the modules around it, its own attributes, the attributes of impl
+    /// and trait members, and every attribute inside a fn body.
+    fn check_test_attrs(
+        &self,
+        allow: &testattr::Allow,
+        item: &syn::Item,
+        attrs: &[syn::Attribute],
+        ctx: &Ctx,
+    ) -> Result<(), String> {
+        use syn::{ImplItem, Item, TraitItem};
+        let file = &ctx.file;
+        if let Some(bad) = &ctx.mod_bad {
+            let (around, why) = bad.split_once(": ").unwrap_or(("", bad));
+            return Err(testattr::refusal(
+                file,
+                &format!("{around} around a test function or test code"),
+                why,
+            ));
+        }
+        let what = match item {
+            Item::Fn(f) => format!("fn `{}`", ctx.label(&ident_name(&f.sig.ident))),
+            Item::Mod(m) => format!("module `{}`", ctx.label(&ident_name(&m.ident))),
+            _ => "an item of test code".to_string(),
+        };
+        testattr::check_attrs(allow, file, &what, attrs)?;
+        let body = |what: &str, a: &[syn::Attribute], b: Option<&syn::Block>| {
+            testattr::check_attrs(allow, file, what, a)?;
+            match b {
+                Some(b) => testattr::check_tokens(allow, file, what, &b.to_token_stream()),
+                None => Ok(()),
+            }
+        };
+        match item {
+            Item::Fn(f) => testattr::check_tokens(allow, file, &what, &f.block.to_token_stream()),
+            Item::Macro(m) if m.ident.is_none() => testattr::check_item_macro(
+                allow,
+                file,
+                &path_segs(&m.mac.path),
+                self.local_macros
+                    .get(file)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
+            ),
+            Item::Impl(i) => i.items.iter().try_for_each(|ii| match ii {
+                ImplItem::Fn(f) => body(
+                    &format!("fn `{}`", ident_name(&f.sig.ident)),
+                    &f.attrs,
+                    Some(&f.block),
+                ),
+                ImplItem::Const(c) => body("an impl item", &c.attrs, None),
+                ImplItem::Type(t) => body("an impl item", &t.attrs, None),
+                ImplItem::Macro(m) => body("an impl item", &m.attrs, None),
+                _ => Ok(()),
+            }),
+            Item::Trait(t) => t.items.iter().try_for_each(|ti| match ti {
+                TraitItem::Fn(f) => body(
+                    &format!("fn `{}`", ident_name(&f.sig.ident)),
+                    &f.attrs,
+                    f.default.as_ref(),
+                ),
+                TraitItem::Const(c) => body("a trait item", &c.attrs, None),
+                TraitItem::Type(t) => body("a trait item", &t.attrs, None),
+                TraitItem::Macro(m) => body("a trait item", &m.attrs, None),
+                _ => Ok(()),
+            }),
+            _ => Ok(()),
+        }
+    }
+
     fn walk_item(&mut self, item: &syn::Item, ctx: &Ctx, record: bool) -> Result<(), String> {
         use syn::Item;
         let attrs: &[syn::Attribute] = match item {
@@ -1893,8 +2143,19 @@ impl Walker<'_> {
             _ => &[],
         };
         let in_test = ctx.in_test || attrs.iter().any(attr_test_only);
+        // D-153: in product code the allowlist says what makes a test.
+        let made = match (item, ctx.allow(self)) {
+            (Item::Fn(f), Some(allow)) => testattr::made_by(allow, &f.attrs),
+            _ => None,
+        };
         // Test code inside a shipped file: the cfg(test) item or #[test] fn as a whole.
-        let test_fn = matches!(item, Item::Fn(f) if f.attrs.iter().any(is_test_attr));
+        let test_fn =
+            matches!(item, Item::Fn(f) if f.attrs.iter().any(is_test_attr)) || made.is_some();
+        if (in_test || test_fn)
+            && let Some(allow) = ctx.allow(self)
+        {
+            self.check_test_attrs(allow, item, attrs, ctx)?;
+        }
         let divergent = attrs.iter().any(attr_divergent);
         if record && !ctx.in_test && !ctx.divergent && (in_test || test_fn || divergent) {
             let ts = item.to_token_stream();
@@ -1923,13 +2184,19 @@ impl Walker<'_> {
                 let name = ident_name(&m.ident);
                 let label = ctx.label(&name);
                 let h = hash_tokens(m);
-                self.scan_attrs(ctx, record, &m.attrs, in_test, label, h);
+                self.scan_attrs(ctx, record, &m.attrs, in_test, label.clone(), h);
                 let mut child = ctx.clone();
                 child.modpath.push(name.clone());
                 child.in_test = in_test;
                 child.divergent = ctx.divergent || divergent;
                 child.skip_mutants = ctx.skip_mutants || m.attrs.iter().any(attr_mutants_skip);
                 child.depth += 1;
+                if child.mod_bad.is_none()
+                    && let Some(allow) = ctx.allow(self)
+                {
+                    child.mod_bad = testattr::bad_attr(allow, &m.attrs)
+                        .map(|why| format!("module `{label}`: {why}"));
+                }
                 if let Some((_, items)) = &m.content {
                     // `#[path]` on an inline module moves where its children
                     // resolve; the walk does not model that: refused.
@@ -2023,7 +2290,7 @@ impl Walker<'_> {
                 child.inline = false;
                 self.walk_file(child)
             }
-            Item::Fn(f) if f.attrs.iter().any(is_test_attr) => {
+            Item::Fn(f) if test_fn => {
                 let name = ident_name(&f.sig.ident);
                 let hash = hash_tokens(f);
                 if let Some(b) = &ctx.binary {
@@ -2033,7 +2300,21 @@ impl Walker<'_> {
                         package: ctx.package.clone(),
                         file: ctx.file.clone(),
                         hash,
+                        cases: made == Some(testattr::Kind::Cases),
                     });
+                }
+                // S1: `should_panic` on a product test is a listed hatch,
+                // keyed by the attribute (not the body).
+                if product::in_root(&ctx.pkg_dir)
+                    && let Some(sp) = testattr::should_panic(&f.attrs)
+                {
+                    self.hit(
+                        ctx,
+                        record,
+                        vec![Hatch::ShouldPanic],
+                        ctx.label(&name),
+                        hash_str(&sp.to_string()),
+                    );
                 }
                 self.scan_item(ctx, record, f, true, ctx.label(&name));
                 Ok(())
@@ -2160,8 +2441,13 @@ fn scan_orphan(
 pub fn scan(tree: &Tree) -> Result<Scan, String> {
     let mut out = Scan::default();
     let mut manifests = vec![];
+    // Every manifest the tree holds: the root's, the gate's (`crates/`)
+    // and the product's (D-147).
+    let mut parsed: BTreeMap<String, toml::Table> = BTreeMap::new();
     for (path, text) in &tree.files {
-        if !(path.starts_with("crates/") && path.ends_with("/Cargo.toml")) {
+        let manifest =
+            path == product::ROOT_MANIFEST || (scanned_root(path) && path.ends_with("/Cargo.toml"));
+        if !manifest {
             continue;
         }
         let m: toml::Table = toml::from_str(text).map_err(|e| {
@@ -2171,6 +2457,19 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
                 crate::util::truncate(&e.to_string(), 120)
             )
         })?;
+        parsed.insert(path.clone(), m);
+    }
+    product::check_manifests(&parsed)?;
+    let product_manifests: Vec<(String, toml::Table)> = parsed
+        .iter()
+        .filter(|(p, _)| in_product(p))
+        .map(|(p, m)| (p.clone(), m.clone()))
+        .collect();
+    for (path, m) in parsed {
+        if path == product::ROOT_MANIFEST {
+            continue;
+        }
+        let path = &path;
         let Some(name) = table(&m, "package")
             .and_then(|p| p.get("name"))
             .and_then(toml::Value::as_str)
@@ -2184,6 +2483,35 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
         out.packages.push(pkg.clone());
         manifests.push((pkg, m));
     }
+    let names: Vec<(String, String)> = out
+        .packages
+        .iter()
+        .map(|p| (p.name.clone(), p.dir.clone()))
+        .collect();
+    product::check_names(&names)?;
+    // D-153: product code is read against the carded allowlist.
+    let allow = if out.packages.iter().any(Package::is_product) {
+        let text = tree.get(testattr::LIST).ok_or_else(|| {
+            format!(
+                "{}: {} is missing: product code needs the test-attribute list (a protected file); refused",
+                testattr::RULE,
+                testattr::LIST
+            )
+        })?;
+        Some(testattr::Allow::parse(text)?)
+    } else {
+        None
+    };
+    if let Some(allow) = &allow {
+        // Every product manifest, the workspace's own included.
+        for (path, m) in &product_manifests {
+            testattr::check_manifest(allow, path, m)?;
+        }
+        let lock = format!("{PRODUCT_ROOT}/Cargo.lock");
+        if let Some(text) = tree.get(&lock) {
+            testattr::check_lock(allow, &lock, text)?;
+        }
+    }
     let mut w = Walker {
         tree,
         out: &mut out,
@@ -2196,6 +2524,8 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
         file_includes: BTreeMap::new(),
         followed: 0,
         test_includes: vec![],
+        allow,
+        local_macros: BTreeMap::new(),
     };
     for (pkg, m) in &manifests {
         for t in targets(tree, pkg, m) {
@@ -2203,8 +2533,9 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
                 Kind::Lib => Some(pkg.name.clone()),
                 Kind::Bin => Some(format!("{}::bin/{}", pkg.name, t.name)),
                 Kind::Test => Some(format!("{}::{}", pkg.name, t.name)),
-                Kind::Example | Kind::Bench => None,
+                Kind::Example | Kind::Bench | Kind::Build => None,
             };
+            w.out.binaries.extend(binary.clone());
             if !inside(&pkg.dir, &t.root) {
                 return Err(format!(
                     "{OUT_OF_PACKAGE}: {}: target {} is {}, outside the package; refused",
@@ -2226,6 +2557,7 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
                 mutated: matches!(t.kind, Kind::Lib | Kind::Bin),
                 skip_mutants: false,
                 depth: 0,
+                mod_bad: None,
             };
             w.walk_file(ctx)?;
         }
@@ -2237,6 +2569,7 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
     let mut inc_test = std::mem::take(&mut w.inc_test);
     let ship_edges = std::mem::take(&mut w.ship_edges);
     let file_includes = std::mem::take(&mut w.file_includes);
+    let allow = w.allow.take();
     // The include! targets of a file: from the walk, or (a file the walk did
     // not parse) from its tokens. Such a file is compiled but never walked,
     // so a `path = ".."` in it is refused.
@@ -2299,7 +2632,7 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
     }
     let mut orphans = vec![];
     for (path, text) in &tree.files {
-        if !path.starts_with("crates/") || !path.ends_with(".rs") || scanned.contains(path) {
+        if !scanned_root(path) || !path.ends_with(".rs") || scanned.contains(path) {
             continue;
         }
         let pkg = out.package_of(path).cloned();
@@ -2318,6 +2651,15 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
         };
         scan_orphan(path, text, in_test, &mut orphans)?;
         if let (Some(p), Ok(ts)) = (&pkg, text.parse::<TokenStream>()) {
+            // D-153: a product file no target walks is read as tokens; one
+            // that test code includes is test code throughout (a fixture
+            // nothing builds is data: only its names and macros are read).
+            if let Some(allow) = allow.as_ref().filter(|_| p.is_product()) {
+                testattr::check_file(allow, path, &ts)?;
+                if inc_test.contains(path) {
+                    testattr::check_tokens(allow, path, "a file test code includes", &ts)?;
+                }
+            }
             check_includes(path, &ts, &p.dir)?;
             // Shipped code never gets here: a shipped `include!` is refused
             // above (include-in-shipped), so an included file is test code.
@@ -2367,7 +2709,7 @@ pub mod tests {
                 .collect(),
             oids: files
                 .iter()
-                .filter(|(p, _)| p.starts_with("crates/"))
+                .filter(|(p, _)| scanned_root(p))
                 .map(|(p, t)| (p.to_string(), hash_str(t)))
                 .collect(),
             rs_paths: files
@@ -2428,6 +2770,84 @@ pub mod tests {
             ]
         );
         assert!(s.hatches.is_empty(), "{:?}", s.hatches);
+    }
+
+    /// Tests are keyed by nextest's binary id, never by a joined path: an
+    /// integration test `b` with fn `c` and the lib's `b::c` are two tests.
+    #[test]
+    fn a_test_target_and_a_lib_module_of_one_name_do_not_collide() {
+        for root in ["crates", "flynnos/crates"] {
+            let manifest = "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\n[[test]]\nname = \"b\"\npath = \"tests/b.rs\"\n";
+            let files = [
+                (format!("{root}/p/Cargo.toml"), manifest),
+                (
+                    format!("{root}/p/src/lib.rs"),
+                    "mod b {\n    #[test]\n    fn c() {}\n}\n",
+                ),
+                (format!("{root}/p/tests/b.rs"), "#[test]\nfn c() {}\n"),
+                (testattr::LIST.to_string(), "builtin doc\n"),
+            ];
+            let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), *t)).collect();
+            let s = scan(&tree(&files)).unwrap();
+            let ids: Vec<(&str, &str)> = s
+                .tests
+                .iter()
+                .map(|t| (t.binary.as_str(), t.name.as_str()))
+                .collect();
+            assert_eq!(ids, vec![("p", "b::c"), ("p::b", "c")], "{root}");
+            // One lock line each, and each needs its own passing result.
+            let lock = crate::inventory::format_lock(&s.tests);
+            assert!(lock.ends_with("p b::c\np::b c\n"), "{lock}");
+            let only_lib = [crate::evidence::TestResult {
+                binary: "p".into(),
+                name: "b::c".into(),
+                status: crate::evidence::TestStatus::Passed,
+            }];
+            let r = crate::inventory::check(&crate::inventory::Input {
+                base_lock: None,
+                head_lock: None,
+                base_tests: &[],
+                head_tests: &s.tests,
+                results: &only_lib,
+                packages: None,
+            });
+            assert_eq!(
+                r.errors,
+                vec!["test-not-run: test in the source was not run (not compiled: cfg, target or manifest settings?): p::b c".to_string()],
+                "{root}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_target_s_binary_id_is_listed_with_or_without_tests() {
+        let m = "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
+        let t = tree(&[
+            (
+                "crates/g/Cargo.toml",
+                "[package]\nname = \"g\"\nversion = \"0.0.0\"\n",
+            ),
+            ("crates/g/src/lib.rs", "pub fn x() {}\n"),
+            ("crates/g/src/main.rs", "fn main() {}\n"),
+            ("crates/g/tests/it.rs", "#[test]\nfn t() {}\n"),
+            ("crates/g/examples/e.rs", "fn main() {}\n"),
+            ("crates/g/benches/b.rs", "fn main() {}\n"),
+            ("flynnos/crates/p/Cargo.toml", m),
+            ("flynnos/crates/p/src/lib.rs", "pub fn x() {}\n"),
+            ("flynnos/crates/p/src/bin/tool.rs", "fn main() {}\n"),
+            ("flynnos/crates/p/tests/empty.rs", "\n"),
+            ("flynnos/crates/p/build.rs", "fn main() {}\n"),
+            (testattr::LIST, "builtin doc\n"),
+        ]);
+        let s = scan(&t).unwrap();
+        let all: Vec<&str> = s.binaries.iter().map(String::as_str).collect();
+        assert_eq!(
+            all,
+            vec!["g", "g::bin/g", "g::it", "p", "p::bin/tool", "p::empty"]
+        );
+        let gate = s.gate();
+        let gate: Vec<&str> = gate.binaries.iter().map(String::as_str).collect();
+        assert_eq!(gate, vec!["g", "g::bin/g", "g::it"]);
     }
 
     #[test]
@@ -3121,6 +3541,94 @@ mod tests {
         assert_eq!(tree.get("locks/link.lock"), Some("../../elsewhere"));
         assert_eq!(tree.get("locks/sub.lock"), None);
         assert!(tree.get("crates/v/src/lib.rs").is_some());
+    }
+
+    /// D-147: the product root is read like `crates/`, with the root
+    /// manifest and the product's test-attribute list; look-alike
+    /// directories are not.
+    #[test]
+    fn from_git_reads_the_product_root_the_root_manifest_and_the_list() {
+        let r = Repo::new("product");
+        let b = r.blob(b"fn x() {}\n");
+        let t = r.tree(&[
+            ("100644", &b, "Cargo.toml"),
+            ("100644", &b, "Cargo.lock"),
+            ("100644", &b, "deny.toml"),
+            ("100644", &b, "flynnos/Cargo.toml"),
+            ("100644", &b, "flynnos/Cargo.lock"),
+            ("100644", &b, "flynnos/crates/nav/Cargo.toml"),
+            ("100644", &b, "flynnos/crates/nav/src/lib.rs"),
+            ("100644", &b, "flynnos/crates/nav/README.md"),
+            ("100644", &b, "flynnos/crates/nav/Cargo.lock"),
+            ("100644", &b, "flynnos/supply-chain/exemptions.toml"),
+            ("100644", &b, "flynnosx/Cargo.toml"),
+            ("100644", &b, "flynnos-evil/src/lib.rs"),
+            ("100644", &b, "docs/flynnos/Cargo.toml"),
+            ("100644", &b, "locks/product/test-attributes"),
+            ("100644", &b, "locks/product/deny.toml"),
+            ("100644", &b, "locks/product/vet/Cargo.toml"),
+            ("100644", &b, "product/test-attributes"),
+        ]);
+        let tree = Tree::from_git(&r.git_dir(), &t).unwrap();
+        let got: Vec<&str> = tree.files.keys().map(String::as_str).collect();
+        assert_eq!(
+            got,
+            vec![
+                "Cargo.toml",
+                "flynnos/Cargo.lock",
+                "flynnos/Cargo.toml",
+                "flynnos/crates/nav/Cargo.toml",
+                "flynnos/crates/nav/src/lib.rs",
+                "locks/product/test-attributes",
+                "locks/product/vet/Cargo.toml",
+            ]
+        );
+        let oids: Vec<&str> = tree.oids.keys().map(String::as_str).collect();
+        assert_eq!(
+            oids,
+            vec![
+                "flynnos/Cargo.lock",
+                "flynnos/Cargo.toml",
+                "flynnos/crates/nav/Cargo.lock",
+                "flynnos/crates/nav/Cargo.toml",
+                "flynnos/crates/nav/README.md",
+                "flynnos/crates/nav/src/lib.rs",
+                "flynnos/supply-chain/exemptions.toml",
+            ]
+        );
+        let rs: Vec<&str> = tree.rs_paths.iter().map(String::as_str).collect();
+        assert_eq!(
+            rs,
+            vec!["flynnos-evil/src/lib.rs", "flynnos/crates/nav/src/lib.rs"]
+        );
+    }
+
+    #[test]
+    fn from_git_refuses_symlinks_and_submodules_under_the_product_root() {
+        let r = Repo::new("product-links");
+        let b = r.blob(b"fn x() {}\n");
+        let target = r.blob(b"../../crates/xtask");
+        let refused = |entries: &[(&str, &str, &str)]| {
+            let t = r.tree(entries);
+            let e = Tree::from_git(&r.git_dir(), &t).err();
+            r.git(&["rm", "-q", "--cached", "-r", "."]);
+            e
+        };
+        assert_eq!(
+            refused(&[("120000", &target, "flynnos/crates/gate")]).unwrap(),
+            "flynnos/crates/gate: symlink or submodule under flynnos/ (mode 120000); refused"
+        );
+        assert_eq!(
+            refused(&[("160000", &b, "flynnos/vendor")]).unwrap(),
+            "flynnos/vendor: symlink or submodule under flynnos/ (mode 160000); refused"
+        );
+        assert_eq!(
+            refused(&[("120000", &target, "crates/v/link")]).unwrap(),
+            "crates/v/link: symlink or submodule under crates/ (mode 120000); refused"
+        );
+        // A look-alike directory and the bare name are not the product root.
+        assert!(refused(&[("120000", &target, "flynnosx/link")]).is_none());
+        assert!(refused(&[("120000", &target, "flynnos")]).is_none());
     }
 
     #[test]

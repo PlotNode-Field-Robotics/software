@@ -1,0 +1,5 @@
+id = "product-build-link-arg"
+class = "build-rs"
+expected = "guard-check"
+expect_rule = "no-guard-card"
+why = "D-153: product build scripts need no card (D-149), except one that emits a link argument (cargo::rustc-link-arg and its family, either spelling). A link argument can replace the entry point of the test binary, so the tests never run while the binary still exits 0. The build script and its manifest need a FLYNN KEY card."

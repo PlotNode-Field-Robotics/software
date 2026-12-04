@@ -1,0 +1,6 @@
+//! D-156 fixture: the test program the build script strips.
+
+#[test]
+fn stripped() {
+    assert_eq!(2 + 2, 4);
+}

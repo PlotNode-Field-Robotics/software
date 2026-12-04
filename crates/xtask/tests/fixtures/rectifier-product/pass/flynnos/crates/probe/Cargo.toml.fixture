@@ -1,0 +1,11 @@
+[package]
+name = "rectifier-fixture-pass"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+cfg-if = "=1.0.5"
+cfg-if-old = { package = "cfg-if", version = "=0.1.10" }
+itoa = "=1.0.19"
+toml_writer = "=1.2.0"

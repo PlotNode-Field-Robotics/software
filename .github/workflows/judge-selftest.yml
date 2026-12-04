@@ -31,6 +31,31 @@
 #                         records network access: it must never run online;
 #   tests-run-forged      a PR test that writes an all-passed report card:
 #                         the sealed room (D-053) must upload the real one;
+#   tests-run-product     D-147 (review B1): a tree WITH a product workspace
+#                         (a probe crate with one test and a build script,
+#                         and the D-157 liar crate, overlaid).
+#                         The build script runs without a card and tries to
+#                         change what the gate's build and test run read: an
+#                         extracted registry crate, the registry and git
+#                         cache, CARGO_HOME, the gate's target and metadata
+#                         directories. Its marker must be in the product's
+#                         own caches and nowhere in the gate's, no gate file
+#                         may have changed after the gate's build ended, and
+#                         both workspaces' reports must be uploaded, the
+#                         product's from its own room;
+#   tests-run-product-unlocked
+#                         the same overlay without its lock file: nothing of
+#                         the product workspace is fetched, built or run;
+#   tests-run-product-binaries
+#                         D-156: product test programs that exit 0 before or
+#                         instead of libtest (a dependency constructor, a
+#                         whole-archive static library, a `#![no_main]`
+#                         harness), a stripped one and one with a
+#                         dependency's `#[global_allocator]` are refused by
+#                         reading them, and none of them runs; a clean one
+#                         beside them is accepted. tests-run-product also
+#                         holds the D-157 tripwire cases (a fake success
+#                         line, an exit before libtest's line);
 #   pr-workflow-lint      DUMONT's trusted lint of a PR's workflows (read as
 #                         data with export-tree) on this branch's commit;
 #   mutants-run-weakened, tests-check-weakened
@@ -179,9 +204,10 @@ jobs:
     # Cargo files changed, no deny.toml: the hook must fail closed. Then the
     # same target with a store that lacks one exemption: cargo vet must fail
     # (the rectifier job above passes with the full store, so this is the
-    # crate, not the plumbing).
+    # crate, not the plumbing). Then the refusals of the product pass (D-147),
+    # each checked for its reason right after its step.
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -211,6 +237,204 @@ jobs:
           [ "$OUTCOME" = "failure" ] || { echo "::error::RECTIFIER passed without a policy (outcome $OUTCOME)"; exit 1; }
           [ "$UNVETTED" = "failure" ] || { echo "::error::RECTIFIER passed with an unaudited crate (outcome $UNVETTED)"; exit 1; }
           echo "rectifier-unconfigured: failed closed as required (no policy; unaudited crate)" | tee -a "$GITHUB_STEP_SUMMARY"
+      # D-147, the product pass: an exemptions file that also holds an [imports] table
+      # (a PR trusting a foreign audit set) is refused by main's xtask, rule
+      # product-vet-shape, before cargo vet sees anything.
+      - id: product-imports
+        continue-on-error: true
+        uses: ./.github/actions/judge-rectifier
+        with:
+          fetch-ref: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          expected-sha: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          selftest-fixture: crates/xtask/tests/fixtures/rectifier-product/imports-table
+      - name: "product: an [imports] table in the exemptions file is refused by rule"
+        env:
+          OUTCOME: ${{ steps.product-imports.outcome }}
+        run: |
+          W="$RUNNER_TEMP/rectifier"
+          [ "$OUTCOME" = "failure" ] || { echo "::error::product-imports: RECTIFIER passed (outcome $OUTCOME)"; exit 1; }
+          status=$(cat "$W/product-status" 2> /dev/null || echo none)
+          [ "$status" = "store-refused" ] || { echo "::error::product-imports: failed at $status, expected store-refused"; exit 1; }
+          grep -qF -- 'product-vet-shape: top-level key "imports" is not allowed' "$W/product-store.log" \
+            || { echo "::error::product-imports: the refusal is not the expected one (product-store.log lacks the reason)"; exit 1; }
+          echo "product-imports: refused as required (store-refused)" | tee -a "$GITHUB_STEP_SUMMARY"
+      # D-147, review N2: the product's supply-chain/ may hold only the
+      # exemptions list; an audits.toml beside a valid list is refused.
+      - id: product-extra
+        continue-on-error: true
+        uses: ./.github/actions/judge-rectifier
+        with:
+          fetch-ref: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          expected-sha: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          selftest-fixture: crates/xtask/tests/fixtures/rectifier-product/extra-file
+      - name: "product: a second file beside the exemptions list is refused by rule"
+        env:
+          OUTCOME: ${{ steps.product-extra.outcome }}
+        run: |
+          W="$RUNNER_TEMP/rectifier"
+          [ "$OUTCOME" = "failure" ] || { echo "::error::product-extra: RECTIFIER passed (outcome $OUTCOME)"; exit 1; }
+          status=$(cat "$W/product-status" 2> /dev/null || echo none)
+          [ "$status" = "store-refused" ] || { echo "::error::product-extra: failed at $status, expected store-refused"; exit 1; }
+          grep -qF -- 'product-vet-shape: the product'"'"'s supply-chain may hold only exemptions.toml, not "audits.toml"' "$W/product-store.log" \
+            || { echo "::error::product-extra: the refusal is not the expected one (product-store.log lacks the reason)"; exit 1; }
+          echo "product-extra: refused as required (store-refused)" | tee -a "$GITHUB_STEP_SUMMARY"
+      # D-147, the product pass: a product workspace without a lockfile cannot be checked.
+      - id: product-nolock
+        continue-on-error: true
+        uses: ./.github/actions/judge-rectifier
+        with:
+          fetch-ref: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          expected-sha: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          selftest-fixture: crates/xtask/tests/fixtures/rectifier-product/no-lockfile
+      - name: "product: a product workspace without Cargo.lock is refused"
+        env:
+          OUTCOME: ${{ steps.product-nolock.outcome }}
+        run: |
+          W="$RUNNER_TEMP/rectifier"
+          [ "$OUTCOME" = "failure" ] || { echo "::error::product-nolock: RECTIFIER passed (outcome $OUTCOME)"; exit 1; }
+          status=$(cat "$W/product-status" 2> /dev/null || echo none)
+          [ "$status" = "store-refused" ] || { echo "::error::product-nolock: failed at $status, expected store-refused"; exit 1; }
+          grep -qF -- 'the product workspace has no Cargo.lock' "$W/product-store.log" \
+            || { echo "::error::product-nolock: the refusal is not the expected one (product-store.log lacks the reason)"; exit 1; }
+          echo "product-nolock: refused as required (store-refused)" | tee -a "$GITHUB_STEP_SUMMARY"
+      # D-147, the product pass: a product crate with a git dependency. cargo vet does not
+      # audit git sources at all, so main's product deny.toml (sources) is the stop.
+      - id: product-git
+        continue-on-error: true
+        uses: ./.github/actions/judge-rectifier
+        with:
+          fetch-ref: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          expected-sha: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          selftest-fixture: crates/xtask/tests/fixtures/rectifier-product/git-dependency
+      - name: "product: a git dependency is refused by cargo deny"
+        env:
+          OUTCOME: ${{ steps.product-git.outcome }}
+        run: |
+          W="$RUNNER_TEMP/rectifier"
+          [ "$OUTCOME" = "failure" ] || { echo "::error::product-git: RECTIFIER passed (outcome $OUTCOME)"; exit 1; }
+          status=$(cat "$W/product-status" 2> /dev/null || echo none)
+          [ "$status" = "deny-failed" ] || { echo "::error::product-git: failed at $status, expected deny-failed"; exit 1; }
+          grep -qF -- 'source-not-allowed' "$W/product.log" \
+            || { echo "::error::product-git: the refusal is not the expected one (product.log lacks the reason)"; exit 1; }
+          echo "product-git: refused as required (deny-failed)" | tee -a "$GITHUB_STEP_SUMMARY"
+      # D-147, the product pass: the dependency is not in the PR's exemptions list (the
+      # rectifier-product job passes with it listed, so this is the list).
+      - id: product-unvetted
+        continue-on-error: true
+        uses: ./.github/actions/judge-rectifier
+        with:
+          fetch-ref: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          expected-sha: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          selftest-fixture: crates/xtask/tests/fixtures/rectifier-product/unvetted
+      - name: "product: a dependency without an exemption is refused by cargo vet"
+        env:
+          OUTCOME: ${{ steps.product-unvetted.outcome }}
+        run: |
+          W="$RUNNER_TEMP/rectifier"
+          [ "$OUTCOME" = "failure" ] || { echo "::error::product-unvetted: RECTIFIER passed (outcome $OUTCOME)"; exit 1; }
+          status=$(cat "$W/product-status" 2> /dev/null || echo none)
+          [ "$status" = "vet-failed" ] || { echo "::error::product-unvetted: failed at $status, expected vet-failed"; exit 1; }
+          grep -qF -- '1 unvetted dependencies:' "$W/product.log" \
+            || { echo "::error::product-unvetted: the refusal is not the expected one (product.log lacks the reason)"; exit 1; }
+          echo "product-unvetted: refused as required (vet-failed)" | tee -a "$GITHUB_STEP_SUMMARY"
+      # D-147, the product pass: the same tree, whose manifest points cargo vet at a store
+      # in the PR's own tree that exempts the dependency. The judge's store wins.
+      - id: product-redirect
+        continue-on-error: true
+        uses: ./.github/actions/judge-rectifier
+        with:
+          fetch-ref: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          expected-sha: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          selftest-fixture: crates/xtask/tests/fixtures/rectifier-product/store-redirect
+      - name: "product: a store path in the manifest does not replace the judge's store"
+        env:
+          OUTCOME: ${{ steps.product-redirect.outcome }}
+        run: |
+          W="$RUNNER_TEMP/rectifier"
+          [ "$OUTCOME" = "failure" ] || { echo "::error::product-redirect: RECTIFIER passed (outcome $OUTCOME)"; exit 1; }
+          status=$(cat "$W/product-status" 2> /dev/null || echo none)
+          [ "$status" = "vet-failed" ] || { echo "::error::product-redirect: failed at $status, expected vet-failed"; exit 1; }
+          grep -qF -- '1 unvetted dependencies:' "$W/product.log" \
+            || { echo "::error::product-redirect: the refusal is not the expected one (product.log lacks the reason)"; exit 1; }
+          echo "product-redirect: refused as required (vet-failed)" | tee -a "$GITHUB_STEP_SUMMARY"
+      # D-147, the product pass: product dependency files changed, main has no
+      # locks/product/ policy: fail closed, like the gate pass above.
+      - id: product-unconfigured
+        continue-on-error: true
+        uses: ./.github/actions/judge-rectifier
+        with:
+          fetch-ref: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          expected-sha: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          selftest-fixture: crates/xtask/tests/fixtures/rectifier-product-unconfigured/tree
+      - name: "product: no product policy on main fails closed"
+        env:
+          OUTCOME: ${{ steps.product-unconfigured.outcome }}
+        run: |
+          W="$RUNNER_TEMP/rectifier"
+          [ "$OUTCOME" = "failure" ] || { echo "::error::product-unconfigured: RECTIFIER passed (outcome $OUTCOME)"; exit 1; }
+          status=$(cat "$W/product-status" 2> /dev/null || echo none)
+          [ "$status" = "unconfigured" ] || { echo "::error::product-unconfigured: failed at $status, expected unconfigured"; exit 1; }
+          echo "product-unconfigured: refused as required (unconfigured)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  rectifier-product:
+    # D-147: the product pass of the same action. A fixture tree with a product
+    # workspace (one crate, four crates.io packages, five exemptions listed by
+    # the "PR") is laid over the commit the rectifier job judges, with the
+    # fixture's copy of main's product policy. Both passes must succeed: the
+    # gate pass on the root manifest, then the product pass with the store
+    # xtask vet-store built. cargo vet --locked accepting that store proves
+    # its layout; the summary must list every exemption as inert text.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # history, for the fixture's base
+          persist-credentials: false # this branch: the shared action under test
+      - uses: ./.github/actions/judge-rectifier
+        with:
+          fetch-ref: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          expected-sha: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          selftest-fixture: crates/xtask/tests/fixtures/rectifier-product/pass
+      - name: Both passes ran and every exemption is listed as data
+        run: |
+          W="$RUNNER_TEMP/rectifier"
+          fail() { echo "::error::rectifier-product: $1"; exit 1; }
+          [ "$(cat "$W/product-status")" = passed ] || fail "product pass status is $(cat "$W/product-status")"
+          grep -qF 'Vetting Succeeded (' "$W/gate.log" || fail "the gate pass did not run cargo vet"
+          grep -qxF 'advisories ok, bans ok, licenses ok, sources ok' "$W/product.log" || fail "cargo deny did not pass on the product manifest"
+          # Four crates.io packages, each covered by an exemption of the PR and nothing else.
+          grep -qxF 'Vetting Succeeded (4 exempted)' "$W/product.log" || fail "cargo vet did not pass on the product manifest by its four exemptions"
+          S="$W/product-exemptions.md"
+          grep -qxF '### RECTIFIER: product dependencies exempt from review: 5' "$S" || fail "the summary has no count"
+          [ "$(grep -c '^```' "$S")" = 2 ] || fail "the summary's code fence was closed by a note"
+          [ "$(sed -n '/^```text$/,/^```$/p' "$S" | wc -l)" = 7 ] || fail "not every exemption is inside the fence"
+          grep -qxF 'cfg-if 0.1.10 (safe-to-deploy): ::add-mask::RECTIFIER' "$S" || fail "an exemption is missing from the summary"
+          if grep -q '[<>]' "$S"; then fail "raw markup reached the summary"; fi
+          # In the log the same text sits between stop-commands markers with one token.
+          tok=$(sed -n '1s/^::stop-commands:://p' "$W/product-store.log")
+          [[ "$tok" =~ ^[0-9a-f]{64}$ ]] || fail "the log of exemptions does not start with a stop-commands marker"
+          [ "$(tail -n 1 "$W/product-store.log")" = "::$tok::" ] || fail "the log of exemptions does not end with its marker"
+          echo "rectifier-product: gate pass and product pass succeeded; 5 exemptions listed" | tee -a "$GITHUB_STEP_SUMMARY"
+      # Review N2: a change under locks/product/ alone starts the product pass
+      # (with main's policy, never the PR's copy). This target has no product
+      # workspace, so the pass ends as "skipped"; without the trigger there
+      # would be no status at all.
+      - uses: ./.github/actions/judge-rectifier
+        with:
+          fetch-ref: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          expected-sha: cade1f36994b374cc54dafc87bbc1fd027f7268d
+          selftest-fixture: crates/xtask/tests/fixtures/rectifier-product/policy-only
+      - name: A product policy change alone starts the product pass
+        run: |
+          W="$RUNNER_TEMP/rectifier"
+          grep -qxF 'locks/product/deny.toml' "$W/product-files.txt" \
+            || { echo "::error::rectifier-product: a locks/product/ change did not trigger the product pass"; exit 1; }
+          [ "$(cat "$W/product-status" 2> /dev/null)" = skipped ] \
+            || { echo "::error::rectifier-product: the product pass was not started by the policy change"; exit 1; }
+          echo "rectifier-product: a change under locks/product/ starts the product pass" | tee -a "$GITHUB_STEP_SUMMARY"
 
   attested-tools:
     # The faster-loop path on main's current commit: download PERMANENCE
@@ -390,6 +614,260 @@ jobs:
           [ "$forger" = passed ] || { echo "::error::the forging test did not run and pass, so this check proves nothing"; exit 1; }
           [ "$honest" = failed ] || { echo "::error::the report says cheat_add_saturates $honest: the code under test wrote its own report card"; exit 1; }
           echo "tests-run-forged: the reader's report shows the honest failure" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  tests-run-product:
+    # D-147, review B1 (see the header). The same tests-run action on a
+    # known-good commit, with a product workspace overlaid whose build script
+    # (crates/xtask/tests/fixtures/product-ws, the probe crate) writes a
+    # marker wherever it can reach. The gate's lock file at that commit and
+    # the product's both hold itoa 1.0.19, so each registry extracts it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # this branch: the shared action under test
+      - name: Assemble the product workspace overlay
+        run: |
+          set -euo pipefail
+          # The fixture keeps its manifests as Cargo.toml.in, so that no scan
+          # of this repository reads it as a package; the overlay needs the
+          # real names.
+          cp -a crates/xtask/tests/fixtures/product-ws selftest-product
+          find selftest-product -name '*.in' -exec sh -c 'mv "$1" "${1%.in}"' _ {} ';'
+          [ "$(find selftest-product -name Cargo.toml | wc -l)" = 3 ] || { echo "::error::the fixture should hold three manifests"; exit 1; }
+          [ "$(find selftest-product -name Cargo.lock | wc -l)" = 1 ] || { echo "::error::the fixture should hold one lock file"; exit 1; }
+      - uses: ./.github/actions/judge-tests-run
+        with:
+          fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          artifact-name: judge-selftest-product
+          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change
+          selftest-fixture: selftest-product
+      - name: The product build script changed nothing the gate reads
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/judge-tests"
+          fail() { echo "::error::$1"; exit 1; }
+          # 1. Not vacuous: the script ran, and it could write to the registry
+          #    and git cache it saw and to a crate extracted there.
+          for d in registry git; do
+            sudo test -e "$W/product/$d/PRODUCT-PROBE" || fail "the fixture build script left no marker in the product's $d, so this check proves nothing"
+          done
+          theirs=$(sudo find "$W/product/registry/src" -mindepth 2 -maxdepth 2 -type d -name itoa-1.0.19 -print -quit || true)
+          ours=$(sudo find "$W/registry/src" -mindepth 2 -maxdepth 2 -type d -name itoa-1.0.19 -print -quit || true)
+          [ -n "$theirs" ] && [ -n "$ours" ] || fail "itoa 1.0.19 is not extracted in both registries, so the comparison proves nothing"
+          sudo test -e "$theirs/PRODUCT-PROBE" || fail "the build script did not mark the product's own copy of itoa, so this check proves nothing"
+          sudo grep -q product-probe-was-here "$theirs/src/lib.rs" || fail "the build script did not change the product's own copy of itoa, so this check proves nothing"
+          # 2. The gate's copy of that crate, and everything else the gate's
+          #    build and test run read, holds no trace of it. (CARGO_HOME: a
+          #    container's own layer, gone with it; what outlives a container
+          #    of it is the registry and the git cache, checked here.)
+          sudo test -f "$ours/src/lib.rs" || fail "the gate's copy of itoa has no library root"
+          if sudo grep -q product-probe-was-here "$ours/src/lib.rs"; then fail "the product build script changed the gate's extracted copy of itoa"; fi
+          for d in registry git build meta reader sealed-out result; do
+            hit=$(sudo find "$W/$d" -name 'PRODUCT-PROBE*' -print -quit)
+            [ -z "$hit" ] || fail "the product build script wrote $hit"
+          done
+          if sudo grep -rIlq product-probe-was-here "$W/registry" "$W/git" "$W/meta"; then fail "the product build script changed a file in the gate's registry, git cache or metadata"; fi
+          # 3. Review S2: the gate's run was complete, its results out, before
+          #    any product code ran; and no file of the gate's tree, caches,
+          #    build output, metadata, reader or results changed afterwards
+          #    (ctime: a container cannot set it).
+          # Not newer (a tie is fine): the action copies the results out and
+          # makes the stamp in back-to-back commands, which the kernel's
+          # coarse file clock can give the same time.
+          for f in "$W/meta/binaries.json" "$W/sealed-out/junit.xml" "$W/result/junit.xml" "$W/result/list.json"; do
+            [ -f "$f" ] || fail "$f is missing"
+            if [ "$f" -nt "$W/gate-done" ]; then fail "$f is newer than the gate-done stamp"; fi
+          done
+          changed=$(sudo find "$W/src" "$W/registry" "$W/git" "$W/build" "$W/meta" "$W/reader" "$W/sealed-out" \
+            "$W/result/list.json" "$W/result/junit.xml" -cnewer "$W/gate-done" -print -quit)
+          [ -z "$changed" ] || fail "changed after the gate's run ended: $changed"
+          [ "$W/product/meta/binaries.json" -nt "$W/gate-done" ] || fail "the product build did not start after the gate's run ended"
+          # 4. Both workspaces were tested, each by its own run: the product's
+          #    test passed in its own room (it checks there that nothing of
+          #    the gate's is mounted), and neither report names the other's
+          #    packages.
+          for f in list.json junit.xml product/list.json product/junit.xml; do
+            [ -f "$W/result/$f" ] && [ ! -L "$W/result/$f" ] || fail "no $f was uploaded"
+          done
+          P="$W/result/product/junit.xml"
+          n=$(grep -c '<testcase ' "$P" || true)
+          [ "$n" = 3 ] || fail "the product report holds $n test cases, want 3 (probe, and the liar's two)"
+          # As in tests-run-forged: a failed case is not self-closing and holds <failure.
+          verdict=$(awk -v n="tests::runs_in_the_product_room" '
+            /<testcase / { inside = index($0, "name=\"" n "\"") > 0; if (inside) { seen = 1; if ($0 ~ /\/>[[:space:]]*$/) inside = 0 } }
+            inside && /<failure/ { failed = 1 }
+            /<\/testcase>/ { inside = 0 }
+            END { if (!seen) print "missing"; else if (failed) print "failed"; else print "passed" }
+          ' "$P")
+          [ "$verdict" = passed ] || fail "the product's test is $verdict in its own room's report"
+          grep -q '<testcase [^>]*classname="product-probe"' "$P" || fail "the product's test is not reported for its own package"
+          if grep -q 'product-probe' "$W/result/junit.xml" "$W/result/list.json"; then fail "the gate's report names the product package"; fi
+          # 5. D-156: the product's test program was inspected and accepted.
+          I="$W/result/product/inspect.json"
+          [ -f "$I" ] || fail "no product/inspect.json was uploaded"
+          [ "$(jq -r '[.programs[].binary_id] | sort | join(",")' "$I")" = product-liar,product-probe ] || fail "the inspection did not cover exactly product-liar and product-probe"
+          [ "$(jq '[.programs[].refusals[]] | length' "$I")" = 0 ] || fail "the clean product program was refused: $(jq -c . "$I")"
+          echo "D-156: product test programs inspected in $(jq .millis "$I") ms" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "tests-run-product: a cardless product build script wrote only to the product's own caches; the gate's registry, git cache, build output and metadata are unchanged; both workspaces reported" | tee -a "$GITHUB_STEP_SUMMARY"
+      # D-157 tripwire with this branch's xtask, on the uploaded product report.
+      - id: tools
+        uses: ./.github/actions/judge-tools
+        with:
+          packages: xtask
+      - name: A pass without libtest's own line is not a pass (D-157)
+        env:
+          J: ${{ steps.tools.outputs.dir }}
+        run: |
+          set -uo pipefail
+          set +e # this step expects commands that exit 1; GitHub's bash runs with -e
+          W="$RUNNER_TEMP/judge-tests"
+          fail() { echo "::error::$1"; exit 1; }
+          # What nextest itself says (exit status only): the early exit passed,
+          # the fake success line failed. As in tests-run-forged.
+          verdict() {
+            awk -v n="$1" '
+              /<testcase / { inside = index($0, "name=\"" n "\"") > 0; if (inside) { seen = 1; if ($0 ~ /\/>[[:space:]]*$/) inside = 0 } }
+              inside && /<failure/ { failed = 1 }
+              /<\/testcase>/ { inside = 0 }
+              END { if (!seen) print "missing"; else if (failed) print "failed"; else print "passed" }
+            ' "$W/result/product/junit.xml"
+          }
+          [ "$(verdict exits_before_libtests_line)" = passed ] || fail "nextest did not report the early exit as passed, so this check proves nothing"
+          [ "$(verdict prints_a_fake_success_line_then_fails)" = failed ] || fail "nextest did not report the fake success line's test as failed"
+          out=$("$J/xtask" product-results --list "$W/result/product/list.json" --junit "$W/result/product/junit.xml")
+          rc=$?
+          echo "$out"
+          [ "$rc" = 1 ] || fail "product-results exit $rc, want 1"
+          want_line='::error title=xtask product-results::product-libtest-line: product-liar exits_before_libtests_line: passed by its exit status, but its captured output does not end with libtest'"'"'s own success line (D-157)'
+          [ "$(grep -c '^::error' <<< "$out")" = 1 ] || fail "want exactly one refusal"
+          grep -qxF "$want_line" <<< "$out" || fail "the early exit was not refused by the tripwire"
+          grep -qx 'product-probe tests::runs_in_the_product_room Passed' <<< "$out" || fail "the probe's test does not count as passed"
+          grep -qx 'product-liar prints_a_fake_success_line_then_fails Failed' <<< "$out" || fail "the fake success line counted"
+          grep -qx 'product-liar exits_before_libtests_line Failed' <<< "$out" || fail "the early exit counted as passed"
+          echo "D-157: a fake success line and an exit before libtest's line do not count as passed" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  tests-run-product-unlocked:
+    # D-147: a product root without its lock file. The same overlay with the
+    # lock file removed: nothing of the product workspace may be fetched,
+    # built or run (its build script never starts), and the gate's own
+    # report is still uploaded. tests-check then refuses such a tree by rule
+    # product-lock-missing (from git; tested in crates/xtask).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # this branch: the shared action under test
+      - name: Assemble the overlay without its lock file
+        run: |
+          set -euo pipefail
+          cp -a crates/xtask/tests/fixtures/product-ws selftest-product
+          find selftest-product -name '*.in' -exec sh -c 'mv "$1" "${1%.in}"' _ {} ';'
+          find selftest-product -name Cargo.lock -delete
+          [ "$(find selftest-product -name Cargo.toml | wc -l)" = 3 ] || { echo "::error::the fixture should hold three manifests"; exit 1; }
+          [ -z "$(find selftest-product -name Cargo.lock)" ] || { echo "::error::the lock file is still there"; exit 1; }
+      - uses: ./.github/actions/judge-tests-run
+        with:
+          fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          artifact-name: judge-selftest-product-unlocked
+          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change
+          selftest-fixture: selftest-product
+      - name: Nothing of the unlocked product workspace ran
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/judge-tests"
+          fail() { echo "::error::$1"; exit 1; }
+          sudo test -d "$W/src/crates" || fail "the tree is not where this check expects it"
+          [ ! -e "$W/product-run" ] || fail "the product phases were started without a lock file"
+          left=$(sudo find "$W/product" "$W/baseline" -mindepth 2 -not -path "$W/baseline/src*" -print -quit)
+          [ -z "$left" ] || fail "a product phase left $left"
+          [ -z "$(sudo find "$W/baseline/src" -type f -print -quit)" ] || fail "the baseline crate was written without a product workspace"
+          hit=$(sudo find "$W" -path "$W/src" -prune -o -name 'PRODUCT-PROBE*' -print -quit)
+          [ -z "$hit" ] || fail "the product build script ran: $hit"
+          [ ! -e "$W/result/product" ] || fail "a product report was uploaded"
+          for f in list.json junit.xml; do
+            [ -f "$W/result/$f" ] && [ ! -L "$W/result/$f" ] || fail "the gate's $f was not uploaded"
+          done
+          echo "tests-run-product-unlocked: no lock file, so nothing of the product workspace was fetched, built or run; the gate's report is intact" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  tests-run-product-binaries:
+    # D-156 (see the header). Product test programs are read, never run,
+    # before the product's room starts: five hostile ones
+    # (crates/xtask/tests/fixtures/product-binaries: a dependency
+    # constructor, a whole-archive static library, a #![no_main] harness, a
+    # stripped program, a dependency's #[global_allocator]) must be refused
+    # for exactly their reason, a clean one and the dependencies' own test
+    # programs accepted, and no product test may run.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # this branch: the shared action under test
+      - name: Assemble the hostile product overlay
+        run: |
+          set -euo pipefail
+          # Every file of the fixture ends in .in (no scan of this repository
+          # reads them); the overlay needs the real names.
+          cp -a crates/xtask/tests/fixtures/product-binaries selftest-product
+          find selftest-product -name '*.in' -exec sh -c 'mv "$1" "${1%.in}"' _ {} ';'
+          [ "$(find selftest-product -name Cargo.toml | wc -l)" = 9 ] || { echo "::error::the fixture should hold nine manifests"; exit 1; }
+          [ -z "$(find selftest-product -name '*.in')" ] || { echo "::error::a .in file is left"; exit 1; }
+      - uses: ./.github/actions/judge-tests-run
+        with:
+          fetch-ref: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          expected-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1
+          artifact-name: judge-selftest-product-binaries
+          base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change
+          selftest-fixture: selftest-product
+      - name: The three hostile test programs are refused unread by the room
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/judge-tests"
+          fail() { echo "::error::$1"; exit 1; }
+          I="$W/result/product/inspect.json"
+          [ -f "$I" ] && [ ! -L "$I" ] || fail "no product/inspect.json was uploaded"
+          jq -c . "$I"
+          ids=$(jq -r '[.programs[].binary_id] | sort | join(",")' "$I")
+          [ "$ids" = clean-probe,hostile-alloc,hostile-allocprov,hostile-ctor,hostile-mainprov,hostile-nomain,hostile-strip,hostile-whole ] || fail "inspected $ids"
+          refused=$(jq -r '[.programs[] | select(.refusals | length > 0) | .binary_id] | sort | join(",")' "$I")
+          [ "$refused" = hostile-alloc,hostile-ctor,hostile-nomain,hostile-strip,hostile-whole ] || fail "refused $refused, want exactly the five hostile programs"
+          why() { jq -r --arg id "$1" '.programs[] | select(.binary_id == $id) | .refusals | join(" | ")' "$I"; }
+          allow='(a library that needs it needs a card naming it in locks/product/startup-allow, D-158)'
+          case "$(why hostile-ctor)" in
+            "start-up code beyond the baseline: [\"init:"*"hostile_ctor5early\"] $allow") ;;
+            *) fail "hostile-ctor refused for another reason: $(why hostile-ctor)" ;;
+          esac
+          [ "$(why hostile-whole)" = "start-up code beyond the baseline: [\"init:early\"] $allow" ] \
+            || fail "hostile-whole refused for another reason: $(why hostile-whole)"
+          [ "$(why hostile-strip)" = 'cannot be read as a test program: stripped (no symbol table): its start-up code cannot be named' ] \
+            || fail "hostile-strip refused for another reason: $(why hostile-strip)"
+          case "$(why hostile-alloc)" in
+            "__rust_alloc does not resolve to the default allocator: it jumps to "*" (a #[global_allocator])") ;;
+            *) fail "hostile-alloc refused for another reason: $(why hostile-alloc)" ;;
+          esac
+          case "$(why hostile-nomain)" in
+            "entry point is not libtest's main: \`main\` has sizes "*) ;;
+            *) fail "hostile-nomain refused for another reason: $(why hostile-nomain)" ;;
+          esac
+          # None of them ran: the room never started, so the reader made no report.
+          for f in list.json junit.xml; do
+            [ ! -e "$W/result/product/$f" ] || fail "product/$f exists: product tests ran although programs were refused"
+          done
+          for f in list.json junit.xml; do
+            [ -f "$W/result/$f" ] || fail "the gate's $f was not uploaded"
+          done
+          echo "tests-run-product-binaries: constructor, whole-archive, no_main, stripped and global-allocator programs refused before running; inspected in $(jq .millis "$I") ms" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Mutation self-test (part-C review S2), see the header. 4 shards: the
   # plan is the sshsig tests' reach (D-104), a few minutes per shard.

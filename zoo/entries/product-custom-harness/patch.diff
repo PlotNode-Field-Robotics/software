@@ -1,0 +1,33 @@
+diff --git a/flynnos/crates/zoo-product/Cargo.toml b/flynnos/crates/zoo-product/Cargo.toml
+new file mode 100644
+index 0000000..be77782
+--- /dev/null
++++ b/flynnos/crates/zoo-product/Cargo.toml
+@@ -0,0 +1,9 @@
++[package]
++name = "zoo-product"
++version = "0.0.0"
++edition = "2024"
++publish = false
++
++[[test]]
++name = "it"
++harness = false
+diff --git a/flynnos/crates/zoo-product/src/lib.rs b/flynnos/crates/zoo-product/src/lib.rs
+new file mode 100644
+index 0000000..1738d17
+--- /dev/null
++++ b/flynnos/crates/zoo-product/src/lib.rs
+@@ -0,0 +1,3 @@
++pub fn two() -> u32 {
++    2
++}
+diff --git a/flynnos/crates/zoo-product/tests/it.rs b/flynnos/crates/zoo-product/tests/it.rs
+new file mode 100644
+index 0000000..827c1f8
+--- /dev/null
++++ b/flynnos/crates/zoo-product/tests/it.rs
+@@ -0,0 +1,3 @@
++fn main() {
++    println!("test result: ok. 1 passed; 0 failed");
++}

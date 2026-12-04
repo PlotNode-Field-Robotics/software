@@ -1,0 +1,8 @@
+id = "product-no-main"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "product-no-main"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "`#![no_main]` in a product integration test: with a `main` symbol from a dependency it is a custom test harness without `harness = false`, which can answer the test list with any names and exit 0 (v2 review B3)."

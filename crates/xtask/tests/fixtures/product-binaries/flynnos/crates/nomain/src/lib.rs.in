@@ -1,0 +1,16 @@
+//! D-156 fixture: `#![no_main]` in a test program with libtest's harness
+//! (no `harness = false`). rustc then emits no `main`; the dependency's
+//! `#[no_mangle] main` takes its place and exits 0, and no test runs.
+
+#![no_main]
+
+use hostile_mainprov as _;
+
+pub fn one() -> u32 {
+    1
+}
+
+#[test]
+fn fails_but_never_runs() {
+    assert_eq!(one(), 2);
+}

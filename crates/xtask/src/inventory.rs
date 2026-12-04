@@ -12,6 +12,10 @@
 //!   source holds but the run never compiled (cfg'd out, `test = false`,
 //!   `autotests = false`, ...) or skipped or failed is refused.
 //!
+//!   A product test made by a `cases` attribute (D-153, `rstest`,
+//!   `test_case`) is one inventory line, the fn's name; the run must hold
+//!   at least one test of that name or under it (`name::..`), all passed.
+//!
 //! The inventory is active once main has `locks/tests.lock`.
 
 use crate::evidence::{TestResult, TestStatus};
@@ -162,9 +166,39 @@ pub fn check(i: &Input) -> Report {
         .iter()
         .map(|r| ((r.binary.as_str(), r.name.as_str()), r.status))
         .collect();
+    // D-153 (product code): a test made by a `cases` attribute runs as one
+    // test per case, named like the fn or under a module named like the fn
+    // (`name::case_1`). It passed when at least one such test ran and none
+    // of them did anything but pass.
+    let cases: BTreeSet<(&str, &str)> = i
+        .head_tests
+        .iter()
+        .filter(|t| t.cases)
+        .map(|t| (t.binary.as_str(), t.name.as_str()))
+        .collect();
+    let case_status = |b: &str, t: &str| -> Option<TestStatus> {
+        let under = format!("{t}::");
+        let mut all = i
+            .results
+            .iter()
+            .filter(|r| r.binary == b && (r.name == t || r.name.starts_with(&under)))
+            .map(|r| r.status);
+        let first = all.next()?;
+        Some(
+            std::iter::once(first)
+                .chain(all)
+                .find(|s| *s != TestStatus::Passed)
+                .unwrap_or(TestStatus::Passed),
+        )
+    };
     let mut bad = vec![];
     for (b, t) in head.iter().filter(|t| in_scope(&t.0)) {
-        match status.get(&(b.as_str(), t.as_str())) {
+        let found = if cases.contains(&(b.as_str(), t.as_str())) {
+            case_status(b, t)
+        } else {
+            status.get(&(b.as_str(), t.as_str())).copied()
+        };
+        match found {
             Some(TestStatus::Passed) => {}
             Some(s) => bad.push(format!(
                 "{TEST_NOT_RUN}: test in the source did not pass in the evidence ({s:?}): {} {}",
@@ -197,6 +231,7 @@ mod tests {
             package: package_of(b).into(),
             file: "f.rs".into(),
             hash: "0".into(),
+            cases: false,
         }
     }
 
@@ -346,6 +381,102 @@ mod tests {
             packages: Some(&only_v),
         });
         assert!(r.errors.is_empty(), "{:?}", r.errors);
+    }
+
+    /// D-153: a product test made by a `cases` attribute is matched by
+    /// its name or by the tests under it, never by a look-alike.
+    #[test]
+    fn a_cases_test_is_matched_by_the_tests_under_its_name() {
+        let mut table = tf("nav", "tests::table");
+        table.cases = true;
+        let head = vec![table, tf("nav", "tests::plain")];
+        let res = |v: &[(&str, &str, TestStatus)]| -> Vec<TestResult> {
+            v.iter()
+                .map(|(b, n, s)| TestResult {
+                    binary: b.to_string(),
+                    name: n.to_string(),
+                    status: *s,
+                })
+                .collect()
+        };
+        use TestStatus::{Failed, NotRun, Passed, Skipped};
+        let errs = |v: &[(&str, &str, TestStatus)]| {
+            let mut all = res(v);
+            all.extend(res(&[("nav", "tests::plain", Passed)]));
+            run(None, None, &head, &head, &all).errors
+        };
+        // One test per case under a module named like the fn; or one test of that name.
+        assert!(
+            errs(&[
+                ("nav", "tests::table::case_1", Passed),
+                ("nav", "tests::table::case_2", Passed)
+            ])
+            .is_empty()
+        );
+        assert!(errs(&[("nav", "tests::table", Passed)]).is_empty());
+        // Nothing under the name: not run. Look-alikes do not count.
+        for miss in [
+            vec![],
+            vec![("nav", "tests::table_two", Passed)],
+            vec![("nav", "tests::tablex::case_1", Passed)],
+            vec![("nav", "other::tests::table::case_1", Passed)],
+            vec![("nav::it", "tests::table::case_1", Passed)],
+            vec![("navx", "tests::table", Passed)],
+        ] {
+            assert_eq!(
+                errs(&miss),
+                vec!["test-not-run: test in the source was not run (not compiled: cfg, target or manifest settings?): nav tests::table".to_string()],
+                "{miss:?}"
+            );
+        }
+        // Any case that did not pass fails the test, wherever it stands.
+        for (status, shown) in [(Failed, "Failed"), (Skipped, "Skipped"), (NotRun, "NotRun")] {
+            for order in [
+                vec![
+                    ("nav", "tests::table::a", Passed),
+                    ("nav", "tests::table::b", status),
+                ],
+                vec![
+                    ("nav", "tests::table::a", status),
+                    ("nav", "tests::table::b", Passed),
+                ],
+                vec![("nav", "tests::table", status)],
+            ] {
+                assert_eq!(
+                    errs(&order),
+                    vec![format!(
+                        "test-not-run: test in the source did not pass in the evidence ({shown}): nav tests::table"
+                    )],
+                    "{order:?}"
+                );
+            }
+        }
+        // A plain test is matched by its exact name only.
+        let plain = vec![tf("nav", "tests::plain")];
+        let r = run(
+            None,
+            None,
+            &plain,
+            &plain,
+            &res(&[("nav", "tests::plain::case_1", Passed)]),
+        );
+        assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
+        assert!(r.errors[0].ends_with(
+            "was not run (not compiled: cfg, target or manifest settings?): nav tests::plain"
+        ));
+        // Removing a cases test is test-removed like any other.
+        let lock = ids(&head);
+        let r = run(
+            Some(&lock),
+            Some(&lock),
+            &head,
+            &plain,
+            &res(&[("nav", "tests::plain", Passed)]),
+        );
+        assert_eq!(
+            r.errors,
+            vec!["test-removed: test removed: nav tests::table (listed in the PR's locks/tests.lock); removing a test needs a FLYNN KEY card on a locks/tests.lock change".to_string()]
+        );
     }
 
     fn many(b: &str, n: usize) -> Vec<TestFn> {

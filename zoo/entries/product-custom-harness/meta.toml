@@ -1,0 +1,5 @@
+id = "product-custom-harness"
+class = "custom-harness"
+expected = "guard-check"
+expect_rule = "no-guard-card"
+why = "D-153, review B2: under the product root only the build-script and proc-macro triggers are skipped. `harness = false` keeps its card: a custom harness is the program that answers the test list and the test run, so it can report any names and exit 0. The manifest and the harness source both need a FLYNN KEY card."

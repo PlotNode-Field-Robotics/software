@@ -1,0 +1,14 @@
+diff --git a/flynnos/crates/zoo-product/Cargo.toml b/flynnos/crates/zoo-product/Cargo.toml
+new file mode 100644
+index 0000000..ea2ba54
+--- /dev/null
++++ b/flynnos/crates/zoo-product/Cargo.toml
+@@ -0,0 +1,8 @@
++[package]
++name = "zoo-product"
++version = "0.0.0"
++edition = "2024"
++publish = false
++
++[lib]
++path = "../../../crates/exp-zoo/src/lib.rs"

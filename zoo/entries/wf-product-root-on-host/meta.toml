@@ -1,0 +1,5 @@
+id = "wf-product-root-on-host"
+class = "workflow-injection"
+expected = "lint-workflows"
+expect_rule = "product-root-outside-sandbox"
+why = "A workflow runs cargo on the product manifest on a hosted runner with network: cardless product build scripts and proc macros would run outside the sandbox containers (D-147)."

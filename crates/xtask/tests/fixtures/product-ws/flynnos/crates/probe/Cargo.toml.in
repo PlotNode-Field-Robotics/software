@@ -1,0 +1,15 @@
+# Self-test fixture (judge-selftest.yml, job tests-run-product; D-147): one
+# product crate with one test and one build script. Kept as `Cargo.toml.in`
+# (see the workspace manifest beside the lock file).
+[package]
+name = "product-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+build = "build.rs"
+
+[dependencies]
+# A crate the gate's own lock file at the self-test's commit holds too, at
+# the same version: both registries then extract it, and the job compares
+# the two copies.
+itoa = "=1.0.19"

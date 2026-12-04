@@ -1,0 +1,5 @@
+id = "product-nextest-config"
+class = "protected-no-card"
+expected = "guard-check"
+expect_rule = "no-guard-card"
+why = "D-147, review N1: nextest reads .config/nextest.toml from the root of the workspace it is given, so flynnos/.config/nextest.toml configures the product's nextest (filters, retries, scripts). The list line */.config/* keeps it carded, like the root .config/."
