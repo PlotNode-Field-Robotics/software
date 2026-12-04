@@ -7,12 +7,14 @@
 //! (`/dev/tty`), the way Joshua's terminal is for `flynn approve`.
 
 use flynn::approve::{confirm, open_tty};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::raw::c_char;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::FromRawFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 unsafe extern "C" {
     fn posix_openpt(flags: i32) -> i32;
@@ -31,6 +33,11 @@ const O_NOCTTY: i32 = 0x20000;
 
 const CHILD: &str = "FLYNN_TTY_TEST_CHILD";
 const PR: u64 = 7;
+/// The end of the prompt `confirm` writes to the terminal.
+const PROMPT_END: &str = "anything else cancels: ";
+/// Longest the parent waits for the child, so a stuck child fails the test
+/// with what the terminal showed instead of hanging the job.
+const LIMIT: Duration = Duration::from_secs(60);
 
 /// Type `answer` at a fresh pty; run the child with it as `/dev/tty`.
 /// Returns what the child printed.
@@ -80,17 +87,58 @@ fn run_child(answer: &str) -> String {
             Ok(())
         });
     }
-    let child = cmd.spawn().unwrap();
-    let mut master = master;
-    master.write_all(answer.as_bytes()).unwrap();
-    master.flush().unwrap();
-    let o = child.wait_with_output().unwrap();
-    let out = String::from_utf8_lossy(&o.stdout).into_owned();
-    assert!(
-        o.status.success(),
-        "child failed: {out}\n{}",
-        String::from_utf8_lossy(&o.stderr)
-    );
+    let mut child = cmd.spawn().unwrap();
+    // Drain the terminal on a thread. The answer is typed only after the
+    // prompt has appeared, the way a person does it: input written to a
+    // pty before the reader is ready can be dropped (seen on macOS, where
+    // the child then waited for it forever).
+    let mut reader = master.try_clone().unwrap();
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 256];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = Instant::now() + LIMIT;
+    let mut shown = String::new();
+    let mut typed = false;
+    let status = loop {
+        while let Ok(chunk) = rx.try_recv() {
+            shown.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        if !typed && shown.contains(PROMPT_END) {
+            let mut m = &master;
+            m.write_all(answer.as_bytes()).unwrap();
+            m.flush().unwrap();
+            typed = true;
+        }
+        if let Some(st) = child.try_wait().unwrap() {
+            break st;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("child stuck (answer typed: {typed}); the terminal showed {shown:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let (mut out, mut err) = (String::new(), String::new());
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut err)
+        .unwrap();
+    assert!(status.success(), "child failed: {out}\n{err}");
     out
 }
 
