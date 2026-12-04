@@ -31,7 +31,10 @@
 #            full run took about 30 min per shard; 120-min jobs, 110 min for
 #            cargo-mutants) so that a full run, or a diff night whose packages
 #            run mutates whole crates, finishes on free runners.
-#   verdict  always runs: checks each shard artifact names its own shard,
+#            The shards take the plan job's xtask (built once, its sha256
+#            recorded in the plan's outputs and checked before use, D-169).
+#   verdict  always runs (and builds its own xtask, so the marker is written
+#            even when the plan failed): checks each shard artifact names its own shard,
 #            then `xtask mutants-nightly` applies the judge's mutants rules
 #            (unchanged: a missed mutant or a timeout (D-058) not in
 #            locks/mutants-missed.lock, an unviable one not in
@@ -93,6 +96,7 @@ jobs:
       mode: ${{ steps.anchor.outputs.mode }}
       anchor: ${{ steps.anchor.outputs.anchor }}
       floor: ${{ steps.anchor.outputs.floor }}
+      xtask-sha256: ${{ steps.xtask.outputs.sha256 }}
     steps:
       # B2: only the branch main (a tag named `main` has the same bare
       # head_branch in the API; the judge also refuses its marker by `ref`).
@@ -105,10 +109,21 @@ jobs:
           fetch-depth: 0 # the anchor commit and the history to it
           persist-credentials: false
 
+      # D-169: built once per night, before any API data is read; the
+      # shards take this binary after checking the sha256 recorded here.
       - name: Build xtask
+        id: xtask
         run: |
           rustup show active-toolchain || rustup toolchain install
           cargo build --release --locked -p xtask
+          echo "sha256=$(sha256sum target/release/xtask | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-xtask
+          path: target/release/xtask
+          if-no-files-found: error
+          retention-days: 1
 
       - name: The last green night (API data; xtask decides)
         id: anchor
@@ -161,10 +176,23 @@ jobs:
           fetch-depth: 0 # the anchor commit, for the plan's diff
           persist-credentials: false
 
-      - name: Build xtask
+      # D-169: the plan job's xtask (same run, same commit), used only if
+      # its sha256 is the one recorded at build.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nightly-xtask
+          path: ${{ runner.temp }}/xt-dl
+
+      - name: The plan job's xtask, sha256-checked
+        env:
+          WANT: ${{ needs.plan.outputs.xtask-sha256 }}
         run: |
-          rustup show active-toolchain || rustup toolchain install
-          CARGO_TARGET_DIR="$RUNNER_TEMP/xt" cargo build --release --locked -p xtask
+          set -euo pipefail
+          [[ "$WANT" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the plan recorded no sha256 for xtask"; exit 1; }
+          f="$RUNNER_TEMP/xt-dl/xtask"
+          { [ -f "$f" ] && [ ! -L "$f" ]; } || { echo "::error::the plan's xtask is missing"; exit 1; }
+          [ "$(sha256sum -- "$f" | cut -d' ' -f1)" = "$WANT" ] || { echo "::error::the plan's xtask does not match the sha256 recorded at build"; exit 1; }
+          install -D -m 0555 "$f" "$RUNNER_TEMP/xt/release/xtask"
 
       # The judge's plan from the anchor (D-104), or the full run; the test
       # seed (D-056); the sealed mutants path (D-053, xtask mutants-run), as
