@@ -25,11 +25,12 @@ pub fn glob_match(pat: &str, path: &str) -> bool {
             pi += 1;
             si += 1;
         } else if pi < p.len() && p[pi] == b'*' {
-            star = Some(pi);
             mark = si;
             pi += 1;
+            // Where matching resumes after this star.
+            star = Some(pi);
         } else if let Some(st) = star {
-            pi = st + 1;
+            pi = st;
             mark += 1;
             si = mark;
         } else {
