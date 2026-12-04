@@ -463,6 +463,13 @@ fn corpus_model_and_space_refusals() {
     assert_eq!(refused(&x), "A: a model for REQ-P iff it has a space");
     let mut x = base.clone();
     x["reqs"][0].as_object_mut().unwrap().remove("space");
+    assert_eq!(refused(&x), "REQ-P: needs scenarios or a space");
+    // With scenarios but no space, a model is one too many.
+    x["reqs"][0]["scenarios"] =
+        serde_json::json!([{"id": "p.1", "text": "A permission is removed."}]);
+    for i in 0..3 {
+        x["readings"][i]["labels"] = serde_json::json!({"p.1": "no-approval"});
+    }
     assert_eq!(refused(&x), "A: a model for REQ-P iff it has a space");
     let mut x = base.clone();
     x["readings"][0]["models"]["REQ-Q"] = x["readings"][0]["models"]["REQ-P"].clone();
