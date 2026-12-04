@@ -52,6 +52,12 @@
 //! 6. Macros: a `macro_rules!` body that holds a test-making attribute is
 //!    checked like a test function; any other macro call whose arguments
 //!    hold one must be a `macro` entry.
+//! 7. Standard derive names through the crate's own paths: a `use` that
+//!    binds one of them from a path starting with `crate`, `self` or
+//!    `super` must name a struct, enum, trait or `macro_rules!` the same
+//!    crate defines, through modules it defines (`extern crate evil;` or
+//!    `use evil;` at the root, then `use crate::evil::PartialEq;`, is
+//!    refused). The scan follows the target's module tree for this.
 //!
 //! Also here: `#![no_main]` anywhere in product code (rule
 //! `product-no-main`).
@@ -732,6 +738,144 @@ pub fn check_file(allow: &Allow, file: &str, ts: &TokenStream) -> Result<(), Str
         }
     }
     Ok(())
+}
+
+/// Rule 7 of the module docs: what one crate (a target's module tree)
+/// defines, as the scan can see it: every module path (the root is the
+/// empty path), and the full path of every struct, enum, trait and
+/// `macro_rules!` written directly in a module (not in a fn body, an impl
+/// or a macro).
+#[derive(Debug, Default)]
+pub struct Defs {
+    mods: std::collections::BTreeSet<Vec<String>>,
+    items: std::collections::BTreeSet<Vec<String>>,
+}
+
+/// A keyword as written (`r#mod` is a name, not the keyword).
+fn keyword(t: Option<&TokenTree>, k: &str) -> bool {
+    matches!(t, Some(TokenTree::Ident(id)) if *id == k)
+}
+
+/// Adds what one file of module `modpath` defines to `defs`; inline
+/// modules are followed, other groups are not module scope.
+pub fn collect_defs(ts: &TokenStream, modpath: &[String], defs: &mut Defs) {
+    defs.mods.insert(modpath.to_vec());
+    let v: Vec<TokenTree> = ts.clone().into_iter().collect();
+    for (i, t) in v.iter().enumerate() {
+        let Some(TokenTree::Ident(name)) = v.get(i + 1) else {
+            continue;
+        };
+        let mut path = modpath.to_vec();
+        path.push(ident_name(name));
+        if keyword(Some(t), "mod") {
+            if let Some(TokenTree::Group(g)) = v.get(i + 2)
+                && g.delimiter() == Delimiter::Brace
+            {
+                collect_defs(&g.stream(), &path, defs);
+            }
+            defs.mods.insert(path);
+        } else if ["struct", "enum", "trait"]
+            .iter()
+            .any(|k| keyword(Some(t), k))
+        {
+            defs.items.insert(path);
+        }
+    }
+    for (i, t) in v.iter().enumerate() {
+        if keyword(Some(t), "macro_rules")
+            && is_punct(v.get(i + 1), '!')
+            && let Some(TokenTree::Ident(n)) = v.get(i + 2)
+        {
+            let mut path = modpath.to_vec();
+            path.push(ident_name(n));
+            defs.items.insert(path);
+        }
+    }
+}
+
+/// A `use` that binds a standard derive's name through the crate's own
+/// path (`crate`, `self`, `super`): the module it is written in, the
+/// imported path and the bound name.
+pub type DeriveUse = (Vec<String>, Vec<String>, String);
+
+/// Every [`DeriveUse`] in one file of module `modpath`, at any depth (a fn
+/// body resolves `self` and `super` from its module; inline modules are
+/// followed).
+pub fn derive_uses(ts: &TokenStream, modpath: &[String], out: &mut Vec<DeriveUse>) {
+    let v: Vec<TokenTree> = ts.clone().into_iter().collect();
+    for (i, t) in v.iter().enumerate() {
+        match t {
+            TokenTree::Group(g) => {
+                let inline_mod = g.delimiter() == Delimiter::Brace
+                    && i >= 2
+                    && keyword(v.get(i - 2), "mod")
+                    && matches!(v.get(i - 1), Some(TokenTree::Ident(_)));
+                let mut inner = modpath.to_vec();
+                if inline_mod && let Some(TokenTree::Ident(n)) = v.get(i - 1) {
+                    inner.push(ident_name(n));
+                }
+                derive_uses(&g.stream(), &inner, out);
+            }
+            TokenTree::Ident(id) if *id == "use" && !is_punct(v.get(i + 1), '<') => {
+                let mut leaves = vec![];
+                use_leaves(&v[i + 1..], &[], &mut leaves);
+                for (path, name) in leaves {
+                    let own = path
+                        .first()
+                        .is_some_and(|f| ["crate", "self", "super"].contains(&f.as_str()));
+                    if let Some(n) = name.filter(|n| own && STD_DERIVES.contains(&n.as_str())) {
+                        out.push((modpath.to_vec(), path, n));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Does `path`, written in module `at`, name an item [`Defs`] holds: a
+/// `crate`, `self` or `super` start, then modules the crate defines, then
+/// the item?
+pub fn resolves_locally(defs: &Defs, at: &[String], path: &[String]) -> bool {
+    let (mut cur, mut rest) = match path.first().map(String::as_str) {
+        Some("crate") => (vec![], &path[1..]),
+        Some("self") => (at.to_vec(), &path[1..]),
+        Some("super") => (at.to_vec(), path),
+        _ => return false,
+    };
+    while rest.first().is_some_and(|s| s == "super") {
+        if cur.pop().is_none() {
+            return false;
+        }
+        rest = &rest[1..];
+    }
+    let Some((last, mods)) = rest.split_last() else {
+        return false;
+    };
+    for m in mods {
+        cur.push(m.clone());
+        if !defs.mods.contains(&cur) {
+            return false;
+        }
+    }
+    cur.push(last.clone());
+    defs.items.contains(&cur)
+}
+
+/// Rule 7: the first [`DeriveUse`] of one crate that does not resolve to
+/// one of its own items, as a refusal.
+pub fn check_derive_uses(defs: &Defs, uses: &[(String, DeriveUse)]) -> Result<(), String> {
+    match uses
+        .iter()
+        .find(|(_, (at, path, _))| !resolves_locally(defs, at, path))
+    {
+        Some((file, (_, path, name))) => Err(format!(
+            "{RULE}: {}: `use {}` binds the name `{name}` of a standard derive through a path the scan cannot see is a struct, enum, trait or macro defined in this crate (a re-export of another crate there would make `#[derive({name})]` run its derive); derive only Rust's own; refused",
+            truncate(file, 160),
+            truncate(&path.join("::"), 120)
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Rule 4 for one product manifest: no dependency renamed to a listed
@@ -2409,9 +2553,9 @@ mod tests {
             "use std::fmt::Debug;",
             "use ::core::hash::Hash;",
             "use alloc::{fmt::Debug, borrow::ToOwned};",
-            "use crate::m::PartialEq;",
-            "use self::m::Eq;",
-            "use super::Ord;",
+            "mod m {\n    pub struct PartialEq;\n}\nuse crate::m::PartialEq;",
+            "mod m {\n    pub trait Eq {}\n}\nuse self::m::Eq;",
+            "pub enum Ord {}\nmod t {\n    use super::Ord;\n}\n",
             "use evil::PartialEq as _;",
             "use evil::Debugx;",
             "use evil::Debug as Shown;",
@@ -2424,5 +2568,166 @@ mod tests {
             let r = lib(ok);
             assert!(r.is_ok(), "{ok}: {r:?}");
         }
+    }
+    /// Rule 7: a standard derive's name imported through the crate's own
+    /// paths must name an item the crate itself defines, through modules
+    /// it defines (a re-export of another crate there is refused).
+    #[test]
+    fn a_standard_derive_name_through_the_crate_path_must_be_a_local_item() {
+        let refused = |file: &str, path: &str, name: &str| {
+            format!(
+                "product-test-attribute: {file}: `use {path}` binds the name `{name}` of a standard derive through a path the scan cannot see is a struct, enum, trait or macro defined in this crate (a re-export of another crate there would make `#[derive({name})]` run its derive); derive only Rust's own; refused"
+            )
+        };
+        for (src, path, name) in [
+            (
+                "extern crate evil;\nuse crate::evil::PartialEq;\n",
+                "crate::evil::PartialEq",
+                "PartialEq",
+            ),
+            (
+                "use evil;\n#[cfg(test)]\nmod tests {\n    use crate::evil::PartialEq;\n}\n",
+                "crate::evil::PartialEq",
+                "PartialEq",
+            ),
+            (
+                "pub use evil::fmt;\nuse self::fmt::Debug;\n",
+                "self::fmt::Debug",
+                "Debug",
+            ),
+            (
+                "mod r {}\nmod m {\n    pub use super::r::Hash;\n}\n#[cfg(test)]\nmod tests {\n    use super::m::Hash;\n}\n",
+                "super::r::Hash",
+                "Hash",
+            ),
+            ("use super::Ord;\n", "super::Ord", "Ord"),
+            (
+                "extern crate evil;\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        use crate::evil::Eq;\n    }\n}\n",
+                "crate::evil::Eq",
+                "Eq",
+            ),
+            (
+                "fn f() {\n    struct Clone;\n}\nuse crate::Clone;\n",
+                "crate::Clone",
+                "Clone",
+            ),
+            (
+                "fn f() {\n    mod m {\n        pub struct Copy;\n    }\n}\nuse crate::m::Copy;\n",
+                "crate::m::Copy",
+                "Copy",
+            ),
+            (
+                "pub struct Debug;\nmod a {\n    mod b {\n        use super::Debug;\n    }\n}\n",
+                "super::Debug",
+                "Debug",
+            ),
+            (
+                "pub struct PartialOrd;\nuse crate::{evil::Fake as PartialOrd};\n",
+                "crate::evil::Fake",
+                "PartialOrd",
+            ),
+            (
+                "pub type Default = u8;\nuse crate::Default;\n",
+                "crate::Default",
+                "Default",
+            ),
+        ] {
+            assert_eq!(lib(src).unwrap_err(), refused(LIB, path, name), "{src}");
+        }
+        for ok in [
+            "pub struct PartialEq;\nuse crate::PartialEq;\n",
+            "pub enum Ord {}\nuse self::Ord as Ordered;\nuse crate::Ord;\n",
+            "mod a {\n    pub struct Debug;\n    mod b {\n        use super::Debug;\n    }\n}\n",
+            "pub trait Eq {}\nmod a {\n    mod b {\n        use super::super::Eq;\n        use self::super::super::Eq as E;\n    }\n}\n",
+            "macro_rules! Default {\n    () => {};\n}\nuse crate::Default;\n",
+            "#[cfg(test)]\nmod tests {\n    pub struct Hash;\n    #[test]\n    fn t() {\n        use self::Hash;\n    }\n}\n",
+            "use crate::m::Fake as NotADerive;\n",
+        ] {
+            let r = lib(ok);
+            assert!(r.is_ok(), "{ok}: {r:?}");
+        }
+        // Through a file module: its items are its module's.
+        let m = "flynnos/crates/nav/src/m.rs";
+        let r = scan_with(
+            &full(),
+            &[
+                (LIB, "mod m;\nuse crate::m::PartialEq;\n"),
+                (m, "pub struct PartialEq;\n"),
+            ],
+        );
+        assert!(r.is_ok(), "{r:?}");
+        let r = scan_with(
+            &full(),
+            &[
+                (LIB, "mod m;\nuse crate::m::inner::PartialEq;\n"),
+                (m, "pub mod inner {}\n"),
+            ],
+        );
+        assert_eq!(
+            r.unwrap_err(),
+            refused(LIB, "crate::m::inner::PartialEq", "PartialEq")
+        );
+        // Each target is its own crate: an integration test's `crate` is
+        // not the lib.
+        let it = "flynnos/crates/nav/tests/it.rs";
+        let r = scan_with(
+            &full(),
+            &[
+                (LIB, "pub struct PartialEq;\n"),
+                (it, "use crate::PartialEq;\n"),
+            ],
+        );
+        assert_eq!(r.unwrap_err(), refused(it, "crate::PartialEq", "PartialEq"));
+        // Gate code is not held to the product's list.
+        let r = scan(&tree(&[
+            (
+                "crates/g/Cargo.toml",
+                "[package]\nname = \"g\"\nversion = \"0.0.0\"\n",
+            ),
+            ("crates/g/src/lib.rs", "use crate::evil::PartialEq;\n"),
+        ]));
+        assert!(r.is_ok(), "{r:?}");
+        // The pieces.
+        let mut d = Defs::default();
+        collect_defs(
+            &toks(
+                "pub struct A; mod m { enum B {} trait C {} mod n; } macro_rules! D { () => {} } fn f() { struct E; } struct r#mod; r#mod x {}",
+            ),
+            &[],
+            &mut d,
+        );
+        let paths = |v: &[&str]| {
+            v.iter()
+                .map(|x| p(x))
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(d.items, paths(&["A", "D", "m::B", "m::C", "mod"]));
+        let mut mods = paths(&["m", "m::n"]);
+        mods.insert(vec![]);
+        assert_eq!(d.mods, mods);
+        assert!(resolves_locally(&d, &[], &p("crate::m::B")));
+        assert!(resolves_locally(&d, &p("m::n"), &p("super::C")));
+        assert!(resolves_locally(&d, &p("m"), &p("self::C")));
+        assert!(!resolves_locally(&d, &[], &p("crate")));
+        assert!(!resolves_locally(&d, &[], &p("crate::m")));
+        assert!(!resolves_locally(&d, &[], &p("crate::x::E")));
+        assert!(!resolves_locally(&d, &[], &p("m::B")));
+        assert!(!resolves_locally(&d, &p("m"), &p("super::super::A")));
+        let mut u = vec![];
+        derive_uses(
+            &toks(
+                "use crate::A as Clone; mod q { use self::{B, C as Eq}; fn f() { use super::Hash; } } use std::fmt::Debug; use crate::Debug as Shown; use<'a>;",
+            ),
+            &p("top"),
+            &mut u,
+        );
+        assert_eq!(
+            u,
+            [
+                (p("top"), p("crate::A"), "Clone".to_string()),
+                (p("top::q"), p("self::C"), "Eq".to_string()),
+                (p("top::q"), p("super::Hash"), "Hash".to_string()),
+            ]
+        );
     }
 }
