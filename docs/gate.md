@@ -901,14 +901,15 @@ full nights rarer; the floor already keeps them safe.
 
 `.github/workflows/mutants-product.yml` mutation-tests the product
 workspace (D-147 design, section 7) on main: on a schedule at 10:30 UTC,
-after the gate's 08:00 night has normally finished (it takes at most 4 of
-the org's 20 jobs even if a slow gate night overlaps), and by manual
-dispatch. Main's code only, no PR code, no secrets, read-only tokens.
+after the gate's 08:00 night has normally finished (its shards run at most
+2 at a time, so even beside a slow gate night 6 of the org's 20 jobs stay
+free), and by manual dispatch. Main's code only, no PR code, no secrets,
+read-only tokens. It runs on `refs/heads/main` only: job `plan` fails on
+any other ref, and the marker step refuses to write a marker there.
 
 **Watch-only (D-150).** Its marker is its own artifact,
-`mutants-product-marker` (last-run.json, the nightly's format, with its
-ref: a future reader must take one from `refs/heads/main` only). Nothing
-reads it: the judge's guard, `xtask mutants-fresh` and `rinzler-fresh` and
+`mutants-product-marker` (last-run.json, the nightly's format; never green
+when the plan failed). Nothing reads it: the judge's guard, `xtask mutants-fresh` and `rinzler-fresh` and
 SAILER's merge read only `mutants-nightly-marker` from
 `mutants-nightly.yml` (`flynn::rinzler::MUTANTS_ARTIFACT` and
 `MUTANTS_WORKFLOW`, by name; an xtask test pins that the product marker is
@@ -917,8 +918,9 @@ nights". It is for the owner to watch; making it count is a later, carded
 change.
 
 - **Plan** (`xtask mutants-product-plan`): main's tree read from git.
-  `mode=full` when it holds the product workspace; `mode=none` when it does
-  not: no shard runs, nothing is judged, the run succeeds.
+  `mode=full` when it holds the product workspace's `Cargo.toml` and
+  `Cargo.lock`; `mode=none` when it does not (it says why): no shard runs,
+  nothing is judged, the run succeeds.
 - **Shards** (4): `.github/actions/mutants-shard` with `workspace: product`,
   the whole product workspace, `--shard k/4`, through the same sealed
   mutants path and toolbox containers as the gate's shards (`xtask
@@ -936,9 +938,13 @@ change.
   relative to the product workspace, so every path is prefixed with the
   product root before it is keyed (S3). Missed and timed-out mutants not in
   `locks/product/mutants-missed.lock`, unviable ones not in
-  `locks/product/mutants-unviable.lock`, and missing or failing evidence are
-  listed in the job summary, misses as lines for the lock. Fixing a miss
-  with a test needs no card; accepting it (adding its line to the lock,
+  `locks/product/mutants-unviable.lock` whose unit has no caught mutant (the
+  gate's rule, `mutants::unpinned_unviable`), and missing or failing
+  evidence are listed in the job summary, misses as lines for the lock. The
+  verdict takes the plan's mode and refuses any but `full` or `none`; a
+  mode the tree does not give is a finding. `xtask mutants-lock --product`
+  writes both product locks from a product run's shard artifacts. Fixing a
+  miss with a test needs no card; accepting it (adding its line to the lock,
   under `locks/`) needs a card. The marker is written whatever happened;
   then any finding makes the run red.
 - **Self-test**: `judge-selftest.yml` jobs `mutants-product` and
@@ -946,6 +952,9 @@ change.
   made from `crates/xtask/tests/fixtures/product-mutants` (a known-weak
   test) and require exactly its one missed mutant, keyed under the product
   root.
+- **Known limit**: 4 shards, each with cargo-mutants capped at 110 minutes,
+  fit a small product workspace only; a large one needs more shards (a
+  carded change to the workflow).
 
 ## FLYNN KEY guard cards
 
