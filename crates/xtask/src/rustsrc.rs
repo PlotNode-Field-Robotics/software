@@ -1847,6 +1847,11 @@ struct Walker<'a> {
     allow: Option<testattr::Allow>,
     /// D-153: the `macro_rules!` names each walked file defines.
     local_macros: BTreeMap<String, Vec<String>>,
+    /// testattr rule 7, for the target being walked: what its product
+    /// crate defines, and each `use` of a standard derive's name through
+    /// its own paths (with the file it is in).
+    defs: testattr::Defs,
+    derive_uses: Vec<(String, testattr::DeriveUse)>,
 }
 
 impl Ctx {
@@ -1977,6 +1982,14 @@ impl Walker<'_> {
         {
             ctx.mod_bad =
                 testattr::bad_attr(allow, &f.attrs).map(|why| format!("file {}: {why}", ctx.file));
+        }
+        if ctx.allow(self).is_some() {
+            let ts = f.to_token_stream();
+            testattr::collect_defs(&ts, &ctx.modpath, &mut self.defs);
+            let mut uses = vec![];
+            testattr::derive_uses(&ts, &ctx.modpath, &mut uses);
+            self.derive_uses
+                .extend(uses.into_iter().map(|u| (ctx.file.clone(), u)));
         }
         if ctx.allow(self).is_some() && !self.local_macros.contains_key(&ctx.file) {
             let mut names = vec![];
@@ -2526,6 +2539,8 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
         test_includes: vec![],
         allow,
         local_macros: BTreeMap::new(),
+        defs: testattr::Defs::default(),
+        derive_uses: vec![],
     };
     for (pkg, m) in &manifests {
         for t in targets(tree, pkg, m) {
@@ -2560,6 +2575,9 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
                 mod_bad: None,
             };
             w.walk_file(ctx)?;
+            // testattr rule 7: each target is one crate.
+            let defs = std::mem::take(&mut w.defs);
+            testattr::check_derive_uses(&defs, &std::mem::take(&mut w.derive_uses))?;
         }
     }
     let scanned = std::mem::take(&mut w.scanned);

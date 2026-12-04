@@ -1,0 +1,8 @@
+id = "product-derive-import-through-crate-path"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "product-test-attribute"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "`extern crate zoo_macros;` at the crate root, then `use crate::zoo_macros::PartialEq;` in a product test module: the import starts with `crate`, but it reaches another crate's derive, so a plain `#[derive(PartialEq)]` there runs it. A standard derive's name may come through the crate's own paths only to an item the crate itself defines."

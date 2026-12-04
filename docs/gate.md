@@ -694,7 +694,10 @@ scan reads both workspaces from git as data. Rules:
   listed attribute needs no card; adding a line does. The same rule refuses
   rebinding a listed name: a `use` or `extern crate` that binds `test` or a
   listed or reserved crate root, or binds a standard derive's name from
-  outside `std`, `core`, `alloc` and the crate itself, a module named like
+  outside `std`, `core` and `alloc` (through `crate`, `self` or `super`
+  only to a struct, enum, trait or macro the scan sees the crate itself
+  define, through modules it defines: `extern crate evil;` then
+  `use crate::evil::PartialEq;` is refused), a module named like
   a crate root, `#[macro_use] extern crate`, external-crate glob imports
   into modules that hold tests, and in manifests a rename, `[patch]`,
   `[replace]` or non-crates.io source of a listed or reserved crate;
