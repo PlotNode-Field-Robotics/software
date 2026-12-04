@@ -354,6 +354,193 @@ pub enum ProductEvidence {
     Results(Vec<TestResult>),
 }
 
+/// Rule id (D-157 tripwire): a product test passed by exit status, but its
+/// captured output does not end with libtest's own success line.
+pub const PRODUCT_LIBTEST_LINE: &str = "product-libtest-line";
+
+/// From nextest JUnit XML with stored output: (classname, name) -> the text
+/// of the testcase's `<system-out>` (absent: none stored).
+pub fn parse_junit_outputs(xml: &str) -> Result<BTreeMap<(String, String), String>, String> {
+    let mut reader = Reader::from_str(xml);
+    let mut out = BTreeMap::new();
+    let mut case: Option<(String, String)> = None;
+    let mut text: Option<String> = None;
+    loop {
+        let ev = reader
+            .read_event()
+            .map_err(|e| format!("junit: bad XML: {e}"))?;
+        match ev {
+            Event::Start(ref e) if e.local_name().as_ref() == "testcase" => {
+                let (mut name, mut class) = (None, None);
+                for a in e.attributes() {
+                    let a = a.map_err(|e| format!("junit: bad attribute: {e}"))?;
+                    let val = a
+                        .normalized_value(XmlVersion::Implicit1_0)
+                        .map_err(|e| format!("junit: bad attribute value: {e}"))?
+                        .into_owned();
+                    match a.key.local_name().as_ref() {
+                        "name" => name = Some(val),
+                        "classname" => class = Some(val),
+                        _ => {}
+                    }
+                }
+                case = class.zip(name);
+            }
+            Event::Start(ref e) if case.is_some() && e.local_name().as_ref() == "system-out" => {
+                text = Some(String::new());
+            }
+            Event::Text(ref t) => {
+                if let Some(x) = text.as_mut() {
+                    x.push_str(&t.xml_content(XmlVersion::Implicit1_0));
+                }
+            }
+            Event::CData(ref t) => {
+                if let Some(x) = text.as_mut() {
+                    x.push_str(&t.xml_content(XmlVersion::Implicit1_0));
+                }
+            }
+            Event::GeneralRef(ref r) => {
+                if let Some(x) = text.as_mut() {
+                    let c = if r.is_char_ref() {
+                        r.resolve_char_ref().ok().flatten().map(String::from)
+                    } else {
+                        quick_xml::escape::resolve_predefined_entity(r).map(String::from)
+                    };
+                    x.push_str(&c.ok_or("junit: unknown entity in system-out")?);
+                }
+            }
+            Event::End(ref e) if e.local_name().as_ref() == "system-out" => {
+                if let (Some(k), Some(t)) = (case.clone(), text.take()) {
+                    out.insert(k, t);
+                }
+            }
+            Event::End(ref e) if e.local_name().as_ref() == "testcase" => case = None,
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// D-157: does a single test's captured output end with libtest's own
+/// success line? The last non-empty line must be `test result: ok. 1
+/// passed; 0 failed; 0 ignored; 0 measured; <n> filtered out; finished in
+/// ...`, and `running 1 test` must appear exactly once. A tripwire: a test
+/// that prints both lines itself and then ends the process is not caught.
+pub fn libtest_success(output: &str) -> bool {
+    const HEAD: &str = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ";
+    const TAIL: &str = " filtered out; finished in";
+    let last = output
+        .lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .rfind(|l| !l.trim().is_empty())
+        .unwrap_or("");
+    let line_ok = last.strip_prefix(HEAD).is_some_and(|rest| {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        digits > 0 && rest[digits..].starts_with(TAIL)
+    });
+    line_ok && output.matches("running 1 test").count() == 1
+}
+
+/// D-157: a product test that passed by exit status counts as passed only
+/// with libtest's own success line in its output; otherwise it becomes
+/// `Failed` and is named under [`PRODUCT_LIBTEST_LINE`].
+pub fn libtest_tripwire(
+    tests: &mut [TestResult],
+    outputs: &BTreeMap<(String, String), String>,
+) -> Vec<String> {
+    let mut bad = vec![];
+    for t in tests.iter_mut().filter(|t| t.status == TestStatus::Passed) {
+        let ok = outputs
+            .get(&(t.binary.clone(), t.name.clone()))
+            .is_some_and(|o| libtest_success(o));
+        if !ok {
+            t.status = TestStatus::Failed;
+            bad.push(format!(
+                "{}: {} {}: passed by its exit status, but its captured output does not end with libtest's own success line (D-157)",
+                PRODUCT_LIBTEST_LINE,
+                truncate(&t.binary, 80),
+                truncate(&t.name, 120)
+            ));
+        }
+    }
+    let n = bad.len();
+    let mut errs: Vec<String> = bad.into_iter().take(20).collect();
+    if n > 20 {
+        errs.push(format!("{PRODUCT_LIBTEST_LINE}: ... and {} more", n - 20));
+    }
+    errs
+}
+
+/// D-156: the inspection of the product's built test programs
+/// (`inspect.json`, written by main's xtask on the tests-run host).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Inspection {
+    Absent,
+    Unusable(String),
+    Report(crate::progcheck::Report),
+}
+
+/// Rule id of a refused or uninspected product test program (D-156).
+pub const PRODUCT_BINARY: &str = crate::progcheck::RULE;
+
+/// D-156: the inspection's refusals, and every product test binary of the
+/// report that was not inspected.
+fn inspection_errors(errs: &mut Vec<String>, p: &ProductCheck, ran: &BTreeSet<&str>) {
+    let (inspection, demanded) = (&p.inspection, p.demanded);
+    let r = match inspection {
+        Inspection::Absent => {
+            if demanded {
+                errs.push(format!(
+                    "{PRODUCT_BINARY}: the tree has a product workspace ({PRODUCT_ROOT}/) but the tests-run evidence holds no inspection of its test programs (D-156)"
+                ));
+            }
+            return;
+        }
+        Inspection::Unusable(e) => {
+            errs.push(format!(
+                "{PRODUCT_BINARY}: the inspection of the product test programs is unusable: {e}"
+            ));
+            return;
+        }
+        Inspection::Report(r) => r,
+    };
+    let mut bad = vec![];
+    for p in &r.programs {
+        for w in &p.refusals {
+            bad.push(format!(
+                "{}: {} (D-156)",
+                truncate(&p.binary_id, 80),
+                truncate(w, 300)
+            ));
+        }
+    }
+    let seen: BTreeSet<&str> = r.programs.iter().map(|p| p.binary_id.as_str()).collect();
+    // The binary list came from the build container (PR code ran there):
+    // it must match what the git scan knows, both ways.
+    for b in &seen {
+        if !p.packages.contains(package_of(b)) {
+            bad.push(format!(
+                "{}: in the run's binary list, but not a test program of a product package the source scan knows (D-156)",
+                truncate(b, 80)
+            ));
+        }
+    }
+    for b in p.expected.iter().filter(|b| !seen.contains(b.as_str())) {
+        bad.push(format!(
+            "{}: the source scan has tests in this product test program, but the run's binary list does not hold it (D-156)",
+            truncate(b, 80)
+        ));
+    }
+    for b in ran.difference(&seen) {
+        bad.push(format!(
+            "{}: the product report holds this test program, but it was not inspected (D-156)",
+            truncate(b, 80)
+        ));
+    }
+    capped(errs, PRODUCT_BINARY, bad);
+}
+
 /// What [`match_workspaces`] needs besides the two sets of results.
 pub struct ProductCheck<'a> {
     pub tree: ProductTree,
@@ -363,6 +550,9 @@ pub struct ProductCheck<'a> {
     /// or is the whole tree: product evidence is then required.
     pub demanded: bool,
     pub evidence: ProductEvidence,
+    pub inspection: Inspection,
+    /// Nextest binary ids of the product's tests in the judged tree (scan).
+    pub expected: &'a BTreeSet<String>,
 }
 
 /// The package a nextest binary id belongs to (`pkg`, `pkg::bin/name`).
@@ -407,7 +597,7 @@ pub fn match_workspaces(gate: &[TestResult], p: ProductCheck) -> (Vec<TestResult
     );
     let mut results: Vec<TestResult> = gate.iter().filter(|t| !is_product(t)).cloned().collect();
     if !p.tree.present {
-        if p.evidence != ProductEvidence::Absent {
+        if p.evidence != ProductEvidence::Absent || p.inspection != Inspection::Absent {
             errs.push(format!(
                 "{PRODUCT_EVIDENCE}: the tests-run evidence holds a product report, but the tree has no product workspace ({PRODUCT_ROOT}/)"
             ));
@@ -418,6 +608,17 @@ pub fn match_workspaces(gate: &[TestResult], p: ProductCheck) -> (Vec<TestResult
         errs.push(format!(
             "{PRODUCT_LOCK_MISSING}: the tree has a product workspace ({PRODUCT_ROOT}/) without a Cargo.lock at its root: the judge fetches and builds it --locked, so the lock file must be committed"
         ));
+    }
+    {
+        let ran: BTreeSet<&str> = match &p.evidence {
+            ProductEvidence::Results(t) => t
+                .iter()
+                .filter(|t| is_product(t))
+                .map(|t| t.binary.as_str())
+                .collect(),
+            _ => BTreeSet::new(),
+        };
+        inspection_errors(&mut errs, &p, &ran);
     }
     match p.evidence {
         ProductEvidence::Absent => {
@@ -784,11 +985,49 @@ mod tests {
         locked: false,
     };
 
+    /// The inspection tests-run writes when every product program passed it:
+    /// one entry per binary of the product report (none without a product).
+    fn clean_inspection(tree: ProductTree, evidence: &ProductEvidence) -> Inspection {
+        if !tree.present {
+            return Inspection::Absent;
+        }
+        let ids: BTreeSet<String> = match evidence {
+            ProductEvidence::Results(t) => t
+                .iter()
+                .filter(|t| ["prod", "prod-two"].contains(&package_of(&t.binary)))
+                .map(|t| t.binary.clone())
+                .collect(),
+            _ => BTreeSet::new(),
+        };
+        Inspection::Report(crate::progcheck::Report {
+            programs: ids
+                .into_iter()
+                .map(|binary_id| crate::progcheck::Inspected {
+                    binary_id,
+                    sha256: "0".repeat(64),
+                    refusals: vec![],
+                })
+                .collect(),
+            millis: 3,
+        })
+    }
+
     fn matched(
         gate: &[TestResult],
         tree: ProductTree,
         demanded: bool,
         evidence: ProductEvidence,
+    ) -> (Vec<TestResult>, Vec<String>) {
+        let inspection = clean_inspection(tree, &evidence);
+        matched_with(gate, tree, demanded, evidence, inspection)
+    }
+
+    fn matched_with(
+        gate: &[TestResult],
+        tree: ProductTree,
+        demanded: bool,
+        evidence: ProductEvidence,
+        inspection: Inspection,
     ) -> (Vec<TestResult>, Vec<String>) {
         match_workspaces(
             gate,
@@ -797,8 +1036,111 @@ mod tests {
                 packages: &pkgs(&["prod", "prod-two"]),
                 demanded,
                 evidence,
+                inspection,
+                expected: &BTreeSet::new(),
             },
         )
+    }
+
+    /// D-156: the inspection report is required with a product workspace;
+    /// each refusal and each uninspected program is refused by name.
+    #[test]
+    fn product_test_programs_must_be_inspected_and_accepted() {
+        use crate::progcheck::{Inspected, Report};
+        let ev =
+            || ProductEvidence::Results(vec![passed("prod", "t::p"), passed("prod-two::it", "q")]);
+        let report = |programs: Vec<(&str, Vec<&str>)>| {
+            Inspection::Report(Report {
+                programs: programs
+                    .into_iter()
+                    .map(|(id, r)| Inspected {
+                        binary_id: id.into(),
+                        sha256: "0".repeat(64),
+                        refusals: r.into_iter().map(String::from).collect(),
+                    })
+                    .collect(),
+                millis: 5,
+            })
+        };
+        let errs =
+            |demanded: bool, i: Inspection| matched_with(&[], WITH_LOCK, demanded, ev(), i).1;
+        assert_eq!(
+            errs(
+                true,
+                report(vec![("prod", vec![]), ("prod-two::it", vec![])])
+            ),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            errs(true, Inspection::Absent),
+            [
+                "product-binary: the tree has a product workspace (flynnos/) but the tests-run evidence holds no inspection of its test programs (D-156)"
+            ]
+        );
+        assert_eq!(errs(false, Inspection::Absent), Vec::<String>::new());
+        for demanded in [true, false] {
+            assert_eq!(
+                errs(demanded, Inspection::Unusable("x: bad JSON".into())),
+                [
+                    "product-binary: the inspection of the product test programs is unusable: x: bad JSON"
+                ]
+            );
+        }
+        assert_eq!(
+            errs(
+                true,
+                report(vec![
+                    (
+                        "prod",
+                        vec![
+                            "unexpected DT_NEEDED [\"libx.so\"]",
+                            "interpreter None is not the baseline's Some(\"/l\")"
+                        ]
+                    ),
+                    ("prod-two::it", vec![]),
+                ])
+            ),
+            [
+                "product-binary: prod: unexpected DT_NEEDED [\"libx.so\"] (D-156)",
+                "product-binary: prod: interpreter None is not the baseline's Some(\"/l\") (D-156)",
+            ]
+        );
+        // A program in the report that the inspection did not cover.
+        assert_eq!(
+            errs(true, report(vec![("prod", vec![])])),
+            [
+                "product-binary: prod-two::it: the product report holds this test program, but it was not inspected (D-156)"
+            ]
+        );
+        // Refused programs never ran: no report, but the inspection says why.
+        assert_eq!(
+            matched_with(
+                &[],
+                WITH_LOCK,
+                true,
+                ProductEvidence::Absent,
+                report(vec![("prod", vec!["entry point is not libtest's main: x"])])
+            )
+            .1,
+            [
+                "product-binary: prod: entry point is not libtest's main: x (D-156)",
+                "product-evidence: the tree has a product workspace (flynnos/) but the tests-run evidence holds no product report (its fetch or build did not finish)",
+            ]
+        );
+        // An inspection for a tree without a product workspace.
+        assert_eq!(
+            matched_with(
+                &[],
+                NO_PRODUCT,
+                true,
+                ProductEvidence::Absent,
+                report(vec![])
+            )
+            .1,
+            [
+                "product-evidence: the tests-run evidence holds a product report, but the tree has no product workspace (flynnos/)"
+            ]
+        );
     }
 
     #[test]
@@ -1094,5 +1436,166 @@ mod tests {
         let e = matched(&gate, NO_PRODUCT, true, ProductEvidence::Absent).1;
         assert_eq!(e.len(), 21);
         assert_eq!(e[20], "evidence-wrong-workspace: ... and 1 more");
+    }
+
+    // ---- D-157 tripwire.
+
+    const OK_OUT: &str = "\nrunning 1 test\ntest t::p ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n";
+
+    #[test]
+    fn libtests_own_success_line_is_required_strictly() {
+        assert!(libtest_success(OK_OUT));
+        assert!(libtest_success(&OK_OUT.replace('\n', "\r\n")));
+        // What the liar fixture prints (judge-selftest tests-run-product).
+        let fake_then_fail = "\nrunning 1 test\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\ntest t::f ... FAILED\n\nfailures:\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.11s\n";
+        assert!(!libtest_success(fake_then_fail));
+        assert!(!libtest_success("\nrunning 1 test\n"));
+        assert!(!libtest_success(""));
+        // Exactly one `running 1 test`.
+        assert!(!libtest_success(&format!("running 1 test\n{OK_OUT}")));
+        assert!(!libtest_success(
+            &OK_OUT.replace("running 1 test", "running 2 tests")
+        ));
+        // The line itself: every field, and digits before `filtered out`.
+        for (from, to) in [
+            ("1 passed", "2 passed"),
+            ("0 failed", "1 failed"),
+            ("0 ignored", "1 ignored"),
+            ("0 measured", "1 measured"),
+            ("4 filtered", "x filtered"),
+            ("4 filtered", " filtered"),
+            ("result: ok.", "result: ok"),
+            ("finished in", "finished"),
+            ("test result", " test result"),
+        ] {
+            assert!(!libtest_success(&OK_OUT.replace(from, to)), "{to}");
+        }
+        assert!(libtest_success(
+            &OK_OUT.replace("4 filtered", "1234 filtered")
+        ));
+        // Output after the line: it is no longer the last one.
+        assert!(!libtest_success(&format!("{OK_OUT}more\n")));
+        // The documented gap: a test that prints both lines itself and then
+        // ends the process with status 0 is not caught.
+        assert!(libtest_success(
+            "running 1 test\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n"
+        ));
+    }
+
+    #[test]
+    fn junit_outputs_are_read_per_testcase() {
+        let xml = "<testsuites><testsuite name=\"p\"><testcase name=\"a\" classname=\"p\"><system-out>x &lt;y&gt; &amp; &#65;\nz</system-out><system-err>e</system-err></testcase><testcase name=\"b\" classname=\"p\"/><testcase name=\"c\" classname=\"p\"><system-out><![CDATA[raw <x>]]></system-out></testcase><system-out>suite level</system-out></testsuite></testsuites>";
+        let o = parse_junit_outputs(xml).unwrap();
+        assert_eq!(
+            o,
+            BTreeMap::from([
+                (
+                    ("p".to_string(), "a".to_string()),
+                    "x <y> & A\nz".to_string()
+                ),
+                (("p".to_string(), "c".to_string()), "raw <x>".to_string()),
+            ])
+        );
+        assert!(parse_junit_outputs("<a><b></a>").is_err());
+        assert_eq!(
+            parse_junit_outputs(
+                "<testcase name=\"a\" classname=\"p\"><system-out>&nope;</system-out></testcase>"
+            )
+            .unwrap_err(),
+            "junit: unknown entity in system-out"
+        );
+    }
+
+    #[test]
+    fn a_pass_without_libtests_line_is_not_a_pass() {
+        let mut tests = vec![
+            passed("prod", "t::ok"),
+            passed("prod", "t::early"),
+            passed("prod", "t::silent"),
+            res("prod", "t::bad", TestStatus::Failed),
+        ];
+        let outputs = BTreeMap::from([
+            (
+                ("prod".to_string(), "t::ok".to_string()),
+                OK_OUT.to_string(),
+            ),
+            (
+                ("prod".to_string(), "t::early".to_string()),
+                "\nrunning 1 test\n".to_string(),
+            ),
+            (("prod".to_string(), "t::bad".to_string()), String::new()),
+        ]);
+        let errs = libtest_tripwire(&mut tests, &outputs);
+        let line = "passed by its exit status, but its captured output does not end with libtest's own success line (D-157)";
+        assert_eq!(
+            errs,
+            [
+                format!("product-libtest-line: prod t::early: {line}"),
+                format!("product-libtest-line: prod t::silent: {line}"),
+            ]
+        );
+        assert_eq!(
+            tests.iter().map(|t| t.status).collect::<Vec<_>>(),
+            [
+                TestStatus::Passed,
+                TestStatus::Failed,
+                TestStatus::Failed,
+                TestStatus::Failed
+            ]
+        );
+        let mut many: Vec<TestResult> = (0..22).map(|i| passed("prod", &format!("t{i}"))).collect();
+        let errs = libtest_tripwire(&mut many, &BTreeMap::new());
+        assert_eq!(errs.len(), 21);
+        assert_eq!(errs[20], "product-libtest-line: ... and 2 more");
+    }
+
+    /// D-156: the inspected binary list against the git scan, both ways.
+    #[test]
+    fn the_binary_list_must_match_the_scan() {
+        use crate::progcheck::{Inspected, Report};
+        let programs = |ids: &[&str]| {
+            Inspection::Report(Report {
+                programs: ids
+                    .iter()
+                    .map(|id| Inspected {
+                        binary_id: id.to_string(),
+                        sha256: "0".repeat(64),
+                        refusals: vec![],
+                    })
+                    .collect(),
+                millis: 1,
+            })
+        };
+        let expected: BTreeSet<String> = ["prod".to_string(), "prod-two::it".to_string()].into();
+        let check = |ids: &[&str]| {
+            match_workspaces(
+                &[],
+                ProductCheck {
+                    tree: WITH_LOCK,
+                    packages: &pkgs(&["prod", "prod-two"]),
+                    demanded: true,
+                    evidence: ProductEvidence::Results(vec![passed("prod", "t::p")]),
+                    inspection: programs(ids),
+                    expected: &expected,
+                },
+            )
+            .1
+        };
+        assert_eq!(
+            check(&["prod", "prod-two::it", "prod-two::bin/x"]),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            check(&["prod", "prod-two::it", "gate::bin/x"]),
+            [
+                "product-binary: gate::bin/x: in the run's binary list, but not a test program of a product package the source scan knows (D-156)"
+            ]
+        );
+        assert_eq!(
+            check(&["prod"]),
+            [
+                "product-binary: prod-two::it: the source scan has tests in this product test program, but the run's binary list does not hold it (D-156)"
+            ]
+        );
     }
 }

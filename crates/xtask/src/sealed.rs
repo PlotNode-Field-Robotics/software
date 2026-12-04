@@ -687,10 +687,19 @@ pub fn room_argv(s: &RoomSpec) -> Result<Vec<String>, String> {
 /// `.config/nextest.toml` (whose setup scripts would run on the host), keeps
 /// the store (and so `junit.xml`) in a host-only directory, and matches the
 /// `gate` profile the judge has always used.
-pub fn reader_config(store: &str) -> String {
+///
+/// D-157: for the product run (`outputs`), the JUnit report also keeps each
+/// passing test's captured output, which tests-check reads for libtest's own
+/// success line.
+pub fn reader_config(store: &str, outputs: bool) -> String {
     format!(
-        "[store]\ndir = {}\n\n[profile.gate]\nretries = 0\nfail-fast = false\nfailure-output = \"final\"\n\n[profile.gate.junit]\npath = \"junit.xml\"\n",
-        toml_string(store)
+        "[store]\ndir = {}\n\n[profile.gate]\nretries = 0\nfail-fast = false\nfailure-output = \"final\"\n\n[profile.gate.junit]\npath = \"junit.xml\"\n{}",
+        toml_string(store),
+        if outputs {
+            "store-success-output = true\nstore-failure-output = true\n"
+        } else {
+            ""
+        }
     )
 }
 
@@ -769,6 +778,82 @@ pub struct RunOpts {
     pub pass_env: Vec<(String, String)>,
     /// The workspace the build container's metadata must describe (D-147).
     pub workspace: Workspace,
+    /// D-156: the known-good test program the product's test programs are
+    /// compared with before any of them runs. Required for the product run,
+    /// refused for the gate run.
+    pub baseline: Option<PathBuf>,
+}
+
+/// The test programs of checked binaries metadata: (binary id, path).
+pub fn test_programs(text: &str) -> Result<Vec<(String, String)>, String> {
+    let v = parse(text, "binaries metadata")?;
+    let bins = v
+        .get("rust-binaries")
+        .and_then(Value::as_object)
+        .ok_or(format!("{RULE}: binaries metadata has no rust-binaries"))?;
+    Ok(bins
+        .iter()
+        .map(|(id, b)| {
+            let p = b.get("binary-path").and_then(Value::as_str).unwrap_or("");
+            (id.clone(), p.to_string())
+        })
+        .collect())
+}
+
+/// What [`inspect_product`] found: the log note, the report and the
+/// programs, which are checked again just before the room starts.
+type Inspection = (String, crate::progcheck::Report, Vec<(String, String)>);
+
+/// D-156: inspect the product's test programs (read, never run) against the
+/// baseline plus the carded `locks/product/startup-allow` of the sealed
+/// tree (D-158), and write `inspect.json` to `out`. `None` for the gate run.
+/// Refusals are errors: then no program of the product may run.
+fn inspect_product(o: &RunOpts, built: &str) -> Result<Option<Inspection>, Vec<String>> {
+    let one = |e: String| vec![e];
+    let baseline = match (o.workspace, &o.baseline) {
+        (Workspace::Product, Some(b)) => b,
+        (Workspace::Product, None) => {
+            return Err(one(format!(
+                "{RULE}: the product run needs --baseline (D-156: its test programs are inspected before any runs)"
+            )));
+        }
+        (Workspace::Gate, Some(_)) => {
+            return Err(one(format!(
+                "{RULE}: --baseline is for the product run only"
+            )));
+        }
+        (Workspace::Gate, None) => return Ok(None),
+    };
+    let programs = test_programs(built).map_err(one)?;
+    let allow = crate::progcheck::read_allow(Path::new(&o.src)).map_err(one)?;
+    let report = crate::progcheck::inspect(baseline, &allow, &programs).map_err(one)?;
+    mkdir(&o.out).map_err(one)?;
+    let f = o.out.join("inspect.json");
+    let text = serde_json::to_string(&report).map_err(|e| one(format!("{RULE}: {e}")))?;
+    std::fs::write(&f, text).map_err(|e| one(format!("{RULE}: {}: {e}", f.display())))?;
+    let note = format!(
+        "{}: inspected {} test program(s) in {} ms (D-156)",
+        crate::progcheck::RULE,
+        report.programs.len(),
+        report.millis
+    );
+    if !report.refused() {
+        return Ok(Some((note, report, programs)));
+    }
+    let mut errs = vec![note];
+    for p in &report.programs {
+        for w in &p.refusals {
+            errs.push(format!(
+                "{}: {}: {w}",
+                crate::progcheck::RULE,
+                truncate(&p.binary_id, 80)
+            ));
+        }
+    }
+    errs.push(format!(
+        "{RULE}: product test programs refused (D-156); none of them runs"
+    ));
+    Err(errs)
 }
 
 /// Read an untrusted regular file (no symlink), size-capped.
@@ -852,6 +937,11 @@ pub fn sealed_run(o: &RunOpts) -> Result<Vec<String>, Vec<String>> {
         run_label(o.workspace),
         o.room
     )];
+    // D-156: before the room exists, so a refused program never starts.
+    let inspected = inspect_product(o, &built)?;
+    if let Some((note, _, _)) = &inspected {
+        notes.push(note.clone());
+    }
 
     let (home, cwd, store) = (
         o.work.join("home"),
@@ -865,8 +955,11 @@ pub fn sealed_run(o: &RunOpts) -> Result<Vec<String>, Vec<String>> {
     std::fs::write(&binaries, clean)
         .map_err(|e| one(format!("{RULE}: {}: {e}", binaries.display())))?;
     let config = o.work.join("gate.toml");
-    std::fs::write(&config, reader_config(s(&store).map_err(one)?))
-        .map_err(|e| one(format!("{RULE}: {}: {e}", config.display())))?;
+    std::fs::write(
+        &config,
+        reader_config(s(&store).map_err(one)?, o.workspace == Workspace::Product),
+    )
+    .map_err(|e| one(format!("{RULE}: {}: {e}", config.display())))?;
 
     let _ = Command::new(&o.docker)
         .args(["rm", "--force", &o.room])
@@ -883,6 +976,10 @@ pub fn sealed_run(o: &RunOpts) -> Result<Vec<String>, Vec<String>> {
         cpus,
     })
     .map_err(one)?;
+    // D-156: the programs are still the bytes that were inspected.
+    if let Some((_, report, programs)) = &inspected {
+        crate::progcheck::verify_unchanged(report, programs)?;
+    }
     let _room = Room(&o.docker, &o.room);
     let st = Command::new(&o.docker)
         .args(&argv)
@@ -1104,6 +1201,7 @@ mod tests {
             out: d.join("out"),
             pass_env: vec![("GRID_TEST_SEED".into(), "ab".into())],
             workspace: Workspace::Gate,
+            baseline: None,
         }
     }
 
@@ -1752,13 +1850,69 @@ mod tests {
             {"manifest_path": format!("{root}/crates/p/Cargo.toml")}
         ]});
         std::fs::write(d.join("meta/cargo-metadata.json"), cm.to_string()).unwrap();
+        // D-156: no baseline, no run.
         assert_eq!(
-            sealed_run(&o).unwrap(),
+            sealed_run(&o).unwrap_err(),
             [
-                "sealed-run (product workspace): 2 test binaries, 1 packages; reader on the host, tests in room room-1",
-                "sealed-run: nextest run exit Some(0)"
+                "sealed-room: the product run needs --baseline (D-156: its test programs are inspected before any runs)"
             ]
         );
+        assert!(calls(&d, "docker").is_empty());
+        // The baseline and both programs are this test program: accepted,
+        // inspect.json written, then the run as before.
+        let exe = std::env::current_exe().unwrap();
+        for b in ["v-1", "w-1"] {
+            std::fs::copy(&exe, d.join("target/debug/deps").join(b)).unwrap();
+        }
+        o.baseline = Some(exe.clone());
+        let notes = sealed_run(&o).unwrap();
+        assert_eq!(
+            notes[0],
+            "sealed-run (product workspace): 2 test binaries, 1 packages; reader on the host, tests in room room-1"
+        );
+        assert!(
+            notes[1].starts_with("product-binary: inspected 2 test program(s) in ")
+                && notes[1].ends_with(" ms (D-156)"),
+            "{notes:?}"
+        );
+        assert_eq!(notes[2], "sealed-run: nextest run exit Some(0)");
+        let r: crate::progcheck::Report =
+            serde_json::from_str(&std::fs::read_to_string(o.out.join("inspect.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            r.programs
+                .iter()
+                .map(|p| (p.binary_id.as_str(), p.refusals.len()))
+                .collect::<Vec<_>>(),
+            [("v", 0), ("w", 0)]
+        );
+        // The product reader keeps passing tests' output (D-157).
+        let cfg = std::fs::read_to_string(o.work.join("gate.toml")).unwrap();
+        assert!(cfg.contains("store-success-output = true"), "{cfg}");
+        let started = calls(&d, "docker").len();
+        // A refused program: nothing starts, the report says why.
+        std::fs::write(d.join("target/debug/deps/w-1"), b"not a program").unwrap();
+        let e = sealed_run(&o).unwrap_err();
+        assert!(
+            e[0].starts_with("product-binary: inspected 2 test program(s)"),
+            "{e:?}"
+        );
+        assert_eq!(
+            e[1..],
+            [
+                "product-binary: w: cannot be read as a test program: not an ELF file",
+                "sealed-room: product test programs refused (D-156); none of them runs"
+            ]
+        );
+        assert_eq!(calls(&d, "docker").len(), started, "the room was started");
+        // A baseline for the gate run is refused; without one it inspects nothing.
+        o.workspace = Workspace::Gate;
+        assert_eq!(
+            inspect_product(&o, "{}").unwrap_err(),
+            ["sealed-room: --baseline is for the product run only"]
+        );
+        o.baseline = None;
+        assert!(inspect_product(&o, "{}").unwrap().is_none());
         // And that metadata is refused for a gate run.
         o.workspace = Workspace::Gate;
         let e = sealed_run(&o).unwrap_err();
@@ -1922,7 +2076,13 @@ mod tests {
 
     #[test]
     fn reader_config_and_args() {
-        let c = reader_config("/w/reader/store");
+        // D-157: only the product reader keeps passing tests' output.
+        let p: toml::Table = reader_config("/w/r", true).parse().unwrap();
+        let j = &p["profile"]["gate"]["junit"];
+        assert_eq!(j["store-success-output"].as_bool(), Some(true));
+        assert_eq!(j["store-failure-output"].as_bool(), Some(true));
+        let c = reader_config("/w/reader/store", false);
+        assert!(!c.contains("store-success-output"));
         let t: toml::Table = c.parse().unwrap();
         assert_eq!(t["store"]["dir"].as_str(), Some("/w/reader/store"));
         assert_eq!(t["profile"]["gate"]["retries"].as_integer(), Some(0));

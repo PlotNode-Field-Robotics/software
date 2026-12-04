@@ -131,6 +131,7 @@ impl Repo {
 
 const LOCK_MISSING: &str = "product-lock-missing: the tree has a product workspace (flynnos/) without a Cargo.lock at its root: the judge fetches and builds it --locked, so the lock file must be committed";
 const EVIDENCE_MISSING: &str = "product-evidence: the tree has a product workspace (flynnos/) but the tests-run evidence holds no product report (its fetch or build did not finish)";
+const INSPECT_MISSING: &str = "product-binary: the tree has a product workspace (flynnos/) but the tests-run evidence holds no inspection of its test programs (D-156)";
 
 #[test]
 fn a_tree_without_a_product_workspace_is_judged_as_before() {
@@ -190,7 +191,10 @@ fn a_product_workspace_needs_its_lock_file_and_its_own_report() {
     // No lock file: tests-run built nothing, so there is no report either.
     let o = r.check(&r.unlocked, &with);
     assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
-    assert_eq!(errors(&o), [LOCK_MISSING, EVIDENCE_MISSING]);
+    assert_eq!(
+        errors(&o),
+        [LOCK_MISSING, INSPECT_MISSING, EVIDENCE_MISSING]
+    );
     assert!(!o.stdout.contains("tests passed"), "{}", o.stdout);
     // The lock rule is the tree's state: it holds for a scoped check too.
     let o = r.check(&r.unlocked, &["--packages", "demo"]);
@@ -199,7 +203,7 @@ fn a_product_workspace_needs_its_lock_file_and_its_own_report() {
     for extra in [&with[..], &[]] {
         let o = r.check(&r.locked, extra);
         assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
-        assert_eq!(errors(&o), [EVIDENCE_MISSING]);
+        assert_eq!(errors(&o), [INSPECT_MISSING, EVIDENCE_MISSING]);
     }
     // A check scoped to gate packages (RINZLER's zoo) does not demand it.
     let o = r.check(&r.locked, &["--packages", "demo"]);
@@ -215,17 +219,56 @@ fn a_product_workspace_needs_its_lock_file_and_its_own_report() {
     assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
     assert_eq!(
         errors(&o),
-        [format!(
-            "product-evidence: product test evidence unusable: nextest list: bad JSON: {}",
-            serde_json::from_str::<serde_json::Value>("{").unwrap_err()
-        )]
+        [
+            INSPECT_MISSING.to_string(),
+            format!(
+                "product-evidence: product test evidence unusable: nextest list: bad JSON: {}",
+                serde_json::from_str::<serde_json::Value>("{").unwrap_err()
+            )
+        ]
     );
-    // A report without a test.
+    // A report without a test, with a clean inspection of nothing.
     put(&r.root, "ev/product/list.json", r#"{"rust-suites":{}}"#);
-    let o = r.check(&r.locked, &with);
+    let pi = r.f("ev/product/inspect.json");
+    put(
+        &r.root,
+        "ev/product/inspect.json",
+        r#"{"programs":[],"millis":1}"#,
+    );
+    let with_inspect = [&with[..], &["--product-inspect", pi.as_str()]].concat();
+    let o = r.check(&r.locked, &with_inspect);
     assert_eq!(
         errors(&o),
         ["product-evidence: product workspace: no tests"]
+    );
+    // D-156: refused programs, and one the scan does not know.
+    put(
+        &r.root,
+        "ev/product/inspect.json",
+        r#"{"programs":[{"binary_id":"evil","sha256":"00","refusals":["entry point is not libtest's main: x"]}],"millis":1}"#,
+    );
+    let o = r.check(&r.locked, &with_inspect);
+    assert_eq!(
+        errors(&o),
+        [
+            "product-binary: evil: entry point is not libtest's main: x (D-156)",
+            "product-binary: evil: in the run's binary list, but not a test program of a product package the source scan knows (D-156)",
+            "product-evidence: product workspace: no tests",
+        ]
+    );
+    // An inspection report that does not parse.
+    put(
+        &r.root,
+        "ev/product/inspect.json",
+        r#"{"programs":[],"extra":1}"#,
+    );
+    let o = r.check(&r.locked, &with_inspect);
+    assert!(
+        errors(&o)[0].starts_with(&format!(
+            "product-binary: the inspection of the product test programs is unusable: {pi}: bad JSON: unknown field `extra`"
+        )),
+        "{}",
+        o.stdout
     );
     let _ = std::fs::remove_dir_all(&r.root);
 }
@@ -253,7 +296,10 @@ fn a_report_counts_for_its_own_workspace_only() {
     assert_eq!(
         errors(&o),
         [
+            "product-libtest-line: demo tests::adds: passed by its exit status, but its captured output does not end with libtest's own success line (D-157)",
+            INSPECT_MISSING,
             "evidence-wrong-workspace: the product run reports a test of demo, which is not a product package: demo tests::adds (a workspace's tests count only from its own run)",
+            "product-evidence: product workspace: test not passed (Failed): demo tests::adds",
             "test-not-run: test in the source was not run (not compiled: cfg, target or manifest settings?): demo tests::adds",
         ]
     );
@@ -296,5 +342,98 @@ fn sealed_run_takes_the_product_flag() {
     // Not a flag of any other command.
     let o = xtask(&["check-ignored", "--product"]);
     assert_eq!(o.code, Some(2), "{}{}", o.stdout, o.stderr);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// D-156: `inspect-programs` reads programs against a baseline (here the
+/// xtask program itself, a Rust program but not a libtest one).
+#[test]
+fn inspect_programs_reports_each_program() {
+    let d = flynn_testkit::tempdir("xt-pw-inspect");
+    let x = env!("CARGO_BIN_EXE_xtask");
+    let o = xtask(&["inspect-programs", "--baseline", x, x]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout
+            .starts_with("inspect-programs: 1 program(s) read in "),
+        "{}",
+        o.stdout
+    );
+    let text = put(&d, "text", "not a program");
+    let o = xtask(&[
+        "inspect-programs",
+        "--baseline",
+        x,
+        "--tree",
+        d.to_str().unwrap(),
+        x,
+        &text,
+    ]);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains(&format!(
+            "::error title=xtask inspect-programs::product-binary: {text}: cannot be read as a test program: not an ELF file"
+        )),
+        "{}",
+        o.stdout
+    );
+    assert!(
+        !o.stdout.contains(&format!("product-binary: {x}:")),
+        "{}",
+        o.stdout
+    );
+    let o = xtask(&["inspect-programs", "--baseline", &text, x]);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout
+            .contains("product-binary: baseline program: not an ELF file"),
+        "{}",
+        o.stdout
+    );
+    let o = xtask(&["inspect-programs", "--baseline", x]);
+    assert_eq!(o.code, Some(2), "{}{}", o.stdout, o.stderr);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// D-157: `product-results` counts a pass only with libtest's own line.
+#[test]
+fn product_results_apply_the_libtest_line_tripwire() {
+    let d = flynn_testkit::tempdir("xt-pw-results");
+    let list = put(
+        &d,
+        "list.json",
+        r#"{"rust-suites":{"p":{"status":"listed","testcases":{"ok":{"ignored":false,"filter-match":{"status":"matches"}},"early":{"ignored":false,"filter-match":{"status":"matches"}}}}}}"#,
+    );
+    let ok = "running 1 test\ntest ok ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n";
+    let junit = put(
+        &d,
+        "junit.xml",
+        &format!(
+            "<testsuites><testcase name=\"ok\" classname=\"p\"><system-out>{ok}</system-out></testcase><testcase name=\"early\" classname=\"p\"><system-out>running 1 test\n</system-out></testcase></testsuites>"
+        ),
+    );
+    let o = xtask(&["product-results", "--list", &list, "--junit", &junit]);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    assert_eq!(
+        o.stdout,
+        "p early Failed\np ok Passed\n::error title=xtask product-results::product-libtest-line: p early: passed by its exit status, but its captured output does not end with libtest's own success line (D-157)\n"
+    );
+    let o = xtask(&[
+        "product-results",
+        "--list",
+        d.join("none").to_str().unwrap(),
+        "--junit",
+        d.join("none2").to_str().unwrap(),
+    ]);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains("product-results: no product report"),
+        "{}",
+        o.stdout
+    );
+    put(&d, "list.json", "{");
+    let o = xtask(&["product-results", "--list", &list, "--junit", &junit]);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("nextest list: bad JSON"), "{}", o.stdout);
     let _ = std::fs::remove_dir_all(&d);
 }
