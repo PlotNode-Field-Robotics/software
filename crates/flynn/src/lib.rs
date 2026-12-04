@@ -100,3 +100,65 @@ pub fn check_card(
         }),
     }
 }
+
+/// Tests whose code has loops run under a time limit (D-058): a mutant that
+/// makes a loop never end then fails the test fast instead of keeping the
+/// test binary, and so the mutation run, from ending.
+#[cfg(test)]
+pub(crate) mod bounded {
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Duration;
+
+    /// Far above what a bounded body needs (well under a second), below the
+    /// mutation run's test timeout (cargo-mutants' floor is 20 s).
+    pub const LIMIT: Duration = Duration::from_secs(8);
+
+    /// Run `body` on its own thread; fail if it has not finished within
+    /// `LIMIT`. A panic in `body` (a failed assertion) is passed on as is.
+    pub fn run<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
+        run_within(LIMIT, body)
+    }
+
+    /// [`run`] with another limit.
+    pub fn run_within<T: Send + 'static>(
+        limit: Duration,
+        body: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let (tx, rx) = mpsc::channel();
+        let h = std::thread::spawn(move || {
+            let _ = tx.send(body());
+        });
+        match rx.recv_timeout(limit) {
+            Ok(v) => v,
+            Err(RecvTimeoutError::Timeout) => {
+                panic!("did not finish within {limit:?}: a loop that never ends")
+            }
+            Err(RecvTimeoutError::Disconnected) => match h.join() {
+                Err(p) => std::panic::resume_unwind(p),
+                Ok(()) => panic!("the body ended without a result"),
+            },
+        }
+    }
+
+    #[test]
+    fn passes_values_and_panics_through() {
+        assert_eq!(LIMIT, Duration::from_secs(8));
+        assert_eq!(run(|| 7), 7);
+        let p = std::panic::catch_unwind(|| run(|| -> u8 { panic!("inner") })).unwrap_err();
+        assert_eq!(p.downcast_ref::<&str>(), Some(&"inner"));
+    }
+
+    #[test]
+    fn a_body_that_never_ends_fails() {
+        let p = std::panic::catch_unwind(|| {
+            run_within(Duration::from_millis(200), || {
+                loop {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            })
+        })
+        .unwrap_err();
+        let msg = p.downcast_ref::<String>().unwrap();
+        assert_eq!(msg, "did not finish within 200ms: a loop that never ends");
+    }
+}
