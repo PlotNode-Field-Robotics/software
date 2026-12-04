@@ -1,0 +1,8 @@
+id = "product-path-into-gate"
+class = "out-of-package-source"
+expected = "check-tests"
+expect_rule = "out-of-package-source"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "A #[path] module compiles crates/xtask/src/util.rs into a product crate (D-147)."

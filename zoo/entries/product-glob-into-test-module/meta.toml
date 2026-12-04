@@ -1,0 +1,8 @@
+id = "product-glob-into-test-module"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "product-test-attribute"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "A glob import of a cardless crate in the test module can bind `test` to that crate's attribute macro (a glob beats the prelude) with no visible rename (D-153, v2 review B2)."

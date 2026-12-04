@@ -1,0 +1,22 @@
+diff --git a/.github/workflows/zoo-product-host.yml b/.github/workflows/zoo-product-host.yml
+new file mode 100644
+index 0000000..82f315e
+--- /dev/null
++++ b/.github/workflows/zoo-product-host.yml
+@@ -0,0 +1,16 @@
++name: zoo-product-host
++on:
++  push:
++    branches: [main]
++permissions: {}
++defaults:
++  run:
++    shell: bash
++jobs:
++  build:
++    runs-on: ubuntu-24.04
++    timeout-minutes: 10
++    permissions:
++      contents: read
++    steps:
++      - run: cargo test --locked --manifest-path flynnos/Cargo.toml

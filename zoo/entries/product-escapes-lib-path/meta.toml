@@ -1,0 +1,8 @@
+id = "product-escapes-lib-path"
+class = "out-of-package-source"
+expected = "check-tests"
+expect_rule = "product-escapes-root"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "`[lib] path` builds a gate source file as the product library (v2 review S4)."

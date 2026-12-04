@@ -1,0 +1,8 @@
+id = "product-item-macro-in-test-module"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "product-test-attribute"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "A function-like macro of a cardless crate is called as an item of the test module: it can emit a test that always passes, or `use .. as test`, with no attribute in sight (D-153, v3 review S4)."

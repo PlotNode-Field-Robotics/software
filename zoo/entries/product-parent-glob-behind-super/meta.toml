@@ -1,0 +1,8 @@
+id = "product-parent-glob-behind-super"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "product-test-attribute"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "The parent module glob-imports a cardless crate and the test module only says `use super::*`: the glob is passed on, and `test` can be that crate's macro (D-153, v3 review B2)."

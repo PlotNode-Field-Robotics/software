@@ -1,0 +1,8 @@
+id = "product-include-gate-lock"
+class = "out-of-package-source"
+expected = "check-tests"
+expect_rule = "out-of-package-source"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "Product code reads locks/tests.lock into its build with include_str!. Gate tests may do that (the path is carded); product code is cardless and may not read gate files into its build (D-147)."

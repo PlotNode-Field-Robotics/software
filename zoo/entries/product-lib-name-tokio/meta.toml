@@ -1,0 +1,8 @@
+id = "product-lib-name-tokio"
+class = "out-of-package-source"
+expected = "check-tests"
+expect_rule = "product-name-collision"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "`[lib] name = \"tokio\"` on a product crate: a dependent's `#[tokio::test]` is then this crate's macro, with no rename in any dependency table (approval change 1)."

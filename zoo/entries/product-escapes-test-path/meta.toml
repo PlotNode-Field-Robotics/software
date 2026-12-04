@@ -1,0 +1,8 @@
+id = "product-escapes-test-path"
+class = "out-of-package-source"
+expected = "check-tests"
+expect_rule = "product-escapes-root"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "`[[test]] path` runs a gate test file as a product test (v2 review S4)."
