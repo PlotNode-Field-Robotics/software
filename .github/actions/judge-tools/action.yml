@@ -13,7 +13,7 @@
 # step fails closed.
 #
 # No cargo cache is restored here: these jobs read PR data (E3: a same-ref
-# cache can be poisoned). Caches are warmed only in attest.yml.
+# cache can be poisoned). No workflow restores or saves a cache.
 #
 # Needs: the tree checked out, `contents: read`, `actions: read`.
 name: judge-tools
