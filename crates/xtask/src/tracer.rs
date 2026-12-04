@@ -11,8 +11,17 @@
 //! tag as `ID@rev <nextest binary id> <test name>`. `xtask ids-check`
 //! (watch-only: not part of `ci-ok`) refuses:
 //!
-//! - `tracer-malformed`: a line that starts `satisfies:` but is not exactly
-//!   `satisfies: <REQ ID> rev <N>`;
+//! - `tracer-malformed`: a doc line that mentions `satisfies` and a colon but
+//!   is not exactly `satisfies: <REQ ID> rev <N>` (`satisfies :`,
+//!   `- satisfies:`, a backticked tag, a wrong letter case);
+//! - `tracer-ambiguous`: the tagged test's (binary id, name) is held by more
+//!   than one fn in the source (twins under different cfgs), so a passing
+//!   result could belong to the other one;
+//! - `tracer-conditional`: the tagged fn, or a module around it, carries a
+//!   `cfg` other than plain `cfg(test)`, so whether it is built depends on
+//!   the build;
+//! - `tracer-ram-unclean`: `ram-check` has findings on `ram/` at the rev, so
+//!   the IDs cannot be trusted;
 //! - `tracer-phantom`: an ID that is not in `ram/`;
 //! - `tracer-stale-rev`: a rev that is not the REQ's current rev;
 //! - `tracer-req-not-live`: a REQ that is rejected, merged or tombstoned;
@@ -28,6 +37,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const LOCK: &str = "locks/ids.lock";
 pub const MALFORMED: &str = "tracer-malformed";
+pub const AMBIGUOUS: &str = "tracer-ambiguous";
+pub const CONDITIONAL: &str = "tracer-conditional";
+pub const RAM_UNCLEAN: &str = "tracer-ram-unclean";
 pub const PHANTOM: &str = "tracer-phantom";
 pub const STALE_REV: &str = "tracer-stale-rev";
 pub const NOT_LIVE: &str = "tracer-req-not-live";
@@ -74,9 +86,30 @@ pub fn parse_tag(line: &str) -> Result<(String, u32), String> {
 /// Every tag on the given tests (sorted, unique) and a message for every line
 /// that starts `satisfies:` but does not parse.
 pub fn collect(tests: &[TestFn]) -> (Vec<Tag>, Vec<String>) {
+    let mut held: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    for t in tests {
+        *held
+            .entry((t.binary.as_str(), t.name.as_str()))
+            .or_insert(0) += 1;
+    }
     let mut tags = BTreeSet::new();
     let mut bad = vec![];
-    for t in tests {
+    for t in tests.iter().filter(|t| !t.satisfies.is_empty()) {
+        let at = format!("{}: {}", truncate(&t.file, 120), truncate(&t.name, 120));
+        if held[&(t.binary.as_str(), t.name.as_str())] > 1 {
+            bad.push(format!(
+                "{AMBIGUOUS}: {at}: more than one fn is named {} in {} (twins under different cfgs?); a result could belong to the other",
+                truncate(&t.name, 120),
+                truncate(&t.binary, 80)
+            ));
+            continue;
+        }
+        if t.conditional {
+            bad.push(format!(
+                "{CONDITIONAL}: {at}: the fn or a module around it carries a cfg other than `cfg(test)`; tag a test that is always built"
+            ));
+            continue;
+        }
         for line in &t.satisfies {
             match parse_tag(line) {
                 Ok((id, rev)) => {
@@ -90,9 +123,7 @@ pub fn collect(tests: &[TestFn]) -> (Vec<Tag>, Vec<String>) {
                     });
                 }
                 Err(why) => bad.push(format!(
-                    "{MALFORMED}: {}: {}: {why}: `{}`",
-                    truncate(&t.file, 120),
-                    truncate(&t.name, 120),
+                    "{MALFORMED}: {at}: {why}: `{}`",
                     truncate(line, 120)
                 )),
             }
@@ -100,6 +131,15 @@ pub fn collect(tests: &[TestFn]) -> (Vec<Tag>, Vec<String>) {
     }
     bad.sort();
     (tags.into_iter().collect(), bad)
+}
+
+/// A `ram-check` finding is a tracer refusal: tags are judged against IDs
+/// that must first be sound.
+pub fn ram_errors(rep: &ram::Report) -> Vec<String> {
+    rep.findings
+        .iter()
+        .map(|f| format!("{RAM_UNCLEAN}: {f}"))
+        .collect()
 }
 
 /// The text of `locks/ids.lock`: the same bytes for the same tags.
@@ -234,6 +274,7 @@ mod tests {
             hash: "0".into(),
             cases,
             satisfies: lines.iter().map(|s| s.to_string()).collect(),
+            conditional: false,
         }
     }
 
@@ -497,7 +538,14 @@ mod tests {
             res("demo", "tests::other", TestStatus::Passed),
             res("demo::cli", "tests::t", TestStatus::Passed),
         ];
-        assert!(check(&one_tag(1), &[], &live, &other).linked.is_empty());
+        let r = check(&one_tag(1), &[], &live, &other);
+        assert!(r.linked.is_empty());
+        assert_eq!(r.errors.len(), 1);
+        assert!(
+            r.errors[0].starts_with("tracer-test-not-run: "),
+            "{:?}",
+            r.errors
+        );
         for s in [TestStatus::Failed, TestStatus::Skipped, TestStatus::NotRun] {
             let r = check(&one_tag(1), &[], &live, &[res("demo", "tests::t", s)]);
             assert!(r.linked.is_empty(), "{s:?}");
@@ -705,6 +753,190 @@ mod tests {
             r.errors[0].starts_with("tracer-test-not-run: ") && r.errors[0].contains("tests::gone"),
             "{:?}",
             r.errors
+        );
+    }
+
+    fn first_tests(src: &str) -> (Vec<Tag>, Vec<String>) {
+        collect(&scanned(src).tests)
+    }
+
+    /// Near misses are reported, never silently dropped (a dropped tag would
+    /// look like a test that satisfies nothing, and a "fixed" one would link).
+    #[test]
+    fn near_misses_are_malformed_and_prose_is_left_alone() {
+        let src = "\
+#[cfg(test)]
+mod tests {
+    /// satisfies : REQ-DEMO-0001 rev 1
+    #[test]
+    fn space_before_colon() {}
+
+    /// - satisfies: REQ-DEMO-0001 rev 1
+    #[test]
+    fn list_item() {}
+
+    /// `satisfies: REQ-DEMO-0001 rev 1`
+    #[test]
+    fn backticked() {}
+
+    /// Satisfies: REQ-DEMO-0001 rev 1
+    #[test]
+    fn capital() {}
+
+    /// This test satisfies the rule about parsing.
+    #[test]
+    fn prose() {}
+}
+";
+        let (tags, bad) = first_tests(src);
+        assert!(tags.is_empty(), "{tags:?}");
+        assert_eq!(bad.len(), 4, "{bad:?}");
+        for (b, name) in
+            bad.iter()
+                .zip(["backticked", "capital", "list_item", "space_before_colon"])
+        {
+            assert!(
+                b.starts_with(&format!(
+                    "tracer-malformed: crates/demo/src/lib.rs: tests::{name}: "
+                )),
+                "{b}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_twin_fn_makes_the_tag_ambiguous() {
+        let src = "\
+#[cfg(test)]
+mod tests {
+    /// satisfies: REQ-DEMO-0001 rev 1
+    #[test]
+    fn t() {}
+
+    #[cfg(unix)]
+    #[test]
+    fn t() {}
+}
+";
+        let (tags, bad) = first_tests(src);
+        assert!(tags.is_empty(), "{tags:?}");
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert!(
+            bad[0].starts_with("tracer-ambiguous: crates/demo/src/lib.rs: tests::t: "),
+            "{}",
+            bad[0]
+        );
+    }
+
+    #[test]
+    fn a_twin_test_module_makes_the_tag_ambiguous() {
+        let src = "\
+#[cfg(test)]
+mod tests {
+    /// satisfies: REQ-DEMO-0001 rev 1
+    #[test]
+    fn t() {}
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {}
+}
+";
+        let (tags, bad) = first_tests(src);
+        assert!(tags.is_empty(), "{tags:?}");
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert!(bad[0].starts_with("tracer-ambiguous: "), "{}", bad[0]);
+        // The same names with no tag on either are nobody's business.
+        let (tags, bad) = first_tests(&src.replace("    /// satisfies: REQ-DEMO-0001 rev 1\n", ""));
+        assert!((tags.is_empty() && bad.is_empty()), "{tags:?} {bad:?}");
+    }
+
+    #[test]
+    fn a_cfg_on_the_fn_or_a_module_around_it_refuses_the_tag() {
+        let on_fn = "\
+#[cfg(test)]
+mod tests {
+    /// satisfies: REQ-DEMO-0001 rev 1
+    #[cfg(unix)]
+    #[test]
+    fn t() {}
+}
+";
+        let on_mod = "\
+#[cfg(feature = \"x\")]
+mod tests {
+    /// satisfies: REQ-DEMO-0001 rev 1
+    #[test]
+    fn t() {}
+}
+";
+        let deep = "\
+mod outer {
+    #[cfg(all(test, unix))]
+    mod tests {
+        /// satisfies: REQ-DEMO-0001 rev 1
+        #[test]
+        fn t() {}
+    }
+}
+";
+        for src in [on_fn, on_mod, deep] {
+            let (tags, bad) = first_tests(src);
+            assert!(tags.is_empty(), "{src}: {tags:?}");
+            assert_eq!(bad.len(), 1, "{src}: {bad:?}");
+            assert!(bad[0].starts_with("tracer-conditional: "), "{}", bad[0]);
+        }
+        // Plain cfg(test) around it is the normal case.
+        let (tags, bad) = first_tests(
+            SRC.split("\n    /// satisfies: REQ-DEMO-0001\n")
+                .next()
+                .unwrap(),
+        );
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(tags.len(), 2);
+    }
+
+    /// The lock does not depend on the order files or tests are found in.
+    #[test]
+    fn the_lock_is_the_same_from_a_shuffled_independently_built_scan() {
+        let files = [
+            ("crates/demo/Cargo.toml", MANIFEST),
+            ("crates/demo/src/lib.rs", SRC),
+            (
+                "crates/other/Cargo.toml",
+                "[package]\nname = \"other\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+            ),
+            (
+                "crates/other/src/lib.rs",
+                "/// satisfies: REQ-DEMO-0009 rev 2\n#[test]\nfn z() {}\n/// satisfies: REQ-DEMO-0008 rev 1\n#[test]\nfn a() {}\n",
+            ),
+        ];
+        let mut reversed = files;
+        reversed.reverse();
+        let a = rustsrc::scan(&tree(&files)).unwrap();
+        let b = rustsrc::scan(&tree(&reversed)).unwrap();
+        let mut shuffled = b.tests.clone();
+        shuffled.reverse();
+        shuffled.rotate_left(2);
+        let want = format_lock(&collect(&a.tests).0);
+        assert_eq!(format_lock(&collect(&b.tests).0), want);
+        assert_eq!(format_lock(&collect(&shuffled).0), want);
+        assert!(want.contains("REQ-DEMO-0008@1 other a\n"), "{want}");
+    }
+
+    #[test]
+    fn a_ram_finding_is_a_tracer_refusal() {
+        let mut rep = ram::Report::default();
+        assert!(ram_errors(&rep).is_empty());
+        rep.findings.push(ram::Finding {
+            rule: ram::CHAIN,
+            file: "000001-REQ-DEMO-0001.ram".into(),
+            msg: "prev is wrong".into(),
+        });
+        assert_eq!(
+            ram_errors(&rep),
+            vec!["tracer-ram-unclean: ram-chain: ram/000001-REQ-DEMO-0001.ram: prev is wrong"]
         );
     }
 }

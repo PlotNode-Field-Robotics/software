@@ -156,11 +156,13 @@ const USAGE: &str = "usage: xtask <command> [options]
                  `/// satisfies: <REQ ID> rev <N>` doc comment on a test of either workspace,
                  `ID@rev <binary id> <test name>`, sorted; same source, same bytes. A malformed
                  tag is refused)
-  ids-check --git-dir DIR --rev SHA --ram-dir DIR --lock F --list LIST.json --junit JUNIT.xml
+  ids-check --git-dir DIR --rev SHA --work DIR --list LIST.json --junit JUNIT.xml
               [--product-list LIST.json --product-junit JUNIT.xml] [--product-inspect INSPECT.json]
-                (the tags against ram/ and this run's evidence: rules tracer-malformed,
-                 tracer-phantom, tracer-stale-rev, tracer-req-not-live, tracer-test-not-run,
-                 tracer-lock-stale. A tag links only when its test ran and passed. Watch-only:
+                (the tags at that commit against its ram/ and locks/ids.lock (both read from
+                 the commit into --work, a new or empty directory) and this run's evidence:
+                 rules tracer-ram-unclean (ram-check has findings), tracer-malformed,
+                 tracer-ambiguous, tracer-conditional, tracer-phantom, tracer-stale-rev,
+                 tracer-req-not-live, tracer-test-not-run, tracer-lock-stale. A tag links only when its test ran and passed. Watch-only:
                  not part of ci-ok)
   derezz-plan --graphql REFS.json --now YYYY-MM-DDTHH:MM:SSZ --max-age-days N --delete-out F --stale-out F
   sealed-run --nextest BIN --image IMG@sha256:.. --room NAME --src DIR --target DIR [--target-src DIR]
@@ -1326,8 +1328,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             let known = [
                 "git-dir",
                 "rev",
-                "ram-dir",
-                "lock",
+                "work",
                 "list",
                 "junit",
                 "product-list",
@@ -1336,12 +1337,27 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             ];
             usage(a.only(&known, 0))?;
             let (git_dir, rev) = (a.get("git-dir")?, a.sha("rev")?);
-            let ram_dir = ram::read_dir(Path::new(a.get("ram-dir")?))?;
-            let committed = match std::fs::read_to_string(a.get("lock")?) {
-                Ok(t) => Some(t),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                Err(e) => return Err(format!("{}: {e}", a.get("lock")?).into()),
+            // ram/ and the committed lock are read from the commit, as data,
+            // like the source (never from a path in a checkout).
+            let work = Path::new(a.get("work")?);
+            gitscan::export_tree(git_dir, rev.as_str(), &["ram", tracer::LOCK], work)?;
+            let ram_dir = if work.join("ram").is_dir() {
+                ram::read_dir(&work.join("ram"))?
+            } else {
+                BTreeMap::new()
             };
+            let committed = std::fs::read_to_string(work.join(tracer::LOCK)).ok();
+            // The IDs must be sound before tags are judged against them.
+            let opts = ram::Options {
+                today: "9999-12-31",
+                reverify_all: false,
+            };
+            let ram_rep = ram::check(&ram_dir, &BTreeMap::new(), opts, &ram::NoVerifierYet);
+            let unclean = tracer::ram_errors(&ram_rep);
+            if !unclean.is_empty() {
+                return Err(Fail::Check(unclean));
+            }
+            let items = ram_rep.items;
             // The evidence is read as check-tests reads it: each workspace's
             // results count for its own packages only.
             let evidence = read_test_evidence(a.get("list")?, a.get("junit")?);
@@ -1381,13 +1397,6 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 },
             );
             errs.extend(e);
-            // Only the replayed items are used here; `ram-check` judges the
-            // records themselves. The date matters only to its stale check.
-            let opts = ram::Options {
-                today: "9999-12-31",
-                reverify_all: false,
-            };
-            let items = ram::check(&ram_dir, &BTreeMap::new(), opts, &ram::NoVerifierYet).items;
             let (tags, bad) = tracer::collect(&head.scan.tests);
             let rep = tracer::check(&tags, &bad, &items, &results);
             errs.extend(tracer::lock_errors(committed.as_deref(), &tags));

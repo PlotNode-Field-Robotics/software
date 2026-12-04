@@ -197,3 +197,26 @@ from: IDEA-TOWER-0001
 - A CARD record carries no `card`. Ops that need a card are accepted by the
   writer only if `ram-check` accepts them, so until the approval envelope
   exists (slice S5) only proposals seal.
+
+## 9. The tracer: tags, `ids.lock`, `ids-check` (S2)
+
+A test names the REQ revision it checks with a doc comment, read with `syn`
+from the tests the inventory sees (both workspaces):
+`/// satisfies: REQ-TOWER-0007 rev 2`. `xtask ids-lock` writes `locks/ids.lock`,
+one line per tag, `ID@rev <nextest binary id> <test name>`, sorted. `xtask
+ids-check` (watch-only) reads `ram/` and the lock from the commit and refuses:
+`tracer-ram-unclean` (ram-check has findings), `tracer-malformed` (any doc line
+with `satisfies` and a colon that is not exactly the tag), `tracer-ambiguous`
+(two fns share the test's binary id and name), `tracer-conditional` (a `cfg`
+other than plain `cfg(test)` on the fn or a module around it), `tracer-phantom`,
+`tracer-stale-rev`, `tracer-req-not-live`, `tracer-test-not-run` (the test
+did not run and pass in this run's evidence) and `tracer-lock-stale`.
+
+What a link means, and does not:
+- A tag links a REQ to a test that ran and passed in this run. It does not
+  show the test checks anything: the tracer cannot catch a trivially passing
+  test. That is the job of requirement-anchored mutation (build-gate-tower.md
+  section 5.2, a nightly feature) and of card review.
+- Proposed and deferred REQs link too, on purpose: a tag may come before the
+  REQ is accepted. Only rejected, merged and tombstoned REQs refuse a tag.
+- A tag on code that is not a test is ignored.
