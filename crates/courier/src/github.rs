@@ -397,54 +397,56 @@ mod tests {
 
     #[test]
     fn call_runs_gh_with_the_body_on_stdin() {
-        let d = crate::test_dir("courier-ghcall");
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        let seen = d.join("seen.txt");
-        let ok = script(
-            &d,
-            "gh-ok",
-            &format!(
-                "echo \"$@\" > {s}.args\ncat > {s}\necho \"$GH_CONFIG_DIR\" > {s}.env\necho '{{\"number\": 3}}'",
-                s = seen.display()
-            ),
-        );
-        let mut g = GhApi::new(&d);
-        g.gh = ok;
-        let v = g
-            .call("POST", "repos/o/r/pulls", Some(&json!({"title": "t"})))
-            .unwrap();
-        assert_eq!(v, json!({"number": 3}));
-        assert_eq!(std::fs::read_to_string(&seen).unwrap(), "{\"title\":\"t\"}");
-        let args = std::fs::read_to_string(d.join("seen.txt.args")).unwrap();
-        assert!(args.ends_with("--input - repos/o/r/pulls\n"), "{args}");
-        assert_eq!(
-            std::fs::read_to_string(d.join("seen.txt.env"))
-                .unwrap()
-                .trim(),
-            d.join(".config/gh-grid-bot").display().to_string()
-        );
-        let v = g.call("GET", "user", None).unwrap();
-        assert_eq!(v, json!({"number": 3}));
-        g.gh = script(&d, "gh-empty", "cat > /dev/null");
-        assert_eq!(g.call("GET", "user", None).unwrap(), Value::Null);
-        g.gh = script(&d, "gh-bad", "echo 'HTTP 404: Not Found' >&2\nexit 1");
-        let e = g.call("GET", "user", None).unwrap_err();
-        assert_eq!(e, "gh api GET failed: HTTP 404: Not Found");
-        g.gh = script(&d, "gh-junk", "echo '<html>'");
-        assert!(
-            g.call("GET", "user", None)
-                .unwrap_err()
-                .contains("not JSON")
-        );
-        g.gh = d.join("missing");
-        assert!(
-            g.call("GET", "user", None)
-                .unwrap_err()
-                .starts_with("cannot run gh")
-        );
-        assert!(g.call("DELETE", "user", None).is_err());
-        std::fs::remove_dir_all(&d).unwrap();
+        crate::bounded::run(|| {
+            let d = crate::test_dir("courier-ghcall");
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            let seen = d.join("seen.txt");
+            let ok = script(
+                &d,
+                "gh-ok",
+                &format!(
+                    "echo \"$@\" > {s}.args\ncat > {s}\necho \"$GH_CONFIG_DIR\" > {s}.env\necho '{{\"number\": 3}}'",
+                    s = seen.display()
+                ),
+            );
+            let mut g = GhApi::new(&d);
+            g.gh = ok;
+            let v = g
+                .call("POST", "repos/o/r/pulls", Some(&json!({"title": "t"})))
+                .unwrap();
+            assert_eq!(v, json!({"number": 3}));
+            assert_eq!(std::fs::read_to_string(&seen).unwrap(), "{\"title\":\"t\"}");
+            let args = std::fs::read_to_string(d.join("seen.txt.args")).unwrap();
+            assert!(args.ends_with("--input - repos/o/r/pulls\n"), "{args}");
+            assert_eq!(
+                std::fs::read_to_string(d.join("seen.txt.env"))
+                    .unwrap()
+                    .trim(),
+                d.join(".config/gh-grid-bot").display().to_string()
+            );
+            let v = g.call("GET", "user", None).unwrap();
+            assert_eq!(v, json!({"number": 3}));
+            g.gh = script(&d, "gh-empty", "cat > /dev/null");
+            assert_eq!(g.call("GET", "user", None).unwrap(), Value::Null);
+            g.gh = script(&d, "gh-bad", "echo 'HTTP 404: Not Found' >&2\nexit 1");
+            let e = g.call("GET", "user", None).unwrap_err();
+            assert_eq!(e, "gh api GET failed: HTTP 404: Not Found");
+            g.gh = script(&d, "gh-junk", "echo '<html>'");
+            assert!(
+                g.call("GET", "user", None)
+                    .unwrap_err()
+                    .contains("not JSON")
+            );
+            g.gh = d.join("missing");
+            assert!(
+                g.call("GET", "user", None)
+                    .unwrap_err()
+                    .starts_with("cannot run gh")
+            );
+            assert!(g.call("DELETE", "user", None).is_err());
+            std::fs::remove_dir_all(&d).unwrap();
+        });
     }
 
     #[test]
