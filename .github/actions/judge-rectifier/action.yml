@@ -132,6 +132,9 @@ runs:
         toolchain=$(sed -n 's/^channel *= *"\([0-9A-Za-z.-]*\)".*/\1/p' rust-toolchain.toml | head -1)
         [ -n "$toolchain" ] || { echo "::error::cannot read main's toolchain"; exit 1; }
         # The target as plain files, minus everything that could steer cargo or the policy.
+        # Prune first: an earlier call of this action in the same job (the
+        # self-tests run several cases per job) removed $W with its worktree.
+        git worktree prune
         git -c core.hooksPath=/dev/null worktree add -q --detach "$W/src" "$EXPECTED_SHA"
         rm -f "$W/src/.git"
         if [ -n "$overlay" ]; then
