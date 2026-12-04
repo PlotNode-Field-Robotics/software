@@ -4670,6 +4670,44 @@ exit $c
         assert_eq!(tmp_dirs(&h.cfg.work), 1);
     }
 
+    /// Every command of an isolated entry gets the TMPDIR that `isolated`
+    /// made for it: a new `tmp-*` dir under the work dir.
+    #[test]
+    fn an_isolated_entry_s_commands_get_the_tmpdir_it_made() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = harness("iso-tmpdir", false);
+        let pg = h.bin().join("privacy-gate");
+        std::fs::write(
+            &pg,
+            FAKE_BIN.replacen(
+                "#!/bin/sh\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$TMPDIR\" >> \"$(dirname \"$0\")/tmpdir.seen\"\n",
+                1,
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&pg, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let e = control("c");
+        let procs = h.root.join("proc");
+        fake_proc(&procs, "self", 'S', 1, my_uid(), b"");
+        let g = Guard::new(&procs, &[]).unwrap();
+        let r = isolated(&h.cfg, &zoo_of(vec![e.clone()]), &e, &Ok(g));
+        assert_eq!(r.status, Status::ControlOk, "{}", r.detail);
+        let tmps: Vec<PathBuf> = std::fs::read_dir(&h.cfg.work)
+            .unwrap()
+            .flatten()
+            .filter(|x| x.file_name().to_string_lossy().starts_with("tmp-"))
+            .map(|x| x.path())
+            .collect();
+        assert_eq!(tmps.len(), 1, "{tmps:?}");
+        let want = format!("{}\n", tmps[0].display());
+        // privacy-gate runs three times (scan, meta, meta on the PR text).
+        assert_eq!(
+            std::fs::read_to_string(h.bin().join("tmpdir.seen")).unwrap(),
+            want.repeat(3)
+        );
+    }
+
     #[test]
     fn run_all_isolates_when_asked_and_fails_closed_without_a_process_table() {
         let mut h = harness("ra-iso", false);
