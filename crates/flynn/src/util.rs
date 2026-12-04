@@ -201,11 +201,11 @@ pub fn escape(s: &str) -> String {
     for c in s.chars() {
         run = if is_combining(c) { run + 1 } else { 0 };
         if is_unsafe_char(c) || run > MAX_COMBINING {
-            let n = c as u32;
-            if n < 0x100 {
-                let _ = write!(o, "\\x{n:02x}");
+            // U+0000..=U+00FF fit a byte: `\xNN`; the rest `\u{NNNN}`.
+            if let Ok(b) = u8::try_from(c) {
+                let _ = write!(o, "\\x{b:02x}");
             } else {
-                let _ = write!(o, "\\u{{{n:04x}}}");
+                let _ = write!(o, "\\u{{{:04x}}}", u32::from(c));
             }
         } else {
             o.push(c);
