@@ -1,0 +1,15 @@
+[package]
+name = "lora"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "LORA v0: checks that nothing the owner said is lost (D-014). Product crate, std only (D-164)."
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "lora"
+path = "src/lib.rs"
+
+[[bin]]
+name = "lora"
+path = "src/bin/lora.rs"
