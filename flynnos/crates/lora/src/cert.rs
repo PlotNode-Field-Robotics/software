@@ -189,7 +189,7 @@ mod tests {
                 id: "IDEA-1".into(),
                 from: vec![Span {
                     utterance: u[0].id,
-                    quote: "quokka".into(),
+                    quote: "quokka alpha".into(),
                 }],
             },
             Idea {
@@ -328,16 +328,29 @@ mod tests {
     }
 
     #[test]
-    fn names_that_are_not_plain_are_left_out() {
+    fn names_that_are_not_plain_make_encode_fail() {
         let (mut cert, _) = fixture();
-        cert.quotes
+        assert!(cert.encode().is_ok());
+        let mut bad_suggest = cert.clone();
+        bad_suggest
+            .quotes
             .agent_suggestions
             .push("has space and words".into());
+        assert!(matches!(bad_suggest.encode(), Err(Error::BadInput(_))));
         cert.quotes
             .links
             .insert("also bad".into(), BTreeSet::from([Id([1; 32])]));
-        let body = cert.encode().unwrap();
-        assert!(!body.contains("words") && !body.contains("also bad"));
+        assert!(matches!(cert.encode(), Err(Error::BadInput(_))));
+    }
+
+    #[test]
+    fn duplicate_leaf_ids_make_encode_fail() {
+        let (mut cert, leaves) = fixture();
+        cert.leaves.push(leaves[0]);
+        assert!(matches!(
+            cert.encode(),
+            Err(Error::BadInput(m)) if m.contains("duplicate leaf")
+        ));
     }
 
     #[test]
