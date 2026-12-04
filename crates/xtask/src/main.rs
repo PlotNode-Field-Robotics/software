@@ -14,6 +14,7 @@ mod gitscan;
 mod guard;
 mod inventory;
 mod lint;
+mod lora;
 mod mutants;
 mod mutcover;
 mod mutprod;
@@ -164,6 +165,11 @@ const USAGE: &str = "usage: xtask <command> [options]
                  tracer-ambiguous, tracer-conditional, tracer-phantom, tracer-stale-rev,
                  tracer-req-not-live, tracer-test-not-run, tracer-lock-stale. A tag links only when its test ran and passed. Watch-only:
                  not part of ci-ok)
+  lora-verify --cert FILE --pubkey-pin FILE --ram-dir ram --prev-root (HEX --prev-leaves N | none)
+                (D-164 #5, D-167 #1: the LORA certificate lora-cert/1: signed by the key pinned in
+                 locks/lora.pub, root recomputed, every RAM IDEA's U- ids in the root, every leaf
+                 covered or disposed, the root only grows against the previous root and leaf count.
+                 Exit 0 clean, 1 findings, 2 usage, 3 only undisposed utterances. Watch-only: not part of ci-ok)
   derezz-plan --graphql REFS.json --now YYYY-MM-DDTHH:MM:SSZ --max-age-days N --delete-out F --stale-out F
   sealed-run --nextest BIN --image IMG@sha256:.. --room NAME --src DIR --target DIR [--target-src DIR]
              --meta DIR --work DIR --out DIR [--pass-env NAME,NAME] [--product --baseline PROGRAM]
@@ -278,6 +284,8 @@ impl Args {
 enum Fail {
     Usage(String),
     Check(Vec<String>),
+    /// Watch-only findings: printed as warnings, exit code 3.
+    Watch(Vec<String>),
 }
 
 impl From<String> for Fail {
@@ -1409,6 +1417,33 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 rep.linked.len()
             );
         }
+        "lora-verify" => {
+            usage(a.only(
+                &["cert", "pubkey-pin", "ram-dir", "prev-root", "prev-leaves"],
+                0,
+            ))?;
+            let prev = lora::parse_prev(
+                a.get("prev-root").map_err(Fail::Usage)?,
+                a.opts.get("prev-leaves").map(String::as_str),
+            )
+            .map_err(Fail::Usage)?;
+            let rep = lora::run(
+                a.get("cert").map_err(Fail::Usage)?,
+                a.get("pubkey-pin").map_err(Fail::Usage)?,
+                a.get("ram-dir").map_err(Fail::Usage)?,
+                prev,
+            )?;
+            if !rep.findings.is_empty() {
+                return Err(Fail::Check(rep.finding_lines()));
+            }
+            if !rep.undisposed.is_empty() {
+                return Err(Fail::Watch(rep.undisposed_lines()));
+            }
+            println!(
+                "lora-verify: ok ({} utterances, {} ideas, {} suggestions, signer {})",
+                rep.leaves, rep.ideas, rep.suggests, rep.signer
+            );
+        }
         "check-tests" => {
             let known = [
                 "list",
@@ -1915,6 +1950,12 @@ fn main() -> ExitCode {
                 println!("{}", error_line(cmd, e));
             }
             ExitCode::from(1)
+        }
+        Err(Fail::Watch(lines)) => {
+            for l in &lines {
+                println!("::warning title=xtask {cmd}::{}", truncate(l, 500));
+            }
+            ExitCode::from(3)
         }
     }
 }
