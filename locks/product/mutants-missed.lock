@@ -1,0 +1,9 @@
+# Product mutants already missed on main (D-150, the product mutation night,
+# .github/workflows/mutants-product.yml). One per line, tab-separated:
+# <file>\t<function>\t<mutation>\t<function hash>\t<token position>, the
+# same key as locks/mutants-missed.lock, with <file> the path in this
+# repository (the product root prefixed, design S3). The product night is
+# watch-only: a missed mutant not listed here is reported in its job
+# summary, as a line for this file, and blocks no PR. Fixing it with a test
+# needs no card; accepting it by adding its line here is a protected change
+# (locks/): it needs a FLYNN KEY card.

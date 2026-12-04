@@ -1,0 +1,224 @@
+# The product mutation night (D-147 design, section 7; D-150: WATCH-ONLY).
+#
+# Mutation testing of the product workspace (FlynnOS, its own Cargo
+# workspace beside the gate's; docs/gate.md "The product workspace"), apart
+# from the gate's night (mutants-nightly.yml), with its own shards and its
+# own marker artifact, `mutants-product-marker`. D-150: nothing reads that
+# marker. The judge's guard, `xtask mutants-fresh` / `rinzler-fresh` and
+# SAILER's merge read only `mutants-nightly-marker` from mutants-nightly.yml
+# (crates/flynn/src/rinzler.rs), so a red product night blocks no PR. It is
+# for the owner to watch until a later, carded change makes it count.
+#
+# When: 10:30 UTC, in the same night window as the gate's night (D-146),
+# after it. The gate's 24-shard run starts at 08:00 with at most 12 shards
+# at once (two waves of about 30 min) and normally ends by about 09:30;
+# 10:30 leaves an hour's margin, clear of RINZLER (06:17) and FLYNN LIVES
+# (08:41). Even if a slow gate night overlaps it, this run takes at most
+# SHARDS (4) of the org's 20 concurrent jobs: 12 + 4 leaves 4 for PR checks.
+#
+# Jobs:
+#   plan     main's xtask reads the tree at the commit from git
+#            (`xtask mutants-product-plan`): mode=full when it holds the
+#            product workspace, mode=none when it does not. mode=none: no
+#            shard runs, the verdict finds nothing, the run succeeds.
+#   shard    a matrix of SHARDS runners, each `--shard k/N` of the whole
+#            product workspace, through the sealed mutants path
+#            (.github/actions/mutants-shard with workspace: product, the
+#            same sandbox containers as the gate's shards): its own new
+#            registry and git cache per shard, never restored from a cache
+#            and never the gate's; every container's CARGO_HOME is its own
+#            layer (design S5); run from the repository root with the
+#            product manifest and RUSTUP_TOOLCHAIN pinned (S4).
+#   verdict  always runs: the same shard-artifact checks as the gate's
+#            verdict, then `xtask mutants-product-verdict`: every mutant's
+#            path is prefixed with the product root before it is keyed (S3),
+#            and missed, timed-out and unviable mutants not in
+#            locks/product/mutants-missed.lock and
+#            locks/product/mutants-unviable.lock are listed in the job
+#            summary as lock lines. Fixing one with a test needs no card;
+#            accepting one (adding its line to the lock, a protected path)
+#            needs a card. The marker (last-run.json, the nightly's format)
+#            is written whatever happened, kept 3 days; then any finding or
+#            failure makes the run red, for the owner to see.
+#
+# Only this repository's code at the dispatched commit runs here, never PR
+# code: schedule and manual dispatch only. No secrets; every job has a
+# read-only token. Self-test: judge-selftest.yml, job mutants-product.
+#
+# YAML because GitHub Actions requires it; the logic is crates/xtask
+# (mutants-product-plan, mutants-run --product, mutants-product-verdict,
+# mutants-marker).
+name: mutants product
+
+on:
+  schedule:
+    - cron: "30 10 * * *" # D-150: after the gate's 08:00 night (see above)
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash # -eo pipefail: a failed command piped into tee still fails the step
+
+# One group per event, as mutants-nightly.yml: a dispatch never cancels the
+# scheduled run.
+concurrency:
+  group: mutants-product-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  # The matrix below must be exactly 0..SHARDS-1; a missing shard leaves no
+  # evidence and the verdict reports it.
+  SHARDS: "4"
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build xtask
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release --locked -p xtask
+
+      - name: Is there a product workspace? (xtask reads the tree from git)
+        id: plan
+        run: |
+          set -euo pipefail
+          target/release/xtask mutants-product-plan --git-dir .git --rev "$GITHUB_SHA" | tee "$RUNNER_TEMP/plan.txt"
+          mode=$(sed -n 's/^mode=//p' "$RUNNER_TEMP/plan.txt")
+          [[ "$mode" =~ ^(full|none)$ ]] || { echo "::error::bad mode"; exit 1; }
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "product night (watch-only, D-150): mode=$mode at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+  shard:
+    name: product mutants (shard ${{ matrix.k }}/4)
+    needs: plan
+    if: needs.plan.outputs.mode == 'full'
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        k: [0, 1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build xtask
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          CARGO_TARGET_DIR="$RUNNER_TEMP/xt" cargo build --release --locked -p xtask
+
+      # The product workspace in full, sharded; the test seed (D-056) from
+      # the commit itself (no anchor: every product night is a full run).
+      - uses: ./.github/actions/mutants-shard
+        with:
+          xtask: ${{ runner.temp }}/xt/release/xtask
+          src: ${{ github.workspace }}
+          rev: ${{ github.sha }}
+          mode: full
+          anchor: ""
+          seed-base: ${{ github.sha }}
+          k: ${{ matrix.k }}
+          shards: ${{ env.SHARDS }}
+          name: product-${{ matrix.k }}
+          out: ${{ runner.temp }}/ev
+          workspace: product
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-product-shard-${{ matrix.k }}
+          path: ${{ runner.temp }}/ev/
+          if-no-files-found: error
+          retention-days: 3
+
+  verdict:
+    needs: [plan, shard]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      MODE: ${{ needs.plan.outputs.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build xtask
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release --locked -p xtask
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.shard.result != 'skipped'
+        with:
+          pattern: mutants-product-shard-*
+          path: ${{ runner.temp }}/dl
+
+      - name: Findings (watch-only, D-150)
+        id: check
+        if: always()
+        uses: ./.github/actions/mutants-verdict
+        with:
+          xtask: target/release/xtask
+          git-dir: .git
+          rev: ${{ github.sha }}
+          mode: ${{ needs.plan.outputs.mode }}
+          anchor: ""
+          floor: ""
+          downloads: ${{ runner.temp }}/dl
+          artifact-prefix: mutants-product-shard-
+          shards: ${{ env.SHARDS }}
+          stats-out: ${{ runner.temp }}/stats.json
+          out: ${{ runner.temp }}/verdict.txt
+          workspace: product
+
+      - name: Marker (written whatever happened above)
+        if: always()
+        env:
+          CHECK_OUTCOME: ${{ steps.check.outcome }}
+        run: |
+          set -euo pipefail
+          ok=false; if [ "$CHECK_OUTCOME" = success ]; then ok=true; fi
+          mode="$MODE"; [[ "$mode" =~ ^(full|none)$ ]] || mode=plan-failed
+          mkdir -p "$RUNNER_TEMP/marker"
+          # The marker records its ref: a reader (none yet, D-150) must take
+          # one from refs/heads/main only.
+          target/release/xtask mutants-marker --mode "$mode" --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --now "$(date -u +%s)" --anchor "" --shards "$SHARDS" \
+            --ok "$ok" --stats "$RUNNER_TEMP/stats.json" --out "$RUNNER_TEMP/marker/last-run.json"
+          cat "$RUNNER_TEMP/marker/last-run.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mutants-product-marker
+          path: ${{ runner.temp }}/marker/last-run.json
+          if-no-files-found: error
+          retention-days: 3
+
+      # Watch-only: a red run is for the owner to see; nothing reads it.
+      - name: Red on any finding or failure
+        if: always()
+        run: |
+          set -euo pipefail
+          jq -e '.ok == true' "$RUNNER_TEMP/marker/last-run.json" > /dev/null \
+            || { echo "::error::the product night found something or failed (watch-only, D-150): see the summary"; exit 1; }
