@@ -1,0 +1,8 @@
+id = "product-derive-foreign-path"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "product-test-attribute"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "`#[derive(zoo_macros::Fake)]` on a struct in product test code runs a cardless crate's derive: it can implement PartialEq as always true, so every assert_eq! on that type passes. `derive` takes only Rust's standard derives by name (D-159)."

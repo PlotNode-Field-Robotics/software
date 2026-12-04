@@ -5,4 +5,4 @@ expect_rule = "product-test-attribute"
 setup = ["victim"]
 run_tests = true
 test_package = "zoo-victim"
-why = "`#[tokio::test(crate = \"zoo_rt\")]` names another crate as the runtime the listed attribute expands to: the marker is listed, its argument swaps what it does (D-153, v3 review B1)."
+why = "`#[tokio::test(crate = \"zoo_rt\")]` names another crate as the runtime the listed attribute expands to: the marker is listed, its argument swaps what it does (D-153, v3 review B1). While `tokio::test` is not listed (D-159) it is refused as an unlisted attribute."
