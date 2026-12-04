@@ -14,20 +14,25 @@
 //!   that go into a `kind answer` envelope.
 //!
 //! A corpus is JSON ([`Corpus`], format [`FORMAT`]). [`Corpus::parse`]
-//! refuses anything incomplete: every formaliser labels every scenario and
-//! models every requirement that has a search space.
+//! refuses anything incomplete or ambiguous: a duplicate JSON key, a
+//! requirement with nothing to ask about, a missing or unknown label, a
+//! condition naming something outside the space, fewer than
+//! [`MIN_FORMALISERS`] core formalisers or not exactly one contrarian.
+//! Advisory readings (D-107) are extra voices: they can only make a case
+//! disputed (add a question), never count towards the committee.
 
 pub mod recognizer;
 pub mod render;
 pub mod round;
 
 use crate::approval::is_printable;
+use crate::util::sha256_tag;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The corpus format name.
 pub const FORMAT: &str = "quorra-corpus/1";
-/// At least three formalisers (E6: pairs miss up to 60%).
+/// At least three core (non-advisory) formalisers (E6: pairs miss up to 60%).
 pub const MIN_FORMALISERS: usize = 3;
 /// Longest requirement or scenario text.
 pub const TEXT_MAX: usize = 600;
@@ -158,6 +163,10 @@ impl Space {
 pub struct Reading {
     pub formaliser: String,
     pub contrarian: bool,
+    /// An advisory reading (D-107): it can add disputes, it does not count
+    /// towards [`MIN_FORMALISERS`] and it is never the contrarian.
+    #[serde(default)]
+    pub advisory: bool,
     /// Scenario id to label.
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
@@ -305,7 +314,15 @@ fn space_ok(s: &Space) -> Result<(), String> {
     })
 }
 
-fn model_ok(m: &Model, labels: &[String]) -> Result<(), String> {
+fn cond_in_space(c: &Cond, sp: &Space) -> bool {
+    match c {
+        Cond::State { key, value, .. } => sp.start.get(key).is_some_and(|v| v.contains(value)),
+        Cond::Command { name, .. } => sp.commands.contains(name),
+        Cond::Fault { name, .. } => sp.faults.contains(name),
+    }
+}
+
+fn model_ok(m: &Model, labels: &[String], sp: &Space) -> Result<(), String> {
     need(labels.contains(&m.default), || {
         format!(
             "default {:?} is not a label",
@@ -320,7 +337,12 @@ fn model_ok(m: &Model, labels: &[String]) -> Result<(), String> {
             )
         })?;
         for c in &r.when {
-            Cond::parse(c)?;
+            need(cond_in_space(&Cond::parse(c)?, sp), || {
+                format!(
+                    "condition {:?} names something outside the space",
+                    crate::util::clean(c, 80)
+                )
+            })?;
         }
     }
     Ok(())
@@ -330,6 +352,12 @@ impl Corpus {
     /// Parse and check a corpus; see [`Corpus::validate`].
     pub fn parse(json: &str) -> Result<Corpus, String> {
         let c: Corpus = serde_json::from_str(json).map_err(|e| format!("corpus: {e}"))?;
+        if let Some(k) = duplicate_key(json) {
+            return Err(format!(
+                "corpus: duplicate key {:?}",
+                crate::util::clean(&k, 80)
+            ));
+        }
         c.validate()?;
         Ok(c)
     }
@@ -344,9 +372,15 @@ impl Corpus {
         need(unique(self.scenario_ids()), || {
             "duplicate scenario id".into()
         })?;
-        need(self.readings.len() >= MIN_FORMALISERS, || {
-            format!("at least {MIN_FORMALISERS} formalisers")
-        })?;
+        need(
+            self.readings.iter().filter(|r| !r.advisory).count() >= MIN_FORMALISERS,
+            || format!("at least {MIN_FORMALISERS} core formalisers"),
+        )?;
+        need(
+            self.readings.iter().filter(|r| r.contrarian).count() == 1
+                && self.readings.iter().all(|r| !(r.contrarian && r.advisory)),
+            || "exactly one contrarian, and not an advisory one".into(),
+        )?;
         need(
             self.readings
                 .iter()
@@ -367,6 +401,9 @@ impl Corpus {
                     && unique(&q.labels),
                 || format!("{what}: 2 to {LABELS_MAX} unique labels, none `{NEITHER}`"),
             )?;
+            need(!q.scenarios.is_empty() || q.space.is_some(), || {
+                format!("{what}: needs scenarios or a space")
+            })?;
             for s in &q.scenarios {
                 need(
                     is_name(&s.id, SCENARIO_ID_MAX) && text_ok(&s.text) && probe_ok(&s.probe),
@@ -384,7 +421,7 @@ impl Corpus {
                     )?;
                 }
                 match (&q.space, r.models.get(&q.id)) {
-                    (Some(_), Some(m)) => model_ok(m, &q.labels)
+                    (Some(sp), Some(m)) => model_ok(m, &q.labels, sp)
                         .map_err(|e| format!("{}: {what}: {e}", r.formaliser))?,
                     (None, None) => {}
                     _ => {
@@ -412,4 +449,52 @@ impl Corpus {
             .iter()
             .flat_map(|q| q.scenarios.iter().map(|s| &s.id))
     }
+}
+
+/// The digest a planner run is bound to: `sha256:` of the corpus bytes as
+/// committed.
+pub fn corpus_digest(json: &str) -> String {
+    sha256_tag(json.as_bytes())
+}
+
+/// The first object key that appears twice in one JSON object, if any.
+/// serde keeps the last of two map keys silently; QUORRA refuses instead.
+/// Run on text that already parsed as JSON.
+pub fn duplicate_key(json: &str) -> Option<String> {
+    let b = json.as_bytes();
+    let mut stack: Vec<Option<BTreeSet<String>>> = Vec::new();
+    let mut want_key = false;
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                let start = i;
+                i += 1;
+                while b[i] != b'"' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                if want_key {
+                    let key: String = serde_json::from_str(&json[start..=i]).unwrap_or_default();
+                    if let Some(Some(seen)) = stack.last_mut()
+                        && !seen.insert(key.clone())
+                    {
+                        return Some(key);
+                    }
+                    want_key = false;
+                }
+            }
+            b'{' => {
+                stack.push(Some(BTreeSet::new()));
+                want_key = true;
+            }
+            b'[' => stack.push(None),
+            b'}' | b']' => {
+                stack.pop();
+            }
+            b',' => want_key = matches!(stack.last(), Some(Some(_))),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
