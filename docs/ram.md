@@ -22,7 +22,10 @@ revisions `ID@rev` (`REQ-TOWER-0007@2`; tracer tag `/// satisfies: REQ-TOWER-000
 ## 2. Files
 
 - One file per record: `ram/<seq>-<ID>.ram`, `seq` as six digits
-  (`ram/000012-REQ-TOWER-0007.ram`). Nothing else may live in `ram/`.
+  (`ram/000012-REQ-TOWER-0007.ram`), plus `ram/HEAD`: `seq: <last seq>` and
+  `head: <64 hex chain hash of that record>`, two lines (absent while there
+  are no records). Every append rewrites HEAD, so parallel appends collide
+  in git, and BEACON has one line to checkpoint. Nothing else lives in `ram/`.
 - `seq` starts at 0 and has no gaps; it is THE order. Files are never edited
   or deleted: a PR's `ram/` must hold every base file byte for byte and may
   only add files after the base's last `seq`. Two PRs that add the same
@@ -55,7 +58,9 @@ The gate refuses a change to a protected path without a valid card.
 Payload fields, in this order, each at most once: `id op rev source from
 split-from into covers test reason review decision card envelope approves
 text-sha256`. Lists (`source from covers approves`) are space-separated,
-sorted and unique; `approves` items are `ID:op:rev`.
+sorted and unique; `approves` items are `ID:op:rev:phash`, `phash` being the
+approved record's payload hash, so a card approves that exact content (it
+holds no `seq` or `prev`, so it survives renumbering).
 
 ## 3. Ledger-envelope fields as used (ledger-envelope.md, approved by D-164 #3)
 
@@ -67,14 +72,19 @@ sorted and unique; `approves` items are `ID:op:rev`.
 | `sver` | stored: the record's number among records of its ID, from 1 |
 | `phash` | stored: `H("grid/payload/1" ‖ payload)` |
 | `prev` | stored: chain hash of record `seq-1` |
-| `epoch`, `t` | 1 and 0, not stored (RAM has no clock; TRON stamps time later) |
+| `epoch`, `t` | 1 and 0, not stored (RAM has no clock) |
 | `stream` | not stored: first 8 bytes of `H("grid/ram/stream/1" ‖ ID)`, big-endian |
-| `label`, `flags`, `basis` | not stored: with a `card`, label 4 (`joshua`), flag b0 and basis = the card's `envelope`; else label 1 (`ai-guess`), flags 0, no basis |
+| `label`, `flags`, `basis` | not stored: with a `card`, label 4 (`joshua`), flag b0 and basis = the card's `envelope`; else label 1 (`ai-guess`), flags 0 |
 | `plen` | not stored: payload length |
 
 Chain hash: `H("grid/disc/1" ‖ the 105-byte header ‖ basis if present)`, the
 header packed big-endian in the order of ledger-envelope.md §1. Text hash:
 `text-sha256 = H("grid/ram/text/1" ‖ text)`. `H` is SHA-256.
+
+**Into DISC (stage 3):** payloads, `phash`, `kind`, `stream`, `sver` and
+text hashes carry over unchanged. `seq`, `prev`, chain hashes, seals, times
+and labels are re-derived by TRON, so RAM chain hashes are not DISC's.
+Where the signed approval envelopes themselves are stored is open (S5).
 
 ## 4. Operations and lifecycle
 
@@ -87,7 +97,7 @@ computes it. `implemented` and `verified` come from evidence (tracer, S2).
 | `propose` | (new ID) | proposed | no | text; see kind fields |
 | `revise` | proposed | proposed | no | rev+1, new text, kind fields |
 | `revise` | accepted, deferred | same | yes | as above |
-| `accept` | proposed, deferred | accepted | yes | |
+| `accept` | proposed, deferred | accepted | yes | REG: needs a `test` |
 | `defer` | proposed, accepted, deferred | deferred | yes | `reason`, `review` (YYYY-MM-DD) |
 | `reject` | proposed, deferred | rejected | yes | `reason` optional |
 | `merge` | proposed, accepted, deferred | merged-into | yes | `into`: a live ID of the same kind, not itself |
@@ -96,9 +106,12 @@ computes it. `implemented` and `verified` come from evidence (tracer, S2).
 
 Every other pair is illegal (`ram-lifecycle`). Per kind:
 - IDEA and REQ: every op. Both need `source`; a REQ may cite IDEAs in `from`.
-- TEST: `propose`, `revise`, `tombstone`. Needs `covers` (REQ revisions) and
-  `test` (the test's path, `[A-Za-z0-9_:./-]`, at most 200 bytes).
-- REG: `propose`, `revise`. A REG is never tombstoned.
+- TEST: `propose`, `revise`, `accept`, `tombstone`. Needs `covers` (REQ
+  revisions) and `test` (its path, `[A-Za-z0-9_:./-]`, at most 200 bytes).
+- REG: `propose`, `revise`, `accept`; `test` optional. Never tombstoned.
+- An accepted TEST or REG is not emptied under its name (build-gate-tower.md
+  §4.1): a revise needs a card, keeps `test` and still covers every REQ ID
+  it covered.
 - CARD: `propose` only. Needs `envelope` (the approval-envelope digest, 64
   hex) and `approves`.
 
@@ -111,7 +124,7 @@ deferred item with its reason and review date; nothing hides one.
 - `propose` and `split` carry `rev: 1`; `revise` carries the last rev + 1
   and a text whose hash differs from the last one; every other op carries
   the current rev and no text.
-- `text-sha256` must match the text. Rewording a file in place fails the
+- `text-sha256` (domain-tagged `grid/ram/text/1`) must match the text. Rewording a file in place fails the
   append-only check; rewording without the rev bump fails `ram-text-rev`.
 - Text and `reason` are public (D-076): product behaviour only, no amounts,
   places, makes or people. The check refuses non-ASCII, tabs, trailing
@@ -122,16 +135,17 @@ deferred item with its reason and review date; nothing hides one.
 
 Proposing (`propose`, `revise` of a proposed item) is free. Every other op
 names `card: CARD-...`: a CARD created at a lower `seq` whose `approves`
-holds `ID:op:rev` for this record, each approval used once. The typed hook
-`CardVerifier` then checks the signed envelope behind `envelope`. That
-envelope is slice S5; until it lands the shipped verifier refuses every
-card (`ram-card-unverified`), so only proposals pass. Base records are not
-re-verified.
+holds `ID:op:rev:phash` for this record. An envelope digest backs one CARD
+only, and each approval is used once. The typed hook `CardVerifier` gets
+the card and the whole record and checks the signed envelope. That is
+slice S5; until it lands the shipped verifier refuses every card
+(`ram-card-unverified`), so only proposals pass. Base records are verified
+only with `--reverify-all`, which the check uses once it is blocking.
 
 ## 7. P1 and P2 checks
 
 - `ram-p1-req-untested`: an accepted REQ with no live TEST that covers its
-  current revision.
+  current revision. It fires on accepted REQs only, never on proposed ones.
 - `ram-p1-missing-id`: a `from`, `split-from`, `into`, `covers` or `card`
   that names an ID not created earlier, or a live record that still cites a
   tombstoned ID.
@@ -143,8 +157,10 @@ re-verified.
 - Proposed IDEAs still waiting for a decision are listed, not refused.
 
 Other rules: `ram-parse`, `ram-canonical`, `ram-append-only`, `ram-chain`
-(seq, `prev`, `phash`, `sver`, kind versus ID), `ram-card`.
+(seq, `prev`, `phash`, `sver`, kind versus ID), `ram-head`, `ram-card`.
 
-Run: `xtask ram-check --dir ram --today YYYY-MM-DD [--base-dir DIR]`, `DIR`
-being the base's `ram/` (`xtask export-tree --paths ram`). Exit 0 clean,
-1 findings, 2 usage. Watch-only: not part of `ci-ok`.
+Run: `xtask ram-check --dir ram --today YYYY-MM-DD (--base-dir DIR |
+--genesis) [--reverify-all]`. `DIR` is the base tree (`xtask export-tree
+--paths ram --out DIR`); its `ram/` is the base, none = empty. `--genesis`
+says there is no base. Files over 64 KiB or more than 1,000,001 entries
+fail. Exit 0 clean, 1 findings, 2 usage. Watch-only: not part of `ci-ok`.
