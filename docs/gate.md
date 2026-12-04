@@ -151,7 +151,12 @@ real gate.
 
    Job `tests-run` runs PR code, so its result is ignored. The job has
    `contents: read`, no environment and no secrets. It fetches the PR sha as
-   plain files. It then starts the pinned toolbox image (`locks/toolbox.lock`)
+   plain files. It starts beside `verify`, not after it (D-169): it needs
+   only the head sha, which the triggering event gives, and that sha pins
+   what is fetched and run. Its `if:` repeats verify's checks of the
+   triggering run (a successful `pull_request` run of
+   `.github/workflows/evidence.yml` in this repository). A failed `verify`
+   still fails `ci-ok`: `tests-check` and `ci-ok` need it. It then starts the pinned toolbox image (`locks/toolbox.lock`)
    with `docker run`:
    - `fetch`: `cargo fetch --locked` on the `judge-sandbox` network (below),
      from a copy of the source without any `.cargo/` directory or

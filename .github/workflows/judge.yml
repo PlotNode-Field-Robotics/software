@@ -13,6 +13,7 @@
 #   tests-run    runs the PR's tests (PR code!) in the pinned toolbox image
 #                via `docker run` (non-root, no credentials, read-only source);
 #                uploads list.json + junit.xml. Its own result is ignored.
+#                Starts beside verify (D-169), fetching the event's head sha.
 #   tests-check  fresh VM, no PR code: main's xtask judges that artifact as
 #                untrusted data (results, source state), and runs the R7
 #                guard on the PR tree.
@@ -292,7 +293,18 @@ jobs:
     # Job A. Runs the PR's tests inside the toolbox container (see
     # .github/actions/judge-tests-run). Only uploads list.json + junit.xml;
     # its own result is ignored. Same step source as judge-selftest.yml.
-    needs: verify
+    # D-169: it starts beside verify, not after it. It needs only the head
+    # sha, which the event gives (the same sha verify checks); the sha pins
+    # what is fetched and run, and the run is sealed as before. The `if:`
+    # repeats verify's cheap checks of the triggering run, so a run verify
+    # would refuse at once starts no room. A failed verify still fails
+    # ci-ok: tests-check and ci-ok need verify.
+    if: >-
+      github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.repository.full_name == github.repository
+      && (github.event.workflow_run.path == '.github/workflows/evidence.yml'
+          || startsWith(github.event.workflow_run.path, '.github/workflows/evidence.yml@'))
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     permissions:
@@ -303,7 +315,7 @@ jobs:
           persist-credentials: false # main: the shared action and locks/
       - uses: ./.github/actions/judge-tests-run
         with:
-          fetch-ref: refs/pull/${{ needs.verify.outputs.pr }}/head
+          fetch-ref: ${{ github.event.workflow_run.head_sha }} # the event's sha (verify resolves the PR in parallel)
           expected-sha: ${{ github.event.workflow_run.head_sha }}
           artifact-name: judge-test-results
           base-sha: ${{ github.sha }} # main's head (this checkout): the reference tree and locks
