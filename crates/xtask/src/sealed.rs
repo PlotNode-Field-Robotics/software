@@ -707,6 +707,12 @@ fn toml_string(s: &str) -> String {
     toml::Value::String(s.to_string()).to_string()
 }
 
+/// How many tests the reader runs at once (D-169). Each test is one
+/// `docker exec` into the room, so the run waits on Docker far more than on
+/// the CPU: twice the free runner's 4 CPUs. The room's limits (memory, CPUs,
+/// pids, open files, /tmp) are unchanged and shared by all of them.
+pub const READER_TEST_THREADS: &str = "8";
+
 /// The reader's nextest arguments (after the `nextest` subcommand word).
 pub fn reader_args(list: bool, binaries: &str, cargo_meta: &str, config: &str) -> Vec<String> {
     let mut v: Vec<String> = vec![
@@ -726,7 +732,17 @@ pub fn reader_args(list: bool, binaries: &str, cargo_meta: &str, config: &str) -
     if list {
         v.extend(["--message-format", "json", "--run-ignored", "all"].map(String::from));
     } else {
-        v.extend(["--retries", "0", "--no-tests", "fail"].map(String::from));
+        v.extend(
+            [
+                "--retries",
+                "0",
+                "--no-tests",
+                "fail",
+                "--test-threads",
+                READER_TEST_THREADS,
+            ]
+            .map(String::from),
+        );
     }
     v
 }
@@ -2110,6 +2126,11 @@ mod tests {
         assert_eq!(r[1], "run");
         assert!(r.windows(2).any(|w| w[0] == "--retries" && w[1] == "0"));
         assert!(r.windows(2).any(|w| w[0] == "--no-tests" && w[1] == "fail"));
+        assert!(
+            r.windows(2)
+                .any(|w| w[0] == "--test-threads" && w[1] == "8")
+        );
+        assert!(!l.iter().any(|a| a == "--test-threads"));
         assert!(
             r.windows(2)
                 .any(|w| w[0] == "--binaries-metadata" && w[1] == "/m/b.json")
