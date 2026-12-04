@@ -1,39 +1,39 @@
 # The test-attribute allowlist for product code (D-153). Under the product
-# root a test function or test module may carry only `#[test]` and the
-# attributes named here; anything else is refused (rule
-# product-test-attribute, crates/xtask/src/rustsrc/testattr.rs). Using a
-# listed attribute needs no card. Adding a line does: this file is under
-# locks/ (protected), because a listed name is trusted to leave the test it
-# sits on intact.
+# root a test function, test code and every module and file around them
+# may carry only `#[test]` and the attributes named here; anything else is
+# refused (rule product-test-attribute,
+# crates/xtask/src/rustsrc/testattr.rs). Using a listed attribute needs no
+# card. Adding a line does: this file is under locks/ (protected), because
+# a listed name is trusted to leave the test it sits on intact.
 #
-# One `<kind> <path>` per line:
-#   test     makes one test, named like its fn (with or without arguments)
+# One `<kind> <path> [argument ..]` per line:
+#   test     makes one test, named like its fn
 #   cases    makes one test per case, named like the fn or under a module
 #            named like the fn
 #   with     an attribute a crate supplies that may sit beside them
 #   builtin  a compiler built-in attribute (a single name)
 #   macro    a function-like macro that may be handed test functions
-# The first segment of a path is the crates.io package it comes from
-# (`tokio::test` is package `tokio`): a product manifest may not rename,
-# patch or replace that package, or take it from anywhere but crates.io.
+# The names after a test, cases or with path are the only arguments the
+# attribute may be written with. The first segment of a path is the
+# crates.io package it comes from (`tokio::test` is package `tokio`): a
+# product manifest may not rename it or take it from anywhere else.
 # `cfg_attr(..)` and `unsafe(..)` are read through and need no line.
 
 # Async tests on the tokio runtime; expands to a plain `#[test]` fn that
-# blocks on the body. One test, named like the fn.
-test tokio::test
+# blocks on the body. One test, named like the fn. Not `crate = ".."`: it
+# names the runtime crate the test runs on.
+test tokio::test flavor worker_threads start_paused
 
-# Built into the compiler: they change no test body. `ignore` is listed
-# here and still needs a card every time it is used: it is an escape hatch
-# (locks/escape-hatches.lock, D-151). A `cfg` that removes a test is
-# refused as test-not-run. The lint levels only decide whether a build
-# fails.
-builtin ignore
-builtin should_panic
-builtin cfg
+# Built into the compiler; they change no test body.
+# - `should_panic` only as `should_panic(expected = "..")`; each use is
+#   also a hatch in locks/escape-hatches.lock (a card to add or change).
+# - `ignore` is listed so that the hatch lock decides: every use needs a
+#   card (D-151), also through `cfg_attr(.., ignore)`.
+# - `cfg` on a whole item: a test it removes is refused as test-not-run.
+# - `allow` and `expect` only decide whether a build fails.
 builtin doc
+builtin should_panic
+builtin ignore
+builtin cfg
 builtin allow
 builtin expect
-builtin warn
-builtin deny
-builtin forbid
-builtin derive

@@ -140,7 +140,7 @@ fn plain_member(s: &str) -> bool {
 }
 
 /// Rule `product-escapes-root` and `product-profile` for one product manifest.
-fn check_product(path: &str, m: &toml::Table) -> Result<(), String> {
+fn check_product(path: &str, m: &toml::Table, ws: Option<&toml::Table>) -> Result<(), String> {
     let dir = dirname(path);
     let escapes = |what: &str, why: String| {
         Err(format!(
@@ -184,8 +184,90 @@ fn check_product(path: &str, m: &toml::Table) -> Result<(), String> {
             );
         }
     }
+    // B2 (c) of the v3 review: no `[patch]` or `[replace]` at all. They
+    // re-point packages by name, the listed test-attribute crates included.
+    for t in ["patch", "replace"] {
+        if m.get(t).is_some() {
+            return Err(format!(
+                "{ESCAPES}: {}: a product manifest may not hold a `[{t}]` table (it swaps packages for others, inside the product root too); refused",
+                truncate(path, 160)
+            ));
+        }
+    }
+    check_edition(path, m, ws)?;
     check_profile(path, m)?;
     check_targets(path, m)
+}
+
+pub const EDITION: &str = "product-edition";
+
+/// Every edition a product manifest names must be 2018 or later, and a
+/// package must name one (none means 2015): the 2015 edition resolves
+/// paths differently, and the name rules of `testattr` assume 2018 paths.
+/// `edition.workspace = true` reads the product workspace's own
+/// `workspace.package.edition` (`ws`: the product root's manifest).
+fn check_edition(path: &str, m: &toml::Table, ws: Option<&toml::Table>) -> Result<(), String> {
+    let refuse = |what: &str, got: String| {
+        Err(format!(
+            "{EDITION}: {}: {what} is {got}; product code is edition 2018 or later (2015 resolves paths differently, and a missing edition means 2015); refused",
+            truncate(path, 160)
+        ))
+    };
+    let ok = |v: &toml::Value| matches!(v.as_str(), Some("2018" | "2021" | "2024"));
+    let ws_edition = |t: &toml::Table| {
+        table(t, "workspace")
+            .and_then(|w| table(w, "package"))
+            .and_then(|p| p.get("edition"))
+            .cloned()
+    };
+    if let Some(e) = ws_edition(m)
+        && !ok(&e)
+    {
+        return refuse("`workspace.package.edition`", shown(&e));
+    }
+    if let Some(p) = table(m, "package") {
+        match p.get("edition") {
+            None => return refuse("`package.edition`", "missing".into()),
+            Some(e) if ok(e) => {}
+            Some(e) if e.get("workspace").and_then(toml::Value::as_bool) == Some(true) => {
+                match ws.and_then(ws_edition) {
+                    Some(w) if ok(&w) => {}
+                    Some(w) => {
+                        return refuse("the inherited `workspace.package.edition`", shown(&w));
+                    }
+                    None => {
+                        return refuse(
+                            "the inherited `workspace.package.edition`",
+                            "missing".into(),
+                        );
+                    }
+                }
+            }
+            Some(e) => return refuse("`package.edition`", shown(e)),
+        }
+    }
+    let mut targets: Vec<(String, &toml::Value)> = vec![];
+    if let Some(l) = m.get("lib") {
+        targets.push(("lib".into(), l));
+    }
+    for key in ["bin", "test", "example", "bench"] {
+        for t in m
+            .get(key)
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            targets.push((key.into(), t));
+        }
+    }
+    for (key, t) in targets {
+        if let Some(e) = t.get("edition")
+            && !ok(e)
+        {
+            return refuse(&format!("`{key}.edition`"), shown(e));
+        }
+    }
+    Ok(())
 }
 
 /// S7 / N3: a product manifest may hold no `[profile]` table at all
@@ -354,9 +436,10 @@ pub fn check_names(packages: &[(String, String)]) -> Result<(), String> {
 
 /// Every manifest rule, over every parsed `Cargo.toml` of the tree.
 pub fn check_manifests(manifests: &BTreeMap<String, toml::Table>) -> Result<(), String> {
+    let ws = manifests.get(&format!("{PRODUCT_ROOT}/{ROOT_MANIFEST}"));
     for (path, m) in manifests {
         if in_product(path) {
-            check_product(path, m)?;
+            check_product(path, m, ws)?;
         } else {
             check_gate(path, m)?;
         }
@@ -386,7 +469,7 @@ mod tests {
     const NAV_LIB: (&str, &str) = ("flynnos/crates/nav/src/lib.rs", "pub fn n() {}\n");
 
     fn pkg(name: &str, more: &str) -> String {
-        format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\n{more}")
+        format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n{more}")
     }
 
     /// A gate crate, the product workspace with crate `nav` (manifest tail
@@ -431,7 +514,7 @@ mod tests {
                 ),
                 (
                     "flynnos/crates/nav/tests/it.rs",
-                    "#![allow(dead_code)]\n#[test]\n#[should_panic]\nfn boom() {\n    panic!()\n}\n",
+                    "#![allow(dead_code)]\n#[test]\nfn boom() {}\n",
                 ),
             ],
         )
@@ -738,6 +821,139 @@ mod tests {
             "a package at the root itself"
         );
         assert_eq!(fold_name("Flynn-Lives_x"), "flynn_lives_x");
+    }
+
+    #[test]
+    fn a_product_manifest_may_hold_no_patch_or_replace_table() {
+        let ws = |more: &str| {
+            let body = format!("[workspace]\nmembers = [\"crates/*\"]\n{more}");
+            err_with("", &[("flynnos/Cargo.toml", body.as_str())])
+        };
+        // Inside the product root too, whatever it names.
+        assert_eq!(
+            ws("[patch.crates-io]\ntokio-macros = { path = \"crates/nav\", package = \"nav\" }\n")
+                .unwrap_err(),
+            "product-escapes-root: flynnos/Cargo.toml: a product manifest may not hold a `[patch]` table (it swaps packages for others, inside the product root too); refused"
+        );
+        assert_eq!(
+            ws("[replace]\n\"serde:1.0.0\" = { path = \"crates/nav\" }\n").unwrap_err(),
+            "product-escapes-root: flynnos/Cargo.toml: a product manifest may not hold a `[replace]` table (it swaps packages for others, inside the product root too); refused"
+        );
+        assert!(ws("[patch]\n").is_err() && ws("[replace]\n").is_err());
+        assert!(err("[patch.crates-io]\nserde = \"1\"\n", &[]).starts_with("product-escapes-root: flynnos/crates/nav/Cargo.toml: a product manifest may not hold a `[patch]` table"));
+        // The gate's own manifests are the gate's (carded).
+        let ok = err_with(
+            "",
+            &[(
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/*\"]\n[patch.crates-io]\nserde = { path = \"crates/demo\" }\n",
+            )],
+        );
+        assert!(ok.is_ok(), "{ok:?}");
+        assert!(ws("[workspace.metadata.patch]\nx = 1\n").is_ok());
+    }
+
+    #[test]
+    fn product_manifests_pin_an_edition_of_2018_or_later() {
+        let manifest = |edition: &str, more: &str| {
+            format!("[package]\nname = \"nav\"\nversion = \"0.0.0\"\n{edition}{more}")
+        };
+        let nav = |edition: &str, more: &str| {
+            let m = manifest(edition, more);
+            err_with("", &[(NAV, m.as_str())])
+        };
+        let refused = |what: &str, got: &str| {
+            format!(
+                "product-edition: flynnos/crates/nav/Cargo.toml: {what} is {got}; product code is edition 2018 or later (2015 resolves paths differently, and a missing edition means 2015); refused"
+            )
+        };
+        assert_eq!(
+            nav("", "").unwrap_err(),
+            refused("`package.edition`", "missing")
+        );
+        assert_eq!(
+            nav("edition = \"2015\"\n", "").unwrap_err(),
+            refused("`package.edition`", "\"2015\"")
+        );
+        for bad in [
+            "\"2027\"",
+            "2021",
+            "\"\"",
+            "{ workspace = false }",
+            "{ other = true }",
+        ] {
+            assert!(
+                nav(&format!("edition = {bad}\n"), "")
+                    .unwrap_err()
+                    .starts_with("product-edition: "),
+                "{bad}"
+            );
+        }
+        for ok in ["2018", "2021", "2024"] {
+            assert!(nav(&format!("edition = \"{ok}\"\n"), "").is_ok(), "{ok}");
+        }
+        // Per target.
+        for key in [
+            "[lib]",
+            "[[bin]]\nname = \"x\"",
+            "[[test]]\nname = \"x\"",
+            "[[example]]\nname = \"x\"",
+            "[[bench]]\nname = \"x\"",
+        ] {
+            let e = nav(
+                "edition = \"2021\"\n",
+                &format!("{key}\nedition = \"2015\"\n"),
+            )
+            .unwrap_err();
+            let k = key.trim_start_matches('[').split(']').next().unwrap();
+            assert_eq!(e, refused(&format!("`{k}.edition`"), "\"2015\""));
+            assert!(
+                nav(
+                    "edition = \"2021\"\n",
+                    &format!("{key}\nedition = \"2018\"\n")
+                )
+                .is_ok()
+            );
+        }
+        // Inherited from the product workspace.
+        let inherit = |ws: &str| {
+            let m = manifest("edition.workspace = true\n", "");
+            let w = format!("[workspace]\nmembers = [\"crates/*\"]\n{ws}");
+            err_with("", &[(NAV, m.as_str()), ("flynnos/Cargo.toml", w.as_str())])
+        };
+        assert!(inherit("[workspace.package]\nedition = \"2024\"\n").is_ok());
+        assert_eq!(
+            inherit("").unwrap_err(),
+            refused("the inherited `workspace.package.edition`", "missing")
+        );
+        assert_eq!(
+            inherit("[workspace.package]\nedition = \"2015\"\n").unwrap_err(),
+            "product-edition: flynnos/Cargo.toml: `workspace.package.edition` is \"2015\"; product code is edition 2018 or later (2015 resolves paths differently, and a missing edition means 2015); refused"
+        );
+        // The gate's root manifest is not the product workspace's.
+        let m = manifest("edition.workspace = true\n", "");
+        let r = err_with(
+            "",
+            &[
+                (NAV, m.as_str()),
+                (
+                    "Cargo.toml",
+                    "[workspace]\nmembers = [\"crates/*\"]\n[workspace.package]\nedition = \"2024\"\n",
+                ),
+            ],
+        );
+        assert!(
+            r.unwrap_err()
+                .contains("the inherited `workspace.package.edition` is missing")
+        );
+        // Gate manifests keep their own rules.
+        assert!(
+            scan(&tree(&[(
+                "crates/demo/Cargo.toml",
+                "[package]\nname = \"demo\"\n"
+            )]))
+            .is_ok()
+        );
     }
 
     #[test]

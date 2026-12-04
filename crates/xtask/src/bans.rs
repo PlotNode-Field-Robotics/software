@@ -120,6 +120,12 @@ pub fn check(
     let r = escapes::check(base_el.as_ref(), head_el.as_ref(), &head.scan.hatches);
     errors.extend(r.errors);
     notes.extend(r.notes);
+    errors.extend(should_panic_removed(
+        base,
+        head,
+        base_el.as_ref(),
+        head_el.as_ref(),
+    ));
 
     match mutants {
         Mutants::Evidence {
@@ -139,6 +145,50 @@ pub fn check(
         head.scan.hatches.len()
     ));
     Ok(Outcome { errors, notes })
+}
+
+/// Rule id (S1 of the v3 review, product code): `#[should_panic]` taken
+/// off a test that stays. The test's meaning flips, so it needs a card:
+/// the PR removes the hatch's line from `locks/escape-hatches.lock`.
+pub const SHOULD_PANIC_REMOVED: &str = "should-panic-removed";
+
+fn should_panic_removed(
+    base: &Side,
+    head: &Side,
+    base_lock: Option<&escapes::Entries>,
+    head_lock: Option<&escapes::Entries>,
+) -> Vec<String> {
+    use rustsrc::Hatch::ShouldPanic;
+    let listed = |lock: Option<&escapes::Entries>, file: &str, item: &str| {
+        lock.is_some_and(|l| {
+            l.keys()
+                .any(|(k, f, i, _)| *k == ShouldPanic && f == file && i == item)
+        })
+    };
+    let mut out = vec![];
+    for h in base.scan.hatches.iter().filter(|h| h.kind == ShouldPanic) {
+        let still_test = head
+            .scan
+            .tests
+            .iter()
+            .any(|t| t.file == h.file && t.name == h.item);
+        let still_panics = head
+            .scan
+            .hatches
+            .iter()
+            .any(|x| x.kind == ShouldPanic && x.file == h.file && x.item == h.item);
+        // A card shows the change: main's lock lists the hatch and the PR's does not.
+        let carded = listed(base_lock, &h.file, &h.item) && !listed(head_lock, &h.file, &h.item);
+        if still_test && !still_panics && !carded {
+            out.push(format!(
+                "{SHOULD_PANIC_REMOVED}: `#[should_panic]` was taken off test {} in {}; that turns the test around and needs a FLYNN KEY card (remove its line from {})",
+                crate::util::truncate(&h.item, 160),
+                crate::util::truncate(&h.file, 160),
+                escapes::LOCK
+            ));
+        }
+    }
+    out
 }
 
 fn plan_note(plan: &mutants::Plan) -> String {
@@ -320,6 +370,82 @@ mod tests {
             json!({"outcomes": all, "end_time": "2026-12-01T00:00:00Z"}).to_string(),
         )
         .unwrap();
+    }
+
+    /// S1 of the v3 review: `#[should_panic]` taken off a product test
+    /// that stays needs a card (the hatch's lock line goes).
+    #[test]
+    fn taking_should_panic_off_a_product_test_needs_a_card() {
+        use crate::evidence::TestStatus;
+        let side = |lib: &str, lock: &str| -> Side {
+            let tree = crate::rustsrc::tests::tree(&[
+                (
+                    "flynnos/Cargo.toml",
+                    "[workspace]\nmembers = [\"crates/*\"]\n",
+                ),
+                (
+                    "flynnos/crates/nav/Cargo.toml",
+                    "[package]\nname = \"nav\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+                ),
+                ("flynnos/crates/nav/src/lib.rs", lib),
+                (
+                    crate::rustsrc::testattr::LIST,
+                    include_str!("../../../locks/product/test-attributes"),
+                ),
+                (inventory::LOCK, "nav t\n"),
+                (escapes::LOCK, lock),
+            ]);
+            let scan = rustsrc::scan(&tree).unwrap();
+            Side { tree, scan }
+        };
+        let panics =
+            "#[test]\n#[should_panic(expected = \"boom\")]\nfn t() {\n    panic!(\"boom\")\n}\n";
+        let plain = "#[test]\nfn t() {}\n";
+        let base0 = side(panics, "# none\n");
+        let line = escapes::format_lock(&base0.scan.hatches);
+        assert!(
+            line.contains("should-panic\tflynnos/crates/nav/src/lib.rs\tt\t"),
+            "{line}"
+        );
+        let passed = [TestResult {
+            binary: "nav".into(),
+            name: "t".into(),
+            status: TestStatus::Passed,
+        }];
+        let errs = |base: &Side, head: &Side| {
+            check(base, head, &passed, None, Mutants::Nightly)
+                .unwrap()
+                .errors
+        };
+        let base = side(panics, &line);
+        // Unchanged: nothing to say.
+        assert_eq!(errs(&base, &side(panics, &line)), Vec::<String>::new());
+        // Taken off, the lock untouched: refused.
+        assert_eq!(
+            errs(&base, &side(plain, &line)),
+            vec!["should-panic-removed: `#[should_panic]` was taken off test t in flynnos/crates/nav/src/lib.rs; that turns the test around and needs a FLYNN KEY card (remove its line from locks/escape-hatches.lock)".to_string()]
+        );
+        // Taken off with its lock line removed (a protected change): the card shows it.
+        assert_eq!(errs(&base, &side(plain, "# none\n")), Vec::<String>::new());
+        // Main never listed it: there is no line whose removal a card could show.
+        assert_eq!(errs(&base0, &side(plain, "# none\n")).len(), 1);
+        // The test itself gone: that is test-removed's, not this rule's.
+        let gone = errs(&base, &side("pub fn n() {}\n", &line));
+        assert_eq!(gone.len(), 1, "{gone:?}");
+        assert!(gone[0].starts_with("test-removed: "), "{gone:?}");
+        // Added, or its message changed: an unlisted hatch.
+        let added = errs(&side(plain, "# none\n"), &side(panics, "# none\n"));
+        assert_eq!(added.len(), 1, "{added:?}");
+        assert!(added[0].starts_with("escape-hatch: should-panic in flynnos/crates/nav/src/lib.rs at t is not in locks/escape-hatches.lock"), "{added:?}");
+        let changed = errs(
+            &base,
+            &side(&panics.replace("= \"boom\"", "= \"bo\""), &line),
+        );
+        assert_eq!(changed.len(), 1, "{changed:?}");
+        assert!(
+            changed[0].starts_with("escape-hatch: should-panic in "),
+            "{changed:?}"
+        );
     }
 
     #[test]

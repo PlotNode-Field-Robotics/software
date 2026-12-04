@@ -114,7 +114,9 @@ impl Tree {
                 rs_paths.insert(path.to_string());
             }
             let wanted = if scanned_root(path) {
-                path.ends_with(".rs") || path.ends_with("/Cargo.toml")
+                path.ends_with(".rs")
+                    || path.ends_with("/Cargo.toml")
+                    || path.strip_prefix(PRODUCT_ROOT) == Some("/Cargo.lock")
             } else if path.starts_with("locks/") {
                 path.ends_with(".rs")
                     || path.ends_with("/Cargo.toml")
@@ -192,10 +194,20 @@ pub enum Hatch {
     /// mutant from the baseline, so every mutant reads as caught. Listing
     /// one needs a FLYNN card (rule `test-reads-own-source`).
     OwnSource,
+    /// Product test code (S1 of the v3 review): `#[should_panic(expected
+    /// = "..")]`. The hash is the attribute's: adding one, or changing
+    /// what it expects, needs a card; taking one off a test that stays is
+    /// rule `should-panic-removed`.
+    ShouldPanic,
+    /// Product test code (S2 of the v3 review): a fn body that switches
+    /// statements or expressions off (`#[cfg]`, `#[cfg_attr]`, `cfg!`,
+    /// `option_env!`): a build script's `rustc-cfg` then decides what a
+    /// test checks.
+    TestCfg,
 }
 
 impl Hatch {
-    pub const ALL: [Hatch; 11] = [
+    pub const ALL: [Hatch; 13] = [
         Hatch::Todo,
         Hatch::Unimplemented,
         Hatch::Ignore,
@@ -207,6 +219,8 @@ impl Hatch {
         Hatch::LinkerHook,
         Hatch::Asm,
         Hatch::OwnSource,
+        Hatch::ShouldPanic,
+        Hatch::TestCfg,
     ];
 
     /// The D-099 kinds: listing one needs a FLYNN card (rule
@@ -228,6 +242,8 @@ impl Hatch {
             Hatch::LinkerHook => "linker-hook",
             Hatch::Asm => "asm",
             Hatch::OwnSource => "own-source",
+            Hatch::ShouldPanic => "should-panic",
+            Hatch::TestCfg => "test-cfg",
         }
     }
 
@@ -1812,11 +1828,8 @@ struct Walker<'a> {
     /// D-153: the product's test-attribute allowlist (None: the tree has
     /// no product package).
     allow: Option<testattr::Allow>,
-    /// D-153, per product package directory: the first glob import from
-    /// another crate, and the first glob import of the crate's own modules
-    /// in a module that holds tests (`file: use path::*`).
-    ext_glob: BTreeMap<String, String>,
-    test_glob: BTreeMap<String, String>,
+    /// D-153: the `macro_rules!` names each walked file defines.
+    local_macros: BTreeMap<String, Vec<String>>,
 }
 
 impl Ctx {
@@ -1868,6 +1881,21 @@ impl Walker<'_> {
         // Review-final F3: test code that reads its own package's source.
         if in_test && reads_own_source(&ts, &ctx.pkg_dir) {
             k.push(Hatch::OwnSource);
+        }
+        if product::in_root(&ctx.pkg_dir) {
+            // S3: an allocator of the product's own runs under every test.
+            let mut groups = vec![];
+            testattr::attr_groups(&ts, &mut groups);
+            if groups
+                .iter()
+                .any(|g| testattr::names_attr(g, "global_allocator"))
+            {
+                k.push(Hatch::LinkerHook);
+            }
+            // S2: test code that switches statements off.
+            if in_test && testattr::body_cfg(&ts, false) {
+                k.push(Hatch::TestCfg);
+            }
         }
         if !k.is_empty() {
             let h = hash_str(&ts.to_string());
@@ -1925,6 +1953,18 @@ impl Walker<'_> {
             if let Some(allow) = ctx.allow(self) {
                 testattr::check_file(allow, &ctx.file, &f.to_token_stream())?;
             }
+        }
+        // D-153 (e): a file's inner attributes sit around every test in it.
+        if ctx.mod_bad.is_none()
+            && let Some(allow) = ctx.allow(self)
+        {
+            ctx.mod_bad =
+                testattr::bad_attr(allow, &f.attrs).map(|why| format!("file {}: {why}", ctx.file));
+        }
+        if ctx.allow(self).is_some() && !self.local_macros.contains_key(&ctx.file) {
+            let mut names = vec![];
+            testattr::local_macros(&f.to_token_stream(), &mut names);
+            self.local_macros.insert(ctx.file.clone(), names);
         }
         let refs = if record {
             Some(check_includes(
@@ -1985,63 +2025,10 @@ impl Walker<'_> {
                 .join("\n"),
         );
         self.scan_attrs(ctx, record, &f.attrs, ctx.in_test, ctx.label("(file)"), h);
-        if ctx.in_test
-            && let Some(allow) = ctx.allow(self)
-        {
-            testattr::check_attrs(allow, &ctx.file, "test file (inner attribute)", &f.attrs)?;
-        }
         self.walk_items(&f.items, ctx, record)
     }
 
-    /// D-153: the glob imports of one product module. A module holds
-    /// tests when it is test code, or one of its own items is a test
-    /// function or `#[cfg(test)]` code other than a module.
-    fn check_globs(&mut self, items: &[syn::Item], ctx: &Ctx) -> Result<(), String> {
-        let Some(allow) = ctx.allow(self) else {
-            return Ok(());
-        };
-        let holds_tests = ctx.in_test
-            || items.iter().any(|i| match i {
-                syn::Item::Mod(_) => false,
-                syn::Item::Fn(f) => {
-                    f.attrs.iter().any(attr_test_only)
-                        || testattr::made_by(allow, &f.attrs).is_some()
-                }
-                syn::Item::Use(u) => u.attrs.iter().any(attr_test_only),
-                syn::Item::Impl(x) => x.attrs.iter().any(attr_test_only),
-                syn::Item::Struct(x) => x.attrs.iter().any(attr_test_only),
-                syn::Item::Const(x) => x.attrs.iter().any(attr_test_only),
-                syn::Item::Static(x) => x.attrs.iter().any(attr_test_only),
-                syn::Item::Macro(x) => x.attrs.iter().any(attr_test_only),
-                _ => false,
-            });
-        let mut found = vec![];
-        for i in items {
-            if let syn::Item::Use(u) = i {
-                found.extend(testattr::globs(u));
-            }
-        }
-        for (path, external) in found {
-            let at = format!(
-                "`use {path}::*` ({})",
-                crate::util::truncate(&ctx.file, 160)
-            );
-            match (external, holds_tests) {
-                (true, true) => return Err(testattr::glob_refusal(&ctx.file, &path)),
-                (true, false) => {
-                    self.ext_glob.entry(ctx.pkg_dir.clone()).or_insert(at);
-                }
-                (false, true) => {
-                    self.test_glob.entry(ctx.pkg_dir.clone()).or_insert(at);
-                }
-                (false, false) => {}
-            }
-        }
-        Ok(())
-    }
-
     fn walk_items(&mut self, items: &[syn::Item], ctx: &Ctx, record: bool) -> Result<(), String> {
-        self.check_globs(items, ctx)?;
         for item in items {
             self.walk_item(item, ctx, record)?;
         }
@@ -2061,13 +2048,11 @@ impl Walker<'_> {
         use syn::{ImplItem, Item, TraitItem};
         let file = &ctx.file;
         if let Some(bad) = &ctx.mod_bad {
-            let (module, attr) = bad.split_once(": ").unwrap_or(("", bad));
-            return Err(format!(
-                "{}: {}: module `{module}` around a test function or test code carries `#[{}]`, which is not in {}; a test function or test module under the product root may carry only `#[test]` and the attributes that list names (adding a name needs a FLYNN KEY card); refused",
-                testattr::RULE,
-                crate::util::truncate(file, 160),
-                crate::util::truncate(attr, 80),
-                testattr::LIST
+            let (around, why) = bad.split_once(": ").unwrap_or(("", bad));
+            return Err(testattr::refusal(
+                file,
+                &format!("{around} around a test function or test code"),
+                why,
             ));
         }
         let what = match item {
@@ -2085,6 +2070,15 @@ impl Walker<'_> {
         };
         match item {
             Item::Fn(f) => testattr::check_tokens(allow, file, &what, &f.block.to_token_stream()),
+            Item::Macro(m) if m.ident.is_none() => testattr::check_item_macro(
+                allow,
+                file,
+                &path_segs(&m.mac.path),
+                self.local_macros
+                    .get(file)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
+            ),
             Item::Impl(i) => i.items.iter().try_for_each(|ii| match ii {
                 ImplItem::Fn(f) => body(
                     &format!("fn `{}`", ident_name(&f.sig.ident)),
@@ -2183,8 +2177,8 @@ impl Walker<'_> {
                 if child.mod_bad.is_none()
                     && let Some(allow) = ctx.allow(self)
                 {
-                    child.mod_bad =
-                        testattr::bad_attr(allow, &m.attrs).map(|a| format!("{label}: {a}"));
+                    child.mod_bad = testattr::bad_attr(allow, &m.attrs)
+                        .map(|why| format!("module `{label}`: {why}"));
                 }
                 if let Some((_, items)) = &m.content {
                     // `#[path]` on an inline module moves where its children
@@ -2291,6 +2285,19 @@ impl Walker<'_> {
                         hash,
                         cases: made == Some(testattr::Kind::Cases),
                     });
+                }
+                // S1: `should_panic` on a product test is a listed hatch,
+                // keyed by the attribute (not the body).
+                if product::in_root(&ctx.pkg_dir)
+                    && let Some(sp) = testattr::should_panic(&f.attrs)
+                {
+                    self.hit(
+                        ctx,
+                        record,
+                        vec![Hatch::ShouldPanic],
+                        ctx.label(&name),
+                        hash_str(&sp.to_string()),
+                    );
                 }
                 self.scan_item(ctx, record, f, true, ctx.label(&name));
                 Ok(())
@@ -2483,6 +2490,10 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
         for (path, m) in &product_manifests {
             testattr::check_manifest(allow, path, m)?;
         }
+        let lock = format!("{PRODUCT_ROOT}/Cargo.lock");
+        if let Some(text) = tree.get(&lock) {
+            testattr::check_lock(allow, &lock, text)?;
+        }
     }
     let mut w = Walker {
         tree,
@@ -2497,8 +2508,7 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
         followed: 0,
         test_includes: vec![],
         allow,
-        ext_glob: BTreeMap::new(),
-        test_glob: BTreeMap::new(),
+        local_macros: BTreeMap::new(),
     };
     for (pkg, m) in &manifests {
         for t in targets(tree, pkg, m) {
@@ -2533,13 +2543,6 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
             };
             w.walk_file(ctx)?;
         }
-    }
-    if let Some((t, e)) = w
-        .test_glob
-        .iter()
-        .find_map(|(pkg, t)| w.ext_glob.get(pkg).map(|e| (t, e)))
-    {
-        return Err(testattr::glob_chain_refusal(t, e));
     }
     let scanned = std::mem::take(&mut w.scanned);
     let mut shipped = std::mem::take(&mut w.shipped);
@@ -2749,6 +2752,53 @@ pub mod tests {
             ]
         );
         assert!(s.hatches.is_empty(), "{:?}", s.hatches);
+    }
+
+    /// Tests are keyed by nextest's binary id, never by a joined path: an
+    /// integration test `b` with fn `c` and the lib's `b::c` are two tests.
+    #[test]
+    fn a_test_target_and_a_lib_module_of_one_name_do_not_collide() {
+        for root in ["crates", "flynnos/crates"] {
+            let manifest = "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\n[[test]]\nname = \"b\"\npath = \"tests/b.rs\"\n";
+            let files = [
+                (format!("{root}/p/Cargo.toml"), manifest),
+                (
+                    format!("{root}/p/src/lib.rs"),
+                    "mod b {\n    #[test]\n    fn c() {}\n}\n",
+                ),
+                (format!("{root}/p/tests/b.rs"), "#[test]\nfn c() {}\n"),
+                (testattr::LIST.to_string(), "builtin doc\n"),
+            ];
+            let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), *t)).collect();
+            let s = scan(&tree(&files)).unwrap();
+            let ids: Vec<(&str, &str)> = s
+                .tests
+                .iter()
+                .map(|t| (t.binary.as_str(), t.name.as_str()))
+                .collect();
+            assert_eq!(ids, vec![("p", "b::c"), ("p::b", "c")], "{root}");
+            // One lock line each, and each needs its own passing result.
+            let lock = crate::inventory::format_lock(&s.tests);
+            assert!(lock.ends_with("p b::c\np::b c\n"), "{lock}");
+            let only_lib = [crate::evidence::TestResult {
+                binary: "p".into(),
+                name: "b::c".into(),
+                status: crate::evidence::TestStatus::Passed,
+            }];
+            let r = crate::inventory::check(&crate::inventory::Input {
+                base_lock: None,
+                head_lock: None,
+                base_tests: &[],
+                head_tests: &s.tests,
+                results: &only_lib,
+                packages: None,
+            });
+            assert_eq!(
+                r.errors,
+                vec!["test-not-run: test in the source was not run (not compiled: cfg, target or manifest settings?): p::b c".to_string()],
+                "{root}"
+            );
+        }
     }
 
     #[test]
@@ -3460,6 +3510,7 @@ mod tests {
             ("100644", &b, "flynnos/crates/nav/Cargo.toml"),
             ("100644", &b, "flynnos/crates/nav/src/lib.rs"),
             ("100644", &b, "flynnos/crates/nav/README.md"),
+            ("100644", &b, "flynnos/crates/nav/Cargo.lock"),
             ("100644", &b, "flynnos/supply-chain/exemptions.toml"),
             ("100644", &b, "flynnosx/Cargo.toml"),
             ("100644", &b, "flynnos-evil/src/lib.rs"),
@@ -3475,6 +3526,7 @@ mod tests {
             got,
             vec![
                 "Cargo.toml",
+                "flynnos/Cargo.lock",
                 "flynnos/Cargo.toml",
                 "flynnos/crates/nav/Cargo.toml",
                 "flynnos/crates/nav/src/lib.rs",
@@ -3488,6 +3540,7 @@ mod tests {
             vec![
                 "flynnos/Cargo.lock",
                 "flynnos/Cargo.toml",
+                "flynnos/crates/nav/Cargo.lock",
                 "flynnos/crates/nav/Cargo.toml",
                 "flynnos/crates/nav/README.md",
                 "flynnos/crates/nav/src/lib.rs",

@@ -290,7 +290,7 @@ pub fn run(tools: &Tools, privacy_dir: &Path, work: &Path) -> Result<Vec<Outcome
     )?;
     fx.write(
         &product_file("crates/pdemo/Cargo.toml"),
-        "[package]\nname = \"pdemo\"\nversion = \"0.0.0\"\n",
+        "[package]\nname = \"pdemo\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
     )?;
     fx.write(&product_lib_path(), PRODUCT_LIB)?;
     fx.write(crate::rustsrc::testattr::LIST, "builtin cfg\n")?;

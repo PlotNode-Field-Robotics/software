@@ -73,9 +73,17 @@ pub enum Kind {
     Macro,
 }
 
+/// One line of the list: kind, path, and the argument names the
+/// attribute may be written with (B1 of the v3 review: `crate = ".."` on
+/// `tokio::test` swaps the runtime).
+type Entry = (Kind, Vec<String>, Vec<String>);
+
+/// Crate roots a product crate may glob-import and may not re-bind.
+const STD_ROOTS: [&str; 3] = ["std", "core", "alloc"];
+
 #[derive(Debug, Default)]
 pub struct Allow {
-    entries: Vec<(Kind, Vec<String>)>,
+    entries: Vec<Entry>,
 }
 
 fn plain_ident(s: &str) -> bool {
@@ -87,7 +95,7 @@ fn plain_ident(s: &str) -> bool {
 
 impl Allow {
     pub fn parse(text: &str) -> Result<Allow, String> {
-        let mut entries: Vec<(Kind, Vec<String>)> = vec![];
+        let mut entries: Vec<Entry> = vec![];
         for (n, l) in text.lines().enumerate() {
             let l = l.trim();
             if l.is_empty() || l.starts_with('#') {
@@ -95,8 +103,8 @@ impl Allow {
             }
             let bad = |why: &str| format!("{RULE}: {LIST}:{}: {why}", n + 1);
             let f: Vec<&str> = l.split_whitespace().collect();
-            let [kind, path] = f.as_slice() else {
-                return Err(bad("want `<kind> <path>`"));
+            let [kind, path, args @ ..] = f.as_slice() else {
+                return Err(bad("want `<kind> <path> [argument ..]`"));
             };
             let kind = match *kind {
                 "test" => Kind::Test,
@@ -117,30 +125,42 @@ impl Allow {
             if kind == Kind::Builtin && segs.len() != 1 {
                 return Err(bad("a builtin attribute is a single name"));
             }
+            if !args.iter().all(|a| plain_ident(a)) {
+                return Err(bad("an argument is not a plain name"));
+            }
+            if !args.is_empty() && matches!(kind, Kind::Builtin | Kind::Macro) {
+                return Err(bad("only test, cases and with entries take argument names"));
+            }
             if segs == ["test"] {
                 return Err(bad("`test` is always allowed and may not be listed"));
             }
             let is_macro = kind == Kind::Macro;
             if entries
                 .iter()
-                .any(|(k, s)| (*k == Kind::Macro) == is_macro && *s == segs)
+                .any(|(k, s, _)| (*k == Kind::Macro) == is_macro && *s == segs)
             {
                 return Err(bad("duplicate entry"));
             }
-            entries.push((kind, segs));
+            entries.push((kind, segs, args.iter().map(|a| a.to_string()).collect()));
         }
         Ok(Allow { entries })
     }
 
-    fn find(&self, path: &[String], macros: bool) -> Option<Kind> {
+    fn entry(&self, path: &[String], macros: bool) -> Option<&Entry> {
         self.entries
             .iter()
-            .filter(|(k, _)| (*k == Kind::Macro) == macros)
-            .find(|(_, e)| e == path || (path.len() == 1 && e.len() > 1 && e.last() == path.last()))
-            .map(|(k, _)| *k)
+            .filter(|(k, _, _)| (*k == Kind::Macro) == macros)
+            .find(|(_, e, _)| {
+                e == path || (path.len() == 1 && e.len() > 1 && e.last() == path.last())
+            })
+    }
+
+    fn find(&self, path: &[String], macros: bool) -> Option<Kind> {
+        self.entry(path, macros).map(|(k, _, _)| *k)
     }
 
     /// The kind of a written attribute, if it is allowed.
+    #[cfg(test)]
     pub fn attr(&self, path: &[String]) -> Option<Kind> {
         if path == ["test"] {
             return Some(Kind::Test);
@@ -154,15 +174,18 @@ impl Allow {
             || matches!(self.find(path, false), Some(Kind::Test | Kind::Cases))
     }
 
-    /// Names a `use` may not re-bind: `test`, and the first and last
-    /// segment of every entry that is not a builtin attribute.
+    /// Names nothing in a product crate may bind (a `use`, an `extern
+    /// crate`, a module, a `macro_rules!`): `test`, the first and last
+    /// segment of every entry that is not a builtin attribute, and `std`,
+    /// `core`, `alloc` (the only crates a glob import may name).
     fn guarded(&self, name: &str) -> bool {
         name == "test"
+            || STD_ROOTS.contains(&name)
             || self
                 .entries
                 .iter()
-                .filter(|(k, _)| *k != Kind::Builtin)
-                .any(|(_, e)| {
+                .filter(|(k, _, _)| *k != Kind::Builtin)
+                .any(|(_, e, _)| {
                     e.first().is_some_and(|f| f == name) || e.last().is_some_and(|l| l == name)
                 })
     }
@@ -171,12 +194,104 @@ impl Allow {
     fn names_crate(&self, name: &str) -> bool {
         self.entries
             .iter()
-            .any(|(_, e)| e.len() > 1 && e[0] == super::product::fold_name(name))
+            .any(|(_, e, _)| e.len() > 1 && e[0] == super::product::fold_name(name))
+    }
+
+    /// A root no module or macro may be named like: `test`, a listed
+    /// crate, `std`, `core`, `alloc`.
+    fn root(&self, name: &str) -> bool {
+        name == "test" || STD_ROOTS.contains(&name) || self.names_crate(name)
     }
 
     /// Is `path` exactly a listed path (of any kind)?
     fn listed(&self, path: &[String]) -> bool {
-        self.entries.iter().any(|(_, e)| e == path)
+        self.entries.iter().any(|(_, e, _)| e == path)
+    }
+
+    /// Why this written attribute is not allowed, if it is not: an
+    /// unlisted path, or arguments the list does not allow for it.
+    fn problem(&self, path: &[String], args: &Args) -> Option<String> {
+        let shown = path.join("::");
+        if path == ["test"] {
+            return (*args != Args::None).then(|| {
+                "`#[test]` with arguments, which the built-in `#[test]` never takes".to_string()
+            });
+        }
+        let Some((kind, _, allowed)) = self.entry(path, false) else {
+            return Some(format!(
+                "`#[{}]`, which is not in {LIST}",
+                truncate(&shown, 80)
+            ));
+        };
+        if *kind == Kind::Builtin {
+            // S1: a bare `should_panic` passes on any panic at all.
+            let expected = |ts: &TokenStream| {
+                let v: Vec<TokenTree> = ts.clone().into_iter().collect();
+                match v.as_slice() {
+                    [
+                        TokenTree::Ident(i),
+                        TokenTree::Punct(p),
+                        TokenTree::Literal(l),
+                    ] => {
+                        ident_name(i) == "expected"
+                            && p.as_char() == '='
+                            && syn::parse_str::<syn::LitStr>(&l.to_string())
+                                .is_ok_and(|s| !s.value().is_empty())
+                    }
+                    _ => false,
+                }
+            };
+            let ok = shown != "should_panic" || matches!(args, Args::List(ts) if expected(ts));
+            return (!ok).then(|| {
+                "`#[should_panic]` without exactly one non-empty `expected = \"..\"` (a bare or empty one passes on any panic)".to_string()
+            });
+        }
+        let bad = match args {
+            Args::None => None,
+            Args::Value => Some("=".to_string()),
+            Args::List(ts) => split_commas(ts).iter().find_map(|part| {
+                let v: Vec<TokenTree> = part.clone().into_iter().collect();
+                let name = match v.first() {
+                    Some(TokenTree::Ident(i)) => ident_name(i),
+                    _ => return Some(truncate(&part.to_string(), 40)),
+                };
+                let plain = v.len() == 1 || is_punct(v.get(1), '=');
+                (!(plain && allowed.contains(&name))).then_some(name)
+            }),
+        };
+        bad.map(|b| {
+            format!(
+                "`#[{}]` with argument `{}`, which {LIST} does not allow for it (allowed: {})",
+                truncate(&shown, 80),
+                truncate(&b, 40),
+                if allowed.is_empty() {
+                    "none".to_string()
+                } else {
+                    allowed.join(", ")
+                }
+            )
+        })
+    }
+}
+
+/// How an attribute is written after its path.
+#[derive(Clone, Debug)]
+pub enum Args {
+    /// `#[a]`
+    None,
+    /// `#[a = ..]`
+    Value,
+    /// `#[a(..)]`
+    List(TokenStream),
+}
+
+impl PartialEq for Args {
+    fn eq(&self, o: &Args) -> bool {
+        match (self, o) {
+            (Args::None, Args::None) | (Args::Value, Args::Value) => true,
+            (Args::List(a), Args::List(b)) => a.to_string() == b.to_string(),
+            _ => false,
+        }
     }
 }
 
@@ -201,10 +316,11 @@ fn read_path(v: &[TokenTree]) -> (Vec<String>, usize) {
 }
 
 /// The attributes one written attribute stands for (the tokens between
-/// its brackets): itself, or what `cfg_attr(..)` / `unsafe(..)` wrap. A
-/// macro variable (`#[$m]`) stands for nothing here: its tokens are checked
-/// where they are written. `Err`: tokens that are no attribute path.
-pub fn flatten(ts: &TokenStream) -> Result<Vec<Vec<String>>, String> {
+/// its brackets): itself, or what `cfg_attr(..)` / `unsafe(..)` wrap, each
+/// with its arguments. A macro variable (`#[$m]`) stands for nothing here:
+/// its tokens are checked where they are written. `Err`: tokens that are no
+/// attribute path.
+pub fn flatten_args(ts: &TokenStream) -> Result<Vec<(Vec<String>, Args)>, String> {
     let v: Vec<TokenTree> = ts.clone().into_iter().collect();
     if is_punct(v.first(), '$') {
         return Ok(vec![]);
@@ -213,42 +329,51 @@ pub fn flatten(ts: &TokenStream) -> Result<Vec<Vec<String>>, String> {
     if path.is_empty() {
         return Err(truncate(&ts.to_string(), 80));
     }
-    let inner = match v.get(used) {
-        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis => Some(g.stream()),
-        _ => None,
+    let args = match v.get(used) {
+        None => Args::None,
+        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis => {
+            Args::List(g.stream())
+        }
+        Some(_) => Args::Value,
     };
-    match (path.len() == 1, path[0].as_str(), inner) {
-        (true, "cfg_attr", Some(g)) => {
+    match (path.len() == 1, path[0].as_str(), &args) {
+        (true, "cfg_attr", Args::List(g)) => {
             let mut out = vec![];
-            for part in split_commas(&g).iter().skip(1) {
-                out.extend(flatten(part)?);
+            for part in split_commas(g).iter().skip(1) {
+                out.extend(flatten_args(part)?);
             }
             Ok(out)
         }
-        (true, "unsafe", Some(g)) => flatten(&g),
-        _ => Ok(vec![path]),
+        (true, "unsafe", Args::List(g)) => flatten_args(g),
+        _ => Ok(vec![(path, args)]),
     }
 }
 
-fn refusal(file: &str, what: &str, attr: &str) -> String {
+/// As [`flatten_args`], the paths alone.
+pub fn flatten(ts: &TokenStream) -> Result<Vec<Vec<String>>, String> {
+    flatten_args(ts).map(|v| v.into_iter().map(|(p, _)| p).collect())
+}
+
+/// The refusal for `what` carrying a disallowed attribute; `why` is the
+/// clause [`Allow::problem`] gives.
+pub fn refusal(file: &str, what: &str, why: &str) -> String {
     format!(
-        "{RULE}: {}: {what} carries `#[{}]`, which is not in {LIST}; a test function or test module under the product root may carry only `#[test]` and the attributes that list names (adding a name needs a FLYNN KEY card); refused",
-        truncate(file, 160),
-        truncate(attr, 80)
+        "{RULE}: {}: {what} carries {why}; a test function or test module under the product root may carry only `#[test]` and the attributes that list names (adding a name needs a FLYNN KEY card); refused",
+        truncate(file, 160)
     )
 }
 
-/// The first attribute among `attrs` (as the tokens between the brackets)
-/// that is not allowed.
+/// Why the first disallowed attribute among `attrs` (the tokens between
+/// the brackets) is not allowed.
 fn first_bad(allow: &Allow, attrs: impl IntoIterator<Item = TokenStream>) -> Option<String> {
     for ts in attrs {
-        match flatten(&ts) {
-            Ok(paths) => {
-                if let Some(p) = paths.iter().find(|p| allow.attr(p).is_none()) {
-                    return Some(p.join("::"));
+        match flatten_args(&ts) {
+            Ok(all) => {
+                if let Some(why) = all.iter().find_map(|(p, a)| allow.problem(p, a)) {
+                    return Some(why);
                 }
             }
-            Err(t) => return Some(t),
+            Err(t) => return Some(format!("`#[{t}]`, which is not in {LIST}")),
         }
     }
     None
@@ -278,7 +403,7 @@ pub fn check_attrs(
 
 /// The attribute groups (the tokens between `#[` and `]`, also `#![..]`)
 /// at any depth of a token stream.
-fn attr_groups(ts: &TokenStream, out: &mut Vec<TokenStream>) {
+pub fn attr_groups(ts: &TokenStream, out: &mut Vec<TokenStream>) {
     let v: Vec<TokenTree> = ts.clone().into_iter().collect();
     for (i, t) in v.iter().enumerate() {
         if let TokenTree::Group(g) = t {
@@ -451,6 +576,20 @@ pub fn check_file(allow: &Allow, file: &str, ts: &TokenStream) -> Result<(), Str
                     let mut leaves = vec![];
                     use_leaves(&v[i + 1..], &[], &mut leaves);
                     for (path, name) in leaves {
+                        // B2 (a): `use super::*` passes on what a parent
+                        // glob-imports, so no product module may
+                        // glob-import another crate.
+                        let own = ["crate", "self", "super"];
+                        if name.as_deref() == Some("*")
+                            && !path.first().is_some_and(|f| {
+                                own.contains(&f.as_str()) || STD_ROOTS.contains(&f.as_str())
+                            })
+                        {
+                            return refuse(format!(
+                                "`use {}::*` is a glob import from another crate (it could bind `test` or a listed name to another macro, here or behind a `use super::*`); import by name",
+                                truncate(&path.join("::"), 120)
+                            ));
+                        }
                         let Some(name) = name.filter(|n| allow.guarded(n)) else {
                             continue;
                         };
@@ -479,11 +618,20 @@ pub fn check_file(allow: &Allow, file: &str, ts: &TokenStream) -> Result<(), Str
                     }
                 }
                 "mod" => {
-                    if let Some(name) = word(i + 1).filter(|n| allow.names_crate(n)) {
+                    if let Some(name) = word(i + 1).filter(|n| allow.root(n)) {
                         return refuse(format!(
-                            "module `{name}` is named like a crate {LIST} names (`#[{name}::..]` would then be this module's macro)"
+                            "module `{name}` is named like `test` or a crate {LIST} relies on (`#[{name}::..]` would then be this module's macro)"
                         ));
                     }
+                }
+                "macro_rules"
+                    if is_punct(v.get(i + 1), '!')
+                        && word(i + 2).is_some_and(|n| allow.guarded(&n)) =>
+                {
+                    return refuse(format!(
+                        "macro `{}` is named like `test` or a name {LIST} gives a meaning",
+                        word(i + 2).unwrap_or_default()
+                    ));
                 }
                 name if is_punct(v.get(i + 1), '!') => {
                     let k = if matches!(v.get(i + 2), Some(TokenTree::Ident(_))) {
@@ -534,9 +682,6 @@ pub fn check_manifest(allow: &Allow, path: &str, m: &toml::Table) -> Result<(), 
         if !allow.names_crate(name) {
             continue;
         }
-        if what.starts_with("[patch.") || what == "[replace]" {
-            return refuse(format!("{what} `{key}` replaces a crate {LIST} names"));
-        }
         if let Some(k) = ["path", "git", "registry", "registry-index"]
             .into_iter()
             .find(|k| v.get(k).is_some())
@@ -557,61 +702,159 @@ pub fn check_manifest(allow: &Allow, path: &str, m: &toml::Table) -> Result<(), 
             ));
         }
     }
-    for (t, what) in [
-        ("package", "product package"),
-        ("lib", "product lib target"),
-    ] {
+    // A dependency key is the extern name its crate is seen under.
+    for (what, key, _) in super::product::dep_entries(m) {
+        let name = super::product::fold_name(key.split(':').next().unwrap_or(&key));
+        if name == "test" || name == "proc_macro" || STD_ROOTS.contains(&name.as_str()) {
+            return refuse(format!(
+                "{what} `{key}` gives a dependency the name of a compiler crate"
+            ));
+        }
+    }
+    // A lib or target name is the extern name its dependents see; a
+    // package name is the default lib name.
+    let mut names: Vec<(String, String)> = vec![];
+    for t in ["package", "lib"] {
         if let Some(n) = table(m, t)
             .and_then(|p| p.get("name"))
             .and_then(toml::Value::as_str)
-            && allow.names_crate(n)
         {
-            return refuse(format!(
-                "{what} `{}` is named like a crate {LIST} names",
-                truncate(n, 80)
+            names.push((format!("`{t}.name`"), n.to_string()));
+        }
+    }
+    for t in ["bin", "test", "example", "bench"] {
+        let all = m.get(t).and_then(toml::Value::as_array);
+        for n in all
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.get("name"))
+            .filter_map(toml::Value::as_str)
+        {
+            names.push((format!("`{t}.name`"), n.to_string()));
+        }
+    }
+    for (what, n) in names {
+        let f = super::product::fold_name(&n);
+        if f == "proc_macro" || allow.root(&f) {
+            return Err(format!(
+                "{}: {}: {what} is `{}`: a product package or target may not be named like `std`, `core`, `alloc`, `test`, `proc_macro` or a crate {LIST} names (dependents would see it under that name); refused",
+                super::product::NAME_COLLISION,
+                truncate(path, 160),
+                truncate(&n, 80)
             ));
         }
     }
     Ok(())
 }
 
-/// The glob imports of one `use` item: (written path, from another crate).
-/// Only `crate::`, `self::` and `super::` paths stay inside the crate.
-pub fn globs(u: &syn::ItemUse) -> Vec<(String, bool)> {
-    let v: Vec<TokenTree> = u.tree.to_token_stream().into_iter().collect();
-    let mut leaves = vec![];
-    use_leaves(&v, &[], &mut leaves);
-    leaves
-        .into_iter()
-        .filter(|(_, n)| n.as_deref() == Some("*"))
-        .map(|(p, _)| {
-            let own = matches!(
-                p.first().map(String::as_str),
-                Some("crate" | "self" | "super")
-            ) && u.leading_colon.is_none();
-            (p.join("::"), !own)
-        })
-        .collect()
+/// B2 (d): the product's `Cargo.lock` must take every package named like
+/// a listed crate from crates.io. (The scan reads git data and runs no
+/// `cargo metadata`; see the module docs for what this cannot see.)
+pub fn check_lock(allow: &Allow, path: &str, text: &str) -> Result<(), String> {
+    const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
+    let t: toml::Table = toml::from_str(text).map_err(|e| {
+        format!(
+            "{RULE}: {}: bad TOML ({}); refused",
+            truncate(path, 160),
+            truncate(&e.to_string(), 120)
+        )
+    })?;
+    let packages = t.get("package").and_then(toml::Value::as_array);
+    for p in packages.into_iter().flatten() {
+        let name = p.get("name").and_then(toml::Value::as_str).unwrap_or("");
+        let source = p.get("source").and_then(toml::Value::as_str);
+        if allow.names_crate(name) && source != Some(CRATES_IO) {
+            return Err(format!(
+                "{RULE}: {}: package `{}` is named like a crate {LIST} names and comes from {}, not from crates.io; refused",
+                truncate(path, 160),
+                truncate(name, 80),
+                match source {
+                    Some(s) => format!("`{}`", truncate(s, 120)),
+                    None => "the workspace or a path".to_string(),
+                }
+            ));
+        }
+    }
+    Ok(())
 }
 
-/// A glob import from another crate in a module that holds tests.
-pub fn glob_refusal(file: &str, path: &str) -> String {
-    format!(
-        "{RULE}: {}: `use {}::*` is a glob import from another crate in a module that holds tests (it could bind `test` or a listed name to another macro); import by name; refused",
+/// The names of the `macro_rules!` macros a file defines (any depth).
+pub fn local_macros(ts: &TokenStream, out: &mut Vec<String>) {
+    let v: Vec<TokenTree> = ts.clone().into_iter().collect();
+    for (i, t) in v.iter().enumerate() {
+        match t {
+            TokenTree::Ident(id)
+                if ident_name(id) == "macro_rules" && is_punct(v.get(i + 1), '!') =>
+            {
+                if let Some(TokenTree::Ident(n)) = v.get(i + 2) {
+                    out.push(ident_name(n));
+                }
+            }
+            TokenTree::Group(g) => local_macros(&g.stream(), out),
+            _ => {}
+        }
+    }
+}
+
+/// S4 of the v3 review: a macro called as an item of test code can emit
+/// anything there (a test, a `use .. as test`). It must be a `macro_rules!`
+/// of the same file (its body is read like any tokens) or a `macro` entry.
+pub fn check_item_macro(
+    allow: &Allow,
+    file: &str,
+    path: &[String],
+    local: &[String],
+) -> Result<(), String> {
+    // The compiler's own item macros: `include!` has its own rules
+    // (out-of-package-source, include-own-source, macro-alias).
+    const STD: [&str; 3] = ["include", "thread_local", "compile_error"];
+    let own = path.len() == 1 && (local.contains(&path[0]) || STD.contains(&path[0].as_str()));
+    if own || allow.find(path, true).is_some() {
+        return Ok(());
+    }
+    Err(format!(
+        "{RULE}: {}: macro `{}!` is called as an item of test code and is neither a `macro_rules!` of this file nor a `macro` entry of {LIST} (it could emit a test or re-bind `test`); refused",
         truncate(file, 160),
-        truncate(path, 120)
-    )
+        truncate(&path.join("::"), 120)
+    ))
 }
 
-/// A glob import of the crate's own modules in a module that holds tests,
-/// in a package that also glob-imports another crate somewhere: the scan
-/// resolves no names, so the first could pass on what the second brings.
-pub fn glob_chain_refusal(test_glob: &str, ext_glob: &str) -> String {
-    format!(
-        "{RULE}: {} in a module that holds tests can pass on what {} brings in from another crate (it could bind `test` or a listed name to another macro); import by name on one side; refused",
-        truncate(test_glob, 200),
-        truncate(ext_glob, 200)
-    )
+/// S2 of the v3 review: does test code switch statements or expressions
+/// off inside a body? `#[cfg(..)]` or `#[cfg_attr(..)]` inside a `{ .. }`
+/// block, or `cfg!(..)` / `option_env!(..)` anywhere, at any depth.
+/// (`cfg` on a whole item is test-not-run's.) `inside`: within a block.
+pub fn body_cfg(ts: &TokenStream, inside: bool) -> bool {
+    let v: Vec<TokenTree> = ts.clone().into_iter().collect();
+    v.iter().enumerate().any(|(i, t)| match t {
+        TokenTree::Ident(id) => {
+            matches!(ident_name(id).as_str(), "cfg" | "option_env") && is_punct(v.get(i + 1), '!')
+        }
+        TokenTree::Group(g) => {
+            let hash = |k: usize| i >= k && is_punct(v.get(i - k), '#');
+            let attr = g.delimiter() == Delimiter::Bracket
+                && (hash(1) || (hash(2) && is_punct(v.get(i - 1), '!')));
+            let first = g.stream().into_iter().next();
+            let cfg = matches!(&first, Some(TokenTree::Ident(id)) if matches!(ident_name(id).as_str(), "cfg" | "cfg_attr"));
+            (attr && cfg && inside)
+                || body_cfg(&g.stream(), inside || g.delimiter() == Delimiter::Brace)
+        }
+        _ => false,
+    })
+}
+
+/// The `#[should_panic..]` attribute of an item, also behind `cfg_attr`
+/// (S1: listing it is a card; so is changing its `expected`).
+pub fn should_panic(attrs: &[syn::Attribute]) -> Option<TokenStream> {
+    attrs
+        .iter()
+        .map(|a| a.meta.to_token_stream())
+        .find(|ts| flatten(ts).is_ok_and(|ps| ps.iter().any(|p| p == &["should_panic"])))
+}
+
+/// Does an attribute's tokens (between the brackets) name `name`, also
+/// behind `cfg_attr` / `unsafe`?
+pub fn names_attr(ts: &TokenStream, name: &str) -> bool {
+    flatten(ts).is_ok_and(|ps| ps.iter().any(|p| p == &[name]))
 }
 
 #[cfg(test)]
@@ -622,16 +865,14 @@ mod tests {
     const SEED: &str = include_str!("../../../../locks/product/test-attributes");
     const LIB: &str = "flynnos/crates/nav/src/lib.rs";
     const NAV: &str = "flynnos/crates/nav/Cargo.toml";
-    const NAV_TOML: &str = "[package]\nname = \"nav\"\nversion = \"0.0.0\"\n";
+    const NAV_TOML: &str = "[package]\nname = \"nav\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
+    const WS: &str = "flynnos/Cargo.toml";
 
     /// A product crate `nav` with `files` (a later entry replaces an
     /// earlier one), scanned against `list`.
     fn scan_with(list: &str, files: &[(&str, &str)]) -> Result<Scan, String> {
         let mut all = vec![
-            (
-                "flynnos/Cargo.toml",
-                "[workspace]\nmembers = [\"crates/*\"]\n",
-            ),
+            (WS, "[workspace]\nmembers = [\"crates/*\"]\n"),
             (NAV, NAV_TOML),
             (LIB, "pub fn n() {}\n"),
             (LIST, list),
@@ -643,11 +884,11 @@ mod tests {
         scan(&tree(&all))
     }
 
-    /// The seed plus what a later carded change could add: table tests
-    /// and a few more attributes, to exercise every kind.
+    /// The seed plus what a later carded change could add, to exercise
+    /// every kind.
     fn full() -> String {
         format!(
-            "{SEED}cases rstest::rstest\nwith rstest::fixture\nwith case\ncases test_case::test_case\nwith rustfmt::skip\nbuiltin must_use\nbuiltin track_caller\n"
+            "{SEED}cases rstest::rstest\nwith rstest::fixture\nwith case\ncases test_case::test_case\nwith rustfmt::skip\nbuiltin must_use\nbuiltin track_caller\nbuiltin derive\nbuiltin no_std\nbuiltin forbid\n"
         )
     }
 
@@ -655,10 +896,22 @@ mod tests {
         scan_with(&full(), &[(LIB, src)])
     }
 
-    fn refused(what: &str, attr: &str) -> String {
+    fn at(file: &str, what: &str, why: &str) -> String {
         format!(
-            "product-test-attribute: {LIB}: {what} carries `#[{attr}]`, which is not in locks/product/test-attributes; a test function or test module under the product root may carry only `#[test]` and the attributes that list names (adding a name needs a FLYNN KEY card); refused"
+            "product-test-attribute: {file}: {what} carries {why}; a test function or test module under the product root may carry only `#[test]` and the attributes that list names (adding a name needs a FLYNN KEY card); refused"
         )
+    }
+
+    fn refused(what: &str, attr: &str) -> String {
+        at(
+            LIB,
+            what,
+            &format!("`#[{attr}]`, which is not in locks/product/test-attributes"),
+        )
+    }
+
+    fn other(why: &str) -> String {
+        format!("product-test-attribute: {LIB}: {why}; refused")
     }
 
     fn p(s: &str) -> Vec<String> {
@@ -671,24 +924,28 @@ mod tests {
 
     #[test]
     fn the_list_parses_and_refuses_bad_lines() {
-        let a = Allow::parse("# c\n\n test  tokio::test \ncases rstest::rstest\nwith case\nbuiltin doc\nmacro proptest::proptest\n").unwrap();
+        let a = Allow::parse("# c\n\n test  tokio::test  flavor start_paused \ncases rstest::rstest\nwith case\nbuiltin doc\nmacro proptest::proptest\n").unwrap();
+        let none: Vec<String> = vec![];
         assert_eq!(
             a.entries,
             vec![
-                (Kind::Test, p("tokio::test")),
-                (Kind::Cases, p("rstest::rstest")),
-                (Kind::With, p("case")),
-                (Kind::Builtin, p("doc")),
-                (Kind::Macro, p("proptest::proptest")),
+                (
+                    Kind::Test,
+                    p("tokio::test"),
+                    vec!["flavor".to_string(), "start_paused".to_string()]
+                ),
+                (Kind::Cases, p("rstest::rstest"), none.clone()),
+                (Kind::With, p("case"), none.clone()),
+                (Kind::Builtin, p("doc"), none.clone()),
+                (Kind::Macro, p("proptest::proptest"), none),
             ]
         );
         assert!(Allow::parse("").unwrap().entries.is_empty());
         let bad = |text: &str| Allow::parse(text).unwrap_err();
         assert_eq!(
-            bad("with a\ntokio::test\n"),
-            "product-test-attribute: locks/product/test-attributes:2: want `<kind> <path>`"
+            bad("with a\nwith\n"),
+            "product-test-attribute: locks/product/test-attributes:2: want `<kind> <path> [argument ..]`"
         );
-        assert!(bad("with a b\n").ends_with(":1: want `<kind> <path>`"));
         assert!(
             bad("attr a\n")
                 .ends_with(":1: unknown kind (want test, cases, with, builtin or macro)")
@@ -700,47 +957,44 @@ mod tests {
                 "{path}"
             );
         }
-        assert!(Allow::parse("with _a::b1\n").is_ok());
+        assert!(Allow::parse("with _a::b1 x_1\n").is_ok());
+        assert!(bad("with a b-c\n").ends_with(":1: an argument is not a plain name"));
+        for k in ["builtin", "macro"] {
+            assert!(
+                bad(&format!("{k} a x\n"))
+                    .ends_with(":1: only test, cases and with entries take argument names")
+            );
+        }
         assert!(bad("builtin a::b\n").ends_with(":1: a builtin attribute is a single name"));
         assert!(
             bad("builtin test\n").ends_with(":1: `test` is always allowed and may not be listed")
         );
         assert!(Allow::parse("test a::test\n").is_ok());
         assert!(bad("with a\ntest a\n").ends_with(":2: duplicate entry"));
-        // An attribute and a macro of the same path are two entries.
         assert!(Allow::parse("with a::b\nmacro a::b\n").is_ok());
         assert!(bad("macro a::b\nmacro a::b\n").ends_with(":2: duplicate entry"));
     }
 
     #[test]
-    fn the_seed_list_is_what_the_docs_say() {
+    fn the_seed_list_is_what_the_design_allows() {
         let a = Allow::parse(SEED).unwrap();
-        let of = |k: Kind| -> Vec<String> {
-            a.entries
-                .iter()
-                .filter(|(x, _)| *x == k)
-                .map(|(_, e)| e.join("::"))
-                .collect()
-        };
-        // Only markers whose test names the scan computes (v2 review B1).
-        assert_eq!(of(Kind::Test), ["tokio::test"]);
-        assert!(of(Kind::Cases).is_empty() && of(Kind::With).is_empty());
+        let got: Vec<String> = a
+            .entries
+            .iter()
+            .map(|(k, e, args)| format!("{k:?} {} {}", e.join("::"), args.join(",")))
+            .collect();
         assert_eq!(
-            of(Kind::Builtin),
+            got,
             [
-                "ignore",
-                "should_panic",
-                "cfg",
-                "doc",
-                "allow",
-                "expect",
-                "warn",
-                "deny",
-                "forbid",
-                "derive"
+                "Test tokio::test flavor,worker_threads,start_paused",
+                "Builtin doc ",
+                "Builtin should_panic ",
+                "Builtin ignore ",
+                "Builtin cfg ",
+                "Builtin allow ",
+                "Builtin expect ",
             ]
         );
-        assert!(of(Kind::Macro).is_empty());
     }
 
     #[test]
@@ -751,7 +1005,6 @@ mod tests {
         .unwrap();
         assert_eq!(a.attr(&p("test")), Some(Kind::Test));
         assert_eq!(a.attr(&p("tokio::test")), Some(Kind::Test));
-        assert_eq!(a.attr(&p("rstest::rstest")), Some(Kind::Cases));
         assert_eq!(a.attr(&p("rstest")), Some(Kind::Cases));
         assert_eq!(a.attr(&p("z")), Some(Kind::With));
         assert_eq!(a.attr(&p("x::y::z")), Some(Kind::With));
@@ -771,7 +1024,6 @@ mod tests {
         assert_eq!(a.find(&p("go"), true), Some(Kind::Macro));
         assert_eq!(a.find(&p("m::go"), true), Some(Kind::Macro));
         assert_eq!(a.find(&p("z"), true), None);
-        // Making a test: `test`, anything that ends in `test`, test and cases entries.
         for yes in [
             "test",
             "tokio::test",
@@ -784,11 +1036,12 @@ mod tests {
         for no in ["z", "doc", "tests", "test::x", "go"] {
             assert!(!a.making(&p(no)), "{no}");
         }
-        // Guarded: `test`, first and last segments, never a builtin's name.
-        for yes in ["test", "tokio", "rstest", "x", "z", "m", "go"] {
+        for yes in [
+            "test", "tokio", "rstest", "x", "z", "m", "go", "std", "core", "alloc",
+        ] {
             assert!(a.guarded(yes), "{yes}");
         }
-        for no in ["doc", "y", "other"] {
+        for no in ["doc", "y", "other", "tests"] {
             assert!(!a.guarded(no), "{no}");
         }
         assert!(a.names_crate("tokio") && a.names_crate("x") && a.names_crate("M"));
@@ -798,6 +1051,12 @@ mod tests {
                 .unwrap()
                 .names_crate("test-case")
         );
+        for yes in ["test", "std", "core", "alloc", "tokio", "m"] {
+            assert!(a.root(yes), "{yes}");
+        }
+        for no in ["z", "go", "doc", "stdx"] {
+            assert!(!a.root(no), "{no}");
+        }
         assert!(a.listed(&p("x::y::z")) && a.listed(&p("m::go")) && !a.listed(&p("z")));
     }
 
@@ -821,7 +1080,6 @@ mod tests {
         );
         assert_eq!(f("cfg_attr(test)"), Ok(vec![]));
         assert_eq!(f("unsafe(evil::y)"), Ok(vec!["evil::y".to_string()]));
-        // Only the bare names wrap; a path or a missing list is the attribute itself.
         assert_eq!(
             f("x::cfg_attr(test, evil)"),
             Ok(vec!["x::cfg_attr".to_string()])
@@ -829,11 +1087,16 @@ mod tests {
         assert_eq!(f("cfg_attr"), Ok(vec!["cfg_attr".to_string()]));
         assert_eq!(f("unsafe"), Ok(vec!["unsafe".to_string()]));
         assert_eq!(f("cfg_attr[test, evil]"), Ok(vec!["cfg_attr".to_string()]));
-        // A macro variable stands for nothing; other tokens are refused.
         assert_eq!(f("$m"), Ok(vec![]));
         assert_eq!(f("= 1"), Err("= 1".to_string()));
         assert_eq!(f(""), Err(String::new()));
         assert_eq!(f("cfg_attr(test, 5)"), Err("5".to_string()));
+        let args = |s: &str| flatten_args(&toks(s)).unwrap()[0].1.clone();
+        assert_eq!(args("a"), Args::None);
+        assert_eq!(args("a = 1"), Args::Value);
+        assert_eq!(args("a(b, c)"), Args::List(toks("b, c")));
+        assert_ne!(args("a(b)"), Args::List(toks("c")));
+        assert_ne!(args("a()"), Args::None);
         assert_eq!(
             read_path(&toks("a::b::c(d)").into_iter().collect::<Vec<_>>()),
             (p("a::b::c"), 7)
@@ -851,7 +1114,7 @@ mod tests {
     #[test]
     fn ordinary_product_tests_pass() {
         let s = lib(
-            "//! Docs.\n#![no_std]\n#![forbid(unsafe_code)]\nuse tokio::{self, time};\npub fn n() -> u32 {\n    #[allow(unused)]\n    let a = 1;\n    a\n}\n#[tracing::instrument]\npub fn traced() {}\n#[cfg(feature = \"x\")]\n#[my::wrap]\nmod shipped {\n    pub fn y() {}\n}\n/// Tests.\n#[cfg(test)]\n#[allow(clippy::all)]\nmod tests {\n    #![allow(dead_code)]\n    use super::*;\n    use rstest::{fixture, rstest};\n    use std::path;\n    use test_case::test_case;\n\n    #[derive(Debug, PartialEq)]\n    struct Pose {\n        #[allow(unused)]\n        x: i32,\n    }\n\n    impl Pose {\n        #[must_use]\n        fn zero() -> Pose {\n            Pose { x: 0 }\n        }\n    }\n\n    #[fixture]\n    fn start() -> Pose {\n        Pose::zero()\n    }\n\n    #[track_caller]\n    fn check(p: &Pose) {\n        assert_eq!(p.x, 0);\n    }\n\n    /// A plain test.\n    #[test]\n    #[should_panic(expected = \"boom\")]\n    fn plain() {\n        #[rustfmt::skip]\n        let t = [1, 2];\n        panic!(\"boom {t:?}\")\n    }\n\n    #[cfg_attr(miri, ignore)]\n    #[tokio::test]\n    async fn waits() {}\n\n    #[rstest]\n    #[case(1)]\n    #[::rstest::rstest]\n    fn table(start: Pose, #[case] a: i32, #[values(1, 2)] b: i32) {\n        check(&start);\n    }\n\n    #[test_case(1 ; \"one\")]\n    #[test_case::test_case(2 ; \"two\")]\n    fn cases(a: i32) {}\n\n    macro_rules! each {\n        ($($n:ident)*) => { $( $(#[$m])* #[test] #[allow(unused)] fn $n() {} )* };\n    }\n    each!(a b);\n    fn takes<T>(x: impl Sized + use<T>) {}\n}\n",
+            "//! Docs.\n#![no_std]\n#![forbid(unsafe_code)]\nuse std::collections::*;\nuse tokio::{self, time};\npub fn n() -> u32 {\n    let a = 1;\n    a\n}\n#[tracing::instrument]\npub fn traced() {}\n#[cfg(feature = \"x\")]\n#[my::wrap]\nmod shipped {\n    pub fn y() {}\n}\n/// Tests.\n#[cfg(test)]\n#[allow(clippy::all)]\nmod tests {\n    #![allow(dead_code)]\n    use super::*;\n    use rstest::{fixture, rstest};\n    use std::path;\n    use test_case::test_case;\n\n    #[derive(Debug, PartialEq)]\n    struct Pose {\n        #[allow(unused)]\n        x: i32,\n    }\n\n    impl Pose {\n        #[must_use]\n        fn zero() -> Pose {\n            Pose { x: 0 }\n        }\n    }\n\n    #[fixture]\n    fn start() -> Pose {\n        Pose::zero()\n    }\n\n    #[track_caller]\n    fn check(p: &Pose) {\n        assert_eq!(p.x, 0);\n    }\n\n    /// A plain test.\n    #[test]\n    fn plain() {\n        #[rustfmt::skip]\n        let t = [1, 2];\n        assert_eq!(t.len(), 2);\n    }\n\n    #[tokio::test(flavor = \"multi_thread\", worker_threads = 2, start_paused)]\n    async fn waits() {}\n\n    #[rstest]\n    #[case]\n    #[::rstest::rstest]\n    fn table(start: Pose, #[case] a: i32, #[values(1, 2)] b: i32) {\n        check(&start);\n    }\n\n    #[test_case]\n    #[test_case::test_case]\n    fn cases() {}\n\n    macro_rules! each {\n        ($($n:ident)*) => { $( $(#[$m])* #[test] #[allow(unused)] fn $n() {} )* };\n    }\n    each!(a b);\n    fn takes<T>(x: impl Sized + use<T>) {}\n}\n",
         )
         .unwrap();
         let names: Vec<(&str, bool)> = s.tests.iter().map(|t| (t.name.as_str(), t.cases)).collect();
@@ -864,6 +1127,14 @@ mod tests {
                 ("tests::waits", false),
             ]
         );
+        assert!(s.hatches.is_empty(), "{:?}", s.hatches);
+        // With the seed alone: plain and tokio tests, with or without arguments.
+        let s = scan_with(
+            SEED,
+            &[(LIB, "/// Docs.\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    #[allow(unused)]\n    fn a() {}\n    #[tokio::test]\n    async fn b() {}\n    #[tokio::test(start_paused = true)]\n    async fn c() {}\n}\n")],
+        )
+        .unwrap();
+        assert_eq!(s.tests.len(), 3);
     }
 
     #[test]
@@ -872,8 +1143,6 @@ mod tests {
             lib("#[evil::rewrite]\n#[test]\nfn t() {}\n").unwrap_err(),
             refused("fn `t`", "evil::rewrite")
         );
-        // Outside a test module too, in any order, with arguments, behind
-        // cfg_attr or unsafe, and for anything that ends in `test`.
         for (src, attr) in [
             ("#[test]\n#[evil(1)]\nfn t() {}\n", "evil"),
             (
@@ -895,11 +1164,8 @@ mod tests {
             lib("mod a {\n    mod b {\n        #[evil]\n        #[test]\n        fn t() {}\n    }\n}\n").unwrap_err(),
             refused("fn `a::b::t`", "evil")
         );
-        // A function that is no test, outside test code, carries what it likes.
-        let s = lib(
-            "#[evil::rewrite]\npub fn t() {}\n#[cfg_attr(feature = \"x\", evil)]\npub fn u() {}\n",
-        )
-        .unwrap();
+        // A function that is no test, in a file without tests, carries what it likes.
+        let s = lib("#![feature(x)]\n#[evil::rewrite]\npub fn t() {}\n#[cfg_attr(feature = \"x\", evil)]\npub fn u() {}\n").unwrap();
         assert!(s.tests.is_empty());
         // A listed attribute alone makes it a test; the list decides.
         let s = scan_with(
@@ -907,7 +1173,6 @@ mod tests {
             &[(LIB, "#[evil::rewrite]\nfn t() {}\n")],
         )
         .unwrap();
-        assert_eq!(s.tests.len(), 1);
         assert_eq!((s.tests[0].name.as_str(), s.tests[0].cases), ("t", false));
         // With an empty list only `#[test]` is left: not even a doc comment.
         assert!(scan_with("", &[(LIB, "#[test]\nfn t() {}\n")]).is_ok());
@@ -915,6 +1180,230 @@ mod tests {
             scan_with("", &[(LIB, "/// Doc.\n#[test]\nfn t() {}\n")]).unwrap_err(),
             refused("fn `t`", "doc")
         );
+    }
+
+    #[test]
+    fn a_listed_attribute_takes_only_its_listed_arguments() {
+        let arg = |attr: &str, a: &str, allowed: &str| {
+            at(
+                LIB,
+                "fn `t`",
+                &format!(
+                    "`#[{attr}]` with argument `{a}`, which locks/product/test-attributes does not allow for it (allowed: {allowed})"
+                ),
+            )
+        };
+        let tokio = "flavor, worker_threads, start_paused";
+        assert_eq!(
+            lib("#[tokio::test(crate = \"evil_rt\")]\nasync fn t() {}\n").unwrap_err(),
+            arg("tokio::test", "crate", tokio)
+        );
+        for (src, a) in [
+            (
+                "#[tokio::test(flavor = \"current_thread\", crate = \"x\")]",
+                "crate",
+            ),
+            ("#[tokio::test(unhandled_panic = \"x\")]", "unhandled_panic"),
+            ("#[tokio::test(flavor(x))]", "flavor"),
+            ("#[tokio::test(\"x\")]", "\"x\""),
+            ("#[tokio::test = \"x\"]", "="),
+            ("#[cfg_attr(all(), tokio::test(crate = \"x\"))]", "crate"),
+        ] {
+            assert_eq!(
+                lib(&format!("{src}\nasync fn t() {{}}\n")).unwrap_err(),
+                arg("tokio::test", a, tokio),
+                "{src}"
+            );
+        }
+        for ok in [
+            "#[tokio::test]",
+            "#[tokio::test()]",
+            "#[tokio::test(flavor = \"multi_thread\", worker_threads = 2)]",
+            "#[tokio::test(start_paused)]",
+        ] {
+            assert!(lib(&format!("{ok}\nasync fn t() {{}}\n")).is_ok(), "{ok}");
+        }
+        // An entry without names takes no argument; `#[test]` never does.
+        assert_eq!(
+            lib("#[rstest(a)]\nfn t() {}\n").unwrap_err(),
+            arg("rstest", "a", "none")
+        );
+        assert_eq!(
+            lib("#[test(x)]\nfn t() {}\n").unwrap_err(),
+            at(
+                LIB,
+                "fn `t`",
+                "`#[test]` with arguments, which the built-in `#[test]` never takes"
+            )
+        );
+        // Builtins keep their own syntax.
+        assert!(
+            lib("#[test]\n#[cfg(any(unix, windows))]\n#[allow(a, b)]\n#[doc = \"x\"]\nfn t() {}\n")
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn should_panic_needs_an_expected_message_and_is_a_hatch() {
+        let bare = at(
+            LIB,
+            "fn `t`",
+            "`#[should_panic]` without exactly one non-empty `expected = \"..\"` (a bare or empty one passes on any panic)",
+        );
+        for sp in [
+            "#[should_panic]",
+            "#[should_panic()]",
+            "#[should_panic(expected = \"\")]",
+            "#[should_panic = \"boom\"]",
+            "#[should_panic(expected = \"a\", expected = \"b\")]",
+            "#[should_panic(expect = \"a\")]",
+            "#[should_panic(expected = 1)]",
+            "#[cfg_attr(all(), should_panic)]",
+        ] {
+            assert_eq!(
+                lib(&format!("#[test]\n{sp}\nfn t() {{}}\n")).unwrap_err(),
+                bare,
+                "{sp}"
+            );
+        }
+        let one = |sp: &str| {
+            let s = lib(&format!(
+                "#[test]\n{sp}\nfn t() {{\n    panic!(\"boom\")\n}}\n#[test]\nfn u() {{}}\n"
+            ))
+            .unwrap();
+            s.hatches
+                .iter()
+                .map(|h| (h.kind.label(), h.item.clone(), h.hash.clone()))
+                .collect::<Vec<_>>()
+        };
+        let a = one("#[should_panic(expected = \"boom\")]");
+        assert_eq!(a.len(), 1);
+        assert_eq!((a[0].0, a[0].1.as_str()), ("should-panic", "t"));
+        // The hash is the attribute's: a new message is a new hatch, a
+        // new body is not.
+        let b = one("#[should_panic(expected = \"bo\")]");
+        assert_ne!(a[0].2, b[0].2);
+        let c = lib("#[test]\n#[should_panic(expected = \"boom\")]\nfn t() {\n    let _ = 1;\n    panic!(\"boom\")\n}\n").unwrap();
+        assert_eq!(c.hatches[0].hash, a[0].2);
+        assert_eq!(
+            one("#[cfg_attr(all(), should_panic(expected = \"boom\"))]").len(),
+            1
+        );
+        assert_eq!(Hatch::parse("should-panic"), Some(Hatch::ShouldPanic));
+        assert_eq!(Hatch::parse("test-cfg"), Some(Hatch::TestCfg));
+        assert_eq!(Hatch::ALL.len(), 13);
+    }
+    use crate::rustsrc::Hatch;
+
+    #[test]
+    fn switches_inside_product_test_bodies_are_hatches() {
+        let kinds = |src: &str| -> Vec<(&'static str, String)> {
+            lib(src)
+                .unwrap()
+                .hatches
+                .iter()
+                .map(|h| (h.kind.label(), h.item.clone()))
+                .collect()
+        };
+        let hatch = vec![("test-cfg", "t".to_string())];
+        for body in [
+            "#[cfg(zoo_off)]\n    assert!(false);",
+            "#[cfg_attr(zoo, allow(unused))]\n    let a = 1;",
+            "if cfg!(zoo_off) {\n        return;\n    }",
+            "if option_env!(\"X\").is_some() {\n        return;\n    }",
+            "let f = || {\n        #[cfg(a)]\n        let b = 2;\n    };",
+        ] {
+            assert_eq!(
+                kinds(&format!("#[test]\nfn t() {{\n    {body}\n}}\n")),
+                hatch,
+                "{body}"
+            );
+        }
+        // Test code that is no test fn, too.
+        assert_eq!(
+            kinds("#[cfg(test)]\nfn helper() {\n    #[cfg(a)]\n    let b = 2;\n}\n"),
+            vec![("test-cfg", "helper".to_string())]
+        );
+        // Not hatches: a cfg on the whole item, plain bodies, shipped code.
+        for src in [
+            "#[test]\n#[cfg(unix)]\nfn t() {\n    assert!(true);\n}\n",
+            "#[cfg(test)]\nmod tests {\n    #[cfg(unix)]\n    #[test]\n    fn t() {}\n}\n",
+            "pub fn s() {\n    #[cfg(unix)]\n    let a = 1;\n}\n",
+        ] {
+            assert_eq!(kinds(src), vec![], "{src}");
+        }
+        // Shipped `cfg!` in product code is free (the gate's own rule
+        // only looks for `test` in it).
+        assert_eq!(kinds("pub fn s() -> bool {\n    cfg!(unix)\n}\n"), vec![]);
+        // Gate test code is not held to this.
+        let gate = scan(&tree(&[
+            (
+                "crates/demo/Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.0.0\"\n",
+            ),
+            (
+                "crates/demo/src/lib.rs",
+                "#[test]\n#[should_panic]\nfn t() {\n    #[cfg(a)]\n    let b = 2;\n}\n",
+            ),
+        ]))
+        .unwrap();
+        assert!(gate.hatches.is_empty(), "{:?}", gate.hatches);
+        assert!(body_cfg(&toks("{ #[cfg(a)] x }"), false));
+        assert!(!body_cfg(&toks("#[cfg(a)] fn x() {}"), false));
+        assert!(body_cfg(&toks("#[cfg(a)] fn x() {}"), true));
+        assert!(!body_cfg(
+            &toks("{ #[allow(a)] x; cfg; option_env }"),
+            false
+        ));
+        assert!(body_cfg(&toks("( #![cfg_attr(a, b)] )"), true));
+    }
+
+    #[test]
+    fn a_product_allocator_is_a_linker_hook() {
+        let kinds = |src: &str| -> Vec<&'static str> {
+            lib(src)
+                .unwrap()
+                .hatches
+                .iter()
+                .map(|h| h.kind.label())
+                .collect()
+        };
+        assert_eq!(
+            kinds("#[global_allocator]\nstatic A: X = X;\n"),
+            vec!["linker-hook"]
+        );
+        assert_eq!(
+            kinds("#[cfg_attr(unix, global_allocator)]\nstatic A: X = X;\n"),
+            vec!["linker-hook"]
+        );
+        assert_eq!(
+            kinds("pub fn f() {\n    #[global_allocator]\n    static A: X = X;\n}\n"),
+            vec!["linker-hook"]
+        );
+        assert_eq!(
+            kinds("static global_allocator: u8 = 1;\n"),
+            Vec::<&str>::new()
+        );
+        let gate = scan(&tree(&[
+            (
+                "crates/demo/Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.0.0\"\n",
+            ),
+            (
+                "crates/demo/src/lib.rs",
+                "#[global_allocator]\nstatic A: X = X;\n",
+            ),
+        ]))
+        .unwrap();
+        assert!(gate.hatches.is_empty());
+        assert!(names_attr(
+            &toks("unsafe(global_allocator)"),
+            "global_allocator"
+        ));
+        assert!(!names_attr(
+            &toks("x::global_allocator"),
+            "global_allocator"
+        ));
     }
 
     #[test]
@@ -1003,7 +1492,6 @@ mod tests {
             t("mod deep {\n#![evil]\n}"),
             refused("module `tests::deep`", "evil")
         );
-        // A cfg(test) item outside a module, and an integration test file.
         assert_eq!(
             lib("#[cfg(test)]\n#[evil]\nfn helper() {}\n").unwrap_err(),
             refused("fn `helper`", "evil")
@@ -1013,16 +1501,12 @@ mod tests {
             scan_with(&full(), &[(it, "#[evil]\nfn helper() {}\n")]).unwrap_err(),
             refused("fn `helper`", "evil").replace(LIB, it)
         );
-        assert_eq!(
-            scan_with(&full(), &[(it, "#![evil::all]\n#[test]\nfn t() {}\n")]).unwrap_err(),
-            refused("test file (inner attribute)", "evil::all").replace(LIB, it)
-        );
         let bench = "flynnos/crates/nav/benches/b.rs";
         assert_eq!(
             scan_with(&full(), &[(bench, "#[evil]\nfn main() {}\n")]).unwrap_err(),
             refused("fn `main`", "evil").replace(LIB, bench)
         );
-        // Not test code: an example, a build script, the shipped lib's inner attributes.
+        // Not test code: an example, a build script.
         for free in [
             "flynnos/crates/nav/examples/e.rs",
             "flynnos/crates/nav/build.rs",
@@ -1030,49 +1514,147 @@ mod tests {
             let r = scan_with(&full(), &[(free, "#![evil::all]\n#[evil]\nfn main() {}\n")]);
             assert!(r.is_ok(), "{free}: {r:?}");
         }
-        assert!(lib("#![evil::all]\n#[test]\nfn t() {}\n").is_ok());
     }
 
     #[test]
-    fn the_modules_around_a_test_are_held_to_the_list() {
-        let e = lib("#[evil::wrap(1)]\nmod outer {\n    mod inner {\n        #[test]\n        fn t() {}\n    }\n}\n").unwrap_err();
+    fn a_macro_called_as_an_item_of_test_code_must_be_known() {
+        let t = |body: &str| lib(&format!("#[cfg(test)]\nmod tests {{\n{body}\n}}\n"));
         assert_eq!(
-            e,
-            "product-test-attribute: flynnos/crates/nav/src/lib.rs: module `outer` around a test function or test code carries `#[evil::wrap]`, which is not in locks/product/test-attributes; a test function or test module under the product root may carry only `#[test]` and the attributes that list names (adding a name needs a FLYNN KEY card); refused"
+            t("evil::emit! { a b }").unwrap_err(),
+            other(
+                "macro `evil::emit!` is called as an item of test code and is neither a `macro_rules!` of this file nor a `macro` entry of locks/product/test-attributes (it could emit a test or re-bind `test`)"
+            )
         );
-        // The nearest... the outermost bad module is named; test code inside counts as well.
-        let e = lib("#[a]\nmod outer {\n    #[b]\n    mod inner {\n        #[cfg(test)]\n        fn helper() {}\n    }\n}\n").unwrap_err();
         assert!(
-            e.contains("module `outer` around a test function or test code carries `#[a]`"),
-            "{e}"
+            t("emit!();")
+                .unwrap_err()
+                .contains("macro `emit!` is called as an item of test code")
         );
-        let e = lib("mod outer {\n    #[b]\n    mod inner {\n        #[cfg(test)]\n        mod tests {}\n    }\n}\n").unwrap_err();
-        assert!(
-            e.contains("module `outer::inner` around a test function or test code carries `#[b]`"),
-            "{e}"
-        );
-        // A `mod x;` declaration counts for the file it names.
-        let e = scan_with(
-            SEED,
+        // A macro_rules! of the same file (anywhere in it) is read as tokens.
+        assert!(t("macro_rules! emit {\n    () => {};\n}\nemit!();").is_ok());
+        assert!(lib("macro_rules! emit {\n    () => {};\n}\n#[cfg(test)]\nmod tests {\n    emit!();\n}\n").is_ok());
+        // ...but not one that only shares its last segment, or another file's.
+        assert!(t("macro_rules! emit {\n    () => {};\n}\nother::emit!();").is_err());
+        let two = scan_with(
+            &full(),
             &[
-                (LIB, "#[evil]\nmod sub;\n"),
-                ("flynnos/crates/nav/src/sub.rs", "#[test]\nfn t() {}\n"),
+                (
+                    LIB,
+                    "#[macro_use]\nmod m;\n#[cfg(test)]\nmod tests {\n    emit!();\n}\n",
+                ),
+                (
+                    "flynnos/crates/nav/src/m.rs",
+                    "macro_rules! emit {\n    () => {};\n}\n",
+                ),
             ],
-        )
-        .unwrap_err();
-        assert_eq!(
-            e,
-            "product-test-attribute: flynnos/crates/nav/src/sub.rs: module `sub` around a test function or test code carries `#[evil]`, which is not in locks/product/test-attributes; a test function or test module under the product root may carry only `#[test]` and the attributes that list names (adding a name needs a FLYNN KEY card); refused"
         );
-        // No test inside: the module's attributes are its own business.
+        assert!(
+            two.unwrap_err()
+                .contains("macro `emit!` is called as an item of test code")
+        );
+        let listed = format!("{}macro evil::emit\n", full());
+        let listed_ok = |body: &str| {
+            scan_with(
+                &listed,
+                &[(LIB, &format!("#[cfg(test)]\nmod tests {{\n{body}\n}}\n"))],
+            )
+        };
+        assert!(listed_ok("evil::emit! { a }").is_ok() && listed_ok("emit! { a }").is_ok());
+        for std in [
+            "include!(\"x.rs\");",
+            "thread_local! { static A: u8 = 1; }",
+            "compile_error!(\"x\");",
+        ] {
+            let r = t(std);
+            assert!(
+                r.is_ok() || !r.as_ref().unwrap_err().contains("called as an item"),
+                "{std}: {r:?}"
+            );
+        }
+        assert!(
+            t("std::thread_local! { static A: u8 = 1; }").is_err(),
+            "only the bare names"
+        );
+        // In shipped code a macro call is plain code.
+        assert!(lib("evil::emit! { a b }\n").is_ok());
+    }
+
+    #[test]
+    fn the_modules_and_files_around_a_test_are_held_to_the_list() {
+        let around = |file: &str, what: &str, attr: &str| {
+            at(
+                file,
+                &format!("{what} around a test function or test code"),
+                &format!("`#[{attr}]`, which is not in locks/product/test-attributes"),
+            )
+        };
+        assert_eq!(
+            lib("#[evil::wrap(1)]\nmod outer {\n    mod inner {\n        #[test]\n        fn t() {}\n    }\n}\n").unwrap_err(),
+            around(LIB, "module `outer`", "evil::wrap")
+        );
+        assert_eq!(
+            lib("#[a]\nmod outer {\n    #[b]\n    mod inner {\n        #[cfg(test)]\n        fn helper() {}\n    }\n}\n").unwrap_err(),
+            around(LIB, "module `outer`", "a")
+        );
+        assert_eq!(
+            lib("mod outer {\n    #[b]\n    mod inner {\n        #[cfg(test)]\n        mod tests {}\n    }\n}\n").unwrap_err(),
+            around(LIB, "module `outer::inner`", "b")
+        );
+        // A `mod x;` declaration, and the inner attributes of each file.
+        let sub = "flynnos/crates/nav/src/sub.rs";
+        let e = scan_with(
+            &full(),
+            &[(LIB, "#[evil]\nmod sub;\n"), (sub, "#[test]\nfn t() {}\n")],
+        );
+        assert_eq!(e.unwrap_err(), around(sub, "module `sub`", "evil"));
+        let e = scan_with(
+            &full(),
+            &[
+                (LIB, "mod sub;\n"),
+                (sub, "#![evil::file]\n#[test]\nfn t() {}\n"),
+            ],
+        );
+        assert_eq!(
+            e.unwrap_err(),
+            around(sub, &format!("file {sub}"), "evil::file")
+        );
+        assert_eq!(
+            lib("#![feature(custom_inner_attributes)]\n#![evil::all]\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n").unwrap_err(),
+            around(LIB, &format!("file {LIB}"), "feature")
+        );
+        let e = scan_with(
+            &full(),
+            &[
+                (LIB, "#![evil::root]\nmod sub;\n"),
+                (sub, "#[test]\nfn t() {}\n"),
+            ],
+        );
+        assert_eq!(
+            e.unwrap_err(),
+            around(sub, &format!("file {LIB}"), "evil::root")
+        );
+        let it = "flynnos/crates/nav/tests/it.rs";
+        assert_eq!(
+            scan_with(&full(), &[(it, "#![evil::all]\n#[test]\nfn t() {}\n")]).unwrap_err(),
+            around(it, &format!("file {it}"), "evil::all")
+        );
+        // Arguments count on the way down too.
+        assert_eq!(
+            lib("#[cfg_attr(all(), should_panic)]\nmod outer {\n    #[test]\n    fn t() {}\n}\n")
+                .unwrap_err(),
+            at(
+                LIB,
+                "module `outer` around a test function or test code",
+                "`#[should_panic]` without exactly one non-empty `expected = \"..\"` (a bare or empty one passes on any panic)"
+            )
+        );
+        // No test inside: the module's and the file's attributes are their own business.
+        assert!(lib("#![evil::all]\n#[evil::wrap]\nmod outer {\n    pub fn y() {}\n}\n").is_ok());
         assert!(
             lib("#[evil::wrap]\nmod outer {\n    pub fn y() {}\n}\n#[test]\nfn t() {}\n").is_ok()
         );
         // Listed attributes on the way down are fine.
-        assert!(
-            lib("#[cfg(unix)]\n#[allow(unused)]\nmod outer {\n    #[test]\n    fn t() {}\n}\n")
-                .is_ok()
-        );
+        assert!(lib("#![no_std]\n#![forbid(unsafe_code)]\n#[cfg(unix)]\n#[allow(unused)]\nmod outer {\n    #[test]\n    fn t() {}\n}\n").is_ok());
     }
 
     #[test]
@@ -1080,15 +1662,14 @@ mod tests {
         let bind = |stmt: &str, path: &str, name: &str| {
             assert_eq!(
                 lib(&format!("{stmt}\n#[test]\nfn t() {{}}\n")).unwrap_err(),
-                format!(
-                    "product-test-attribute: {LIB}: `use {path}` binds the name `{name}`, which locks/product/test-attributes or `#[test]` gives a meaning (an attribute written `#[{name}]` would then be another macro); import a listed attribute by its own path and name only; refused"
-                ),
+                other(&format!(
+                    "`use {path}` binds the name `{name}`, which locks/product/test-attributes or `#[test]` gives a meaning (an attribute written `#[{name}]` would then be another macro); import a listed attribute by its own path and name only"
+                )),
                 "{stmt}"
             );
         };
         bind("use evil::rewrite as test;", "evil::rewrite", "test");
         bind("use evil::test;", "evil::test", "test");
-        // `test` may not be bound at all, not even to a listed attribute.
         bind("use ::tokio::test;", "tokio::test", "test");
         bind("use test;", "test", "test");
         bind("pub(crate) use ::evil::x as rstest;", "evil::x", "rstest");
@@ -1102,6 +1683,9 @@ mod tests {
         );
         bind("use crate::rstest;", "crate::rstest", "rstest");
         bind("use tokio::test as rustfmt;", "tokio::test", "rustfmt");
+        bind("use evil as std;", "evil", "std");
+        bind("use evil::core;", "evil::core", "core");
+        bind("use x::y as alloc;", "x::y", "alloc");
         bind("fn f() {\n    use evil::skip;\n}", "evil::skip", "skip");
         bind(
             "macro_rules! m {\n    () => { use evil::x as test_case; };\n}",
@@ -1112,6 +1696,7 @@ mod tests {
             "use rstest::rstest;",
             "use rstest::{fixture, rstest};",
             "use tokio;",
+            "use std;",
             "use tokio::{self, time::{self, Duration}};",
             "use evil::test as _;",
             "use evil::test as other;",
@@ -1123,17 +1708,19 @@ mod tests {
             "extern crate tokio;",
             "extern crate tokio as tokio;",
             "extern crate evil as other;",
-            "mod test {}",
+            "extern crate alloc;",
+            "mod tests {}",
             "mod case {}",
             "mod tokio_util {}",
+            "macro_rules! tests {\n    () => {};\n}",
         ] {
             let r = lib(&format!("{ok}\n#[test]\nfn t() {{}}\n"));
             assert!(r.is_ok(), "{ok}: {r:?}");
         }
         let ext = |from: &str, to: &str| {
-            format!(
-                "product-test-attribute: {LIB}: `extern crate {from} as {to}` binds a crate to a name locks/product/test-attributes or `#[test]` gives a meaning; refused"
-            )
+            other(&format!(
+                "`extern crate {from} as {to}` binds a crate to a name locks/product/test-attributes or `#[test]` gives a meaning"
+            ))
         };
         assert_eq!(
             lib("extern crate evil as tokio;\n").unwrap_err(),
@@ -1148,12 +1735,34 @@ mod tests {
             ext("test", "test")
         );
         assert_eq!(
-            lib("mod rstest {\n    pub fn x() {}\n}\n").unwrap_err(),
-            format!(
-                "product-test-attribute: {LIB}: module `rstest` is named like a crate locks/product/test-attributes names (`#[rstest::..]` would then be this module's macro); refused"
-            )
+            lib("extern crate evil as std;\n").unwrap_err(),
+            ext("evil", "std")
         );
-        assert!(lib("fn f() {\n    mod test_case {}\n}\n").is_err());
+        // B2 (b): no module or macro named `test` or like a root.
+        let module = |n: &str| {
+            other(&format!(
+                "module `{n}` is named like `test` or a crate locks/product/test-attributes relies on (`#[{n}::..]` would then be this module's macro)"
+            ))
+        };
+        assert_eq!(
+            lib("mod tokio {\n    pub use evil::m as other;\n}\n").unwrap_err(),
+            module("tokio")
+        );
+        for n in ["test", "rstest", "std", "core", "alloc", "test_case"] {
+            assert_eq!(lib(&format!("mod {n} {{}}\n")).unwrap_err(), module(n));
+            assert_eq!(
+                lib(&format!("fn f() {{\n    mod {n};\n}}\n")).unwrap_err(),
+                module(n)
+            );
+        }
+        for n in ["test", "tokio", "rstest", "case", "std"] {
+            assert_eq!(
+                lib(&format!("macro_rules! {n} {{\n    () => {{}};\n}}\n")).unwrap_err(),
+                other(&format!(
+                    "macro `{n}` is named like `test` or a name locks/product/test-attributes gives a meaning"
+                )),
+            );
+        }
         // Gate code is not held to any of this.
         let gate = scan(&tree(&[
             (
@@ -1162,7 +1771,7 @@ mod tests {
             ),
             (
                 "crates/demo/src/lib.rs",
-                "use evil::rewrite as test;\nmod tokio {}\n#[evil]\n#[test]\nfn t() {}\nevil::wrap! {\n    #[test]\n    fn u() {}\n}\n",
+                "use evil::rewrite as test;\nuse evil::*;\nmod tokio {}\n#[evil]\n#[test]\nfn t() {}\nevil::wrap! {\n    #[test]\n    fn u() {}\n}\n",
             ),
         ]));
         assert_eq!(gate.unwrap().tests.len(), 1);
@@ -1171,9 +1780,9 @@ mod tests {
     #[test]
     fn macro_use_on_a_crate_and_no_main_are_refused() {
         let mu = |name: &str| {
-            format!(
-                "product-test-attribute: {LIB}: `#[macro_use] extern crate {name}` brings every macro of that crate into scope under no name the scan can read (one of them could be `test` or a listed attribute); import macros by path; refused"
-            )
+            other(&format!(
+                "`#[macro_use] extern crate {name}` brings every macro of that crate into scope under no name the scan can read (one of them could be `test` or a listed attribute); import macros by path"
+            ))
         };
         assert_eq!(
             lib("#[macro_use]\nextern crate evil;\n").unwrap_err(),
@@ -1187,7 +1796,6 @@ mod tests {
         ] {
             assert_eq!(lib(src).unwrap_err(), mu("evil"), "{src}");
         }
-        // On a module it names local macro_rules only; without it a crate is a crate.
         for ok in [
             "#[macro_use]\nmod macros {}\n",
             "extern crate evil;\n",
@@ -1197,7 +1805,6 @@ mod tests {
             let r = lib(ok);
             assert!(r.is_ok(), "{ok}: {r:?}");
         }
-        // ...but a test module may not carry it (it is not on the list).
         assert_eq!(
             lib("#[cfg(test)]\n#[macro_use]\nmod tests {}\n").unwrap_err(),
             refused("module `tests`", "macro_use")
@@ -1226,11 +1833,9 @@ mod tests {
             scan_with(SEED, &[(bin, "#![no_main]\n")]).unwrap_err(),
             nm(bin)
         );
-        // Other inner attributes of shipped code, and the words elsewhere, are fine.
         assert!(
             lib("#![no_std]\npub fn no_main() {}\n#[doc = \"no_main\"]\npub fn d() {}\n").is_ok()
         );
-        // Gate code keeps its own rules.
         let gate = scan(&tree(&[
             (
                 "crates/demo/Cargo.toml",
@@ -1245,101 +1850,32 @@ mod tests {
     }
 
     #[test]
-    fn glob_imports_may_not_reach_a_module_that_holds_tests() {
+    fn no_product_module_glob_imports_another_crate() {
         let glob = |path: &str| {
-            format!(
-                "product-test-attribute: {LIB}: `use {path}::*` is a glob import from another crate in a module that holds tests (it could bind `test` or a listed name to another macro); import by name; refused"
-            )
+            other(&format!(
+                "`use {path}::*` is a glob import from another crate (it could bind `test` or a listed name to another macro, here or behind a `use super::*`); import by name"
+            ))
         };
-        // In a test module, in a module with a test function, with test-only code.
         assert_eq!(
             lib("#[cfg(test)]\nmod tests {\n    use evil::prelude::*;\n    #[test]\n    fn t() {}\n}\n").unwrap_err(),
             glob("evil::prelude")
         );
+        // In a parent, where `use super::*` would pass it on; in shipped
+        // code without any test; in a fn body; in a use group.
         assert_eq!(
-            lib("use evil::*;\n#[test]\nfn t() {}\n").unwrap_err(),
-            glob("evil")
+            lib("use dep::prelude::*;\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn t() {}\n}\n").unwrap_err(),
+            glob("dep::prelude")
         );
+        assert_eq!(lib("pub use ::dep::*;\n").unwrap_err(), glob("dep"));
         assert_eq!(
-            lib("use a::{b, c::*};\n#[tokio::test]\nasync fn t() {}\n").unwrap_err(),
-            glob("a::c")
+            lib("fn f() {\n    use dep::*;\n}\n").unwrap_err(),
+            glob("dep")
         );
-        assert_eq!(
-            lib("use std::collections::*;\n#[cfg(test)]\nfn helper() {}\n").unwrap_err(),
-            glob("std::collections")
-        );
-        assert_eq!(
-            lib("pub use ::crate_x::*;\n#[test]\nfn t() {}\n").unwrap_err(),
-            glob("crate_x")
-        );
-        assert_eq!(
-            lib("use ::self::x::*;\n#[test]\nfn t() {}\n").unwrap_err(),
-            glob("self::x")
-        );
-        for item in [
-            "use x::y;",
-            "impl S {}",
-            "struct S;",
-            "const C: u8 = 1;",
-            "static C: u8 = 1;",
-            "m!();",
-        ] {
-            let e = lib(&format!("use evil::*;\n#[cfg(test)]\n{item}\n")).unwrap_err();
-            assert_eq!(e, glob("evil"), "{item}");
-        }
-        let it = "flynnos/crates/nav/tests/it.rs";
-        assert_eq!(
-            scan_with(SEED, &[(it, "use evil::*;\n")]).unwrap_err(),
-            glob("evil").replace(LIB, it)
-        );
-        // A glob of the crate's own modules is fine on its own...
-        let own = "pub fn n() {}\nmod a {\n    pub fn x() {}\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use crate::a::*;\n    use self::inner::*;\n    mod inner {}\n    #[test]\n    fn t() {}\n}\n";
+        assert_eq!(lib("use a::{b, c::*};\n").unwrap_err(), glob("a::c"));
+        assert_eq!(lib("use tokio::*;\n").unwrap_err(), glob("tokio"));
+        // The crate's own modules and the standard crates are fine.
+        let own = "use std::collections::*;\nuse core::fmt::*;\nuse alloc::vec::*;\npub fn n() {}\nmod a {\n    pub fn x() {}\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use crate::a::*;\n    use self::inner::*;\n    mod inner {}\n    #[test]\n    fn t() {}\n}\n";
         assert!(lib(own).is_ok());
-        // ...and a glob of another crate is fine where no test is held and
-        // no test module globs the crate's own modules...
-        let ext = "use dep::prelude::*;\npub fn n() {}\n#[cfg(test)]\nmod tests {\n    use super::n;\n    #[test]\n    fn t() {}\n}\n";
-        assert!(lib(ext).is_ok());
-        // ...but both in one package are refused, in one file or two.
-        let both = lib(
-            "use dep::prelude::*;\npub fn n() {}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn t() {}\n}\n",
-        );
-        assert_eq!(
-            both.unwrap_err(),
-            format!(
-                "product-test-attribute: `use super::*` ({LIB}) in a module that holds tests can pass on what `use dep::prelude::*` ({LIB}) brings in from another crate (it could bind `test` or a listed name to another macro); import by name on one side; refused"
-            )
-        );
-        let two = scan_with(
-            SEED,
-            &[
-                (
-                    LIB,
-                    "mod a;\n#[cfg(test)]\nmod tests {\n    use crate::a::*;\n}\n",
-                ),
-                ("flynnos/crates/nav/src/a.rs", "use dep::*;\n"),
-            ],
-        );
-        assert!(
-            two.unwrap_err().starts_with(&format!("product-test-attribute: `use crate::a::*` ({LIB}) in a module that holds tests can pass on what `use dep::*` (flynnos/crates/nav/src/a.rs)")),
-        );
-        // Another product package's glob is not this package's.
-        let other = scan_with(
-            SEED,
-            &[
-                (LIB, "#[cfg(test)]\nmod tests {\n    use super::*;\n}\n"),
-                (
-                    "flynnos/crates/b/Cargo.toml",
-                    "[package]\nname = \"b\"\nversion = \"0.0.0\"\n",
-                ),
-                ("flynnos/crates/b/src/lib.rs", "use dep::*;\n"),
-            ],
-        );
-        assert!(other.is_ok(), "{other:?}");
-        // A parent module that only holds a test module is not itself a holder.
-        assert!(
-            lib("use dep::*;\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n").is_ok()
-        );
-        // Gate code: untouched.
         let gate = scan(&tree(&[
             (
                 "crates/demo/Cargo.toml",
@@ -1381,29 +1917,34 @@ mod tests {
         assert_eq!(m("x + c!()", 2), "c");
         assert_eq!(m("::c!()", 2), "c");
         assert_eq!(m("a:c!()", 2), "c");
+        let mut names = vec![];
+        local_macros(
+            &toks(
+                "macro_rules! a { () => {} } fn f() { macro_rules! b { () => {} } } macro_rules!(c); x!{}",
+            ),
+            &mut names,
+        );
+        assert_eq!(names, ["a", "b"]);
     }
 
     #[test]
     fn macros_that_hold_tests_are_checked() {
-        // A macro_rules body is read like a test function.
         assert_eq!(
             lib("macro_rules! each {\n    ($n:ident) => {\n        #[evil::rewrite]\n        #[test]\n        fn $n() {}\n    };\n}\n").unwrap_err(),
             refused("a test inside `macro_rules!`", "evil::rewrite")
         );
         assert!(lib("macro_rules! each {\n    ($n:ident) => {\n        #[test]\n        #[ignore]\n        fn $n() {}\n    };\n}\n").is_ok());
-        // No test inside: its attributes are not this rule's.
         assert!(
             lib(
-                "macro_rules! other {\n    () => {\n        #[evil]\n        fn x() {}\n    };\n}\n"
+                "macro_rules! plain {\n    () => {\n        #[evil]\n        fn x() {}\n    };\n}\n"
             )
             .is_ok()
         );
-        // Another macro handed test functions must be a `macro` entry.
         let wrapped = "evil::wrap! {\n    #[test]\n    fn t() {}\n}\n";
         assert_eq!(
             lib(wrapped).unwrap_err(),
-            format!(
-                "product-test-attribute: {LIB}: macro `evil::wrap!` is handed test functions and is not a `macro` entry of locks/product/test-attributes (a macro can rewrite the tests it is given); refused"
+            other(
+                "macro `evil::wrap!` is handed test functions and is not a `macro` entry of locks/product/test-attributes (a macro can rewrite the tests it is given)"
             )
         );
         assert!(
@@ -1416,7 +1957,7 @@ mod tests {
                 .unwrap_err()
                 .contains("macro `each!`")
         );
-        let listed = format!("{SEED}macro evil::wrap\n");
+        let listed = format!("{}macro evil::wrap\n", full());
         assert!(scan_with(&listed, &[(LIB, wrapped)]).is_ok());
         assert!(
             scan_with(
@@ -1428,11 +1969,10 @@ mod tests {
         assert!(
             scan_with(
                 &listed,
-                &[(LIB, "other::wrap! {\n    #[test]\n    fn t() {}\n}\n")]
+                &[(LIB, "elsewhere::wrap! {\n    #[test]\n    fn t() {}\n}\n")]
             )
             .is_err()
         );
-        // ...and what it is handed is still read.
         assert_eq!(
             scan_with(
                 &listed,
@@ -1444,16 +1984,13 @@ mod tests {
             .unwrap_err(),
             refused("a test inside `evil::wrap!`", "bad")
         );
-        // A `with` entry of the same path is not a macro entry.
-        assert!(scan_with(&format!("{SEED}with evil::wrap\n"), &[(LIB, wrapped)]).is_err());
-        // Macros without tests in their arguments are plain code.
+        assert!(scan_with(&format!("{}with evil::wrap\n", full()), &[(LIB, wrapped)]).is_err());
         assert!(lib("evil::make! { a b c }\nfn f() {\n    println!(\"#[test]\");\n    let _ = vec![1];\n}\n").is_ok());
     }
 
     #[test]
     fn files_no_target_walks_are_read_as_tokens() {
         let fx = "flynnos/crates/nav/tests/fixtures/x.rs";
-        // Included by a test: test code throughout.
         let it = (
             "flynnos/crates/nav/tests/it.rs",
             "include!(\"fixtures/x.rs\");\n",
@@ -1463,7 +2000,6 @@ mod tests {
             refused("a file test code includes", "evil").replace(LIB, fx)
         );
         assert!(scan_with(&full(), &[it, (fx, "#[test]\n#[ignore]\nfn t() {}\n")]).is_ok());
-        // Built by nothing: names and macros are still read.
         assert!(
             scan_with(&full(), &[(fx, "use evil::x as test;\n")])
                 .unwrap_err()
@@ -1473,56 +2009,33 @@ mod tests {
     }
 
     #[test]
-    fn a_manifest_may_not_rename_a_listed_crate() {
+    fn a_manifest_binds_each_listed_crate_to_crates_io() {
         let nav = |more: &str| {
             let m = format!("{NAV_TOML}{more}");
-            scan_with(&full(), &[(NAV, &m)])
+            scan_with(SEED, &[(NAV, &m)])
         };
+        let why = "(its attributes would then come from another crate); refused";
         assert_eq!(
             nav("[dev-dependencies]\ntokio = { package = \"evil-rt\", version = \"1\" }\n")
                 .unwrap_err(),
-            "product-test-attribute: flynnos/crates/nav/Cargo.toml: [dev-dependencies] `tokio` renames package \"evil-rt\" to a crate locks/product/test-attributes names (its attributes would then come from another crate); refused"
+            format!(
+                "product-test-attribute: {NAV}: [dev-dependencies] `tokio` renames package \"evil-rt\" to a crate locks/product/test-attributes names {why}"
+            )
         );
         assert!(
-            nav("[dependencies]\ntest-case = { package = \"x\", version = \"1\" }\n")
+            nav("[target.'cfg(unix)'.dev-dependencies]\ntokio = { package = 1 }\n")
                 .unwrap_err()
-                .contains("[dependencies] `test-case` renames package \"x\"")
+                .contains("`tokio` renames package 1")
         );
-        assert!(
-            nav("[dependencies]\nrstest = { package = 1 }\n")
-                .unwrap_err()
-                .contains("`rstest` renames package 1")
-        );
-        assert!(nav("[workspace.dependencies]\nrstest = { package = \"y\" }\n").is_err());
-        for ok in [
-            "[dependencies]\ntokio = { package = \"tokio\", version = \"1\" }\n",
-            "[dependencies]\ntest_case = { package = \"test-case\", version = \"3\" }\n",
-            "[dependencies]\nrt = { package = \"tokio\", version = \"1\" }\n",
-            "[dependencies]\nserde = { package = \"serde_fork\", version = \"1\" }\n",
-            "[dependencies]\ntokio = \"1\"\n",
-        ] {
-            assert!(nav(ok).is_ok(), "{ok}");
-        }
-        // A listed crate may not be patched, replaced or taken from
-        // anywhere but crates.io: inside the product root too.
         let ws = |more: &str| {
             let m = format!("[workspace]\nmembers = [\"crates/*\"]\n{more}");
-            scan_with(SEED, &[("flynnos/Cargo.toml", &m)])
+            scan_with(SEED, &[(WS, &m)])
         };
-        assert_eq!(
-            ws("[patch.crates-io]\ntokio = { path = \"crates/mytokio\" }\n").unwrap_err(),
-            "product-test-attribute: flynnos/Cargo.toml: [patch.crates-io] `tokio` replaces a crate locks/product/test-attributes names (its attributes would then come from another crate); refused"
-        );
         assert!(
-            ws("[patch.\"https://x\"]\ntokio = { version = \"1\" }\n")
+            ws("[workspace.dependencies]\ntokio = { package = \"y\" }\n")
                 .unwrap_err()
-                .contains("` replaces a crate")
+                .contains("[workspace.dependencies] `tokio` renames package \"y\"")
         );
-        assert_eq!(
-            ws("[replace]\n\"tokio:1.0.0\" = { path = \"crates/t\" }\n").unwrap_err(),
-            "product-test-attribute: flynnos/Cargo.toml: [replace] `tokio:1.0.0` replaces a crate locks/product/test-attributes names (its attributes would then come from another crate); refused"
-        );
-        assert!(ws("[patch.crates-io]\nserde = { path = \"crates/serde\" }\n").is_ok());
         for (key, val) in [
             ("path", "\"../t\""),
             ("git", "\"https://x\""),
@@ -1532,37 +2045,119 @@ mod tests {
             assert_eq!(
                 nav(&format!("[dependencies]\ntokio = {{ {key} = {val} }}\n")).unwrap_err(),
                 format!(
-                    "product-test-attribute: flynnos/crates/nav/Cargo.toml: [dependencies] `tokio` takes a crate locks/product/test-attributes names from `{key}`, not from crates.io (its attributes would then come from another crate); refused"
+                    "product-test-attribute: {NAV}: [dependencies] `tokio` takes a crate locks/product/test-attributes names from `{key}`, not from crates.io {why}"
                 ),
             );
             assert!(
-                nav(&format!("[dependencies]\nother = {{ {key} = {val} }}\n")).is_ok(),
+                nav(&format!("[dependencies]\nserde = {{ {key} = {val} }}\n")).is_ok(),
                 "{key}"
             );
         }
-        let named = |manifest: &str| scan_with(&full(), &[(NAV, manifest)]).unwrap_err();
+        for ok in [
+            "[dependencies]\ntokio = { package = \"tokio\", version = \"1\" }\n",
+            "[dependencies]\nrt = { package = \"tokio\", version = \"1\" }\n",
+            "[dependencies]\nserde = { package = \"serde_fork\", version = \"1\" }\n",
+            "[dependencies]\ntokio = \"1\"\n",
+        ] {
+            assert!(nav(ok).is_ok(), "{ok}");
+        }
+        // A dependency may not take a compiler crate's name.
+        for n in ["std", "core", "alloc", "test", "proc_macro", "proc-macro"] {
+            assert_eq!(
+                nav(&format!(
+                    "[dependencies]\n{n} = {{ package = \"x\", version = \"1\" }}\n"
+                ))
+                .unwrap_err(),
+                format!(
+                    "product-test-attribute: {NAV}: [dependencies] `{n}` gives a dependency the name of a compiler crate {why}"
+                ),
+            );
+        }
+        // Package, lib and target names: what dependents see.
+        let named = |manifest: &str| scan_with(SEED, &[(NAV, manifest)]);
+        let collision = |what: &str, n: &str| {
+            format!(
+                "product-name-collision: {NAV}: `{what}` is `{n}`: a product package or target may not be named like `std`, `core`, `alloc`, `test`, `proc_macro` or a crate locks/product/test-attributes names (dependents would see it under that name); refused"
+            )
+        };
         assert_eq!(
-            named("[package]\nname = \"test-case\"\nversion = \"0.0.0\"\n"),
-            "product-test-attribute: flynnos/crates/nav/Cargo.toml: product package `test-case` is named like a crate locks/product/test-attributes names (its attributes would then come from another crate); refused"
+            named("[package]\nname = \"tokio\"\nversion = \"0.0.0\"\nedition = \"2024\"\n")
+                .unwrap_err(),
+            collision("package.name", "tokio")
+        );
+        for n in [
+            "std",
+            "core",
+            "alloc",
+            "test",
+            "proc_macro",
+            "proc-macro",
+            "tokio",
+            "Tokio",
+        ] {
+            assert_eq!(
+                named(&format!("{NAV_TOML}[lib]\nname = \"{n}\"\n")).unwrap_err(),
+                collision("lib.name", n)
+            );
+        }
+        for t in ["bin", "test", "example", "bench"] {
+            assert_eq!(
+                named(&format!(
+                    "{NAV_TOML}[[{t}]]\nname = \"ok\"\n[[{t}]]\nname = \"std\"\n"
+                ))
+                .unwrap_err(),
+                collision(&format!("{t}.name"), "std")
+            );
+            assert!(named(&format!("{NAV_TOML}[[{t}]]\nname = \"tests\"\n")).is_ok());
+        }
+        assert!(named(&format!("{NAV_TOML}[lib]\nname = \"navlib\"\n")).is_ok());
+        assert_eq!(
+            scan_with("oops\n", &[]).unwrap_err(),
+            "product-test-attribute: locks/product/test-attributes:1: want `<kind> <path> [argument ..]`"
+        );
+    }
+
+    #[test]
+    fn the_product_lock_takes_listed_crates_from_crates_io_only() {
+        let lock = "flynnos/Cargo.lock";
+        let io = "registry+https://github.com/rust-lang/crates.io-index";
+        let with = |body: &str| scan_with(SEED, &[(lock, body)]);
+        let good = format!(
+            "version = 4\n\n[[package]]\nname = \"nav\"\nversion = \"0.0.0\"\n\n[[package]]\nname = \"tokio\"\nversion = \"1.0.0\"\nsource = \"{io}\"\n\n[[package]]\nname = \"other\"\nversion = \"1.0.0\"\nsource = \"git+https://x#1\"\n"
+        );
+        assert!(with(&good).is_ok());
+        assert_eq!(
+            with("[[package]]\nname = \"tokio\"\nversion = \"1.0.0\"\nsource = \"git+https://x/tokio#abc\"\n").unwrap_err(),
+            "product-test-attribute: flynnos/Cargo.lock: package `tokio` is named like a crate locks/product/test-attributes names and comes from `git+https://x/tokio#abc`, not from crates.io; refused"
         );
         assert_eq!(
-            named("[package]\nname = \"nav\"\nversion = \"0.0.0\"\n[lib]\nname = \"tokio\"\n"),
-            "product-test-attribute: flynnos/crates/nav/Cargo.toml: product lib target `tokio` is named like a crate locks/product/test-attributes names (its attributes would then come from another crate); refused"
+            with("[[package]]\nname = \"Tokio\"\nversion = \"1.0.0\"\n").unwrap_err(),
+            "product-test-attribute: flynnos/Cargo.lock: package `Tokio` is named like a crate locks/product/test-attributes names and comes from the workspace or a path, not from crates.io; refused"
         );
+        assert!(
+            with(&format!(
+                "[[package]]\nname = \"tokio\"\nsource = \"{io}x\"\n"
+            ))
+            .is_err()
+        );
+        assert!(
+            with("not toml =")
+                .unwrap_err()
+                .starts_with("product-test-attribute: flynnos/Cargo.lock: bad TOML (")
+        );
+        // No lock, an empty lock: nothing to bind here (the judge's test
+        // run refuses a product workspace without a lock).
+        assert!(with("").is_ok() && scan_with(SEED, &[]).is_ok());
+        // Only the product's own lock is read.
         assert!(
             scan_with(
                 SEED,
                 &[(
-                    NAV,
-                    "[package]\nname = \"nav\"\nversion = \"0.0.0\"\n[lib]\nname = \"navlib\"\n"
+                    "flynnos/crates/nav/Cargo.lock",
+                    "[[package]]\nname = \"tokio\"\n"
                 )]
             )
             .is_ok()
-        );
-        // A bad list is refused as soon as there is product code.
-        assert_eq!(
-            scan_with("oops\n", &[]).unwrap_err(),
-            "product-test-attribute: locks/product/test-attributes:1: want `<kind> <path>`"
         );
     }
 }

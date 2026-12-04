@@ -1006,7 +1006,10 @@ pub mod tests {
         );
         let files = |root: &str, lib: &str, data: &str| -> Vec<(String, String)> {
             vec![
-                (format!("{root}/v/Cargo.toml"), MANIFEST.to_string()),
+                (
+                    format!("{root}/v/Cargo.toml"),
+                    format!("{MANIFEST}edition = \"2021\"\n"),
+                ),
                 (format!("{root}/v/src/lib.rs"), lib.to_string()),
                 (
                     format!("{root}/v/tests/fixtures/data.txt"),

@@ -881,7 +881,7 @@ fn check_tests_judges_a_clean_run_and_a_skipped_test() {
     let o = common("list-clean.json", "junit-clean.xml");
     assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
     assert!(
-        o.stdout.trim_end().ends_with("check-tests: 2 tests passed"),
+        o.stdout.trim_end().ends_with("check-tests: 3 tests passed"),
         "{}",
         o.stdout
     );
@@ -926,11 +926,11 @@ fn inventory_writes_both_locks() {
         &e,
     ]);
     assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
-    assert_eq!(o.stdout.trim(), "inventory: 1 test(s), 0 escape hatch(es)");
+    assert_eq!(o.stdout.trim(), "inventory: 2 test(s), 0 escape hatch(es)");
     assert!(
         std::fs::read_to_string(&t)
             .unwrap()
-            .ends_with("demo tests::adds\n")
+            .ends_with("demo tests::adds\npdemo tests::holds\n")
     );
     assert!(
         std::fs::read_to_string(&e)
@@ -1182,7 +1182,7 @@ fn make_and_verify_evidence_round_trip() {
     assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
     assert_eq!(
         o.stdout.trim(),
-        "evidence: 2 tests: 2 passed, 0 failed, 0 skipped, 0 not run"
+        "evidence: 3 tests: 3 passed, 0 failed, 0 skipped, 0 not run"
     );
 
     let report = put(&d, "scan.json", r#"{"findings":[],"ok":true}"#);
@@ -1225,7 +1225,7 @@ fn make_and_verify_evidence_round_trip() {
     };
     let o = verify(&bundle2, SHA, "0");
     assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
-    assert_eq!(o.stdout.trim(), "verify-evidence: ok (2 tests passed)");
+    assert_eq!(o.stdout.trim(), "verify-evidence: ok (3 tests passed)");
     assert_error(
         &verify(&bundle2, SHA2, "0"),
         "verify-evidence",
@@ -1459,7 +1459,7 @@ fn derive_seed_is_tied_to_history_and_recorded_in_evidence() {
     assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
     assert_eq!(
         o.stdout.trim(),
-        format!("verify-evidence: ok (2 tests passed, test seed {seed1})")
+        format!("verify-evidence: ok (3 tests passed, test seed {seed1})")
     );
     // No seed on the judge side: schema-v1 behaviour.
     assert_eq!(verify(&without, &[]).code, Some(0));
