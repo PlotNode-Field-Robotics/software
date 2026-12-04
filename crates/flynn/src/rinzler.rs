@@ -3338,4 +3338,74 @@ mod tests {
             );
         }
     }
+
+    /// D-146: `night` counts a listed run only if it has an id AND is a
+    /// genuine run of main's workflow. Both sides: a run with an id that is
+    /// not genuine (one field off at a time) neither decides nor keeps the
+    /// dead-man alive, and a genuine run without an id is not counted.
+    #[test]
+    fn night_counts_only_genuine_runs_with_an_id() {
+        let green = format!(
+            "the RINZLER night shift on main: run 1001 at {MAIN} (2026-11-30) decides: green ("
+        );
+        let bad: [(&str, Value); 6] = [
+            ("path", json!(".github/workflows/other.yml")),
+            ("event", json!("pull_request")),
+            ("head_branch", json!("feature")),
+            ("head_sha", json!(PR)),
+            ("head_repository", json!({"id": 99})),
+            ("repository", Value::Null),
+        ];
+        for (field, value) in bad {
+            // A green night 30 h ago, then a newer red run that is not
+            // genuine: the green still decides.
+            let mut api = Api::new("ns-genuine");
+            nrun(
+                &mut api,
+                NIGHTLY_ARTIFACT,
+                1,
+                NOW - 30 * H,
+                "success",
+                Some(true),
+            );
+            nrun(&mut api, NIGHTLY_ARTIFACT, 500, NOW - H, "failure", None);
+            let last = api.runs.len() - 1;
+            api.runs[last][field] = value.clone();
+            api.write("runs.json", &json!({"workflow_runs": api.runs}));
+            let ok = night_check(&api, Want::Nightly).unwrap();
+            assert!(ok.starts_with(&green), "{field}: {ok}");
+            // Alone, it does not keep the dead-man alive either.
+            let mut api = Api::new("ns-genuine-alone");
+            nrun(&mut api, NIGHTLY_ARTIFACT, 500, NOW - H, "success", None);
+            api.runs[0][field] = value;
+            api.write("runs.json", &json!({"workflow_runs": api.runs}));
+            assert_eq!(
+                night_check(&api, Want::Nightly).unwrap_err(),
+                format!(
+                    "the RINZLER night shift on main: no run of main's {WORKFLOW} has completed for 7 days (none found): the night shift is not running; failing closed"
+                ),
+                "{field}"
+            );
+        }
+        // The control: the same run, genuine and with its id, counts.
+        let mut api = Api::new("ns-genuine-id");
+        nrun(&mut api, NIGHTLY_ARTIFACT, 500, NOW - H, "success", None);
+        assert_eq!(
+            night_check(&api, Want::Nightly).unwrap_err(),
+            format!(
+                "the RINZLER night shift on main: run 1500 at {MAIN} ({TODAY}) decides: red (left no marker); a red RINZLER run on main blocks PRs without a card at once (R5); failing closed"
+            )
+        );
+        // A genuine run with no id: not counted (the dead-man fires).
+        let mut api = Api::new("ns-genuine-noid");
+        nrun(&mut api, NIGHTLY_ARTIFACT, 500, NOW - H, "success", None);
+        api.runs[0].as_object_mut().unwrap().remove("id");
+        api.write("runs.json", &json!({"workflow_runs": api.runs}));
+        assert_eq!(
+            night_check(&api, Want::Nightly).unwrap_err(),
+            format!(
+                "the RINZLER night shift on main: no run of main's {WORKFLOW} has completed for 7 days (none found): the night shift is not running; failing closed"
+            )
+        );
+    }
 }
