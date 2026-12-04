@@ -567,6 +567,10 @@ pub const PREBUILT_TOOLS_ENV: &str = "JUDGE_TOOLS_PREBUILT";
 pub const PREBUILT_TOOLS_FILES: [&str; 2] =
     ["judge-selftest.yml", "actions/judge-tools/action.yml"];
 
+/// A plain substring check, so a workflow that builds the name at run time
+/// is not caught here: the binding control is the runtime gate in
+/// judge-tools (fixture-gate.sh refuses the variable outside
+/// judge-selftest.yml). This lint only reports the plain spelling early.
 fn check_prebuilt_tools(name: &str, text: &str, err: &mut dyn FnMut(String)) {
     if !PREBUILT_TOOLS_FILES.contains(&name) && text.contains(PREBUILT_TOOLS_ENV) {
         err(format!(
@@ -608,8 +612,31 @@ fn has_shards_env(doc: &Yaml) -> bool {
         .is_some()
 }
 
+/// D-169: judge.yml's tests-run starts beside verify, so the two must admit
+/// the same triggering runs. When judge.yml has a job verify, its `if:` and
+/// tests-run's must be the same non-empty expression.
+pub fn check_admission(judge: &str) -> Vec<String> {
+    let doc = first_doc(judge);
+    let jobs = key(&doc, "jobs");
+    if jobs.and_then(|x| key(x, "verify")).is_none() {
+        return vec![];
+    }
+    let cond = |job: &str| {
+        jobs.and_then(|x| key(x, job))
+            .and_then(|j| key(j, "if"))
+            .and_then(Yaml::as_str)
+            .map(str::trim)
+    };
+    match (cond("verify"), cond("tests-run")) {
+        (Some(a), Some(b)) if a == b && !a.is_empty() => vec![],
+        _ => vec![
+            "judge.yml: jobs verify and tests-run must have the same non-empty `if:` (they admit the same triggering runs, D-169)".into(),
+        ],
+    }
+}
+
 pub fn check_selftest_parity(judge: &str, selftest: &str) -> Vec<String> {
-    let mut errs = Vec::new();
+    let mut errs = check_admission(judge);
     let (Ok(j), Ok(s)) = (
         YamlLoader::load_from_str(judge),
         YamlLoader::load_from_str(selftest),
@@ -2045,6 +2072,30 @@ mod tests {
             parity_job("canaries", extra_with),
             parity_job("rectifier", extra_with)
         )
+    }
+
+    #[test]
+    fn verify_and_tests_run_admit_the_same_runs() {
+        let j = |v: &str, t: &str| {
+            format!("jobs:\n  verify:\n{v}    runs-on: x\n  tests-run:\n{t}    runs-on: x\n")
+        };
+        let c = "    if: a == 'b'\n";
+        assert!(check_admission(&j(c, c)).is_empty());
+        assert!(check_admission(&j(c, "    if: \"a == 'b' \"\n")).is_empty());
+        let bad = |t: &str| {
+            check_admission(t)
+                == vec!["judge.yml: jobs verify and tests-run must have the same non-empty `if:` (they admit the same triggering runs, D-169)".to_string()]
+        };
+        assert!(bad(&j(c, "    if: a == 'c'\n")));
+        assert!(bad(&j(c, "")));
+        assert!(bad(&j("", c)));
+        assert!(bad(&j("    if: \" \"\n", "    if: \" \"\n")));
+        assert!(check_admission("jobs:\n  tests-run:\n    runs-on: x\n").is_empty());
+        assert!(
+            check_selftest_parity(&j(c, "    if: a == 'c'\n"), "jobs: {}\n")
+                .iter()
+                .any(|e| e.contains("same non-empty `if:`"))
+        );
     }
 
     #[test]

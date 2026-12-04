@@ -60,8 +60,15 @@ env:
 
 jobs:
   verify:
-    # Push-triggered evidence runs (stage-0 wip/* bootstrap) are never judged.
-    if: github.event.workflow_run.event == 'pull_request'
+    # Only a successful pull_request run of evidence.yml in this repository
+    # is judged; this step's checks below repeat it with messages. The `if:`
+    # must equal tests-run's (D-169; `xtask lint-workflows` checks it).
+    if: >-
+      github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.repository.full_name == github.repository
+      && (github.event.workflow_run.path == '.github/workflows/evidence.yml'
+          || startsWith(github.event.workflow_run.path, '.github/workflows/evidence.yml@'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -295,10 +302,11 @@ jobs:
     # its own result is ignored. Same step source as judge-selftest.yml.
     # D-169: it starts beside verify, not after it. It needs only the head
     # sha, which the event gives (the same sha verify checks); the sha pins
-    # what is fetched and run, and the run is sealed as before. The `if:`
-    # repeats verify's cheap checks of the triggering run, so a run verify
-    # would refuse at once starts no room. A failed verify still fails
-    # ci-ok: tests-check and ci-ok need verify.
+    # what is fetched and run, and the run is sealed as before. Its `if:`
+    # is verify's, word for word (the lint checks it), so a run verify would
+    # not admit starts no room. PR code may still run here when verify later
+    # refuses (closed PR, moved head, privacy or anti-cheat): its results are
+    # then discarded, since tests-check and ci-ok need verify.
     if: >-
       github.event.workflow_run.event == 'pull_request'
       && github.event.workflow_run.conclusion == 'success'
