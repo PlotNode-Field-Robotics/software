@@ -723,6 +723,17 @@ jobs:
           [ "$(jq -r '[.programs[].binary_id] | sort | join(",")' "$I")" = product-liar,product-probe ] || fail "the inspection did not cover exactly product-liar and product-probe"
           [ "$(jq '[.programs[].refusals[]] | length' "$I")" = 0 ] || fail "the clean product program was refused: $(jq -c . "$I")"
           echo "D-156: product test programs inspected in $(jq .millis "$I") ms" | tee -a "$GITHUB_STEP_SUMMARY"
+          # 6. The product's cargo metadata with resolve data (extern names
+          #    bound by check-tests): the file the product fetch wrote (its
+          #    logged sha256), both product crates as members, and the
+          #    probe's registry dependency in the resolve data.
+          M="$W/result/product/metadata.json"
+          [ -f "$M" ] && [ ! -L "$M" ] || fail "no product/metadata.json was uploaded"
+          [ "$(sha256sum "$M" | cut -d' ' -f1)" = "$(cat "$W/product-metadata.sha256")" ] || fail "the uploaded metadata is not the file the product fetch wrote"
+          members=$(jq -r '[.workspace_members[] as $m | .packages[] | select(.id == $m) | .name] | sort | join(",")' "$M")
+          [ "$members" = product-liar,product-probe ] || fail "the metadata's workspace members are $members"
+          jq -e '[.resolve.nodes[].deps[].name] | index("itoa") != null' "$M" > /dev/null || fail "the metadata holds no resolve data for the probe's itoa dependency"
+          echo "product metadata: $(jq '.resolve.nodes | length' "$M") resolve nodes, sha256 $(cat "$W/product-metadata.sha256")" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "tests-run-product: a cardless product build script wrote only to the product's own caches; the gate's registry, git cache, build output and metadata are unchanged; both workspaces reported" | tee -a "$GITHUB_STEP_SUMMARY"
       # D-157 tripwire with this branch's xtask, on the uploaded product report.
       - id: tools

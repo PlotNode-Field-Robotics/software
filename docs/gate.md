@@ -681,9 +681,10 @@ scan reads both workspaces from git as data. Rules:
   `#[test]` and the attributes named in the carded list
   `locks/product/test-attributes`. The list starts with no crate's
   attribute (D-159: product tests use plain `#[test]`; `tokio::test`
-  returns in a carded change once each dependency's lib name is bound from
-  cargo metadata resolve data, because a crates.io package with
-  `[lib] name = "tokio"` evades the manifest and Cargo.lock text checks).
+  can return in a carded change now that each dependency's extern name is
+  bound from cargo metadata resolve data, see "Evidence" below, because a
+  crates.io package with `[lib] name = "tokio"` evades the manifest and
+  Cargo.lock text checks).
   It names `tokio` as `reserved`: guarded like a listed crate, none of its
   attributes allowed. It also lists compiler built-ins that change no test
   (`doc`, `should_panic`, `ignore`, `cfg`, `allow`, `expect`, `deny`,
@@ -725,6 +726,10 @@ reminder, not a control).
 **Build and test (`judge-tests-run`, `xtask sealed-run`).** When the tree
 has `flynnos/`, the product is fetched, built and tested apart from the gate
 and after it (the action's header has the details):
+- after its fetch, in the same container (no PR build code runs there),
+  `cargo metadata` with resolve data is written to a host directory no later
+  container mounts; its sha256 is logged and it is uploaded as
+  `product/metadata.json`;
 - its own registry, git cache and `CARGO_HOME`, empty for each job and never
   restored from a cache; nothing of the gate's tree, caches, `build/` or
   `meta/` is mounted into a product container (a product build script must
@@ -767,7 +772,15 @@ scope.
 own packages only: a gate report that holds a product test, or the reverse,
 is refused (`evidence-wrong-workspace`); product evidence missing, unusable,
 not all passed, or present for a tree without a product workspace is
-refused (`product-evidence`). D-157 tripwire: a product test counts as
+refused (`product-evidence`). Extern names (B2 (d), D-159):
+from `product/metadata.json` (`check-tests --product-metadata`), each product
+workspace member's resolved dependencies are read as (extern name, package):
+an extern name `test`, `std`, `core`, `alloc` or `proc_macro`, or a listed or
+reserved crate root whose package is not that crates.io package, is refused
+(`product-test-attribute`); the metadata's workspace members must be the
+product packages the scan knows, and metadata missing or unusable for a tree
+with a product workspace is `product-evidence`. The text checks on manifests
+and the lock file stay. D-157 tripwire: a product test counts as
 passed only if its captured output holds libtest's own success line
 (`test result: ok. 1 passed`); otherwise `product-libtest-line`. Product
 tests are in `locks/tests.lock` like the gate's: deleting one, a product

@@ -883,6 +883,8 @@ fn check_tests_judges_a_clean_run_and_a_skipped_test() {
             &w("product-junit-clean.xml"),
             "--product-inspect",
             &w("product-inspect-clean.json"),
+            "--product-metadata",
+            &w("product-metadata-clean.json"),
         ])
     };
     let o = common("list-clean.json", "junit-clean.xml");
@@ -2336,10 +2338,11 @@ fn check_tests_no_mutants_leaves_mutation_to_the_nightly() {
     let run = |list: &str, junit: &str, head: &str, extra: &[&str]| {
         let (l, j) = (w(list), w(junit));
         // The fixture has a product workspace (D-147): its own report.
-        let (pl, pj, pi) = (
+        let (pl, pj, pi, pm) = (
             w("product-list-clean.json"),
             w("product-junit-clean.xml"),
             w("product-inspect-clean.json"),
+            w("product-metadata-clean.json"),
         );
         let mut a = vec![
             "check-tests",
@@ -2359,6 +2362,8 @@ fn check_tests_no_mutants_leaves_mutation_to_the_nightly() {
             &pj,
             "--product-inspect",
             &pi,
+            "--product-metadata",
+            &pm,
         ];
         a.extend(extra);
         xtask(&a)

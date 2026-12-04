@@ -1,0 +1,143 @@
+{
+  "packages": [
+    {
+      "name": "nav",
+      "version": "0.1.0",
+      "id": "path+file:///judge/src/flynnos/crates/nav#0.1.0",
+      "license": null,
+      "license_file": null,
+      "description": null,
+      "source": null,
+      "dependencies": [
+        {
+          "name": "rt",
+          "source": null,
+          "req": "*",
+          "kind": null,
+          "rename": null,
+          "optional": false,
+          "uses_default_features": true,
+          "features": [],
+          "target": null,
+          "registry": null,
+          "path": "/judge/src/flynnos/crates/rt"
+        }
+      ],
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "crate_types": [
+            "lib"
+          ],
+          "name": "nav",
+          "src_path": "/judge/src/flynnos/crates/nav/src/lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        }
+      ],
+      "features": {},
+      "manifest_path": "/judge/src/flynnos/crates/nav/Cargo.toml",
+      "metadata": null,
+      "publish": [],
+      "authors": [],
+      "categories": [],
+      "keywords": [],
+      "readme": null,
+      "repository": null,
+      "homepage": null,
+      "documentation": null,
+      "edition": "2024",
+      "links": null,
+      "default_run": null,
+      "rust_version": null
+    },
+    {
+      "name": "rt",
+      "version": "0.1.0",
+      "id": "path+file:///judge/src/flynnos/crates/rt#0.1.0",
+      "license": null,
+      "license_file": null,
+      "description": null,
+      "source": null,
+      "dependencies": [],
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "crate_types": [
+            "lib"
+          ],
+          "name": "rt",
+          "src_path": "/judge/src/flynnos/crates/rt/src/lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        }
+      ],
+      "features": {},
+      "manifest_path": "/judge/src/flynnos/crates/rt/Cargo.toml",
+      "metadata": null,
+      "publish": [],
+      "authors": [],
+      "categories": [],
+      "keywords": [],
+      "readme": null,
+      "repository": null,
+      "homepage": null,
+      "documentation": null,
+      "edition": "2024",
+      "links": null,
+      "default_run": null,
+      "rust_version": null
+    }
+  ],
+  "workspace_members": [
+    "path+file:///judge/src/flynnos/crates/nav#0.1.0",
+    "path+file:///judge/src/flynnos/crates/rt#0.1.0"
+  ],
+  "workspace_default_members": [
+    "path+file:///judge/src/flynnos/crates/nav#0.1.0",
+    "path+file:///judge/src/flynnos/crates/rt#0.1.0"
+  ],
+  "resolve": {
+    "nodes": [
+      {
+        "id": "path+file:///judge/src/flynnos/crates/nav#0.1.0",
+        "dependencies": [
+          "path+file:///judge/src/flynnos/crates/rt#0.1.0"
+        ],
+        "deps": [
+          {
+            "name": "rt",
+            "pkg": "path+file:///judge/src/flynnos/crates/rt#0.1.0",
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ]
+          }
+        ],
+        "features": []
+      },
+      {
+        "id": "path+file:///judge/src/flynnos/crates/rt#0.1.0",
+        "dependencies": [],
+        "deps": [],
+        "features": []
+      }
+    ],
+    "root": null
+  },
+  "target_directory": "/judge/target",
+  "build_directory": "/judge/target",
+  "version": 1,
+  "workspace_root": "/judge/src/flynnos",
+  "metadata": null
+}

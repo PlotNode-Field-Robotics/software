@@ -282,6 +282,10 @@ fn product_report(tests: &[(&str, &str)], programs: &[&str]) -> (String, String,
     (list, junit, inspect)
 }
 
+/// The product's `cargo metadata` with resolve data as the product fetch
+/// writes it for the fixture: one member, `pdemo`, without dependencies.
+const PRODUCT_METADATA: &str = r#"{"packages":[{"id":"path+file:///fixture/pdemo#0.0.0","name":"pdemo","version":"0.0.0","source":null}],"workspace_members":["path+file:///fixture/pdemo#0.0.0"],"resolve":{"nodes":[{"id":"path+file:///fixture/pdemo#0.0.0","deps":[]}],"root":null}}"#;
+
 /// Build the fixture under `work` and run every canary and control.
 pub fn run(tools: &Tools, privacy_dir: &Path, work: &Path) -> Result<Vec<Outcome>, String> {
     let read = |n: &str| {
@@ -387,6 +391,8 @@ pub fn run(tools: &Tools, privacy_dir: &Path, work: &Path) -> Result<Vec<Outcome
         let plp = work.join(format!("product-list-{tag}.json"));
         let pjp = work.join(format!("product-junit-{tag}.xml"));
         let pip = work.join(format!("product-inspect-{tag}.json"));
+        let pmp = work.join(format!("product-metadata-{tag}.json"));
+        std::fs::write(&pmp, PRODUCT_METADATA).map_err(|e| e.to_string())?;
         std::fs::write(&plp, pl).map_err(|e| e.to_string())?;
         std::fs::write(&pjp, pj).map_err(|e| e.to_string())?;
         std::fs::write(&pip, pi).map_err(|e| e.to_string())?;
@@ -410,6 +416,8 @@ pub fn run(tools: &Tools, privacy_dir: &Path, work: &Path) -> Result<Vec<Outcome
             pjp.to_str().ok_or("bad path")?,
             "--product-inspect",
             pip.to_str().ok_or("bad path")?,
+            "--product-metadata",
+            pmp.to_str().ok_or("bad path")?,
         ]);
         if let Some(d) = mdir {
             args.extend(["--mutants", d.to_str().ok_or("bad path")?]);
