@@ -21,6 +21,11 @@ on:
 
 permissions: {}
 
+# Superseded runs stop; never on main (D-169).
+concurrency:
+  group: flynn-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 defaults:
   run:
     shell: bash # -eo pipefail: a failed command piped into tee still fails the step
