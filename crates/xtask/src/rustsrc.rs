@@ -311,6 +311,11 @@ pub struct Scan {
     pub shipped: BTreeSet<String>,
     /// Shipped code cargo-mutants must mutate (see [`Unit`]).
     pub units: Vec<Unit>,
+    /// The nextest binary id of every lib, bin and integration-test target
+    /// of every package, with or without tests in it (`pkg`,
+    /// `pkg::bin/name`, `pkg::test-name`): which workspace a reported
+    /// binary belongs to is decided per target (D-147, S1).
+    pub binaries: BTreeSet<String>,
 }
 
 /// A piece of shipped code (lib or bin target, not test code) that the
@@ -1139,6 +1144,18 @@ impl Scan {
                 .units
                 .iter()
                 .filter(|u| keep(&u.file))
+                .cloned()
+                .collect(),
+            binaries: self
+                .binaries
+                .iter()
+                .filter(|b| {
+                    let pkg = b.split("::").next().unwrap_or(b);
+                    !self
+                        .packages
+                        .iter()
+                        .any(|p| p.is_product() && p.name == pkg)
+                })
                 .cloned()
                 .collect(),
         }
@@ -2518,6 +2535,7 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
                 Kind::Test => Some(format!("{}::{}", pkg.name, t.name)),
                 Kind::Example | Kind::Bench | Kind::Build => None,
             };
+            w.out.binaries.extend(binary.clone());
             if !inside(&pkg.dir, &t.root) {
                 return Err(format!(
                     "{OUT_OF_PACKAGE}: {}: target {} is {}, outside the package; refused",
@@ -2799,6 +2817,37 @@ pub mod tests {
                 "{root}"
             );
         }
+    }
+
+    #[test]
+    fn every_target_s_binary_id_is_listed_with_or_without_tests() {
+        let m = "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
+        let t = tree(&[
+            (
+                "crates/g/Cargo.toml",
+                "[package]\nname = \"g\"\nversion = \"0.0.0\"\n",
+            ),
+            ("crates/g/src/lib.rs", "pub fn x() {}\n"),
+            ("crates/g/src/main.rs", "fn main() {}\n"),
+            ("crates/g/tests/it.rs", "#[test]\nfn t() {}\n"),
+            ("crates/g/examples/e.rs", "fn main() {}\n"),
+            ("crates/g/benches/b.rs", "fn main() {}\n"),
+            ("flynnos/crates/p/Cargo.toml", m),
+            ("flynnos/crates/p/src/lib.rs", "pub fn x() {}\n"),
+            ("flynnos/crates/p/src/bin/tool.rs", "fn main() {}\n"),
+            ("flynnos/crates/p/tests/empty.rs", "\n"),
+            ("flynnos/crates/p/build.rs", "fn main() {}\n"),
+            (testattr::LIST, "builtin doc\n"),
+        ]);
+        let s = scan(&t).unwrap();
+        let all: Vec<&str> = s.binaries.iter().map(String::as_str).collect();
+        assert_eq!(
+            all,
+            vec!["g", "g::bin/g", "g::it", "p", "p::bin/tool", "p::empty"]
+        );
+        let gate = s.gate();
+        let gate: Vec<&str> = gate.binaries.iter().map(String::as_str).collect();
+        assert_eq!(gate, vec!["g", "g::bin/g", "g::it"]);
     }
 
     #[test]
