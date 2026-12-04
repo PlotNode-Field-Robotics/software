@@ -1084,6 +1084,7 @@ xtask::bin/xtask lint::tests::night_shift_workflow_shapes
 xtask::bin/xtask lint::tests::nightly_shard_count_matrix_and_name_agree
 xtask::bin/xtask lint::tests::non_empty_top_level_permissions_fails
 xtask::bin/xtask lint::tests::pin_not_in_lock_fails
+xtask::bin/xtask lint::tests::prebuilt_tools_only_in_selftest
 xtask::bin/xtask lint::tests::pull_request_target_in_a_comment_is_fine
 xtask::bin/xtask lint::tests::pull_request_target_trigger_fails_in_every_form
 xtask::bin/xtask lint::tests::retention_days_required_and_bounded
