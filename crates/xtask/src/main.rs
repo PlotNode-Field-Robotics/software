@@ -139,10 +139,12 @@ const USAGE: &str = "usage: xtask <command> [options]
                  --zoo: write the missing per-file zoo entries; --zoo --table: write the
                  table-driven entry instead, if missing. --explain: print why each file is in)
   check-ignored [--repo .]   (R7: no tracked file may be gitignored)
-  ram-check --dir ram --today YYYY-MM-DD [--base-dir DIR]
-                (D-164, docs/ram.md: the RAM records in --dir: format, hash chain, text-hash
-                 and rev rule, lifecycle, cards, P1/P2; append-only against the base's ram/
-                 in DIR. Lists every deferred item. Watch-only: not part of ci-ok)
+  ram-check --dir ram --today YYYY-MM-DD (--base-dir DIR | --genesis) [--reverify-all]
+                (D-164, docs/ram.md: the RAM records in --dir: format, hash chain, ram/HEAD,
+                 text-hash and rev rule, lifecycle, cards, P1/P2; append-only against DIR/ram,
+                 DIR being the base tree (no DIR/ram = an empty base); --genesis: no base.
+                 --reverify-all: verify the card of every carded record, base ones too.
+                 Lists every deferred item. Watch-only: not part of ci-ok)
   derezz-plan --graphql REFS.json --now YYYY-MM-DDTHH:MM:SSZ --max-age-days N --delete-out F --stale-out F
   sealed-run --nextest BIN --image IMG@sha256:.. --room NAME --src DIR --target DIR [--target-src DIR]
              --meta DIR --work DIR --out DIR [--pass-env NAME,NAME] [--product --baseline PROGRAM]
@@ -311,6 +313,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
         "zoo-diff" => &["night"],
         "rinzler-fresh" => &["warn-only"],
         "mutants-anchor" | "mutants-nightly" => &["full"],
+        "ram-check" => &["genesis", "reverify-all"],
         _ => &[],
     };
     let a = Args::parse(raw, flags).map_err(Fail::Usage)?;
@@ -1226,11 +1229,21 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 )));
             }
             let head = ram::read_dir(Path::new(a.get("dir").map_err(Fail::Usage)?))?;
-            let base = match a.opts.get("base-dir") {
-                Some(d) => ram::read_dir(Path::new(d))?,
-                None => BTreeMap::new(),
+            let genesis = a.flags.iter().any(|f| f == "genesis");
+            let base = match (a.opts.get("base-dir"), genesis) {
+                (Some(d), false) => ram::read_base(Path::new(d))?,
+                (None, true) => BTreeMap::new(),
+                _ => {
+                    return Err(Fail::Usage(
+                        "give exactly one of --base-dir DIR (the base tree) or --genesis".into(),
+                    ));
+                }
             };
-            let rep = ram::check(&head, &base, today, &ram::NoVerifierYet);
+            let opts = ram::Options {
+                today,
+                reverify_all: a.flags.iter().any(|f| f == "reverify-all"),
+            };
+            let rep = ram::check(&head, &base, opts, &ram::NoVerifierYet);
             for line in ram::notices(&rep) {
                 println!("{line}");
             }
