@@ -724,6 +724,7 @@ jobs:
           J: ${{ steps.tools.outputs.dir }}
         run: |
           set -uo pipefail
+          set +e # this step expects commands that exit 1; GitHub's bash runs with -e
           W="$RUNNER_TEMP/judge-tests"
           fail() { echo "::error::$1"; exit 1; }
           # What nextest itself says (exit status only): the early exit passed,
