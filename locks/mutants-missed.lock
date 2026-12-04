@@ -10,10 +10,11 @@
 # other line below is a miss in code no test covers yet (exp-zoo, and
 # xtask's cheats.rs, rustsrc.rs, evidence.rs and mutants.rs).
 # TIMEOUT, rinzler runner.rs `exited` (3) and `stat_fields` (2): finish()
-#   polls exited() until the child is a zombie. Some(false), `||` -> `&&`,
-#   a default state char, and (depending on timing) `==` -> `!=` make that
-#   never true, so every test that runs a process hangs in the poll loop;
-#   no test can fail fast first (D-058, carded lock).
+#   polls exited() until the child is a zombie. Some(false), `||` -> `&&`
+#   and a default state char make that never true, so every test that runs
+#   a process hangs in the poll loop; not without bounding every exec-using
+#   rinzler test (D-058, carded lock). `exited` `==` -> `!=`: caught on both
+#   nights; listed because timing can make it hang.
 # EQUIVALENT, privacy-gate:
 #   git.rs tree_entry_names `<` -> `<=` (nul < sp): one byte is never both
 #     a space and a NUL, so nul == sp cannot happen.
@@ -24,8 +25,6 @@
 #   scan.rs scan_text_lines `||` -> `&&` (a or b empty): with one side empty
 #     the joined text is the other line alone, whose own hits are filtered
 #     out, so no new hit is pushed either way.
-# CARRIED, xtask rustsrc.rs scan `delete !` (inc_shipped re-scan): missed
-#   at 734555e, its line unchanged since; main changed the function since.
 crates/exp-zoo/src/lib.rs	check_props	replace > with >= in check_props	ced93adb0508a83d	t109
 crates/exp-zoo/src/main.rs	main	replace += with *= in main	f30dd908c484161f	t231
 crates/exp-zoo/src/main.rs	main	replace += with -= in main	f30dd908c484161f	t231
@@ -102,7 +101,6 @@ crates/xtask/src/mutants.rs	judge_counted	delete ! in judge_counted	a78444d00099
 crates/xtask/src/rustsrc.rs	attr_paths	replace + with - in attr_paths	98ddb49f0db738c1	t133
 crates/xtask/src/rustsrc.rs	attr_paths	replace + with - in attr_paths	98ddb49f0db738c1	t187
 crates/xtask/src/rustsrc.rs	attr_paths	replace += with *= in attr_paths	98ddb49f0db738c1	t378
-crates/xtask/src/rustsrc.rs	scan	delete ! in scan	3dea627012b9da5a	t1972
 crates/xtask/src/rustsrc.rs	scan_tokens	replace - with + in scan_tokens	e4bcb7be0870b789	t386
 crates/xtask/src/rustsrc.rs	scan_tokens	replace - with + in scan_tokens	e4bcb7be0870b789	t401
 crates/xtask/src/rustsrc.rs	scan_tokens	replace - with / in scan_tokens	e4bcb7be0870b789	t386
