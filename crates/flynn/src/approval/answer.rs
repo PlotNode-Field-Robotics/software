@@ -149,6 +149,13 @@ pub fn want_for_ram(answers: Vec<Answer>, approves: &[String]) -> Want {
 /// was time-checked when it landed: it is then checked as of its own
 /// `created`. Every other check (namespace, pinned key, role, UP, scope,
 /// kind, the exact list, nonce) always runs.
+///
+/// `None` is safe only when the caller's base is main's own tree: the
+/// caller must take "in the base" from main, never from the PR, or an
+/// expired envelope could be passed off as an old one.
+///
+/// The `answers` are bound only through the envelope digest: this check
+/// takes them from the envelope. QUORRA checks them against its cards.
 pub fn verify_ram_card(
     bytes: &[u8],
     sig: &str,
@@ -182,6 +189,8 @@ pub fn render(e: &Envelope) -> Result<String, String> {
         e.who.role.as_str(),
         e.who.signer
     ));
+    // Always empty for this kind (validated): shown so the text says it.
+    s.push_str("policy       none\n");
     s.push_str(&format!("created      {}\n", e.created));
     s.push_str(&format!("expires      {}\n", e.expires));
     s.push_str(&format!("nonce        {}\n", e.nonce));

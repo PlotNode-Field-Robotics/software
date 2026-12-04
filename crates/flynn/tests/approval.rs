@@ -2124,6 +2124,11 @@ fn answer_envelope_canonical_round_trip() {
     assert_eq!(e.door, Door::TwoWay);
     assert!(e.policy.is_empty() && e.not_before.is_none());
     // The digest covers the kind and both lists.
+    // Golden: sha256 of the compact subject JSON, computed independently.
+    assert_eq!(
+        e.what.digest,
+        "sha256:c584f312345e5c4c5611b2d4b3e9c2f6af6b514d7d555bfd7e791f40065d5d32"
+    );
     let other = What::answer(vec![answer("Q-1", 'a', "yes")], approvals());
     assert_ne!(other.digest, e.what.digest);
     assert_eq!(
@@ -2431,6 +2436,7 @@ fn answer_card_text_is_drawn_from_the_envelope() {
         "GRID APPROVAL: answers (grid-approval/1, kind answer)
 scope        PlotNode-Field-Robotics/software
 signer       joshua {signer}
+policy       none
 created      2026-12-01T10:00:00Z
 expires      2026-12-01T11:00:00Z
 nonce        {N1}
@@ -2508,4 +2514,55 @@ fn existing_cards_replay_under_the_new_verifier() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn ram_card_signer_mismatch_and_up_required() {
+    // who names another key than the one that signed.
+    let mut d = answer_draft(vec![answer("Q-1", 'a', "yes")], vec![]);
+    d.who.signer = fp(&recovery());
+    let t = Envelope::new(d, T0, 60, N1.into()).unwrap().to_canonical();
+    assert_eq!(
+        ram(&t, &sig(&joshua(), &t), &[], Some(T0))
+            .unwrap_err()
+            .id(),
+        "signer-mismatch"
+    );
+    // The FLYNN KEY signed without the user-present flag.
+    let t = answer_env(N1).to_canonical();
+    let s = joshua().sign(t.as_bytes(), NAMESPACE, 0x00, 3);
+    assert_eq!(
+        ram(&t, &s, &approvals(), Some(T0)),
+        Err(Refusal::UpRequired)
+    );
+}
+
+#[test]
+fn answer_envelope_with_a_policy_is_refused() {
+    let mut d = answer_draft(vec![answer("Q-1", 'a', "yes")], vec![]);
+    d.policy = BTreeMap::from([("rules".to_string(), format!("sha256:{}", "c".repeat(64)))]);
+    let err = Envelope::new(d, T0, 60, N1.into()).unwrap_err();
+    assert_eq!(
+        err,
+        "an answer envelope names no rule set (policy must be empty)"
+    );
+    // Other kinds may still name rule sets.
+    let mut m = merge_draft(&fp(&builder()));
+    m.policy = BTreeMap::from([("rules".to_string(), format!("sha256:{}", "c".repeat(64)))]);
+    assert!(Envelope::new(m, T0, 60, N1.into()).is_ok());
+}
+
+#[test]
+fn signature_ok_is_only_namespace_key_and_signature() {
+    use flynn::approval::verify::signature_ok;
+    let t = answer_env(N1).to_canonical();
+    let keys = pinned();
+    assert!(signature_ok(t.as_bytes(), &sig(&joshua(), &t), &keys));
+    // Any pinned role counts here (it is not an approval check).
+    assert!(signature_ok(t.as_bytes(), &sig(&recovery(), &t), &keys));
+    assert!(!signature_ok(t.as_bytes(), "not armor", &keys));
+    let other_ns = joshua().sign(t.as_bytes(), "grid-guard", 0x21, 3);
+    assert!(!signature_ok(t.as_bytes(), &other_ns, &keys));
+    assert!(!signature_ok(t.as_bytes(), &sig(&stranger(), &t), &keys));
+    assert!(!signature_ok(b"other bytes", &sig(&joshua(), &t), &keys));
 }
