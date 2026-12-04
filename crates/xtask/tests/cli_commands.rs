@@ -2700,4 +2700,54 @@ fn ram_check_card_verifier_options() {
     assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
     let o = run(&p(&d, "nope"), &["--now", "1"]);
     assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    // approvals/ is append-only against the base tree's approvals/, with or
+    // without a pinned key.
+    put(&d, "base/approvals/old.approval", "kept\n");
+    let base = p(&d, "base");
+    for signers in [&pinned, &legacy] {
+        let o = xtask(&[
+            "ram-check",
+            "--dir",
+            dir.as_str(),
+            "--base-dir",
+            base.as_str(),
+            "--today",
+            "2026-12-04",
+            "--approvals",
+            store.as_str(),
+            "--allowed-signers",
+            signers.as_str(),
+            "--flynn-key-fp",
+            fp.as_str(),
+            "--now",
+            "1796119200",
+        ]);
+        assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+        assert!(
+            o.stdout.contains(
+                "ram-approvals-append-only: approvals/old.approval: a base envelope was removed"
+            ),
+            "{}",
+            o.stdout
+        );
+    }
+    put(&d, "approvals/old.approval", "kept\n");
+    let o = xtask(&[
+        "ram-check",
+        "--dir",
+        dir.as_str(),
+        "--base-dir",
+        base.as_str(),
+        "--today",
+        "2026-12-04",
+        "--approvals",
+        store.as_str(),
+        "--allowed-signers",
+        pinned.as_str(),
+        "--flynn-key-fp",
+        fp.as_str(),
+        "--now",
+        "1796119200",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
 }

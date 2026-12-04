@@ -792,9 +792,27 @@ impl fmt::Display for Finding {
 
 /// The hook that checks the signed approval envelope behind a CARD record
 /// (`envelope`) for one record it approves (`approval` is the
-/// `ID:op:rev:phash` item the record matched).
+/// `ID:op:rev:phash` item the record matched). `in_base`: the record is in
+/// the base (checked again only with `--reverify-all`), not new in the PR.
 pub trait CardVerifier {
-    fn verify(&self, card: &Record, record: &Record, approval: &str) -> Result<(), String>;
+    fn verify(
+        &self,
+        card: &Record,
+        record: &Record,
+        approval: &str,
+        in_base: bool,
+    ) -> Result<(), String>;
+}
+
+/// Whether a record's card is verified, and as what.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verify {
+    /// A base record without `--reverify-all`: not verified.
+    No,
+    /// A base record under `--reverify-all`.
+    Base,
+    /// A record new in the PR.
+    New,
 }
 
 /// The verifier while no `grid-approval` key is pinned: no card is trusted
@@ -802,7 +820,7 @@ pub trait CardVerifier {
 pub struct NoVerifierYet;
 
 impl CardVerifier for NoVerifierYet {
-    fn verify(&self, card: &Record, record: &Record, _approval: &str) -> Result<(), String> {
+    fn verify(&self, card: &Record, record: &Record, _: &str, _: bool) -> Result<(), String> {
         Err(format!(
             "{} for {} {} rev {}: no grid-approval key is pinned, so no card is trusted",
             card.id,
@@ -1025,7 +1043,11 @@ fn replay(
             .and_then(|c| records[c.created].1.envelope);
         prev = r.chain_hash(basis.as_ref());
         let cur = rep.items.get(&r.id).cloned();
-        let verify = opts.reverify_all || !base.contains_key(name);
+        let verify = match (base.contains_key(name), opts.reverify_all) {
+            (false, _) => Verify::New,
+            (true, true) => Verify::Base,
+            (true, false) => Verify::No,
+        };
         apply(rep, records, i, cur, &mut seen, verify, verifier);
     }
     prev
@@ -1039,7 +1061,7 @@ fn apply(
     i: usize,
     cur: Option<Item>,
     seen: &mut Seen,
-    verify: bool,
+    verify: Verify,
     verifier: &dyn CardVerifier,
 ) {
     let (name, r) = (&records[i].0, &records[i].1);
@@ -1240,7 +1262,7 @@ fn card_ok(
     i: usize,
     needed: bool,
     seen: &mut Seen,
-    verify: bool,
+    verify: Verify,
     verifier: &dyn CardVerifier,
 ) -> bool {
     let (name, r) = (&records[i].0, &records[i].1);
@@ -1285,7 +1307,9 @@ fn card_ok(
         );
         return false;
     }
-    if verify && let Err(e) = verifier.verify(card, r, &approval) {
+    if verify != Verify::No
+        && let Err(e) = verifier.verify(card, r, &approval, verify == Verify::Base)
+    {
         rep.add(CARD_UNVERIFIED, name, e);
         return false;
     }
@@ -1556,7 +1580,7 @@ mod tests {
 
     struct Trust;
     impl CardVerifier for Trust {
-        fn verify(&self, _: &Record, _: &Record, _: &str) -> Result<(), String> {
+        fn verify(&self, _: &Record, _: &Record, _: &str, _: bool) -> Result<(), String> {
             Ok(())
         }
     }
@@ -2553,7 +2577,8 @@ mod tests {
         // A refusing verifier.
         struct No;
         impl CardVerifier for No {
-            fn verify(&self, card: &Record, r: &Record, a: &str) -> Result<(), String> {
+            fn verify(&self, card: &Record, r: &Record, a: &str, b: bool) -> Result<(), String> {
+                assert!(!b, "a record new in the PR is not a base record");
                 assert!(a.ends_with(&hex(&r.payload_hash())));
                 Err(format!("{} {} bad signature", card.id, r.id))
             }
@@ -2997,6 +3022,18 @@ mod tests {
         assert_eq!(rules(&rep), vec![CARD_UNVERIFIED]);
         assert_eq!(rep.findings[0].file, "000004-REQ-TS-0001.ram");
         assert!(check(&fs, &fs, all, &Trust).findings.is_empty());
+        // The verifier is told which records are base records (S5: a base
+        // record's envelope is not time-checked again).
+        struct OnlyBase;
+        impl CardVerifier for OnlyBase {
+            fn verify(&self, _: &Record, _: &Record, _: &str, b: bool) -> Result<(), String> {
+                if b { Ok(()) } else { Err("new".into()) }
+            }
+        }
+        assert!(check(&fs, &fs, all, &OnlyBase).findings.is_empty());
+        let rep = check(&fs, &BTreeMap::new(), opts(), &OnlyBase);
+        assert_eq!(rules(&rep), vec![CARD_UNVERIFIED]);
+        assert_eq!(rep.findings[0].msg, "new");
     }
 
     #[test]
