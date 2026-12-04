@@ -546,6 +546,46 @@ fn product_extern_names_are_bound_from_the_metadata() {
     let _ = std::fs::remove_dir_all(&r.root);
 }
 
+/// Review nit (PR #16): a default-feature change that drops a product
+/// test from the build. RINZLER's zoo cannot hold this case: it builds and
+/// runs only gate packages (`--packages zoo-victim`), so a product test is
+/// never run there and no product report exists. Here the product report
+/// is what cargo would build: the test is gone from it, and the judge
+/// names it test-not-run.
+#[test]
+fn a_default_feature_change_that_drops_a_product_test_is_test_not_run() {
+    let r = Repo::new("xt-pw-feature");
+    let gated = "#[cfg(feature = \"checks\")]\n    ";
+    // With the feature on by default the test is built and passes.
+    let on = product_head(
+        &r,
+        "\n[features]\ndefault = [\"checks\"]\nchecks = []\n",
+        gated,
+    );
+    let meta = format!("{METADATA}/clean.json");
+    let o = check_product(&r, &on, &meta);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    // The default list loses the feature: cargo no longer builds the
+    // test, so the product run reports no test of `nav` at all.
+    let off = product_head(&r, "\n[features]\ndefault = []\nchecks = []\n", gated);
+    put(
+        &r.root,
+        "ev/product/list.json",
+        r#"{"rust-suites":{"nav":{"status":"listed","testcases":{}},"rt":{"status":"listed","testcases":{}}}}"#,
+    );
+    put(&r.root, "ev/product/junit.xml", "<testsuites></testsuites>");
+    let o = check_product(&r, &off, &meta);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    assert_eq!(
+        errors(&o),
+        [
+            "product-evidence: product workspace: no tests",
+            "test-not-run: test in the source was not run (not compiled: cfg, target or manifest settings?): nav tests::twice_works",
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&r.root);
+}
+
 /// D-157: `product-results` counts a pass only with libtest's own line.
 #[test]
 fn product_results_apply_the_libtest_line_tripwire() {

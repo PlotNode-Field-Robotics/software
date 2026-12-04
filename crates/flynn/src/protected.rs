@@ -177,6 +177,7 @@ pub fn hits(changed: &[&str], protected: &[String]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
     #[test]
     fn in_product_is_the_exact_first_component() {
@@ -194,7 +195,6 @@ mod tests {
             assert!(!in_product(no), "{no}");
         }
     }
-    use super::*;
 
     #[test]
     fn repo_list_protects_flynn_and_trust_roots() {

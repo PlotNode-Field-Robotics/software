@@ -699,8 +699,9 @@ scan reads both workspaces from git as data. Rules:
   only to a struct, enum, trait or macro the scan sees the crate itself
   define, through modules it defines: `extern crate evil;` then
   `use crate::evil::PartialEq;` is refused), a module named like
-  a crate root, `#[macro_use] extern crate`, external-crate glob imports
-  into modules that hold tests, and in manifests a rename, `[patch]`,
+  a crate root, `#[macro_use] extern crate`, a glob import from another
+  crate (other than `std`, `core`, `alloc`) in any product module (a
+  `use super::*` passes a parent's glob on), and in manifests a rename, `[patch]`,
   `[replace]` or non-crates.io source of a listed or reserved crate;
 - `should-panic-removed`: `#[should_panic]` taken off a product test that
   stays. Each product `#[should_panic(expected = "..")]` is an escape hatch
@@ -781,8 +782,12 @@ reserved crate root whose package is not that crates.io package, is refused
 product packages the scan knows, and metadata missing or unusable for a tree
 with a product workspace is `product-evidence`. The text checks on manifests
 and the lock file stay. D-157 tripwire: a product test counts as
-passed only if its captured output holds libtest's own success line
-(`test result: ok. 1 passed`); otherwise `product-libtest-line`. Product
+passed only if nextest reports it passed and its captured output ends as
+libtest's own run of one test does: the last non-empty line is
+`test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; <n> filtered
+out; finished in ..`, and `running 1 test` appears exactly once; otherwise
+`product-libtest-line`. A tripwire: a test that prints both lines itself
+and then ends the process is not caught. Product
 tests are in `locks/tests.lock` like the gate's: deleting one, a product
 crate or all of `flynnos/` is a test deletion and keeps its card (D-151).
 
@@ -1313,11 +1318,12 @@ is merged once by a human; after that, protected changes go through cards.
 - **Product workspace (D-147).** Watched gaps: a free library that fakes a
   passing product test (exit-time code, or a symbol a dependency interposes)
   still has to print libtest's success line (D-157 tripwire) until the
-  product mutation night enforces. The test-attribute scan resolves no
-  names: a dependency whose lib name is `test` or a listed root, a foreign
-  module re-exported and globbed through a crate path, derive macros, and
-  function-like macros in test bodies are not seen by it. A product target
-  with `test = false` (carded) is still expected in the program inspection.
+  product mutation night enforces. The test-attribute scan resolves names
+  only where it must: a dependency's extern name is bound from cargo
+  metadata, and a standard derive's name imported through the crate's own
+  path must be an item the crate defines. A foreign module re-exported
+  and globbed through a crate path, and function-like macros in test
+  bodies, are not seen by it.
 - **Hostile test code.** The PR's tests run in `tests-run`'s sealed room.
   The report is the host-side reader's, but each test process can still end
   itself with success (and the PR's build scripts and proc macros shape the

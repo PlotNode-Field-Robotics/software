@@ -42,13 +42,10 @@
 //!    package: no dependency renamed to it, no `[patch]` / `[replace]` of
 //!    it (inside the product root too), no `path` / `git` / `registry`
 //!    source for it, no product package or lib target named like it.
-//! 5. Glob imports: a module that holds tests (test code, or a module
-//!    with a test function or `#[cfg(test)]` item of its own) may not
-//!    glob-import another crate (any path that does not start with
-//!    `crate`, `self` or `super`). `use super::*` and other globs of the
-//!    crate's own modules are allowed there only while no module of the
-//!    same package glob-imports another crate: the scan resolves no names,
-//!    so it cannot tell which module such a glob passes on.
+//! 5. Glob imports: no product module may glob-import another crate (a
+//!    path that starts with neither `crate`, `self`, `super` nor `std`,
+//!    `core`, `alloc`), whether it holds tests or not: `use super::*` in a
+//!    test module passes on whatever its parent glob-imports (B2 (a)).
 //! 6. Macros: a `macro_rules!` body that holds a test-making attribute is
 //!    checked like a test function; any other macro call whose arguments
 //!    hold one must be a `macro` entry.
