@@ -653,7 +653,8 @@ pub fn not_a_test() {}
         let first = {
             let s = rustsrc::scan(&tree(&files)).unwrap();
             let (tags, bad) = collect(&s.tests);
-            assert_eq!(bad.len(), 1, "{bad:?}");
+            // The wrongly cased tag and the one without a rev are refused.
+            assert_eq!(bad.len(), 2, "{bad:?}");
             format_lock(&tags)
         };
         for _ in 0..3 {
@@ -662,7 +663,7 @@ pub fn not_a_test() {}
         }
         assert_eq!(
             &first[HEADER.len()..],
-            "REQ-DEMO-0001@1 demo tests::linked\nREQ-DEMO-0001@1 pdemo holds\nREQ-DEMO-0002@4 demo tests::linked\nREQ-DEMO-0003@1 demo tests::block_comment\nREQ-DEMO-0004@1 demo tests::attribute_form\n"
+            "REQ-DEMO-0001@1 demo tests::linked\nREQ-DEMO-0001@1 pdemo holds\nREQ-DEMO-0002@4 demo tests::linked\nREQ-DEMO-0003@1 demo tests::block_comment\n"
         );
     }
 
