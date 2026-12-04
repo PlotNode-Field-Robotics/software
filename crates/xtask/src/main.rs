@@ -165,10 +165,11 @@ const USAGE: &str = "usage: xtask <command> [options]
                  tracer-ambiguous, tracer-conditional, tracer-phantom, tracer-stale-rev,
                  tracer-req-not-live, tracer-test-not-run, tracer-lock-stale. A tag links only when its test ran and passed. Watch-only:
                  not part of ci-ok)
-  lora-verify --cert FILE --pubkey-pin FILE --ram-dir ram --prev-root (HEX --prev-leaves N | none)
+  lora-verify --cert FILE --pubkey-pin FILE --ram-dir ram (--prev-cert FILE | --prev-cert none --genesis)
                 (D-164 #5, D-167 #1: the LORA certificate lora-cert/1: signed by the key pinned in
                  locks/lora.pub, root recomputed, every RAM IDEA's U- ids in the root, every leaf
-                 covered or disposed, the root only grows against the previous root and leaf count.
+                 covered or disposed, the root only grows against the previous certificate (signed, from the
+                 BASE tree, never the PR checkout).
                  Exit 0 clean, 1 findings, 2 usage, 3 only undisposed utterances. Watch-only: not part of ci-ok)
   derezz-plan --graphql REFS.json --now YYYY-MM-DDTHH:MM:SSZ --max-age-days N --delete-out F --stale-out F
   sealed-run --nextest BIN --image IMG@sha256:.. --room NAME --src DIR --target DIR [--target-src DIR]
@@ -341,6 +342,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
         "rinzler-fresh" => &["warn-only"],
         "mutants-anchor" | "mutants-nightly" => &["full"],
         "ram-check" => &["genesis", "reverify-all"],
+        "lora-verify" => &["genesis"],
         _ => &[],
     };
     let a = Args::parse(raw, flags).map_err(Fail::Usage)?;
@@ -1418,13 +1420,10 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             );
         }
         "lora-verify" => {
-            usage(a.only(
-                &["cert", "pubkey-pin", "ram-dir", "prev-root", "prev-leaves"],
-                0,
-            ))?;
+            usage(a.only(&["cert", "pubkey-pin", "ram-dir", "prev-cert"], 0))?;
             let prev = lora::parse_prev(
-                a.get("prev-root").map_err(Fail::Usage)?,
-                a.opts.get("prev-leaves").map(String::as_str),
+                a.get("prev-cert").map_err(Fail::Usage)?,
+                a.flags.iter().any(|f| f == "genesis"),
             )
             .map_err(Fail::Usage)?;
             let rep = lora::run(
