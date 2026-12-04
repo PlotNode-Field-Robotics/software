@@ -2482,3 +2482,99 @@ fn mutants_marker_records_the_run_mode() {
         serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
     assert!(v.get("mode").is_none(), "{v}");
 }
+
+// ---- the product night (D-150) ---------------------------------------------
+
+#[test]
+fn mutants_product_plan_and_verdict_key_product_mutants_under_the_root() {
+    let d = temp("mutprod");
+    let repo = d.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    put(&repo, "crates/x/src/lib.rs", "pub fn x() {}\n");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "gate only"]);
+    let gate_only = git(&repo, &["rev-parse", "HEAD"]);
+    let lib = "/// Twice `n`.\npub fn doubled(n: u32) -> u32 {\n    n * 2\n}\n";
+    put(&repo, "flynnos/crates/weak/src/lib.rs", lib);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "product"]);
+    let with_product = git(&repo, &["rev-parse", "HEAD"]);
+    let gd = p(&repo, ".git");
+    let plan = |rev: &str| xtask(&["mutants-product-plan", "--git-dir", &gd, "--rev", rev]);
+    let o = plan(&with_product);
+    assert_eq!((o.code, o.stdout.as_str()), (Some(0), "mode=full\n"));
+    let o = plan(&gate_only);
+    assert_eq!((o.code, o.stdout.as_str()), (Some(0), "mode=none\n"));
+
+    // One shard: cargo-mutants' paths are relative to the product workspace.
+    let m = r#"{"name":"crates/weak/src/lib.rs:3:7: replace * with + in doubled","file":"crates/weak/src/lib.rs","function":{"function_name":"doubled","span":{"start":{"line":1,"column":1},"end":{"line":4,"column":2}}},"span":{"start":{"line":3,"column":7},"end":{"line":3,"column":8}}}"#;
+    let ev = d.join("ev");
+    put(&ev, "shard-0/mutants-product.exit", "2\n");
+    put(&ev, "shard-0/mutants-product-list.json", &format!("[{m}]"));
+    put(
+        &ev,
+        "shard-0/mutants-product.json",
+        &format!(
+            r#"{{"end_time":"t","outcomes":[{{"scenario":"Baseline","summary":"Success"}},{{"scenario":{{"Mutant":{m}}},"summary":"MissedMutant"}}]}}"#
+        ),
+    );
+    let stats = p(&d, "stats.json");
+    let summary = p(&d, "summary.md");
+    let verdict = |rev: &str| {
+        xtask(&[
+            "mutants-product-verdict",
+            "--git-dir",
+            &gd,
+            "--rev",
+            rev,
+            "--mutants",
+            &p(&ev, ""),
+            "--shards",
+            "1",
+            "--stats-out",
+            &stats,
+            "--summary",
+            &summary,
+        ])
+    };
+    let o = verdict(&with_product);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("1 mutant(s) tested, 0 caught; 0 missed already in locks/product/mutants-missed.lock; 1 new missed, 0 new unviable, 0 evidence error(s)"), "{}", o.stdout);
+    assert!(
+        o.stdout.contains(
+            "```text\nflynnos/crates/weak/src/lib.rs\tdoubled\treplace * with + in doubled\t"
+        ),
+        "{}",
+        o.stdout
+    );
+    assert_eq!(std::fs::read_to_string(&summary).unwrap(), o.stdout);
+    let s: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&stats).unwrap()).unwrap();
+    assert_eq!(
+        s,
+        serde_json::json!({"tested": 1, "caught": 0, "errors": 1, "missed": 1, "unviable": 0, "known": 0, "product": true})
+    );
+    // A tree without the product workspace: its evidence is a finding.
+    let o = verdict(&gate_only);
+    assert_eq!(o.code, Some(0));
+    assert!(o.stdout.contains("no product workspace in this tree"));
+    assert!(
+        o.stdout
+            .contains("- error: mutants-product: evidence for a tree without a product workspace")
+    );
+    let s: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&stats).unwrap()).unwrap();
+    assert_eq!(s["errors"], 1);
+    assert_eq!(s["product"], false);
+}
+
+#[test]
+fn mutants_run_takes_product_only_with_a_full_shard() {
+    let o = xtask(&["mutants-run", "--product", "--plan", "/x"]);
+    assert_eq!(o.code, Some(2), "{}{}", o.stdout, o.stderr);
+    assert!(
+        format!("{}{}", o.stdout, o.stderr)
+            .contains("give exactly one of --plan, --full (--product only with --full)")
+    );
+}

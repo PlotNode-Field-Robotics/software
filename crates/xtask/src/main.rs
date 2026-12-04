@@ -16,6 +16,7 @@ mod inventory;
 mod lint;
 mod mutants;
 mod mutcover;
+mod mutprod;
 mod mutrun;
 mod progcheck;
 mod rustsrc;
@@ -151,9 +152,20 @@ const USAGE: &str = "usage: xtask <command> [options]
                 (nextest's target runner for sealed-run: one test process in the room)
   mutants-run --cargo-mutants BIN --image IMG@sha256:.. --src DIR --scratch DIR --state DIR
               --registry DIR --git DIR --name NAME --toolchain T --work DIR --out DIR
-              (--plan DIR | --full K/N) [--jobs N] [--memory 6g] [--pass-env NAME,NAME]
+              (--plan DIR | --full K/N [--product]) [--jobs N] [--memory 6g] [--pass-env NAME,NAME]
                 (sealed mutants path, D-053: main's cargo-mutants on the host, every cargo
-                 call in a fresh container through mutants-cargo; evidence to --out)
+                 call in a fresh container through mutants-cargo; evidence to --out.
+                 --product (D-150): the product workspace's manifest instead of the gate's
+                 workspace, run name `product`)
+  mutants-product-plan --git-dir DIR --rev SHA
+                (D-150: prints mode=full when the tree at SHA holds the product workspace,
+                 mode=none when it does not)
+  mutants-product-verdict --git-dir DIR --rev SHA --mutants DIR --shards N --stats-out F
+              [--summary F]
+                (D-150, watch-only: the product night's findings, keys prefixed with the
+                 product root (S3), against locks/product/mutants-*.lock; written to stdout
+                 and --summary, counts to --stats-out (errors = every finding). Exits 0
+                 whatever it found; only bad input fails)
   mutants-cargo ARGS...   (cargo-mutants' $CARGO for mutants-run; also run as a `cargo` symlink)
   vet-store --base DIR --src DIR --product-root NAME --out DIR --summary FILE
                 (D-147: the cargo-vet store for the product workspace: main's policy in --base
@@ -283,7 +295,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
         "derive-seed" => &["judge"],
         "tcb" => &["check", "explain", "zoo", "table"],
         "check-tests" => &["no-mutants"],
-        "sealed-run" => &["product"],
+        "sealed-run" | "mutants-run" => &["product"],
         "mutants-anchor" | "mutants-nightly" => &["full"],
         _ => &[],
     };
@@ -845,6 +857,42 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 return Err(Fail::Check(n.errors));
             }
             println!("mutants-nightly: ok");
+        }
+        "mutants-product-plan" => {
+            usage(a.only(&["git-dir", "rev"], 0))?;
+            let tree = rustsrc::Tree::from_git(a.get("git-dir")?, a.sha("rev")?.as_str())?;
+            println!("mode={}", mutprod::plan_mode(&tree));
+        }
+        "mutants-product-verdict" => {
+            usage(a.only(
+                &[
+                    "git-dir",
+                    "rev",
+                    "mutants",
+                    "shards",
+                    "stats-out",
+                    "summary",
+                ],
+                0,
+            ))?;
+            let rev = a.sha("rev")?;
+            let head = rustsrc::Tree::from_git(a.get("git-dir")?, rev.as_str())?;
+            let v = mutprod::judge(Path::new(a.get("mutants")?), a.num("shards")?, &head)?;
+            let report = mutprod::report(&v, rev.as_str());
+            let stats = serde_json::json!({
+                "tested": v.counts.tested,
+                "caught": v.counts.caught,
+                "errors": v.findings(),
+                "missed": v.missed.len(),
+                "unviable": v.unviable.len(),
+                "known": v.known,
+                "product": v.product,
+            });
+            write(a.get("stats-out")?, &format!("{stats}\n"))?;
+            if let Some(f) = a.opts.get("summary") {
+                write(f, &report)?;
+            }
+            print!("{report}");
         }
         "mutants-marker" => {
             usage(a.only(
@@ -1480,10 +1528,16 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 ],
                 0,
             ))?;
-            let runs = match (a.opts.get("plan"), a.opts.get("full")) {
-                (Some(p), None) => mutrun::plan_runs(std::path::Path::new(p))?,
-                (None, Some(k)) => mutrun::full_run(k)?,
-                _ => return Err(Fail::Usage("give exactly one of --plan, --full".into())),
+            let product = a.flags.iter().any(|f| f == "product");
+            let runs = match (a.opts.get("plan"), a.opts.get("full"), product) {
+                (Some(p), None, false) => mutrun::plan_runs(std::path::Path::new(p))?,
+                (None, Some(k), false) => mutrun::full_run(k)?,
+                (None, Some(k), true) => mutrun::product_run(k)?,
+                _ => {
+                    return Err(Fail::Usage(
+                        "give exactly one of --plan, --full (--product only with --full)".into(),
+                    ));
+                }
             };
             let names = sealed::parse_pass_env(a.get_or("pass-env", ""))?;
             let mut pass_env = vec![];
