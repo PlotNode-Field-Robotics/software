@@ -164,3 +164,36 @@ Run: `xtask ram-check --dir ram --today YYYY-MM-DD (--base-dir DIR |
 --paths ram --out DIR`); its `ram/` is the base, none = empty. `--genesis`
 says there is no base. Files over 64 KiB or more than 1,000,001 entries
 fail. Exit 0 clean, 1 findings, 2 usage. Watch-only: not part of `ci-ok`.
+
+## 8. The writer: `xtask ram-seal`
+
+`xtask ram-seal --dir ram --draft FILE --today YYYY-MM-DD [--dry-run true]`
+turns a plain draft into canonical records after the ones already in `--dir`.
+It fills `seq`, `sver`, `rev` (when left out), `text-sha256`, `phash` and
+`prev`, runs the whole `ram-check` over the old and the new records, and
+writes nothing if the check finds anything. It never overwrites a file. The
+same draft over the same `ram/` always gives the same bytes.
+
+Draft format, printable ASCII and LF only:
+
+```text
+# comment lines and blank lines between lines are ignored
+record REQ-TOWER-0002 propose
+source: D-008 D-164
+from: IDEA-TOWER-0001
+| The first line of the text.
+|
+| A text line is `|` (empty line) or `| ` and the line.
+```
+
+- `record <ID> <op>` starts an entry. Then `key: value` lines, each key at
+  most once, from: `rev source from split-from into covers test reason
+  review decision card envelope approves`. Lists are space-separated; the
+  writer sorts and de-duplicates them. `rev` may be left out: 1 for `propose`
+  and `split`, the last rev plus 1 for `revise`, the current rev otherwise.
+- The text is the `|` lines, after the fields; no field may follow it. An op
+  that carries a text (`propose`, `revise`, `split`) needs one; any other op
+  takes none.
+- A CARD record carries no `card`. Ops that need a card are accepted by the
+  writer only if `ram-check` accepts them, so until the approval envelope
+  exists (slice S5) only proposals seal.

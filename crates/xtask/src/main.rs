@@ -19,6 +19,7 @@ mod mutcover;
 mod mutrun;
 mod progcheck;
 mod ram;
+mod ram_seal;
 mod rustsrc;
 mod sealed;
 mod seed;
@@ -137,6 +138,10 @@ const USAGE: &str = "usage: xtask <command> [options]
                  DIR being the base tree (no DIR/ram = an empty base); --genesis: no base.
                  --reverify-all: verify the card of every carded record, base ones too.
                  Lists every deferred item. Watch-only: not part of ci-ok)
+  ram-seal --dir ram --draft FILE --today YYYY-MM-DD [--dry-run true]
+                (D-164, docs/ram.md section 8: write the draft's records into --dir after the
+                 ones there, with seq, hashes and chain filled in; runs the whole ram-check
+                 first and writes nothing if it finds anything; never overwrites a file)
   derezz-plan --graphql REFS.json --now YYYY-MM-DDTHH:MM:SSZ --max-age-days N --delete-out F --stale-out F
   sealed-run --nextest BIN --image IMG@sha256:.. --room NAME --src DIR --target DIR [--target-src DIR]
              --meta DIR --work DIR --out DIR [--pass-env NAME,NAME] [--product --baseline PROGRAM]
@@ -1156,6 +1161,43 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 "ram-check: ok ({} records, {} deferred)",
                 rep.records,
                 rep.deferred.len()
+            );
+        }
+        "ram-seal" => {
+            usage(a.only(&["dir", "draft", "today", "dry-run"], 0))?;
+            let today = a.get("today").map_err(Fail::Usage)?;
+            if !ram::is_date(today) {
+                return Err(Fail::Usage(format!(
+                    "--today: not a date: {}",
+                    truncate(today, 40)
+                )));
+            }
+            let dir = Path::new(a.get("dir").map_err(Fail::Usage)?);
+            let draft = read(a.get("draft").map_err(Fail::Usage)?)?;
+            let existing = ram::read_dir(dir)?;
+            let files = ram_seal::seal(&existing, &draft, today).map_err(Fail::Check)?;
+            if a.get_or("dry-run", "false") != "true" {
+                for (name, bytes) in &files {
+                    let path = dir.join(name);
+                    if name == ram::HEAD {
+                        // The one file every append rewrites.
+                        std::fs::write(&path, bytes)
+                            .map_err(|e| format!("{}: {e}", path.display()))?;
+                        continue;
+                    }
+                    use std::io::Write;
+                    let mut f = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&path)
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                    f.write_all(bytes.as_bytes())
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                }
+            }
+            println!(
+                "ram-seal: ok ({} records)",
+                files.iter().filter(|f| f.0 != ram::HEAD).count()
             );
         }
         "check-tests" => {
