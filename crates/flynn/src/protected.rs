@@ -131,99 +131,107 @@ mod tests {
 
     #[test]
     fn repo_list_protects_flynn_and_trust_roots() {
-        let prot = parse(include_str!("../../../locks/protected-paths.txt"));
-        for p in [
-            "crates/flynn/src/lib.rs",
-            "crates/flynn/testkit/src/lib.rs",
-            "crates/sshsig/src/lib.rs",
-            "locks/allowed_signers",
-            "locks/miracle.toml",
-            "locks/miracle.toml.sig",
-            "locks/ruleset-baseline.json",
-        ] {
-            assert!(is_protected(p, &prot), "{p} should be protected");
-        }
-        assert!(!is_protected("crates/flynnx/src/lib.rs", &prot));
-        // A directory entry also covers its bare path (file or symlink in its place).
-        for p in [
-            ".cargo",
-            ".config",
-            ".github",
-            "crates/xtask",
-            "crates/x/.cargo",
-            "locks",
-            "zoo",
-            ".gitmodules",
-            "deny.toml",
-            "supply-chain/config.toml",
-            "supply-chain",
-        ] {
-            assert!(is_protected(p, &prot), "{p} should be protected");
-        }
-        assert!(!is_protected(".cargox", &prot));
+        crate::bounded::run(|| {
+            let prot = parse(include_str!("../../../locks/protected-paths.txt"));
+            for p in [
+                "crates/flynn/src/lib.rs",
+                "crates/flynn/testkit/src/lib.rs",
+                "crates/sshsig/src/lib.rs",
+                "locks/allowed_signers",
+                "locks/miracle.toml",
+                "locks/miracle.toml.sig",
+                "locks/ruleset-baseline.json",
+            ] {
+                assert!(is_protected(p, &prot), "{p} should be protected");
+            }
+            assert!(!is_protected("crates/flynnx/src/lib.rs", &prot));
+            // A directory entry also covers its bare path (file or symlink in its place).
+            for p in [
+                ".cargo",
+                ".config",
+                ".github",
+                "crates/xtask",
+                "crates/x/.cargo",
+                "locks",
+                "zoo",
+                ".gitmodules",
+                "deny.toml",
+                "supply-chain/config.toml",
+                "supply-chain",
+            ] {
+                assert!(is_protected(p, &prot), "{p} should be protected");
+            }
+            assert!(!is_protected(".cargox", &prot));
+        });
     }
 
     #[test]
     fn casefold_and_non_ascii_are_refused() {
-        let prot = parse("locks/\nCargo.toml\n*/build.rs\n");
-        assert_eq!(classify("locks/a", &prot), Class::Protected);
-        assert_eq!(classify("LOCKS/a", &prot), Class::CaseVariant);
-        assert_eq!(classify("cargo.TOML", &prot), Class::CaseVariant);
-        assert_eq!(classify("x/Build.rs", &prot), Class::CaseVariant);
-        assert_eq!(classify("loc\u{212a}s/a", &prot), Class::NonAscii);
-        assert_eq!(classify("docs/caf\u{e9}.md", &prot), Class::NonAscii);
-        assert_eq!(classify("src/lib.rs", &prot), Class::Free);
-        assert!(is_protected("LOCKS/a", &prot));
-        assert_eq!(refused(&["locks/a", "Locks/b", "src/x"], &prot).len(), 1);
+        crate::bounded::run(|| {
+            let prot = parse("locks/\nCargo.toml\n*/build.rs\n");
+            assert_eq!(classify("locks/a", &prot), Class::Protected);
+            assert_eq!(classify("LOCKS/a", &prot), Class::CaseVariant);
+            assert_eq!(classify("cargo.TOML", &prot), Class::CaseVariant);
+            assert_eq!(classify("x/Build.rs", &prot), Class::CaseVariant);
+            assert_eq!(classify("loc\u{212a}s/a", &prot), Class::NonAscii);
+            assert_eq!(classify("docs/caf\u{e9}.md", &prot), Class::NonAscii);
+            assert_eq!(classify("src/lib.rs", &prot), Class::Free);
+            assert!(is_protected("LOCKS/a", &prot));
+            assert_eq!(refused(&["locks/a", "Locks/b", "src/x"], &prot).len(), 1);
+        });
     }
 
     #[test]
     fn pattern_forms() {
-        assert!(pattern_matches("a/", "a/b/c"));
-        assert!(!pattern_matches("a/", "ab/c"));
-        assert!(pattern_matches("*/build.rs", "x/y/build.rs"));
-        assert!(!pattern_matches("*/build.rs", "build.rs"));
-        assert!(pattern_matches("Cargo.lock", "Cargo.lock"));
-        assert!(!pattern_matches("Cargo.lock", "x/Cargo.lock"));
+        crate::bounded::run(|| {
+            assert!(pattern_matches("a/", "a/b/c"));
+            assert!(!pattern_matches("a/", "ab/c"));
+            assert!(pattern_matches("*/build.rs", "x/y/build.rs"));
+            assert!(!pattern_matches("*/build.rs", "build.rs"));
+            assert!(pattern_matches("Cargo.lock", "Cargo.lock"));
+            assert!(!pattern_matches("Cargo.lock", "x/Cargo.lock"));
+        });
     }
 
     #[test]
     fn glob_backtracking_and_edges() {
-        let cases: &[(&str, &str, bool)] = &[
-            ("*ab", "aab", true),
-            ("*ab", "aaab", true),
-            ("*ab", "aabb", false),
-            ("a*b*c", "axxbyyc", true),
-            ("a*b*c", "abc", true),
-            ("a*b*c", "axxbyy", false),
-            ("a*b", "ab", true),
-            ("a*b", "a", false),
-            ("a*b", "abx", false),
-            ("ab", "ab", true),
-            ("ab", "abc", false),
-            ("abc", "ab", false),
-            ("*", "", true),
-            ("*", "x/y", true),
-            ("**", "x", true),
-            ("", "", true),
-            ("", "a", false),
-            ("a", "", false),
-            ("*a", "", false),
-            ("a*", "a", true),
-            ("a**", "a", true),
-            ("*/build.rs", "a/b/build.rs", true),
-            ("*/build.rs", "a/b/build.rsx", false),
-            ("*/build.rs", "/build.rs", true),
-            ("x*y*z", "xyyz", true),
-            ("x*y*z", "xzzy", false),
-        ];
-        for (pat, path, want) in cases {
-            assert_eq!(
-                glob_match(pat, path),
-                *want,
-                "glob_match({pat:?}, {path:?})"
-            );
-        }
+        crate::bounded::run(|| {
+            let cases: &[(&str, &str, bool)] = &[
+                ("*ab", "aab", true),
+                ("*ab", "aaab", true),
+                ("*ab", "aabb", false),
+                ("a*b*c", "axxbyyc", true),
+                ("a*b*c", "abc", true),
+                ("a*b*c", "axxbyy", false),
+                ("a*b", "ab", true),
+                ("a*b", "a", false),
+                ("a*b", "abx", false),
+                ("ab", "ab", true),
+                ("ab", "abc", false),
+                ("abc", "ab", false),
+                ("*", "", true),
+                ("*", "x/y", true),
+                ("**", "x", true),
+                ("", "", true),
+                ("", "a", false),
+                ("a", "", false),
+                ("*a", "", false),
+                ("a*", "a", true),
+                ("a**", "a", true),
+                ("*/build.rs", "a/b/build.rs", true),
+                ("*/build.rs", "a/b/build.rsx", false),
+                ("*/build.rs", "/build.rs", true),
+                ("x*y*z", "xyyz", true),
+                ("x*y*z", "xzzy", false),
+            ];
+            for (pat, path, want) in cases {
+                assert_eq!(
+                    glob_match(pat, path),
+                    *want,
+                    "glob_match({pat:?}, {path:?})"
+                );
+            }
+        });
     }
 
     #[test]
@@ -238,37 +246,41 @@ mod tests {
 
     #[test]
     fn hits_returns_exactly_the_protected_changed_paths() {
-        let prot = parse("locks/\nCargo.toml\n");
-        let changed = [
-            "src/a.rs",
-            "locks/x",
-            "Cargo.toml",
-            "docs/b.md",
-            "CARGO.toml",
-        ];
-        assert_eq!(
-            hits(&changed, &prot),
-            vec![
-                "locks/x".to_string(),
-                "Cargo.toml".to_string(),
-                "CARGO.toml".to_string()
-            ]
-        );
-        assert!(hits(&["src/a.rs"], &prot).is_empty());
-        assert!(hits(&[], &prot).is_empty());
+        crate::bounded::run(|| {
+            let prot = parse("locks/\nCargo.toml\n");
+            let changed = [
+                "src/a.rs",
+                "locks/x",
+                "Cargo.toml",
+                "docs/b.md",
+                "CARGO.toml",
+            ];
+            assert_eq!(
+                hits(&changed, &prot),
+                vec![
+                    "locks/x".to_string(),
+                    "Cargo.toml".to_string(),
+                    "CARGO.toml".to_string()
+                ]
+            );
+            assert!(hits(&["src/a.rs"], &prot).is_empty());
+            assert!(hits(&[], &prot).is_empty());
+        });
     }
 
     #[test]
     fn refused_messages_name_the_reason() {
-        let prot = parse("locks/\n");
-        let r = refused(&["LOCKS/a", "locks/ok"], &prot);
-        assert_eq!(r.len(), 1);
-        assert!(r[0].starts_with("LOCKS/a: differs from a protected path only by letter case"));
-        let r = refused(&["docs/caf\u{e9}.md"], &prot);
-        assert_eq!(r.len(), 1);
-        assert!(r[0].contains("non-ASCII path"));
-        assert!(r[0].starts_with("docs/caf"));
-        // plain protected and free paths are not "refused"
-        assert!(refused(&["locks/a", "src/b"], &prot).is_empty());
+        crate::bounded::run(|| {
+            let prot = parse("locks/\n");
+            let r = refused(&["LOCKS/a", "locks/ok"], &prot);
+            assert_eq!(r.len(), 1);
+            assert!(r[0].starts_with("LOCKS/a: differs from a protected path only by letter case"));
+            let r = refused(&["docs/caf\u{e9}.md"], &prot);
+            assert_eq!(r.len(), 1);
+            assert!(r[0].contains("non-ASCII path"));
+            assert!(r[0].starts_with("docs/caf"));
+            // plain protected and free paths are not "refused"
+            assert!(refused(&["locks/a", "src/b"], &prot).is_empty());
+        });
     }
 }
