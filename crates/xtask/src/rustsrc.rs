@@ -1677,6 +1677,9 @@ struct Target {
     kind: Kind,
     name: String,
     root: String,
+    /// D-156: cargo builds a test program for it (not `test = false` in
+    /// its target table).
+    tested: bool,
 }
 
 fn table<'a>(t: &'a toml::Table, k: &str) -> Option<&'a toml::Table> {
@@ -1693,11 +1696,22 @@ fn targets(tree: &Tree, pkg: &Package, manifest: &toml::Table) -> Vec<Target> {
             .unwrap_or(true)
     };
     let mut out: Vec<Target> = vec![];
-    let push = |out: &mut Vec<Target>, kind, name: String, rel: String| {
+    let push = |out: &mut Vec<Target>, kind, name: String, rel: String, tested: bool| {
         let root = join(dir, &rel);
         if tree.get(&root).is_some() && !out.iter().any(|t| t.root == root && t.kind == kind) {
-            out.push(Target { kind, name, root });
+            out.push(Target {
+                kind,
+                name,
+                root,
+                tested,
+            });
         }
+    };
+    // `test = false` in a target table: no test program is built for it.
+    let tested = |t: Option<&toml::Table>| {
+        t.and_then(|t| t.get("test"))
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(true)
     };
     // lib
     let lib_path = table(manifest, "lib")
@@ -1705,7 +1719,13 @@ fn targets(tree: &Tree, pkg: &Package, manifest: &toml::Table) -> Vec<Target> {
         .and_then(toml::Value::as_str)
         .map(str::to_string)
         .unwrap_or_else(|| "src/lib.rs".into());
-    push(&mut out, Kind::Lib, pkg.name.clone(), lib_path);
+    push(
+        &mut out,
+        Kind::Lib,
+        pkg.name.clone(),
+        lib_path,
+        tested(table(manifest, "lib")),
+    );
     // explicit [[bin]], [[test]], [[example]], [[bench]]
     for (key, kind, default_dir) in [
         ("bin", Kind::Bin, "src/bin"),
@@ -1733,7 +1753,7 @@ fn targets(tree: &Tree, pkg: &Package, manifest: &toml::Table) -> Vec<Target> {
                 }
                 None => format!("{default_dir}/{name}.rs"),
             };
-            push(&mut out, kind, name.to_string(), path);
+            push(&mut out, kind, name.to_string(), path, tested(Some(t)));
         }
     }
     // auto-discovered targets
@@ -1759,7 +1779,7 @@ fn targets(tree: &Tree, pkg: &Package, manifest: &toml::Table) -> Vec<Target> {
             }
         }
         for (name, rel) in found {
-            push(out, kind, name, rel);
+            push(out, kind, name, rel, true);
         }
     };
     if auto("autobins") && has("src/main.rs") {
@@ -1769,6 +1789,7 @@ fn targets(tree: &Tree, pkg: &Package, manifest: &toml::Table) -> Vec<Target> {
                 kind: Kind::Bin,
                 name: pkg.name.clone(),
                 root: main,
+                tested: true,
             });
         }
     }
@@ -1787,7 +1808,7 @@ fn targets(tree: &Tree, pkg: &Package, manifest: &toml::Table) -> Vec<Target> {
             Some(_) => None,
         };
         if let Some(rel) = rel {
-            push(&mut out, Kind::Build, "build-script".into(), rel);
+            push(&mut out, Kind::Build, "build-script".into(), rel, false);
         }
     }
     out
@@ -2604,7 +2625,11 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
                 Kind::Test => Some(format!("{}::{}", pkg.name, t.name)),
                 Kind::Example | Kind::Bench | Kind::Build => None,
             };
-            w.out.binaries.extend(binary.clone());
+            // D-156: the expected test programs; a target with `test =
+            // false` has none (its tests, if any, are test-not-run's).
+            if t.tested {
+                w.out.binaries.extend(binary.clone());
+            }
             if !inside(&pkg.dir, &t.root) {
                 return Err(format!(
                     "{OUT_OF_PACKAGE}: {}: target {} is {}, outside the package; refused",
@@ -2920,6 +2945,63 @@ pub mod tests {
         let gate = s.gate();
         let gate: Vec<&str> = gate.binaries.iter().map(String::as_str).collect();
         assert_eq!(gate, vec!["g", "g::bin/g", "g::it"]);
+    }
+
+    /// D-156: a target with `test = false` gets no test program, so it is
+    /// no expected binary; its tests stay in the inventory (and are
+    /// test-not-run's when they do not run).
+    #[test]
+    fn a_target_with_test_false_is_no_expected_binary() {
+        let files = |m: &str| {
+            tree(&[
+                ("flynnos/crates/p/Cargo.toml", m),
+                (
+                    "flynnos/crates/p/src/lib.rs",
+                    "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n",
+                ),
+                ("flynnos/crates/p/src/bin/tool.rs", "fn main() {}\n"),
+                ("flynnos/crates/p/src/bin/other.rs", "fn main() {}\n"),
+                ("flynnos/crates/p/tests/it.rs", "#[test]\nfn i() {}\n"),
+                (testattr::LIST, "builtin doc\nbuiltin cfg\n"),
+            ])
+        };
+        let ids =
+            |m: &str| -> Vec<String> { scan(&files(m)).unwrap().binaries.into_iter().collect() };
+        let pkg = "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
+        assert_eq!(ids(pkg), ["p", "p::bin/other", "p::bin/tool", "p::it"]);
+        let off = format!(
+            "{pkg}[lib]\ntest = false\n[[bin]]\nname = \"tool\"\ntest = false\n[[test]]\nname = \"it\"\ntest = false\n"
+        );
+        assert_eq!(ids(&off), ["p::bin/other"]);
+        let on = format!(
+            "{pkg}[lib]\ntest = true\n[[bin]]\nname = \"tool\"\ntest = true\n[[test]]\nname = \"it\"\n"
+        );
+        assert_eq!(ids(&on), ["p", "p::bin/other", "p::bin/tool", "p::it"]);
+        // Not a boolean: as cargo would refuse it, it does not switch
+        // anything off here.
+        assert_eq!(
+            ids(&format!("{pkg}[lib]\ntest = \"no\"\n")),
+            ["p", "p::bin/other", "p::bin/tool", "p::it"]
+        );
+        // The tests of a target without a test program are still known.
+        let s = scan(&files(&off)).unwrap();
+        let tests: Vec<(&str, &str)> = s
+            .tests
+            .iter()
+            .map(|t| (t.binary.as_str(), t.name.as_str()))
+            .collect();
+        assert_eq!(tests, [("p", "tests::t"), ("p::it", "i")]);
+        // The gate's targets the same way.
+        let g = tree(&[
+            (
+                "crates/g/Cargo.toml",
+                "[package]\nname = \"g\"\nversion = \"0.0.0\"\n[lib]\ntest = false\n",
+            ),
+            ("crates/g/src/lib.rs", "pub fn x() {}\n"),
+            ("crates/g/src/main.rs", "fn main() {}\n"),
+        ]);
+        let all: Vec<String> = scan(&g).unwrap().binaries.into_iter().collect();
+        assert_eq!(all, ["g::bin/g"]);
     }
 
     #[test]
