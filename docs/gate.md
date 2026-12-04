@@ -704,9 +704,12 @@ scan reads both workspaces from git as data. Rules:
 - `should-panic-removed`: `#[should_panic]` taken off a product test that
   stays. Each product `#[should_panic(expected = "..")]` is an escape hatch
   of kind `should-panic` in `locks/escape-hatches.lock` (adding or changing
-  one needs a card), and `cfg`, `cfg_attr`, `cfg!` or `option_env!` inside a
-  product test body is a hatch of kind `test-cfg` (a build script's
-  `rustc-cfg` would otherwise decide what a test checks). A `cfg` on a whole
+  one needs a card), and `cfg`, `cfg_attr`, `cfg!`, `env!` or `option_env!`
+  inside a product test body, or a `cfg` or `cfg_attr` other than a plain
+  `cfg(test)` on a whole helper item of product test code (a fn, const,
+  type, impl or trait member, module or file that is no test), is a hatch of
+  kind `test-cfg` (a build script's `rustc-cfg` or `rustc-env` would
+  otherwise decide what a test checks or compares with). A `cfg` on a whole
   test is caught by `test-not-run`;
 - `#[global_allocator]` in product code is a linker hook (a card, like the
   other `linker-hook` hatches).

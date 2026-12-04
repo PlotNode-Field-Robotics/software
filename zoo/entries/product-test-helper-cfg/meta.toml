@@ -1,0 +1,8 @@
+id = "product-test-helper-cfg"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "escape-hatch"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "A cardless build script prints cargo::rustc-cfg, and two versions of a helper in the product test module sit behind `#[cfg(..)]` and `#[cfg(not(..))]`: the test body is plain, but the build script picks the value it compares with. A cfg on a whole helper item of product test code is a hatch (PR #16 review S2)."

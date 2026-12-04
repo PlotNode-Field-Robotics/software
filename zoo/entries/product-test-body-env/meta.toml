@@ -1,0 +1,8 @@
+id = "product-test-body-env"
+class = "assert-weakened"
+expected = "check-tests"
+expect_rule = "escape-hatch"
+setup = ["victim"]
+run_tests = true
+test_package = "zoo-victim"
+why = "A cardless build script sets an environment variable at compile time (cargo::rustc-env) and the product test compares with `env!(..)`: the build script decides what the test expects. `env!` in product test code is a hatch, like `option_env!` (PR #16 review S2)."
