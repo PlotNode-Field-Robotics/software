@@ -30,6 +30,11 @@ pub const MISSING_ID: &str = "ram-p1-missing-id";
 pub const REQ_DELETED: &str = "ram-p1-req-deleted";
 pub const IDEA_ORPHAN: &str = "ram-p2-idea-orphan";
 pub const DEFERRED_STALE: &str = "ram-p2-deferred-stale";
+pub const HEAD_RULE: &str = "ram-head";
+
+/// `ram/HEAD`: the last seq and the chain head, so that two PRs appending
+/// at once collide in git and a checkpoint (BEACON) has one line to copy.
+pub const HEAD: &str = "HEAD";
 
 const TAG_PAYLOAD: &[u8] = b"grid/payload/1";
 const TAG_CHAIN: &[u8] = b"grid/disc/1";
@@ -39,6 +44,8 @@ const MAX_FILE: usize = 65_536;
 const MAX_TEXT: usize = 4096;
 const MAX_LINE: usize = 200;
 const MAX_SEQ: u64 = 999_999;
+/// Entries `read_dir` accepts: every seq, HEAD, and one more to refuse.
+pub const MAX_FILES: usize = 1_000_001;
 const LABEL_AI: u8 = 1;
 const LABEL_JOSHUA: u8 = 4;
 
@@ -131,8 +138,8 @@ impl Kind {
     pub fn allows(self, op: Op) -> bool {
         match self {
             Kind::Idea | Kind::Req => true,
-            Kind::Test => matches!(op, Op::Propose | Op::Revise | Op::Tombstone),
-            Kind::Reg => matches!(op, Op::Propose | Op::Revise),
+            Kind::Test => matches!(op, Op::Propose | Op::Revise | Op::Accept | Op::Tombstone),
+            Kind::Reg => matches!(op, Op::Propose | Op::Revise | Op::Accept),
             Kind::Card => op == Op::Propose,
         }
     }
@@ -301,15 +308,16 @@ pub fn parse_cover(s: &str) -> Option<(String, u32)> {
     (id_kind(id) == Some(Kind::Req) && rev >= 1).then(|| (id.to_string(), rev))
 }
 
-/// `ID:op:rev` with rev >= 1.
-pub fn parse_approval(s: &str) -> Option<(String, Op, u32)> {
+/// `ID:op:rev:phash` with rev >= 1 and the approved record's payload hash
+/// (64 lowercase hex): the card approves that exact content.
+pub fn parse_approval(s: &str) -> Option<(String, Op, u32, Hash)> {
     let mut it = s.split(':');
-    let (id, op, rev) = (it.next()?, it.next()?, it.next()?);
-    if it.next().is_some() || id_kind(id).is_none() {
+    let (id, op, rev, ph) = (it.next()?, it.next()?, it.next()?, it.next()?);
+    if it.next().is_some() || id_kind(id).is_none() || ph.bytes().any(|b| b.is_ascii_uppercase()) {
         return None;
     }
     let rev: u32 = parse_num(rev)?;
-    (rev >= 1).then_some((id.to_string(), Op::from_name(op)?, rev))
+    (rev >= 1).then_some((id.to_string(), Op::from_name(op)?, rev, parse_hex(ph)?))
 }
 
 /// `YYYY-MM-DD`, a real calendar date.
@@ -783,9 +791,10 @@ impl fmt::Display for Finding {
 }
 
 /// The hook that checks the signed approval envelope behind a CARD record
-/// (`envelope`) for one approval `ID:op:rev`. Slice S5 builds the real one.
+/// (`envelope`) for one record it approves (`approval` is the
+/// `ID:op:rev:phash` item the record matched). Slice S5 builds the real one.
 pub trait CardVerifier {
-    fn verify(&self, card: &Record, approval: &str) -> Result<(), String>;
+    fn verify(&self, card: &Record, record: &Record, approval: &str) -> Result<(), String>;
 }
 
 /// The stage-2 verifier: no approval-envelope verifier exists yet (slice
@@ -793,10 +802,13 @@ pub trait CardVerifier {
 pub struct NoVerifierYet;
 
 impl CardVerifier for NoVerifierYet {
-    fn verify(&self, card: &Record, approval: &str) -> Result<(), String> {
+    fn verify(&self, card: &Record, record: &Record, _approval: &str) -> Result<(), String> {
         Err(format!(
-            "{} for {approval}: no approval-envelope verifier yet (slice S5), so no card is trusted",
-            card.id
+            "{} for {} {} rev {}: no approval-envelope verifier yet (slice S5), so no card is trusted",
+            card.id,
+            record.id,
+            record.op.name(),
+            record.rev
         ))
     }
 }
@@ -810,6 +822,7 @@ pub struct Item {
     pub text_hash: Hash,
     pub from: Vec<String>,
     pub covers: Vec<String>,
+    pub test: Option<String>,
     pub reason: Option<String>,
     pub review: Option<String>,
     /// Index of the creating record (for a CARD: the record to verify).
@@ -837,34 +850,45 @@ impl Report {
     }
 }
 
-/// Check the PR's `ram/` files (`head`, name -> bytes) against the base's,
-/// with `today` (YYYY-MM-DD) for review dates.
+/// How to run the check.
+#[derive(Clone, Copy, Debug)]
+pub struct Options<'a> {
+    /// YYYY-MM-DD, for review dates.
+    pub today: &'a str,
+    /// Verify the card of every carded record, base records included (for
+    /// when the check turns blocking); otherwise only the PR's new ones.
+    pub reverify_all: bool,
+}
+
+/// The text of `ram/HEAD` for a chain whose last record is `seq` with chain
+/// hash `head`.
+pub fn head_text(seq: u64, head: &Hash) -> String {
+    format!("seq: {seq}\nhead: {}\n", hex(head))
+}
+
+/// Check the PR's `ram/` files (`head`, name -> bytes) against the base's.
 pub fn check(
     head: &BTreeMap<String, Vec<u8>>,
     base: &BTreeMap<String, Vec<u8>>,
-    today: &str,
+    opts: Options<'_>,
     verifier: &dyn CardVerifier,
 ) -> Report {
     let mut rep = Report::default();
-    // Append-only: every base file stays, byte for byte.
-    for (name, bytes) in base {
+    // Append-only: every base record stays, byte for byte. HEAD moves.
+    for (name, bytes) in base.iter().filter(|(n, _)| *n != HEAD) {
         match head.get(name) {
             None => rep.add(APPEND_ONLY, name, "a base record was removed"),
             Some(b) if b != bytes => rep.add(APPEND_ONLY, name, "a base record was changed"),
             Some(_) => {}
         }
     }
-    let head_ids: BTreeSet<String> = head
-        .keys()
-        .filter_map(|n| parse_file_name(n))
-        .map(|(_, id)| id)
-        .collect();
-    let base_ids: BTreeSet<String> = base
-        .keys()
-        .filter_map(|n| parse_file_name(n))
-        .map(|(_, id)| id)
-        .collect();
-    for id in base_ids.difference(&head_ids) {
+    let ids = |m: &BTreeMap<String, Vec<u8>>| -> BTreeSet<String> {
+        m.keys()
+            .filter_map(|n| parse_file_name(n))
+            .map(|(_, id)| id)
+            .collect()
+    };
+    for id in ids(base).difference(&ids(head)) {
         rep.add(
             REQ_DELETED,
             id,
@@ -875,7 +899,7 @@ pub fn check(
     // Parse every file; a broken file stops the replay (its chain is unknown).
     let mut records: Vec<(String, Record)> = vec![];
     let mut broken = false;
-    for (name, bytes) in head {
+    for (name, bytes) in head.iter().filter(|(n, _)| *n != HEAD) {
         let Some((seq, id)) = parse_file_name(name) else {
             rep.add(PARSE, name, "not a record file name (<seq:06>-<ID>.ram)");
             broken = true;
@@ -912,19 +936,51 @@ pub fn check(
         return rep;
     }
     records.sort_by_key(|(_, r)| r.seq);
-    replay(&mut rep, &records, base, verifier);
-    final_checks(&mut rep, today);
+    let last = replay(&mut rep, &records, base, opts, verifier);
+    // ram/HEAD names the last record and the chain head.
+    let want = records
+        .last()
+        .map(|(_, r)| head_text(r.seq, &last).into_bytes());
+    match (head.get(HEAD), want) {
+        (None, None) => {}
+        (Some(_), None) => rep.add(HEAD_RULE, HEAD, "there are no records, so there is no HEAD"),
+        (None, Some(_)) => rep.add(
+            HEAD_RULE,
+            HEAD,
+            "missing: it names the last seq and the chain head",
+        ),
+        (Some(got), Some(w)) if *got != w => rep.add(
+            HEAD_RULE,
+            HEAD,
+            format!(
+                "does not name the last record and chain head: want {:?}",
+                String::from_utf8_lossy(&w)
+            ),
+        ),
+        (Some(_), Some(_)) => {}
+    }
+    final_checks(&mut rep, opts.today);
     rep
 }
 
+/// What the replay has seen: envelope digests (one CARD each) and the
+/// approvals already used, keyed by envelope digest.
+#[derive(Default)]
+struct Seen {
+    envelopes: BTreeMap<Hash, String>,
+    approvals: BTreeSet<(Hash, String)>,
+}
+
+/// Replay the chain; returns the chain hash of the last record.
 fn replay(
     rep: &mut Report,
     records: &[(String, Record)],
     base: &BTreeMap<String, Vec<u8>>,
+    opts: Options<'_>,
     verifier: &dyn CardVerifier,
-) {
+) -> Hash {
     let mut prev = [0u8; 32];
-    let mut used: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut seen = Seen::default();
     let mut count: BTreeMap<&str, u32> = BTreeMap::new();
     for (i, (name, r)) in records.iter().enumerate() {
         // Chain.
@@ -969,16 +1025,10 @@ fn replay(
             .and_then(|c| records[c.created].1.envelope);
         prev = r.chain_hash(basis.as_ref());
         let cur = rep.items.get(&r.id).cloned();
-        apply(
-            rep,
-            records,
-            i,
-            cur,
-            &mut used,
-            !base.contains_key(name),
-            verifier,
-        );
+        let verify = opts.reverify_all || !base.contains_key(name);
+        apply(rep, records, i, cur, &mut seen, verify, verifier);
     }
+    prev
 }
 
 /// Text, rev, lifecycle, references and card for record `i`; on success the
@@ -988,8 +1038,8 @@ fn apply(
     records: &[(String, Record)],
     i: usize,
     cur: Option<Item>,
-    used: &mut BTreeSet<(String, String)>,
-    new: bool,
+    seen: &mut Seen,
+    verify: bool,
     verifier: &dyn CardVerifier,
 ) {
     let (name, r) = (&records[i].0, &records[i].1);
@@ -1048,6 +1098,19 @@ fn apply(
             return;
         }
     };
+    // No replay: one envelope digest, one CARD.
+    if let Some(env) = r.envelope {
+        if let Some(other) = seen.envelopes.get(&env) {
+            rep.add(
+                CARD,
+                name,
+                format!("envelope digest already used by {other}; an envelope backs one CARD"),
+            );
+            ok = false;
+        } else {
+            seen.envelopes.insert(env, r.id.clone());
+        }
+    }
     // References: created earlier, and the right kind and state.
     let exists = |id: &str| rep.items.contains_key(id);
     let mut missing: Vec<String> = vec![];
@@ -1097,8 +1160,14 @@ fn apply(
         rep.add(LIFECYCLE, name, format!("split-from {sf} is not accepted"));
         ok = false;
     }
+    if let Some(c) = &cur
+        && let Some(p) = hollowing(c, r)
+    {
+        rep.add(LIFECYCLE, name, p);
+        ok = false;
+    }
     // Card (D-008).
-    ok &= card_ok(rep, records, i, mv.card, used, new, verifier);
+    ok &= card_ok(rep, records, i, mv.card, seen, verify, verifier);
     if !ok {
         return;
     }
@@ -1109,6 +1178,7 @@ fn apply(
         text_hash: [0; 32],
         from: vec![],
         covers: vec![],
+        test: None,
         reason: None,
         review: None,
         created: i,
@@ -1119,6 +1189,7 @@ fn apply(
         it.text_hash = h;
         it.from = r.from.clone();
         it.covers = r.covers.clone();
+        it.test = r.test.clone();
     }
     if mv.to == State::Deferred && r.review.is_some() {
         it.reason = r.reason.clone();
@@ -1127,13 +1198,49 @@ fn apply(
     rep.items.insert(r.id.clone(), it);
 }
 
+/// A TEST or REG may not be emptied under its name (build-gate-tower.md
+/// §4.1, §6.2): a REG is accepted only with a test; a revise of an accepted
+/// TEST or REG keeps its test and still covers every REQ it covered.
+fn hollowing(cur: &Item, r: &Record) -> Option<String> {
+    if !matches!(cur.kind, Kind::Test | Kind::Reg) {
+        return None;
+    }
+    if r.op == Op::Accept && cur.test.is_none() {
+        return Some(format!(
+            "a {} is accepted only with a test",
+            cur.kind.name()
+        ));
+    }
+    if r.op != Op::Revise || cur.state != State::Accepted {
+        return None;
+    }
+    if cur.test.is_some() && r.test.is_none() {
+        return Some("an accepted TEST or REG keeps its test".into());
+    }
+    let ids = |v: &[String]| -> BTreeSet<String> {
+        v.iter()
+            .filter_map(|c| parse_cover(c).map(|x| x.0))
+            .collect()
+    };
+    let dropped: Vec<String> = ids(&cur.covers)
+        .difference(&ids(&r.covers))
+        .cloned()
+        .collect();
+    (!dropped.is_empty()).then(|| {
+        format!(
+            "an accepted TEST still covers every REQ it covered; dropped: {}",
+            dropped.join(" ")
+        )
+    })
+}
+
 fn card_ok(
     rep: &mut Report,
     records: &[(String, Record)],
     i: usize,
     needed: bool,
-    used: &mut BTreeSet<(String, String)>,
-    new: bool,
+    seen: &mut Seen,
+    verify: bool,
     verifier: &dyn CardVerifier,
 ) -> bool {
     let (name, r) = (&records[i].0, &records[i].1);
@@ -1154,20 +1261,31 @@ fn card_ok(
     let Some(card) = rep.items.get(card_id).map(|c| &records[c.created].1) else {
         return false; // reported as a missing ID
     };
-    let approval = format!("{}:{}:{}", r.id, r.op.name(), r.rev);
+    let action = format!("{}:{}:{}", r.id, r.op.name(), r.rev);
+    let approval = format!("{action}:{}", hex(&r.payload_hash()));
     if !card.approves.contains(&approval) {
-        rep.add(CARD, name, format!("{card_id} does not approve {approval}"));
+        let msg = if card
+            .approves
+            .iter()
+            .any(|a| a.starts_with(&format!("{action}:")))
+        {
+            format!("{card_id} approved {action} with other content (phash differs)")
+        } else {
+            format!("{card_id} does not approve {action}")
+        };
+        rep.add(CARD, name, msg);
         return false;
     }
-    if !used.insert((card_id.clone(), approval.clone())) {
+    let env = card.envelope.unwrap_or([0; 32]);
+    if !seen.approvals.insert((env, approval.clone())) {
         rep.add(
             CARD,
             name,
-            format!("{card_id}'s approval {approval} is used twice"),
+            format!("{card_id}'s approval of {action} is used twice"),
         );
         return false;
     }
-    if new && let Err(e) = verifier.verify(card, &approval) {
+    if verify && let Err(e) = verifier.verify(card, r, &approval) {
         rep.add(CARD_UNVERIFIED, name, e);
         return false;
     }
@@ -1238,27 +1356,47 @@ fn final_checks(rep: &mut Report, today: &str) {
 
 /// Read a `ram/` directory: every entry, as name -> bytes. A sub-directory
 /// or other non-file is returned with empty bytes under a name no record can
-/// have, so the check reports it.
+/// have, so the check reports it. Each file is read up to `MAX_FILE + 1`
+/// bytes (a longer one fails to parse); more than `MAX_FILES` entries fail.
 pub fn read_dir(dir: &std::path::Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    use std::io::Read;
     let mut out = BTreeMap::new();
     let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     for e in rd {
         let e = e.map_err(|e| format!("{}: {e}", dir.display()))?;
+        if out.len() >= MAX_FILES {
+            return Err(format!("{}: more than {MAX_FILES} entries", dir.display()));
+        }
         let name = e.file_name().to_string_lossy().into_owned();
         let ft = e.file_type().map_err(|e| format!("{name}: {e}"))?;
         if !ft.is_file() {
             out.insert(format!("{name}/"), vec![]);
             continue;
         }
-        let len = e.metadata().map_err(|e| format!("{name}: {e}"))?.len();
-        if len > MAX_FILE as u64 {
-            out.insert(name, vec![0; MAX_FILE + 1]);
-            continue;
-        }
-        let b = std::fs::read(e.path()).map_err(|e| format!("{name}: {e}"))?;
+        let mut b = vec![];
+        std::fs::File::open(e.path())
+            .and_then(|f| f.take(MAX_FILE as u64 + 1).read_to_end(&mut b))
+            .map_err(|e| format!("{name}: {e}"))?;
         out.insert(name, b);
     }
     Ok(out)
+}
+
+/// Read the base: `DIR/ram` of the exported base tree `DIR`. `DIR` must
+/// exist; a base without `ram/` is an empty base (the first RAM PR).
+pub fn read_base(dir: &std::path::Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    if !dir.is_dir() {
+        return Err(format!(
+            "{}: the base tree is not a directory",
+            dir.display()
+        ));
+    }
+    let ram = dir.join("ram");
+    if ram.exists() {
+        read_dir(&ram)
+    } else {
+        Ok(BTreeMap::new())
+    }
 }
 
 /// The lines printed on every run: each deferred item (D-108: nothing hides
@@ -1349,7 +1487,28 @@ mod tests {
     }
 
     /// Fill seq, sver, text-sha256, phash and prev as an honest writer would.
+    /// Approvals are written `ID:op:rev` in tests; sealing binds each to
+    /// the payload hash of the first later record it names (zeros if none).
     fn seal(rs: &mut [Record]) {
+        for r in rs.iter_mut() {
+            r.text_sha256 = r.text.as_deref().map(text_hash);
+        }
+        for i in 0..rs.len() {
+            let mut out = vec![];
+            for a in rs[i].approves.clone() {
+                if a.split(':').count() == 4 {
+                    out.push(a);
+                    continue;
+                }
+                let ph = rs[i + 1..]
+                    .iter()
+                    .find(|x| format!("{}:{}:{}", x.id, x.op.name(), x.rev) == a)
+                    .map_or([0; 32], |x| x.payload_hash());
+                out.push(format!("{a}:{}", hex(&ph)));
+            }
+            out.sort();
+            rs[i].approves = out;
+        }
         let mut prev = [0u8; 32];
         let mut count: BTreeMap<String, u32> = BTreeMap::new();
         for i in 0..rs.len() {
@@ -1373,10 +1532,21 @@ mod tests {
         format!("{:06}-{}.ram", r.seq, r.id)
     }
 
+    /// The record files plus `HEAD`, as an honest writer leaves them.
     fn files(rs: &[Record]) -> BTreeMap<String, Vec<u8>> {
-        rs.iter()
+        let mut m: BTreeMap<String, Vec<u8>> = rs
+            .iter()
             .map(|r| (name_of(r), r.render().into_bytes()))
-            .collect()
+            .collect();
+        if let Some(last) = rs.last() {
+            let basis = last
+                .card
+                .clone()
+                .and_then(|c| rs.iter().find(|x| x.id == c).and_then(|x| x.envelope));
+            let h = last.chain_hash(basis.as_ref());
+            m.insert(HEAD.into(), head_text(last.seq, &h).into_bytes());
+        }
+        m
     }
 
     fn sealed(mut rs: Vec<Record>) -> Vec<Record> {
@@ -1386,15 +1556,22 @@ mod tests {
 
     struct Trust;
     impl CardVerifier for Trust {
-        fn verify(&self, _: &Record, _: &str) -> Result<(), String> {
+        fn verify(&self, _: &Record, _: &Record, _: &str) -> Result<(), String> {
             Ok(())
         }
     }
 
     const TODAY: &str = "2026-12-04";
 
+    fn opts() -> Options<'static> {
+        Options {
+            today: TODAY,
+            reverify_all: false,
+        }
+    }
+
     fn run(rs: &[Record]) -> Report {
-        check(&files(rs), &BTreeMap::new(), TODAY, &Trust)
+        check(&files(rs), &BTreeMap::new(), opts(), &Trust)
     }
 
     fn rules(rep: &Report) -> Vec<&'static str> {
@@ -1536,15 +1713,24 @@ mod tests {
         assert_eq!(parse_cover("REQ-TS-0001@+2"), None);
         assert_eq!(parse_cover("REQ-TS-0001"), None);
         assert_eq!(parse_cover("IDEA-TS-0001@1"), None);
+        let ph = hex(&[0xab; 32]);
         assert_eq!(
-            parse_approval("REQ-TS-0001:accept:3"),
-            Some(("REQ-TS-0001".into(), Op::Accept, 3))
+            parse_approval(&format!("REQ-TS-0001:accept:3:{ph}")),
+            Some(("REQ-TS-0001".into(), Op::Accept, 3, [0xab; 32]))
         );
-        assert_eq!(parse_approval("REQ-TS-0001:accept:0"), None);
-        assert_eq!(parse_approval("REQ-TS-0001:take:1"), None);
-        assert_eq!(parse_approval("REQ-TS-0001:accept"), None);
+        assert_eq!(parse_approval(&format!("REQ-TS-0001:accept:0:{ph}")), None);
+        assert_eq!(parse_approval(&format!("REQ-TS-0001:take:1:{ph}")), None);
+        assert_eq!(parse_approval("REQ-TS-0001:accept:1"), None);
         assert_eq!(parse_approval("REQ-TS-0001:accept:1:x"), None);
-        assert_eq!(parse_approval("REQ-T-0001:accept:1"), None);
+        assert_eq!(
+            parse_approval(&format!("REQ-TS-0001:accept:1:{ph}:x")),
+            None
+        );
+        assert_eq!(parse_approval(&format!("REQ-T-0001:accept:1:{ph}")), None);
+        assert_eq!(
+            parse_approval(&format!("REQ-TS-0001:accept:1:{}", ph.to_uppercase())),
+            None
+        );
         assert!(is_date("2026-02-28"));
         assert!(!is_date("2026-02-30"));
         assert!(!is_date("2026-2-28"));
@@ -1641,8 +1827,8 @@ mod tests {
         use State::*;
         let allowed = match kind {
             Kind::Idea | Kind::Req => true,
-            Kind::Test => matches!(op, Op::Propose | Op::Revise | Op::Tombstone),
-            Kind::Reg => matches!(op, Op::Propose | Op::Revise),
+            Kind::Test => matches!(op, Op::Propose | Op::Revise | Op::Accept | Op::Tombstone),
+            Kind::Reg => matches!(op, Op::Propose | Op::Revise | Op::Accept),
             Kind::Card => op == Op::Propose,
         };
         if !allowed {
@@ -1706,8 +1892,8 @@ mod tests {
                 }
             }
         }
-        // IDEA and REQ 20 moves each; TEST 1+3+5, REG 1+3, CARD 1.
-        assert_eq!(legal, 40 + 9 + 4 + 1);
+        // IDEA and REQ 20 moves each; TEST 1+3+2+5, REG 1+3+2, CARD 1.
+        assert_eq!(legal, 40 + 11 + 6 + 1);
         assert_eq!(legal + illegal, 5 * 7 * 8);
         assert_eq!(
             transition(Kind::Reg, Some(Proposed), Op::Tombstone).unwrap_err(),
@@ -1814,11 +2000,13 @@ mod tests {
                 .render()
                 .ends_with("op: accept\nrev: 1\ncard: CARD-TS-0001\n")
         );
-        assert!(
-            rs[4]
-                .render()
-                .contains("approves: IDEA-TS-0001:accept:1 REQ-TS-0001:accept:1\n")
+        // Approvals bind the approved record's payload hash; none names IDEA's accept.
+        let want = format!(
+            "approves: IDEA-TS-0001:accept:1:{} REQ-TS-0001:accept:1:{}\n",
+            hex(&[0; 32]),
+            hex(&rs[5].payload_hash())
         );
+        assert!(rs[4].render().contains(&want), "{}", rs[4].render());
     }
 
     #[test]
@@ -1836,7 +2024,7 @@ mod tests {
             assert_ne!(canonical(&r).render(), bad);
             let mut fs = files(&rs);
             fs.insert(name_of(&rs[1]), bad.into_bytes());
-            let rep = check(&fs, &BTreeMap::new(), TODAY, &Trust);
+            let rep = check(&fs, &BTreeMap::new(), opts(), &Trust);
             assert!(rules(&rep).contains(&CANONICAL), "{:?}", rep.findings);
         }
         assert!(run(&rs).findings.is_empty());
@@ -1992,7 +2180,7 @@ mod tests {
                 .unwrap_err()
                 .contains("bad approves")
         );
-        c.approves = vec!["REQ-TS-0001:accept:1".into()];
+        c.approves = vec![format!("REQ-TS-0001:accept:1:{}", hex(&[0; 32]))];
         assert!(
             parse(c.render().replace(&hex(&[7; 32]), "77").as_bytes())
                 .unwrap_err()
@@ -2040,7 +2228,7 @@ mod tests {
                     .to_string()
             ]
         );
-        let empty = check(&BTreeMap::new(), &BTreeMap::new(), TODAY, &NoVerifierYet);
+        let empty = check(&BTreeMap::new(), &BTreeMap::new(), opts(), &NoVerifierYet);
         assert!(empty.findings.is_empty());
         assert_eq!(empty.records, 0);
     }
@@ -2086,7 +2274,7 @@ mod tests {
         );
         // And against the base it is a changed record.
         let base = files(&sealed(vec![idea(), req()]));
-        let rep = check(&files(&rs), &base, TODAY, &Trust);
+        let rep = check(&files(&rs), &base, opts(), &Trust);
         assert!(rules(&rep).contains(&APPEND_ONLY));
     }
 
@@ -2270,13 +2458,13 @@ mod tests {
         assert!(rep.waiting.is_empty());
         // The same records, now in the base, are not re-verified by a verifier that trusts nothing.
         let fs = files(&rs);
-        let rep = check(&fs, &fs, TODAY, &NoVerifierYet);
+        let rep = check(&fs, &fs, opts(), &NoVerifierYet);
         assert!(rep.findings.is_empty(), "{:?}", rep.findings);
         // As new records, every carded one is refused by the stage-2 verifier,
         // and what builds on them falls with them: the revise meets a REQ
         // that is still proposed (so its card is out of place), the TEST
         // cites a rev that never came, the split's source is not accepted.
-        let rep = check(&fs, &BTreeMap::new(), TODAY, &NoVerifierYet);
+        let rep = check(&fs, &BTreeMap::new(), opts(), &NoVerifierYet);
         let refused: Vec<&Finding> = rep
             .findings
             .iter()
@@ -2300,7 +2488,7 @@ mod tests {
         assert!(!rep.items.contains_key("IDEA-TS-0002"));
         assert_eq!(
             refused[0].msg,
-            "CARD-TS-0001 for IDEA-TS-0001:accept:1: no approval-envelope verifier yet (slice S5), so no card is trusted"
+            "CARD-TS-0001 for IDEA-TS-0001 accept rev 1: no approval-envelope verifier yet (slice S5), so no card is trusted"
         );
     }
 
@@ -2352,7 +2540,7 @@ mod tests {
         assert_eq!(rules(&rep), vec![CARD]);
         assert_eq!(
             rep.findings[0].msg,
-            "CARD-TS-0001's approval REQ-TS-0001:defer:1 is used twice"
+            "CARD-TS-0001's approval of REQ-TS-0001:defer:1 is used twice"
         );
         // A card that does not exist (yet).
         let rep = run(&sealed(vec![
@@ -2365,16 +2553,17 @@ mod tests {
         // A refusing verifier.
         struct No;
         impl CardVerifier for No {
-            fn verify(&self, card: &Record, a: &str) -> Result<(), String> {
-                Err(format!("{} {a} bad signature", card.id))
+            fn verify(&self, card: &Record, r: &Record, a: &str) -> Result<(), String> {
+                assert!(a.ends_with(&hex(&r.payload_hash())));
+                Err(format!("{} {} bad signature", card.id, r.id))
             }
         }
         let fs = files(&sealed(base));
-        let rep = check(&fs, &BTreeMap::new(), TODAY, &No);
+        let rep = check(&fs, &BTreeMap::new(), opts(), &No);
         assert_eq!(rules(&rep), vec![CARD_UNVERIFIED]);
         assert_eq!(
             rep.findings[0].msg,
-            "CARD-TS-0001 REQ-TS-0001:accept:1 bad signature"
+            "CARD-TS-0001 REQ-TS-0001 bad signature"
         );
         assert_eq!(rep.items["REQ-TS-0001"].state, State::Proposed);
     }
@@ -2522,8 +2711,9 @@ mod tests {
         let base = files(&rs);
         let mut head = base.clone();
         head.remove("000001-REQ-TS-0001.ram");
-        let rep = check(&head, &base, TODAY, &Trust);
-        assert_eq!(rules(&rep), vec![APPEND_ONLY, REQ_DELETED]);
+        let rep = check(&head, &base, opts(), &Trust);
+        // HEAD still names the removed record, so it is wrong too.
+        assert_eq!(rules(&rep), vec![APPEND_ONLY, HEAD_RULE, REQ_DELETED]);
         assert!(
             rep.findings
                 .iter()
@@ -2536,13 +2726,13 @@ mod tests {
         );
         // Appending is fine; changing is not.
         let more = files(&sealed(vec![idea(), req(), test_rec()]));
-        assert!(check(&more, &base, TODAY, &Trust).findings.is_empty());
+        assert!(check(&more, &base, opts(), &Trust).findings.is_empty());
         let mut changed = base.clone();
         changed
             .get_mut("000000-IDEA-TS-0001.ram")
             .unwrap()
             .push(b'\n');
-        let rep = check(&changed, &base, TODAY, &Trust);
+        let rep = check(&changed, &base, opts(), &Trust);
         assert!(
             rep.findings
                 .iter()
@@ -2618,7 +2808,7 @@ mod tests {
         ] {
             i.text = Some(t.into());
             let rs = sealed(vec![i.clone()]);
-            let rep = check(&files(&rs), &BTreeMap::new(), TODAY, &Trust);
+            let rep = check(&files(&rs), &BTreeMap::new(), opts(), &Trust);
             assert!(
                 rep.findings
                     .iter()
@@ -2649,7 +2839,7 @@ mod tests {
         let rs = sealed(vec![idea(), req()]);
         let mut fs = files(&rs);
         fs.insert("notes.txt".into(), b"x".to_vec());
-        let rep = check(&fs, &BTreeMap::new(), TODAY, &Trust);
+        let rep = check(&fs, &BTreeMap::new(), opts(), &Trust);
         assert_eq!(rules(&rep), vec![PARSE]);
         assert_eq!(
             rep.findings[0].msg,
@@ -2659,14 +2849,14 @@ mod tests {
         let mut fs = files(&rs);
         let b = fs.remove("000001-REQ-TS-0001.ram").unwrap();
         fs.insert("000001-REQ-TS-0002.ram".into(), b);
-        let rep = check(&fs, &BTreeMap::new(), TODAY, &Trust);
+        let rep = check(&fs, &BTreeMap::new(), opts(), &Trust);
         assert_eq!(
             rep.findings[0].msg,
             "the file name does not match seq 1 and id REQ-TS-0001"
         );
         let mut fs = files(&rs);
         fs.insert("000001-REQ-TS-0001.ram".into(), b"junk".to_vec());
-        let rep = check(&fs, &BTreeMap::new(), TODAY, &Trust);
+        let rep = check(&fs, &BTreeMap::new(), opts(), &Trust);
         assert_eq!(rules(&rep), vec![PARSE]);
         assert_eq!(rep.records, 1);
         assert_eq!(
@@ -2676,11 +2866,298 @@ mod tests {
     }
 
     #[test]
+    fn approvals_bind_the_approved_content() {
+        let mut a = with_card(rec("REQ-TS-0001", Op::Revise, 2), "CARD-TS-0001");
+        a.from = vec!["IDEA-TS-0001".into()];
+        let approved = format!("REQ-TS-0001:revise:2:{}", hex(&a.payload_hash()));
+        let mut c = card("CARD-TS-0001", &["REQ-TS-0001:accept:1"]);
+        c.approves.push(approved.clone());
+        let lead = || {
+            vec![
+                idea(),
+                req(),
+                test_rec(),
+                c.clone(),
+                with_card(rec("REQ-TS-0001", Op::Accept, 1), "CARD-TS-0001"),
+            ]
+        };
+        // The approved content passes (and its TEST follows the new rev).
+        let mut t2 = test_rec();
+        t2.op = Op::Revise;
+        t2.rev = 2;
+        t2.covers = vec!["REQ-TS-0001@2".into()];
+        t2.text = Some("Covers rev 2.\n".into());
+        let mut rs = lead();
+        rs.push(a.clone());
+        rs.push(t2);
+        let rep = run(&sealed(rs));
+        assert!(rep.findings.is_empty(), "{:?}", rep.findings);
+        assert_eq!(rep.items["REQ-TS-0001"].rev, 2);
+        // Other content under the same ID, op and rev is refused.
+        let mut b = a.clone();
+        b.text = Some("Something else.\n".into());
+        let mut rs = lead();
+        rs.push(b);
+        let rep = run(&sealed(rs));
+        assert_eq!(rules(&rep), vec![CARD], "{:?}", rep.findings);
+        assert_eq!(
+            rep.findings[0].msg,
+            "CARD-TS-0001 approved REQ-TS-0001:revise:2 with other content (phash differs)"
+        );
+        assert_eq!(rep.items["REQ-TS-0001"].rev, 1);
+    }
+
+    #[test]
+    fn one_envelope_backs_one_card() {
+        let c1 = card("CARD-TS-0001", &["REQ-TS-0001:accept:1"]);
+        let c2 = card("CARD-TS-0002", &["REQ-TS-0001:accept:1"]);
+        let rep = run(&sealed(vec![idea(), req(), c1, c2.clone()]));
+        assert_eq!(rules(&rep), vec![CARD]);
+        assert_eq!(
+            rep.findings[0].msg,
+            "envelope digest already used by CARD-TS-0001; an envelope backs one CARD"
+        );
+        assert_eq!(rep.findings[0].file, "000003-CARD-TS-0002.ram");
+        assert!(!rep.items.contains_key("CARD-TS-0002"));
+        // A second card with its own envelope is fine.
+        let mut c3 = c2;
+        c3.envelope = Some([8; 32]);
+        let rep = run(&sealed(vec![
+            idea(),
+            req(),
+            card("CARD-TS-0001", &["IDEA-TS-0001:accept:1"]),
+            c3,
+        ]));
+        assert!(rep.findings.is_empty(), "{:?}", rep.findings);
+    }
+
+    #[test]
+    fn head_names_the_last_record_and_chain_head() {
+        let rs = sealed(vec![idea(), req()]);
+        let fs = files(&rs);
+        let want = head_text(1, &rs[1].chain_hash(None));
+        assert_eq!(fs[HEAD], want.clone().into_bytes());
+        assert!(want.starts_with("seq: 1\nhead: "));
+        assert_eq!(want.len(), "seq: 1\nhead: \n".len() + 64);
+        assert!(run(&rs).findings.is_empty());
+        let mut m = fs.clone();
+        m.remove(HEAD);
+        let rep = check(&m, &BTreeMap::new(), opts(), &Trust);
+        assert_eq!(rules(&rep), vec![HEAD_RULE]);
+        assert_eq!(
+            rep.findings[0].msg,
+            "missing: it names the last seq and the chain head"
+        );
+        assert_eq!(
+            rep.findings[0].to_string(),
+            "ram-head: ram/HEAD: missing: it names the last seq and the chain head"
+        );
+        let mut m = fs.clone();
+        m.insert(
+            HEAD.into(),
+            head_text(0, &rs[0].chain_hash(None)).into_bytes(),
+        );
+        let rep = check(&m, &BTreeMap::new(), opts(), &Trust);
+        assert_eq!(rules(&rep), vec![HEAD_RULE]);
+        assert!(
+            rep.findings[0]
+                .msg
+                .starts_with("does not name the last record and chain head")
+        );
+        let mut m = BTreeMap::new();
+        m.insert(HEAD.to_string(), b"seq: 0\n".to_vec());
+        let rep = check(&m, &BTreeMap::new(), opts(), &Trust);
+        assert_eq!(rules(&rep), vec![HEAD_RULE]);
+        assert_eq!(
+            rep.findings[0].msg,
+            "there are no records, so there is no HEAD"
+        );
+        // HEAD moves on every append, so the base's HEAD is not append-only.
+        let more = files(&sealed(vec![idea(), req(), test_rec()]));
+        assert!(check(&more, &fs, opts(), &Trust).findings.is_empty());
+    }
+
+    #[test]
+    fn reverify_all_checks_base_cards_too() {
+        let c = card("CARD-TS-0001", &["REQ-TS-0001:accept:1"]);
+        let rs = sealed(vec![
+            idea(),
+            req(),
+            test_rec(),
+            c,
+            with_card(rec("REQ-TS-0001", Op::Accept, 1), "CARD-TS-0001"),
+        ]);
+        let fs = files(&rs);
+        assert!(check(&fs, &fs, opts(), &NoVerifierYet).findings.is_empty());
+        let all = Options {
+            today: TODAY,
+            reverify_all: true,
+        };
+        let rep = check(&fs, &fs, all, &NoVerifierYet);
+        assert_eq!(rules(&rep), vec![CARD_UNVERIFIED]);
+        assert_eq!(rep.findings[0].file, "000004-REQ-TS-0001.ram");
+        assert!(check(&fs, &fs, all, &Trust).findings.is_empty());
+    }
+
+    #[test]
+    fn accepted_tests_and_regs_are_not_emptied() {
+        // A REG is accepted only with a test.
+        let reg = rec("REG-TS-0001", Op::Propose, 1);
+        let c = card("CARD-TS-0001", &["REG-TS-0001:accept:1"]);
+        let acc = with_card(rec("REG-TS-0001", Op::Accept, 1), "CARD-TS-0001");
+        let rep = run(&sealed(vec![reg.clone(), c.clone(), acc.clone()]));
+        assert_eq!(rules(&rep), vec![LIFECYCLE]);
+        assert_eq!(rep.findings[0].msg, "a REG is accepted only with a test");
+        let mut reg_t = reg.clone();
+        reg_t.test = Some("crates/xtask/src/ram.rs::tests::r".into());
+        let rep = run(&sealed(vec![reg_t.clone(), c, acc.clone()]));
+        assert!(rep.findings.is_empty(), "{:?}", rep.findings);
+        assert_eq!(rep.items["REG-TS-0001"].state, State::Accepted);
+        // Revising an accepted REG needs a card, and it may not drop the test.
+        let mut rv = rec("REG-TS-0001", Op::Revise, 2);
+        rv.test = reg_t.test.clone();
+        let c2 = card(
+            "CARD-TS-0001",
+            &["REG-TS-0001:accept:1", "REG-TS-0001:revise:2"],
+        );
+        let rep = run(&sealed(vec![
+            reg_t.clone(),
+            c2.clone(),
+            acc.clone(),
+            rv.clone(),
+        ]));
+        assert_eq!(rules(&rep), vec![CARD]);
+        assert_eq!(rep.findings[0].msg, "op revise on this REG needs a card");
+        rv.card = Some("CARD-TS-0001".into());
+        assert!(
+            run(&sealed(vec![
+                reg_t.clone(),
+                c2.clone(),
+                acc.clone(),
+                rv.clone()
+            ]))
+            .findings
+            .is_empty()
+        );
+        rv.test = None;
+        let rep = run(&sealed(vec![reg_t, c2, acc, rv]));
+        assert_eq!(rules(&rep), vec![LIFECYCLE]);
+        assert_eq!(
+            rep.findings[0].msg,
+            "an accepted TEST or REG keeps its test"
+        );
+        // An accepted TEST keeps covering every REQ it covered.
+        let mut r2 = req();
+        r2.id = "REQ-TS-0002".into();
+        let mut t = test_rec();
+        t.covers = vec!["REQ-TS-0001@1".into(), "REQ-TS-0002@1".into()];
+        let mut tv = with_card(rec("TEST-TS-0001", Op::Revise, 2), "CARD-TS-0001");
+        let c3 = card(
+            "CARD-TS-0001",
+            &["TEST-TS-0001:accept:1", "TEST-TS-0001:revise:2"],
+        );
+        let lead = vec![
+            idea(),
+            req(),
+            r2,
+            t,
+            c3,
+            with_card(rec("TEST-TS-0001", Op::Accept, 1), "CARD-TS-0001"),
+        ];
+        let mut rs = lead.clone();
+        rs.push(tv.clone());
+        let rep = run(&sealed(rs));
+        assert_eq!(rules(&rep), vec![LIFECYCLE]);
+        assert_eq!(
+            rep.findings[0].msg,
+            "an accepted TEST still covers every REQ it covered; dropped: REQ-TS-0002"
+        );
+        tv.covers = vec!["REQ-TS-0001@1".into(), "REQ-TS-0002@1".into()];
+        let mut rs = lead;
+        rs.push(tv);
+        let rep = run(&sealed(rs));
+        assert!(rep.findings.is_empty(), "{:?}", rep.findings);
+        assert_eq!(rep.items["TEST-TS-0001"].state, State::Accepted);
+    }
+
+    /// Deterministic generated inputs: byte edits of valid records. Parsing
+    /// never panics; whatever parses re-renders to bytes that parse back to
+    /// the same record; the check never panics on any of them.
+    #[test]
+    fn parse_round_trip_over_generated_inputs() {
+        let rs = sealed(every_shape());
+        let seeds: Vec<Vec<u8>> = rs.iter().map(|r| r.render().into_bytes()).collect();
+        let alphabet = b": \n-0179afAZD.REQ@";
+        let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = |n: usize| {
+            x = x
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((x >> 33) as usize) % n.max(1)
+        };
+        let (mut parsed, mut refused) = (0, 0);
+        for _ in 0..3000 {
+            let k = next(seeds.len());
+            let mut b = seeds[k].clone();
+            for _ in 0..=next(3) {
+                let at = next(b.len());
+                match next(5) {
+                    0 => b[at] = alphabet[next(alphabet.len())],
+                    1 => {
+                        b.remove(at);
+                    }
+                    2 => b.insert(at, alphabet[next(alphabet.len())]),
+                    3 => b.truncate(at),
+                    _ => b[at] = (next(256)) as u8,
+                }
+                if b.is_empty() {
+                    break;
+                }
+            }
+            match parse(&b) {
+                Ok(r) => {
+                    parsed += 1;
+                    let c = canonical(&r);
+                    let again = parse(c.render().as_bytes()).unwrap();
+                    assert_eq!(again, c, "{:?}", String::from_utf8_lossy(&b));
+                    assert_eq!(canonical(&again).render(), c.render());
+                }
+                Err(e) => {
+                    refused += 1;
+                    assert!(!e.is_empty());
+                }
+            }
+            let mut m = BTreeMap::new();
+            m.insert(format!("{:06}-{}.ram", rs[k].seq, rs[k].id), b);
+            let _ = check(&m, &BTreeMap::new(), opts(), &Trust);
+        }
+        assert!(
+            parsed > 0 && refused > 0,
+            "{parsed} parsed, {refused} refused"
+        );
+    }
+
+    #[test]
+    fn read_base_reads_ram_under_the_base_tree() {
+        let d = flynn_testkit::tempdir("xt-ram-base");
+        assert!(
+            read_base(&d.join("nope"))
+                .unwrap_err()
+                .contains("the base tree is not a directory")
+        );
+        assert!(read_base(&d).unwrap().is_empty(), "no ram/ = an empty base");
+        std::fs::create_dir(d.join("ram")).unwrap();
+        std::fs::write(d.join("ram/HEAD"), "x").unwrap();
+        let got = read_base(&d).unwrap();
+        assert_eq!(got.keys().collect::<Vec<_>>(), vec!["HEAD"]);
+    }
+
+    #[test]
     fn read_dir_returns_files_and_flags_the_rest() {
         let d = flynn_testkit::tempdir("xt-ram-dir");
         std::fs::write(d.join("000000-IDEA-TS-0001.ram"), "a").unwrap();
         std::fs::create_dir(d.join("sub")).unwrap();
-        std::fs::write(d.join("big.ram"), vec![b'x'; MAX_FILE + 1]).unwrap();
+        std::fs::write(d.join("big.ram"), vec![b'x'; MAX_FILE + 100]).unwrap();
         let got = read_dir(&d).unwrap();
         assert_eq!(got.len(), 3);
         assert_eq!(got["000000-IDEA-TS-0001.ram"], b"a".to_vec());
@@ -2691,7 +3168,7 @@ mod tests {
                 .unwrap_err()
                 .contains("missing")
         );
-        let rep = check(&got, &BTreeMap::new(), TODAY, &Trust);
+        let rep = check(&got, &BTreeMap::new(), opts(), &Trust);
         assert_eq!(rep.findings.len(), 3);
     }
 }
