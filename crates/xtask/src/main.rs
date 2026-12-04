@@ -19,6 +19,7 @@ mod mutcover;
 mod mutrun;
 mod progcheck;
 mod ram;
+mod ramcard;
 mod rustsrc;
 mod sealed;
 mod seed;
@@ -137,6 +138,10 @@ const USAGE: &str = "usage: xtask <command> [options]
                  DIR being the base tree (no DIR/ram = an empty base); --genesis: no base.
                  --reverify-all: verify the card of every carded record, base ones too.
                  Lists every deferred item. Watch-only: not part of ci-ok)
+            [--approvals DIR --allowed-signers FILE --flynn-key-fp SHA256:... --now UNIX]
+                (S5: verify each card's grid-approval/1 envelope, stored in DIR as
+                 <digest>.approval, against main's allowed_signers; all four or none;
+                 without a pinned grid-approval key no card is trusted)
   derezz-plan --graphql REFS.json --now YYYY-MM-DDTHH:MM:SSZ --max-age-days N --delete-out F --stale-out F
   sealed-run --nextest BIN --image IMG@sha256:.. --room NAME --src DIR --target DIR [--target-src DIR]
              --meta DIR --work DIR --out DIR [--pass-env NAME,NAME] [--product --baseline PROGRAM]
@@ -1120,7 +1125,10 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             println!("check-ignored: ok");
         }
         "ram-check" => {
-            usage(a.only(&["dir", "today", "base-dir"], 0))?;
+            let card_opts = ["approvals", "allowed-signers", "flynn-key-fp", "now"];
+            let mut known = vec!["dir", "today", "base-dir"];
+            known.extend(card_opts);
+            usage(a.only(&known, 0))?;
             let today = a.get("today").map_err(Fail::Usage)?;
             if !ram::is_date(today) {
                 return Err(Fail::Usage(format!(
@@ -1143,7 +1151,44 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 today,
                 reverify_all: a.flags.iter().any(|f| f == "reverify-all"),
             };
-            let rep = ram::check(&head, &base, opts, &ram::NoVerifierYet);
+            // S5: cards are verified only with a pinned grid-approval key
+            // (main's allowed_signers and FLYNN_KEY_FP); else none is trusted.
+            let given = card_opts
+                .iter()
+                .filter(|k| a.opts.contains_key(**k))
+                .count();
+            let verifier: Box<dyn ram::CardVerifier> = match given {
+                0 => Box::new(ram::NoVerifierYet),
+                4 => {
+                    let allowed =
+                        flynn::signers::AllowedSigners::parse(&read(a.get("allowed-signers")?)?)?;
+                    let fp = a.get("flynn-key-fp")?;
+                    match flynn::approval::verify::PinnedKeys::from_allowed_signers(&allowed, fp) {
+                        Ok(keys) => {
+                            println!("ram-check: cards are verified as grid-approval/1 envelopes");
+                            Box::new(ramcard::EnvelopeVerifier::new(
+                                keys,
+                                ramcard::read_store(Path::new(a.get("approvals")?))?,
+                                a.num("now")?,
+                                ramcard::last_seq(&base),
+                            ))
+                        }
+                        Err(e) => {
+                            println!(
+                                "ram-check: no pinned grid-approval key ({e}); no card is trusted"
+                            );
+                            Box::new(ram::NoVerifierYet)
+                        }
+                    }
+                }
+                _ => {
+                    return Err(Fail::Usage(
+                        "give all of --approvals, --allowed-signers, --flynn-key-fp and --now, or none"
+                            .into(),
+                    ));
+                }
+            };
+            let rep = ram::check(&head, &base, opts, verifier.as_ref());
             for line in ram::notices(&rep) {
                 println!("{line}");
             }

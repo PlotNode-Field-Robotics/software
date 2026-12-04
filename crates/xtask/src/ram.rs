@@ -6,7 +6,7 @@
 //! (kind numbers 1 to 5, `phash`, `prev`, domain-tagged SHA-256) and form
 //! one gap-free hash chain. A replay computes each ID's state; no record
 //! stores one. Proposing is free; every other change names a CARD record and
-//! goes through the [`CardVerifier`] hook (the approval envelope is slice S5).
+//! goes through the [`CardVerifier`] hook (`crate::ramcard`, slice S5).
 //!
 //! Watch-only: the judge does not run this yet (D-164 #4).
 
@@ -792,19 +792,19 @@ impl fmt::Display for Finding {
 
 /// The hook that checks the signed approval envelope behind a CARD record
 /// (`envelope`) for one record it approves (`approval` is the
-/// `ID:op:rev:phash` item the record matched). Slice S5 builds the real one.
+/// `ID:op:rev:phash` item the record matched).
 pub trait CardVerifier {
     fn verify(&self, card: &Record, record: &Record, approval: &str) -> Result<(), String>;
 }
 
-/// The stage-2 verifier: no approval-envelope verifier exists yet (slice
-/// S5), so no card is trusted and only proposals can pass.
+/// The verifier while no `grid-approval` key is pinned: no card is trusted
+/// and only proposals can pass (`crate::ramcard` is the real one).
 pub struct NoVerifierYet;
 
 impl CardVerifier for NoVerifierYet {
     fn verify(&self, card: &Record, record: &Record, _approval: &str) -> Result<(), String> {
         Err(format!(
-            "{} for {} {} rev {}: no approval-envelope verifier yet (slice S5), so no card is trusted",
+            "{} for {} {} rev {}: no grid-approval key is pinned, so no card is trusted",
             card.id,
             record.id,
             record.op.name(),
@@ -2488,7 +2488,7 @@ mod tests {
         assert!(!rep.items.contains_key("IDEA-TS-0002"));
         assert_eq!(
             refused[0].msg,
-            "CARD-TS-0001 for IDEA-TS-0001 accept rev 1: no approval-envelope verifier yet (slice S5), so no card is trusted"
+            "CARD-TS-0001 for IDEA-TS-0001 accept rev 1: no grid-approval key is pinned, so no card is trusted"
         );
     }
 
