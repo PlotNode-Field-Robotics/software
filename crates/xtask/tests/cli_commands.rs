@@ -2469,6 +2469,8 @@ fn mutants_marker_records_the_run_mode() {
         let v: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
         assert_eq!(v["mode"], m);
+        // A failed plan is never green, whatever the verdict step said.
+        assert_eq!(v["ok"], m != "plan-failed", "{m}");
     }
     let o = run(Some("partial"));
     assert_eq!(o.code, Some(2), "{}{}", o.stdout, o.stderr);
@@ -2491,21 +2493,61 @@ fn mutants_product_plan_and_verdict_key_product_mutants_under_the_root() {
     let repo = d.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q"]);
-    put(&repo, "crates/x/src/lib.rs", "pub fn x() {}\n");
+    put(&repo, "README.md", "gate\n");
+    // The scan of product code needs main's test-attribute list.
+    put(&repo, "locks/product/test-attributes", "builtin doc\n");
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-qm", "gate only"]);
     let gate_only = git(&repo, &["rev-parse", "HEAD"]);
     let lib = "/// Twice `n`.\npub fn doubled(n: u32) -> u32 {\n    n * 2\n}\n";
     put(&repo, "flynnos/crates/weak/src/lib.rs", lib);
     git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "product source, no manifest"]);
+    let no_manifest = git(&repo, &["rev-parse", "HEAD"]);
+    put(
+        &repo,
+        "flynnos/Cargo.toml",
+        "[workspace]\nresolver = \"2\"\nmembers = [\"crates/*\"]\n",
+    );
+    put(
+        &repo,
+        "flynnos/crates/weak/Cargo.toml",
+        "[package]\nname = \"product-weak\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    );
+    put(
+        &repo,
+        "flynnos/Cargo.lock",
+        "version = 4\n\n[[package]]\nname = \"product-weak\"\nversion = \"0.0.0\"\n",
+    );
+    git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-qm", "product"]);
     let with_product = git(&repo, &["rev-parse", "HEAD"]);
     let gd = p(&repo, ".git");
     let plan = |rev: &str| xtask(&["mutants-product-plan", "--git-dir", &gd, "--rev", rev]);
     let o = plan(&with_product);
-    assert_eq!((o.code, o.stdout.as_str()), (Some(0), "mode=full\n"));
+    assert_eq!(
+        (o.code, o.stdout.as_str()),
+        (
+            Some(0),
+            "mode=full\nmutants-product-plan: flynnos/Cargo.toml and flynnos/Cargo.lock are in the tree\n"
+        )
+    );
     let o = plan(&gate_only);
-    assert_eq!((o.code, o.stdout.as_str()), (Some(0), "mode=none\n"));
+    assert_eq!(
+        (o.code, o.stdout.as_str()),
+        (
+            Some(0),
+            "mode=none\nmutants-product-plan: no flynnos/ in the tree\n"
+        )
+    );
+    let o = plan(&no_manifest);
+    assert_eq!(
+        (o.code, o.stdout.as_str()),
+        (
+            Some(0),
+            "mode=none\nmutants-product-plan: flynnos/ has no Cargo.toml\n"
+        )
+    );
 
     // One shard: cargo-mutants' paths are relative to the product workspace.
     let m = r#"{"name":"crates/weak/src/lib.rs:3:7: replace * with + in doubled","file":"crates/weak/src/lib.rs","function":{"function_name":"doubled","span":{"start":{"line":1,"column":1},"end":{"line":4,"column":2}}},"span":{"start":{"line":3,"column":7},"end":{"line":3,"column":8}}}"#;
@@ -2521,13 +2563,15 @@ fn mutants_product_plan_and_verdict_key_product_mutants_under_the_root() {
     );
     let stats = p(&d, "stats.json");
     let summary = p(&d, "summary.md");
-    let verdict = |rev: &str| {
+    let verdict = |rev: &str, mode: &str| {
         xtask(&[
             "mutants-product-verdict",
             "--git-dir",
             &gd,
             "--rev",
             rev,
+            "--mode",
+            mode,
             "--mutants",
             &p(&ev, ""),
             "--shards",
@@ -2538,7 +2582,7 @@ fn mutants_product_plan_and_verdict_key_product_mutants_under_the_root() {
             &summary,
         ])
     };
-    let o = verdict(&with_product);
+    let o = verdict(&with_product, "full");
     assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
     assert!(o.stdout.contains("1 mutant(s) tested, 0 caught; 0 missed already in locks/product/mutants-missed.lock; 1 new missed, 0 new unviable, 0 evidence error(s)"), "{}", o.stdout);
     assert!(
@@ -2556,7 +2600,7 @@ fn mutants_product_plan_and_verdict_key_product_mutants_under_the_root() {
         serde_json::json!({"tested": 1, "caught": 0, "errors": 1, "missed": 1, "unviable": 0, "known": 0, "product": true})
     );
     // A tree without the product workspace: its evidence is a finding.
-    let o = verdict(&gate_only);
+    let o = verdict(&gate_only, "none");
     assert_eq!(o.code, Some(0));
     assert!(o.stdout.contains("no product workspace in this tree"));
     assert!(
@@ -2567,6 +2611,67 @@ fn mutants_product_plan_and_verdict_key_product_mutants_under_the_root() {
         serde_json::from_str(&std::fs::read_to_string(&stats).unwrap()).unwrap();
     assert_eq!(s["errors"], 1);
     assert_eq!(s["product"], false);
+    // The plan's mode must be full or none and match the tree.
+    let o = verdict(&with_product, "none");
+    assert_eq!(o.code, Some(0));
+    assert!(
+        o.stdout.contains(&format!(
+            "- error: mutants-product: the plan said mode=none, but the tree at {with_product} gives mode=full"
+        )),
+        "{}",
+        o.stdout
+    );
+    for bad in ["", "plan-failed", "diff"] {
+        let o = verdict(&with_product, bad);
+        assert_eq!(o.code, Some(2), "{bad}: {}{}", o.stdout, o.stderr);
+        assert!(format!("{}{}", o.stdout, o.stderr).contains("--mode must be full or none"));
+    }
+
+    // mutants-lock --product: both product locks from the same shards,
+    // keyed under the product root, with the product header.
+    let (out, unv) = (p(&d, "missed.lock"), p(&d, "unviable.lock"));
+    let evd = p(&ev, "");
+    let lock = |extra: &[&str]| {
+        let mut args = vec![
+            "mutants-lock",
+            "--git-dir",
+            &gd,
+            "--rev",
+            &with_product,
+            "--mutants",
+            &evd,
+            "--shards",
+            "1",
+            "--out",
+            &out,
+            "--unviable-out",
+            &unv,
+        ];
+        args.extend_from_slice(extra);
+        xtask(&args)
+    };
+    let o = lock(&["--product"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert_eq!(
+        o.stdout,
+        "mutants-lock: 1 missed, 0 unviable of 1 mutants tested\n"
+    );
+    let missed = std::fs::read_to_string(&out).unwrap();
+    assert!(missed.starts_with("# Product mutants already missed on main (D-150"));
+    let keys: Vec<&str> = missed.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(keys.len(), 1, "{missed}");
+    assert!(
+        keys[0]
+            .starts_with("flynnos/crates/weak/src/lib.rs\tdoubled\treplace * with + in doubled\t"),
+        "{missed}"
+    );
+    let unviable = std::fs::read_to_string(&unv).unwrap();
+    assert!(unviable.starts_with("# Product mutants cargo-mutants cannot build on main"));
+    assert!(unviable.lines().all(|l| l.starts_with('#')));
+    // Without --product the gate's run (`mutants-full*`) is missing.
+    let o = lock(&[]);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("mutants-missing"), "{}", o.stdout);
 }
 
 #[test]

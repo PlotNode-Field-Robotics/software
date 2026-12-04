@@ -117,9 +117,11 @@ const USAGE: &str = "usage: xtask <command> [options]
   mutants-marker --sha SHA --run-id N --run-attempt N --event E --ref GITHUB_REF --now UNIX
               --anchor SHA|\"\" --shards N --ok true|false [--stats F] --out F
                 (D-115: the nightly's last-run.json, artifact mutants-nightly-marker)
-  mutants-lock --git-dir DIR --rev SHA --mutants DIR --shards N --out F --unviable-out F
+  mutants-lock --git-dir DIR --rev SHA --mutants DIR --shards N --out F --unviable-out F [--product]
                 (locks/mutants-missed.lock and locks/mutants-unviable.lock from a
-                 full run: DIR/shard-<k>/mutants-full*)
+                 full run: DIR/shard-<k>/mutants-full*. --product (D-150):
+                 locks/product/mutants-*.lock from the product night's shards,
+                 DIR/shard-<k>/mutants-product*, keys prefixed with the product root)
   check-diff --git-dir DIR --base SHA --head SHA [--json-out F]
                 (P3 anti-cheat and secrets over the diff: secret, todo, assert-commented, assert-trivial)
   canaries --xtask BIN --privacy-gate BIN --privacy-dir DIR --work DIR
@@ -158,10 +160,10 @@ const USAGE: &str = "usage: xtask <command> [options]
                  --product (D-150): the product workspace's manifest instead of the gate's
                  workspace, run name `product`)
   mutants-product-plan --git-dir DIR --rev SHA
-                (D-150: prints mode=full when the tree at SHA holds the product workspace,
-                 mode=none when it does not)
-  mutants-product-verdict --git-dir DIR --rev SHA --mutants DIR --shards N --stats-out F
-              [--summary F]
+                (D-150: prints mode=full when the tree at SHA holds the product workspace's
+                 Cargo.toml and Cargo.lock, mode=none when it does not, and why)
+  mutants-product-verdict --git-dir DIR --rev SHA --mode full|none --mutants DIR --shards N
+              --stats-out F [--summary F]
                 (D-150, watch-only: the product night's findings, keys prefixed with the
                  product root (S3), against locks/product/mutants-*.lock; written to stdout
                  and --summary, counts to --stats-out (errors = every finding). Exits 0
@@ -295,7 +297,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
         "derive-seed" => &["judge"],
         "tcb" => &["check", "explain", "zoo", "table"],
         "check-tests" => &["no-mutants"],
-        "sealed-run" | "mutants-run" => &["product"],
+        "sealed-run" | "mutants-run" | "mutants-lock" => &["product"],
         "mutants-anchor" | "mutants-nightly" => &["full"],
         _ => &[],
     };
@@ -861,7 +863,9 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
         "mutants-product-plan" => {
             usage(a.only(&["git-dir", "rev"], 0))?;
             let tree = rustsrc::Tree::from_git(a.get("git-dir")?, a.sha("rev")?.as_str())?;
-            println!("mode={}", mutprod::plan_mode(&tree));
+            let (mode, why) = mutprod::plan(&tree);
+            println!("mode={mode}");
+            println!("mutants-product-plan: {why}");
         }
         "mutants-product-verdict" => {
             usage(a.only(
@@ -872,12 +876,33 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     "shards",
                     "stats-out",
                     "summary",
+                    "mode",
                 ],
                 0,
             ))?;
+            // The plan job's mode, checked against the tree (D-150 review).
+            let mode = match a.get("mode")? {
+                m @ ("full" | "none") => m,
+                _ => return Err(Fail::Usage("--mode must be full or none".into())),
+            };
             let rev = a.sha("rev")?;
             let head = rustsrc::Tree::from_git(a.get("git-dir")?, rev.as_str())?;
-            let v = mutprod::judge(Path::new(a.get("mutants")?), a.num("shards")?, &head)?;
+            // The head's units (product units included): an unviable mutant
+            // pinned by a caught one of its unit does not count (review-2 P4).
+            let units = rustsrc::scan(&head)?.units;
+            let mut v = mutprod::judge(
+                Path::new(a.get("mutants")?),
+                a.num("shards")?,
+                &head,
+                &units,
+            )?;
+            if mode != mutprod::plan_mode(&head) {
+                v.errors.push(format!(
+                    "mutants-product: the plan said mode={mode}, but the tree at {} gives mode={}",
+                    rev.as_str(),
+                    mutprod::plan_mode(&head)
+                ));
+            }
             let report = mutprod::report(&v, rev.as_str());
             let stats = serde_json::json!({
                 "tested": v.counts.tested,
@@ -922,6 +947,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                     ));
                 }
             };
+            let plan_failed = mode.as_deref() == Some("plan-failed");
             let anchor = match a.get("anchor")? {
                 "" => None,
                 _ => Some(a.sha("anchor")?.to_string()),
@@ -955,8 +981,10 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 caught: num("caught").unwrap_or(0),
                 errors: errors.unwrap_or(0),
                 // Green only with the verdict step's success and its stats
-                // saying no error.
-                ok: ok && errors == Some(0),
+                // saying no error, and never for a run whose plan failed
+                // (D-150 review: a failed plan skips the shards, and nothing
+                // found is not a pass).
+                ok: ok && errors == Some(0) && !plan_failed,
             };
             let text = serde_json::to_string_pretty(&m).map_err(|e| e.to_string())?;
             write(a.get("out")?, &format!("{text}\n"))?;
@@ -1292,12 +1320,14 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 &["git-dir", "rev", "mutants", "shards", "out", "unviable-out"],
                 0,
             ))?;
-            let l = bans::mutants_lock(
-                a.get("git-dir")?,
-                a.sha("rev")?.as_str(),
-                Path::new(a.get("mutants")?),
-                a.num("shards")?,
-            )?;
+            let (gd, rev, dir) = (a.get("git-dir")?, a.sha("rev")?, a.get("mutants")?);
+            // D-150: --product reads the product run (`mutants-product*`) and
+            // writes the product locks' format (keys prefixed, product header).
+            let l = if a.flags.iter().any(|f| f == "product") {
+                mutprod::locks(gd, rev.as_str(), Path::new(dir), a.num("shards")?)?
+            } else {
+                bans::mutants_lock(gd, rev.as_str(), Path::new(dir), a.num("shards")?)?
+            };
             write(a.get("out")?, &l.missed)?;
             write(a.get("unviable-out")?, &l.unviable)?;
             println!(
