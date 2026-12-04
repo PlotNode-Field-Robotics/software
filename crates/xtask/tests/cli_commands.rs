@@ -876,6 +876,13 @@ fn check_tests_judges_a_clean_run_and_a_skipped_test() {
             &fx.head,
             "--mutants",
             &w("mutants-clean"),
+            // The fixture has a product workspace (D-147): its own report.
+            "--product-list",
+            &w("product-list-clean.json"),
+            "--product-junit",
+            &w("product-junit-clean.xml"),
+            "--product-inspect",
+            &w("product-inspect-clean.json"),
         ])
     };
     let o = common("list-clean.json", "junit-clean.xml");
@@ -1182,7 +1189,7 @@ fn make_and_verify_evidence_round_trip() {
     assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
     assert_eq!(
         o.stdout.trim(),
-        "evidence: 3 tests: 3 passed, 0 failed, 0 skipped, 0 not run"
+        "evidence: 2 tests: 2 passed, 0 failed, 0 skipped, 0 not run"
     );
 
     let report = put(&d, "scan.json", r#"{"findings":[],"ok":true}"#);
@@ -1225,7 +1232,7 @@ fn make_and_verify_evidence_round_trip() {
     };
     let o = verify(&bundle2, SHA, "0");
     assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
-    assert_eq!(o.stdout.trim(), "verify-evidence: ok (3 tests passed)");
+    assert_eq!(o.stdout.trim(), "verify-evidence: ok (2 tests passed)");
     assert_error(
         &verify(&bundle2, SHA2, "0"),
         "verify-evidence",
@@ -1459,7 +1466,7 @@ fn derive_seed_is_tied_to_history_and_recorded_in_evidence() {
     assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
     assert_eq!(
         o.stdout.trim(),
-        format!("verify-evidence: ok (3 tests passed, test seed {seed1})")
+        format!("verify-evidence: ok (2 tests passed, test seed {seed1})")
     );
     // No seed on the judge side: schema-v1 behaviour.
     assert_eq!(verify(&without, &[]).code, Some(0));
@@ -2328,6 +2335,12 @@ fn check_tests_no_mutants_leaves_mutation_to_the_nightly() {
     let g = gd(fx);
     let run = |list: &str, junit: &str, head: &str, extra: &[&str]| {
         let (l, j) = (w(list), w(junit));
+        // The fixture has a product workspace (D-147): its own report.
+        let (pl, pj, pi) = (
+            w("product-list-clean.json"),
+            w("product-junit-clean.xml"),
+            w("product-inspect-clean.json"),
+        );
         let mut a = vec![
             "check-tests",
             "--list",
@@ -2340,6 +2353,12 @@ fn check_tests_no_mutants_leaves_mutation_to_the_nightly() {
             &fx.base,
             "--head",
             head,
+            "--product-list",
+            &pl,
+            "--product-junit",
+            &pj,
+            "--product-inspect",
+            &pi,
         ];
         a.extend(extra);
         xtask(&a)

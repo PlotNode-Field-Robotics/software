@@ -72,6 +72,8 @@ fn a_checker_that_never_reports_makes_the_gate_blind() {
         "| skipped test | canary | `xtask check-tests` | ok:",
         "| deleted test | canary | `xtask check-tests` | ok:",
         "| deleted product test | canary | `xtask check-tests` | ok: caught (test-removed)",
+        "| gate test passed only in the product report | canary | `xtask check-tests` | ok: caught (evidence-wrong-workspace)",
+        "| gate test missing from the gate report | canary | `xtask check-tests` | ok: caught (test-not-run)",
         "| product file includes a gate file | canary | `xtask check-tests` | ok: caught (out-of-package-source)",
         "| unlisted escape hatch | canary | `xtask check-tests` | ok:",
         "| weakened assertion (missed mutant) | canary | `xtask check-tests` | ok:",
