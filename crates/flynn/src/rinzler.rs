@@ -3408,4 +3408,26 @@ mod tests {
             )
         );
     }
+
+    /// The [`RunMarker`] view of each marker kind: its own commit, and
+    /// (D-146) whether it speaks for a full run. A RINZLER marker is always
+    /// a run over everything and names no mutation mode; a mutation marker
+    /// says what it was.
+    #[test]
+    fn run_marker_reports_the_commit_and_the_run_kind() {
+        let r = marker(MAIN, NOW, true);
+        assert_eq!(RunMarker::sha(&r), MAIN);
+        assert!(r.full_run());
+        assert_eq!(r.mode(), None);
+        let mut m = mutants_marker(PR, NOW, true);
+        assert_eq!(RunMarker::sha(&m), PR);
+        m.sha = MAIN.into();
+        assert_eq!(RunMarker::sha(&m), MAIN);
+        m.mode = Some("full".into());
+        assert_eq!(m.mode(), Some("full"));
+        assert!(m.full_run());
+        m.mode = Some("diff".into());
+        assert_eq!(m.mode(), Some("diff"));
+        assert!(!m.full_run());
+    }
 }
