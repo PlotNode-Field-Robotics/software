@@ -1,14 +1,24 @@
 # RECTIFIER (P12): supply-chain checks. cargo-deny (licenses, advisories, bans, sources)
-# and cargo-vet (audits, with reviewable exemptions) on wip/** pushes and weekly.
+# and cargo-vet (audits, with reviewable exemptions) on wip/** pushes that touch
+# dependencies or their policy, and weekly (D-169).
 # cargo-deny is the exact pinned binary that toolbox/Dockerfile ships (same version and
-# sha256), downloaded directly so this job needs no container. cargo-vet is not in the
-# toolbox; it is built with `cargo install --locked` at a pinned version (Mozilla ships
-# no release binaries).
+# sha256), downloaded directly so this job needs no container. cargo-vet is taken out of
+# the pinned toolbox image (the digest in locks/toolbox.lock, the same one the judge's
+# rectifier runs), so it is not compiled on every run (Mozilla ships no release binaries).
 name: rectifier
 
 on:
   push:
     branches: ["wip/**"]
+    # Only changes that can alter the result: dependencies and their policy.
+    paths:
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - "deny.toml"
+      - "supply-chain/**"
+      - "locks/product/**"
+      - "locks/toolbox.lock"
+      - ".github/workflows/rectifier.yml"
   schedule:
     - cron: "17 5 * * 1" # weekly, Mondays 05:17 UTC (advisories change without commits)
   workflow_dispatch:
@@ -57,8 +67,17 @@ jobs:
           tar -xzf "$d/$f" -C "$d"
           install -m 0755 "$d/cargo-deny-${DENY_VERSION}-x86_64-unknown-linux-musl/cargo-deny" "$RUNNER_TEMP/cargo-deny"
 
-      - name: Install cargo-vet (pinned version, locked)
-        run: cargo +1.97.0 install --locked --version "$VET_VERSION" --root "$RUNNER_TEMP/vet" cargo-vet
+      - name: Take cargo-vet from the pinned toolbox image
+        run: |
+          image=$(grep -vE '^[[:space:]]*(#|$)' locks/toolbox.lock)
+          [[ "$image" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad locks/toolbox.lock"; exit 1; }
+          docker pull -q "$image" > /dev/null
+          cid=$(docker create "$image")
+          mkdir -p "$RUNNER_TEMP/vet/bin"
+          docker cp "$cid:/usr/local/bin/cargo-vet" "$RUNNER_TEMP/vet/bin/cargo-vet"
+          docker rm "$cid" > /dev/null
+          "$RUNNER_TEMP/vet/bin/cargo-vet" vet --version | tee "$RUNNER_TEMP/vet-version.txt"
+          grep -q "$VET_VERSION" "$RUNNER_TEMP/vet-version.txt"
 
       - name: cargo deny check
         run: |
