@@ -15,6 +15,18 @@
 # cargo call in a fresh capped container. Evidence goes to `out`
 # (`out/shard` names k/N). Only this repository's commits are mutated here.
 #
+# workspace=product (D-147 section 7, D-150; mutants-product.yml and
+# judge-selftest.yml's job mutants-product): the product workspace under
+# flynnos/ instead of the gate's, always a full run (`mutants-run --product
+# --full k/N`, run name `product`). Its registry and git cache are new
+# empty directories of this job (fresh per shard, never restored from a
+# cache, never the gate's; every container's CARGO_HOME is its own layer,
+# gone with it: design S5). Fetch and run start from the repository root
+# with --manifest-path flynnos/Cargo.toml and RUSTUP_TOOLCHAIN pinned (S4).
+# A tree without flynnos/Cargo.toml and flynnos/Cargo.lock fails here: the
+# product night's plan job never starts shards for it. workspace=gate (the
+# default) is the gate's path, unchanged.
+#
 # Shell: glue around docker and xtask; the logic is crates/xtask.
 name: mutants-shard
 description: One shard of the nightly mutation run (plan, seed, sealed cargo-mutants).
@@ -49,6 +61,10 @@ inputs:
   out:
     description: Absolute path of the evidence directory to write.
     required: true
+  workspace:
+    description: gate (the gate's workspace, default) or product (the product workspace, mode full only).
+    required: false
+    default: gate
 runs:
   using: composite
   steps:
@@ -64,14 +80,29 @@ runs:
         K: ${{ inputs.k }}
         SHARDS: ${{ inputs.shards }}
         NAME: ${{ inputs.name }}
+        WS: ${{ inputs.workspace }}
       run: |
         set -euo pipefail
+        case "$WS" in
+          gate) ;;
+          product)
+            [ "$MODE" = full ] || { echo "::error::the product workspace is mutated in full only"; exit 1; }
+            for f in flynnos/Cargo.toml flynnos/Cargo.lock; do
+              { [ -f "$SRC/$f" ] && [ ! -L "$SRC/$f" ] && [ ! -L "$SRC/flynnos" ]; } \
+                || { echo "::error::$f is missing or not a regular file: no product workspace to mutate"; exit 1; }
+            done
+            ;;
+          *) echo "::error::bad workspace"; exit 1 ;;
+        esac
         [[ "$K" =~ ^[0-9]+$ && "$SHARDS" =~ ^[1-9][0-9]*$ ]] && [ "$K" -lt "$SHARDS" ] \
           || { echo "::error::bad shard $K/$SHARDS"; exit 1; }
         [[ "$NAME" =~ ^[a-z0-9-]+$ ]] || { echo "::error::bad name"; exit 1; }
         [[ "$REV" =~ ^[0-9a-f]{40}$ && "$SEED_BASE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad rev or seed base"; exit 1; }
         [ "$(git -C "$SRC" rev-parse HEAD)" = "$REV" ] || { echo "::error::$SRC is not at $REV"; exit 1; }
-        T="$RUNNER_TEMP/mutants-shard-$NAME"; P="$T/plan"; mkdir -p "$P"
+        T="$RUNNER_TEMP/mutants-shard-$NAME"; P="$T/plan"
+        # S5: the product shard's work dir (its registry and git cache) is new.
+        [ "$WS" = gate ] || [ ! -e "$T" ] || { echo "::error::$T exists: the product shard's caches must be new"; exit 1; }
+        mkdir -p "$P"
         case "$MODE" in
           full) printf '%s\n' --full "$K/$SHARDS" > "$T/run" ;;
           diff)
@@ -107,6 +138,7 @@ runs:
         SHARDS: ${{ inputs.shards }}
         NAME: ${{ inputs.name }}
         E: ${{ inputs.out }}
+        WS: ${{ inputs.workspace }}
       run: |
         set -uo pipefail
         set +e # cargo-mutants exits 2 when it finds missed mutants: record, do not stop
@@ -124,20 +156,23 @@ runs:
         cid=$(docker create "$image") && docker cp "$cid:/usr/local/bin/cargo-mutants" "$W/bin/cargo-mutants"
         docker rm "$cid" > /dev/null
         sudo chown -R 10001:10001 "$W/registry" "$W/git"
+        # D-147 S4: the product's lock file, from the repository root.
+        fetch=(fetch --locked); product=()
+        if [ "$WS" = product ]; then fetch+=(--manifest-path flynnos/Cargo.toml); product=(--product); fi
         docker run --rm --init --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges \
           --memory 4g --pids-limit 1024 \
           --mount "type=bind,src=$SRC,dst=$SRC,readonly" \
           --mount "type=bind,src=$W/registry,dst=/home/toolbox/.cargo/registry" \
           --mount "type=bind,src=$W/git,dst=/home/toolbox/.cargo/git" \
           --workdir "$SRC" -e "RUSTUP_TOOLCHAIN=$toolchain" \
-          --entrypoint cargo "$image" fetch --locked
+          --entrypoint cargo "$image" "${fetch[@]}"
         echo "cargo fetch exit: $?"
         t0=$(date +%s)
         timeout --signal TERM --kill-after 20s 110m \
           "$XT" mutants-run --cargo-mutants "$W/bin/cargo-mutants" --image "$image" \
           --src "$SRC" --scratch "$W/tmp" --state "$W/state" --registry "$W/registry" \
           --git "$W/git" --name "$NAME" --toolchain "$toolchain" --work "$W/work" --out "$E" \
-          --pass-env GRID_TEST_SEED "${run[@]}"
+          --pass-env GRID_TEST_SEED "${product[@]}" "${run[@]}"
         echo "mutants-run exit: $?"
         ids=$(docker ps --all --quiet --filter "label=grid.mutants=$NAME")
         [ -z "$ids" ] || docker rm --force $ids > /dev/null 2>&1 || true

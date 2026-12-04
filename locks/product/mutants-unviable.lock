@@ -1,0 +1,4 @@
+# Product mutants cargo-mutants cannot build on main (D-150, the same key as
+# locks/product/mutants-missed.lock). The product night reports an unviable
+# mutant not listed here in its job summary; it blocks no PR. A protected
+# change (locks/): FLYNN KEY card.

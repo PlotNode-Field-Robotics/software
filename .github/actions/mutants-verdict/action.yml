@@ -10,6 +10,15 @@
 # judged by xtask (mutants-missing), not here. The step fails on any error;
 # its output also goes to `out`.
 #
+# workspace=product (D-150, watch-only; mutants-product.yml and
+# judge-selftest.yml's job mutants-product): the same shard checks, then
+# `xtask mutants-product-verdict` keys the product run's mutants by their
+# path in the repository (S3) against locks/product/mutants-*.lock and
+# writes its findings to the job summary and `out`, and its counts to
+# `stats-out` (errors = every finding). The step then succeeds whatever it
+# found (only bad input fails it); the workflow decides what a finding does.
+# mode, anchor and floor are not used.
+#
 # Shell: glue around xtask; the logic is crates/xtask (bans::nightly).
 name: mutants-verdict
 description: Check the shard artifacts and judge them with xtask mutants-nightly.
@@ -47,6 +56,10 @@ inputs:
   out:
     description: A file the verdict's output is copied to.
     required: true
+  workspace:
+    description: gate (the nightly's verdict, default) or product (the product night's watch-only findings).
+    required: false
+    default: gate
 runs:
   using: composite
   steps:
@@ -64,12 +77,14 @@ runs:
         SHARDS: ${{ inputs.shards }}
         STATS: ${{ inputs.stats-out }}
         OUT: ${{ inputs.out }}
+        WS: ${{ inputs.workspace }}
       run: |
         set -euo pipefail
         M="$RUNNER_TEMP/mutants-verdict"; mkdir -p "$M"
         [[ "$SHARDS" =~ ^[1-9][0-9]*$ ]] || { echo "::error::bad SHARDS"; exit 1; }
         [[ "$PREFIX" =~ ^[a-z0-9-]+$ ]] || { echo "::error::bad artifact prefix"; exit 1; }
         [[ "$REV" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad rev"; exit 1; }
+        [[ "$WS" =~ ^(gate|product)$ ]] || { echo "::error::bad workspace"; exit 1; }
         # Each shard's artifact must say it is shard k/N (a swapped one fails closed).
         for ((k = 0; k < SHARDS; k++)); do
           d="$DL/$PREFIX$k"
@@ -80,6 +95,14 @@ runs:
             || { echo "::error::mutants-missing: artifact $PREFIX$k is not shard $k/$SHARDS" | tee -a "$OUT"; exit 1; }
           mv -- "$d" "$M/shard-$k"
         done
+        if [ "$WS" = product ]; then
+          "$XT" mutants-product-verdict --git-dir "$GD" --rev "$REV" --mutants "$M" --shards "$SHARDS" \
+            --stats-out "$STATS" --summary "$M/summary.md" > "$M/stdout.txt"
+          # Every line of it starts with text of its own (never `::`).
+          cat "$M/summary.md" | tee -a "$OUT"
+          cat "$M/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
         case "$MODE" in
           full)
             # B1: rule 1 and D-058 for every change since the floor.
