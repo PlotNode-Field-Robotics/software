@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fixture-mode gate, shared by judge-guard, judge-rectifier and
-# judge-tests-run (defence in depth behind `xtask lint-workflows`).
+# judge-tests-run (defence in depth behind `xtask lint-workflows`), and by
+# judge-tools for its self-test-only prebuilt tools (D-169).
 # Usage: fixture-gate.sh WORKFLOW_REF FIXTURE REPO
 #   (pass "$GITHUB_WORKFLOW_REF" "$FIXTURE" "$GITHUB_REPOSITORY")
 # An empty FIXTURE always passes. A non-empty one passes only when the

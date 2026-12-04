@@ -12,6 +12,16 @@
 # An artifact that is present but fails verification is not "missing": the
 # step fails closed.
 #
+# Self-test only (D-169): judge-selftest.yml builds its branch's tools once
+# per run (job build-tools, through step 2 above) and hands every other job
+# that commit and the sha256 lines recorded at build in env
+# JUDGE_TOOLS_PREBUILT (`<commit>;<sha256sum lines joined with ";">`). Then
+# this action takes them from that run's `judge-selftest-tools` artifact,
+# only for `tree: .` at that same commit, and fails closed unless each
+# binary's sha256 equals the recorded one. Any other workflow that sets the
+# variable fails (fixture-gate.sh), and `xtask lint-workflows` refuses its
+# name outside judge-selftest.yml and this file.
+#
 # No cargo cache is restored here: these jobs read PR data (E3: a same-ref
 # cache can be poisoned). Caches are warmed only in attest.yml.
 #
@@ -34,11 +44,22 @@ outputs:
     description: 'sha256sum lines joined with ";" (re-check before every use).'
     value: ${{ steps.tools.outputs.digests }}
   source:
-    description: '"attested" or "built".'
+    description: '"attested", "built" or (self-test only) "prebuilt".'
     value: ${{ steps.tools.outputs.source }}
 runs:
   using: composite
   steps:
+    - name: Prebuilt tools are for judge-selftest.yml only
+      if: env.JUDGE_TOOLS_PREBUILT != ''
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/fixture-gate.sh" "$GITHUB_WORKFLOW_REF" prebuilt "$GITHUB_REPOSITORY"
+
+    - if: env.JUDGE_TOOLS_PREBUILT != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: judge-selftest-tools
+        path: ${{ runner.temp }}/judge-tools-prebuilt
+
     - name: Attested judge tools (or build them)
       id: tools
       shell: bash
@@ -66,10 +87,29 @@ runs:
         D=$(mktemp -d "$RUNNER_TEMP/judge-tools.XXXXXX"); mkdir "$D/bin"
         source=built; run_id=""; art=""
 
+        # Self-test only: this run's build-tools binaries, sha256-checked.
+        if [ -n "${JUDGE_TOOLS_PREBUILT:-}" ]; then
+          bash "$ACTION_DIR/fixture-gate.sh" "$GITHUB_WORKFLOW_REF" prebuilt "$GITHUB_REPOSITORY"
+          [ "$TREE" = "." ] || { echo "::error::prebuilt judge tools are for the checkout itself, not $TREE"; exit 1; }
+          [ "${JUDGE_TOOLS_PREBUILT%%;*}" = "$sha" ] || { echo "::error::prebuilt judge tools were built from another commit than $sha"; exit 1; }
+          for p in $PACKAGES; do
+            want=$(tr ';' '\n' <<< "${JUDGE_TOOLS_PREBUILT#*;}" | awk -v p="$p" '$2 == p {print $1}')
+            [[ "$want" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::no recorded sha256 for prebuilt $p"; exit 1; }
+            f="$RUNNER_TEMP/judge-tools-prebuilt/$p"
+            { [ -f "$f" ] && [ ! -L "$f" ]; } || { echo "::error::prebuilt $p is missing"; exit 1; }
+            [ "$(sha256sum -- "$f" | cut -d' ' -f1)" = "$want" ] \
+              || { echo "::error title=judge tools::prebuilt $p does not match the sha256 recorded at build; failing closed"; exit 1; }
+            cp -- "$f" "$D/bin/$p"
+          done
+          source=prebuilt
+        fi
+
         # Only successful push runs of attest.yml on main for exactly this commit.
-        run_id=$(gh api "repos/$REPO/actions/workflows/attest.yml/runs?head_sha=$sha&event=push&branch=main&status=success&per_page=10" \
-          --jq "[.workflow_runs[] | select(.head_sha == \"$sha\" and .path == \".github/workflows/attest.yml\" and .repository.full_name == \"$REPO\")][0].id // empty" \
-          2>/dev/null) || run_id=""
+        if [ "$source" = built ]; then
+          run_id=$(gh api "repos/$REPO/actions/workflows/attest.yml/runs?head_sha=$sha&event=push&branch=main&status=success&per_page=10" \
+            --jq "[.workflow_runs[] | select(.head_sha == \"$sha\" and .path == \".github/workflows/attest.yml\" and .repository.full_name == \"$REPO\")][0].id // empty" \
+            2>/dev/null) || run_id=""
+        fi
         if [[ "$run_id" =~ ^[0-9]+$ ]]; then
           art=$(gh api "repos/$REPO/actions/runs/$run_id/artifacts?name=release-binaries&per_page=10" \
             --jq '[.artifacts[] | select(.expired == false)][0].id // empty' 2>/dev/null) || art=""
@@ -109,5 +149,9 @@ runs:
           echo "digests=$digests"
           echo "source=$source"
         } >> "$GITHUB_OUTPUT"
-        if [ "$source" = attested ]; then how="attested build (attest run $run_id)"; else how="built from source"; fi
+        case "$source" in
+          attested) how="attested build (attest run $run_id)" ;;
+          prebuilt) how="this run's build-tools job (sha256 checked)" ;;
+          *) how="built from source" ;;
+        esac
         echo "judge tools ($PACKAGES) for $sha: $how in $(( $(date +%s) - t0 ))s" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -20,6 +20,13 @@
 # The judge runs no mutation testing (D-115); the nightly on main does, and
 # its real shard and verdict steps are tested here (mutation self-test).
 #
+# Build once (D-169): job build-tools builds this branch's xtask and
+# privacy-gate once per run through judge-tools' own build path and records
+# their sha256. Every job below except attested-tools sets
+# JUDGE_TOOLS_PREBUILT, so judge-tools takes that build after checking each
+# binary's sha256 (and the mutation jobs check it themselves). One run, one
+# commit, one trust domain: nothing crosses into the judge.
+#
 # Extra jobs (self-test only):
 #   attested-tools        the download-and-verify path on main's current
 #                         commit, plus tampered-binary and wrong-commit cases
@@ -112,11 +119,49 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  build-tools:
+    # D-169: the branch's judge tools, built once for this run (no attested
+    # build exists for a branch commit, so this is the build path), uploaded
+    # with the commit and the sha256 lines recorded here.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read # judge-tools looks for an attested build first
+    outputs:
+      prebuilt: ${{ steps.record.outputs.prebuilt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # this branch: the tools under test
+      - id: tools
+        uses: ./.github/actions/judge-tools
+        with:
+          packages: xtask privacy-gate
+      - name: Record the commit and the sha256 lines
+        id: record
+        env:
+          DIGESTS: ${{ steps.tools.outputs.digests }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad head"; exit 1; }
+          echo "prebuilt=$sha;$DIGESTS" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: judge-selftest-tools
+          path: ${{ steps.tools.outputs.dir }}/
+          if-no-files-found: error
+          retention-days: 1
+
   tests-run:
+    needs: build-tools
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     permissions:
       contents: read
+    env:
+      JUDGE_TOOLS_PREBUILT: ${{ needs.build-tools.outputs.prebuilt }} # D-169: sha256-checked in judge-tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -131,12 +176,14 @@ jobs:
           selftest-fixture: "" # the plain commit; tests-run-hostile overlays a fixture
 
   tests-check:
-    needs: [tests-run]
+    needs: [build-tools, tests-run]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
       actions: read # download job A's artifact and the attested judge tools
+    env:
+      JUDGE_TOOLS_PREBUILT: ${{ needs.build-tools.outputs.prebuilt }} # D-169: sha256-checked in judge-tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -149,6 +196,7 @@ jobs:
           base-sha: 9b8ab85dd5f78b1a53d2f4fbcd64e166f53f53c1 # = target: no change
 
   guard:
+    needs: build-tools
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -156,6 +204,8 @@ jobs:
       pull-requests: read
       issues: read # PR comments (cards) and recent repo comments (nonce reuse)
       actions: read # the attested judge tools
+    env:
+      JUDGE_TOOLS_PREBUILT: ${{ needs.build-tools.outputs.prebuilt }} # D-169: sha256-checked in judge-tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -171,11 +221,14 @@ jobs:
           selftest-fixture: crates/flynn/tests/fixtures/selftest
 
   canaries:
+    needs: build-tools
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
       actions: read # the attested judge tools
+    env:
+      JUDGE_TOOLS_PREBUILT: ${{ needs.build-tools.outputs.prebuilt }} # D-169: sha256-checked in judge-tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -183,10 +236,13 @@ jobs:
       - uses: ./.github/actions/judge-canaries
 
   rectifier:
+    needs: build-tools
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
       contents: read
+    env:
+      JUDGE_TOOLS_PREBUILT: ${{ needs.build-tools.outputs.prebuilt }} # D-169: sha256-checked in judge-tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -206,10 +262,13 @@ jobs:
     # (the rectifier job above passes with the full store, so this is the
     # crate, not the plumbing). Then the refusals of the product pass (D-147),
     # each checked for its reason right after its step.
+    needs: build-tools
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
+    env:
+      JUDGE_TOOLS_PREBUILT: ${{ needs.build-tools.outputs.prebuilt }} # D-169: sha256-checked in judge-tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -384,10 +443,13 @@ jobs:
     # gate pass on the root manifest, then the product pass with the store
     # xtask vet-store built. cargo vet --locked accepting that store proves
     # its layout; the summary must list every exemption as inert text.
+    needs: build-tools
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
       contents: read
+    env:
+      JUDGE_TOOLS_PREBUILT: ${{ needs.build-tools.outputs.prebuilt }} # D-169: sha256-checked in judge-tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -518,11 +580,14 @@ jobs:
   pr-workflow-lint:
     # The same commands as DUMONT verify's "Lint the PR's workflows" step,
     # with this branch's xtask, on this branch's own commit read as data.
+    needs: build-tools
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
       actions: read # the attested judge tools (a branch builds instead)
+    env:
+      JUDGE_TOOLS_PREBUILT: ${{ needs.build-tools.outputs.prebuilt }} # D-169: sha256-checked in judge-tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -550,10 +615,13 @@ jobs:
     # `build.rustc-wrapper` while the network was up. The same tests-run
     # action, on a known-good commit with a hostile cargo config overlaid:
     # its wrapper may run in the offline test phase, never with network.
+    needs: build-tools
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     permissions:
       contents: read
+    env:
+      JUDGE_TOOLS_PREBUILT: ${{ needs.build-tools.outputs.prebuilt }} # D-169: sha256-checked in judge-tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -580,10 +648,13 @@ jobs:
     # all-passed report where the stage-1 sandbox read it (/out, with
     # nextest's own report path blocked) and beside the source. The uploaded
     # report must be the reader's: the honest failure is in it.
+    needs: build-tools
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     permissions:
       contents: read
+    env:
+      JUDGE_TOOLS_PREBUILT: ${{ needs.build-tools.outputs.prebuilt }} # D-169: sha256-checked in judge-tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -621,10 +692,13 @@ jobs:
     # (crates/xtask/tests/fixtures/product-ws, the probe crate) writes a
     # marker wherever it can reach. The gate's lock file at that commit and
     # the product's both hold itoa 1.0.19, so each registry extracts it.
+    needs: build-tools
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     permissions:
       contents: read
+    env:
+      JUDGE_TOOLS_PREBUILT: ${{ needs.build-tools.outputs.prebuilt }} # D-169: sha256-checked in judge-tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -757,10 +831,13 @@ jobs:
     # built or run (its build script never starts), and the gate's own
     # report is still uploaded. tests-check then refuses such a tree by rule
     # product-lock-missing (from git; tested in crates/xtask).
+    needs: build-tools
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     permissions:
       contents: read
+    env:
+      JUDGE_TOOLS_PREBUILT: ${{ needs.build-tools.outputs.prebuilt }} # D-169: sha256-checked in judge-tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -806,10 +883,13 @@ jobs:
     # stripped program, a dependency's #[global_allocator]) must be refused
     # for exactly their reason, a clean one and the dependencies' own test
     # programs accepted, and no product test may run.
+    needs: build-tools
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     permissions:
       contents: read
+    env:
+      JUDGE_TOOLS_PREBUILT: ${{ needs.build-tools.outputs.prebuilt }} # D-169: sha256-checked in judge-tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -876,10 +956,13 @@ jobs:
       fail-fast: false
       matrix:
         k: [0, 1, 2, 3]
+    needs: build-tools
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
+    env:
+      PREBUILT: ${{ needs.build-tools.outputs.prebuilt }} # D-169: this run's xtask, sha256-checked below
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -890,10 +973,20 @@ jobs:
           path: weakened
           fetch-depth: 0 # the anchor a8e62ce, for the plan's diff
           persist-credentials: false
-      - name: Build xtask (this branch)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: judge-selftest-tools
+          path: ${{ runner.temp }}/prebuilt
+      - name: This run's xtask (job build-tools), sha256-checked
         run: |
-          rustup show active-toolchain || rustup toolchain install
-          CARGO_TARGET_DIR="$RUNNER_TEMP/xt" cargo build --release --locked -p xtask
+          set -euo pipefail
+          [ "${PREBUILT%%;*}" = "$(git rev-parse HEAD)" ] || { echo "::error::the prebuilt xtask is from another commit"; exit 1; }
+          want=$(tr ';' '\n' <<< "${PREBUILT#*;}" | awk '$2 == "xtask" {print $1}')
+          [[ "$want" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::no recorded sha256 for xtask"; exit 1; }
+          f="$RUNNER_TEMP/prebuilt/xtask"
+          { [ -f "$f" ] && [ ! -L "$f" ]; } || { echo "::error::prebuilt xtask is missing"; exit 1; }
+          [ "$(sha256sum -- "$f" | cut -d' ' -f1)" = "$want" ] || { echo "::error::prebuilt xtask does not match the sha256 recorded at build"; exit 1; }
+          install -D -m 0555 "$f" "$RUNNER_TEMP/xt/release/xtask"
       - uses: ./.github/actions/mutants-shard
         with:
           xtask: ${{ runner.temp }}/xt/release/xtask
@@ -914,12 +1007,14 @@ jobs:
           retention-days: 1
 
   tests-check-weakened:
-    needs: [mutants-run-weakened]
+    needs: [build-tools, mutants-run-weakened]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
+    env:
+      PREBUILT: ${{ needs.build-tools.outputs.prebuilt }} # D-169: this run's xtask, sha256-checked below
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -930,10 +1025,20 @@ jobs:
           path: weakened
           fetch-depth: 0
           persist-credentials: false
-      - name: Build xtask (this branch)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: judge-selftest-tools
+          path: ${{ runner.temp }}/prebuilt
+      - name: This run's xtask (job build-tools), sha256-checked
         run: |
-          rustup show active-toolchain || rustup toolchain install
-          cargo build --release --locked -p xtask
+          set -euo pipefail
+          [ "${PREBUILT%%;*}" = "$(git rev-parse HEAD)" ] || { echo "::error::the prebuilt xtask is from another commit"; exit 1; }
+          want=$(tr ';' '\n' <<< "${PREBUILT#*;}" | awk '$2 == "xtask" {print $1}')
+          [[ "$want" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::no recorded sha256 for xtask"; exit 1; }
+          f="$RUNNER_TEMP/prebuilt/xtask"
+          { [ -f "$f" ] && [ ! -L "$f" ]; } || { echo "::error::prebuilt xtask is missing"; exit 1; }
+          [ "$(sha256sum -- "$f" | cut -d' ' -f1)" = "$want" ] || { echo "::error::prebuilt xtask does not match the sha256 recorded at build"; exit 1; }
+          install -D -m 0555 "$f" "$RUNNER_TEMP/xt/release/xtask"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: judge-selftest-weakened-mutants-*
@@ -942,7 +1047,7 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/mutants-verdict
         with:
-          xtask: target/release/xtask
+          xtask: ${{ runner.temp }}/xt/release/xtask
           git-dir: weakened/.git
           rev: cfa9ce75de735ef97288cb84416ecedc1beab78d
           mode: diff
