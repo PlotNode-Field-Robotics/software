@@ -18,6 +18,7 @@ mod mutants;
 mod mutcover;
 mod mutrun;
 mod progcheck;
+mod ram;
 mod rustsrc;
 mod sealed;
 mod seed;
@@ -130,6 +131,10 @@ const USAGE: &str = "usage: xtask <command> [options]
                  --zoo: write the missing per-file zoo entries; --zoo --table: write the
                  table-driven entry instead, if missing. --explain: print why each file is in)
   check-ignored [--repo .]   (R7: no tracked file may be gitignored)
+  ram-check --dir ram --today YYYY-MM-DD [--base-dir DIR]
+                (D-164, docs/ram.md: the RAM records in --dir: format, hash chain, text-hash
+                 and rev rule, lifecycle, cards, P1/P2; append-only against the base's ram/
+                 in DIR. Lists every deferred item. Watch-only: not part of ci-ok)
   derezz-plan --graphql REFS.json --now YYYY-MM-DDTHH:MM:SSZ --max-age-days N --delete-out F --stale-out F
   sealed-run --nextest BIN --image IMG@sha256:.. --room NAME --src DIR --target DIR [--target-src DIR]
              --meta DIR --work DIR --out DIR [--pass-env NAME,NAME] [--product --baseline PROGRAM]
@@ -1110,6 +1115,35 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 return Err(Fail::Check(errs));
             }
             println!("check-ignored: ok");
+        }
+        "ram-check" => {
+            usage(a.only(&["dir", "today", "base-dir"], 0))?;
+            let today = a.get("today").map_err(Fail::Usage)?;
+            if !ram::is_date(today) {
+                return Err(Fail::Usage(format!(
+                    "--today: not a date: {}",
+                    truncate(today, 40)
+                )));
+            }
+            let head = ram::read_dir(Path::new(a.get("dir").map_err(Fail::Usage)?))?;
+            let base = match a.opts.get("base-dir") {
+                Some(d) => ram::read_dir(Path::new(d))?,
+                None => BTreeMap::new(),
+            };
+            let rep = ram::check(&head, &base, today, &ram::NoVerifierYet);
+            for line in ram::notices(&rep) {
+                println!("{line}");
+            }
+            if !rep.findings.is_empty() {
+                return Err(Fail::Check(
+                    rep.findings.iter().map(|f| f.to_string()).collect(),
+                ));
+            }
+            println!(
+                "ram-check: ok ({} records, {} deferred)",
+                rep.records,
+                rep.deferred.len()
+            );
         }
         "check-tests" => {
             let known = [
