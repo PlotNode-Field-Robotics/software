@@ -42,6 +42,7 @@ impl Outcome {
                 ProblemKind::UnknownUtterance => "unknown-utterance",
                 ProblemKind::EmptyQuote => "empty-quote",
                 ProblemKind::NotExact => "not-exact",
+                ProblemKind::TooShort => "too-short",
             };
             out.push_str(&format!(
                 "quote-problem {} {} {}\n",

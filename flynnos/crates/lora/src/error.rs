@@ -10,6 +10,9 @@ pub enum Error {
     SourceRemoved(String),
     /// A source file recorded by an earlier run was changed (not appended to).
     SourceEdited(String),
+    /// New words were appended straight onto the last recorded utterance of a
+    /// source file (no blank or unquoted line between), which changes its id.
+    SourceMerged(String),
     /// The state file is malformed; the string says where.
     BadState(String),
     /// An IDEA or disposition line is malformed; the string says where.
@@ -33,6 +36,7 @@ impl fmt::Display for Error {
             Error::SourceEdited(n) => {
                 write!(f, "source file edited since last run (append-only): {n}")
             }
+            Error::SourceMerged(n) => write!(f, "new words merged onto the last recorded utterance (start them after a blank line): {n}"),
             Error::BadState(m) => write!(f, "bad state file: {m}"),
             Error::BadInput(m) => write!(f, "bad input: {m}"),
             Error::UnknownUtterance(i) => write!(f, "unknown utterance id: {i}"),

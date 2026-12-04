@@ -60,6 +60,30 @@ mod tests {
     }
 
     #[test]
+    fn known_answers_for_one_two_three_and_five_leaves() {
+        for (n, want) in [
+            (
+                1u8,
+                "7f9c9e31ac8256ca2f258583df262dbc7d6f68f2a03043d5c99a4ae5a7396ce9",
+            ),
+            (
+                2,
+                "28fb81e496897e0ce886f08602392e9239b65c659041e5202163e58ad898f444",
+            ),
+            (
+                3,
+                "ba8d94b7fbcecae7b81c4c80574fe24734a6917bf9c1ecd66ff3e0c34ead4620",
+            ),
+            (
+                5,
+                "85e20cac1f02fda7bcdb2fc3f908568c57018c77815f1fa361acad13994f08bf",
+            ),
+        ] {
+            assert_eq!(root(&ids(n)).hex(), want, "n = {n}");
+        }
+    }
+
+    #[test]
     fn empty_root_is_hash_of_nothing() {
         assert_eq!(root(&[]), Id(sha256(b"")));
     }

@@ -37,8 +37,9 @@ fn load_sources(dir: &Path) -> Result<Vec<SourceFile>, Error> {
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
-            .map(str::to_string);
-        if let Some(name) = name.filter(|n| n.ends_with(".md") && path.is_file()) {
+            .map(str::to_string)
+            .ok_or_else(|| Error::Io(format!("file name is not UTF-8 in {}", dir.display())))?;
+        if name.ends_with(".md") && path.is_file() {
             files.push(SourceFile {
                 name,
                 content: read(&path)?,
@@ -47,6 +48,18 @@ fn load_sources(dir: &Path) -> Result<Vec<SourceFile>, Error> {
     }
     files.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(files)
+}
+
+/// Write through a temporary file in the same directory, then rename, so a
+/// crash never leaves half a file.
+fn write_atomic(path: &Path, text: &str) -> Result<(), Error> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    std::fs::write(&tmp, text)
+        .map_err(|e| Error::Io(format!("write {}: {}", tmp.display(), e.kind())))?;
+    std::fs::rename(&tmp, path)
+        .map_err(|e| Error::Io(format!("rename to {}: {}", path.display(), e.kind())))
 }
 
 fn execute(opts: &BTreeMap<String, String>) -> Result<bool, Error> {
@@ -61,7 +74,7 @@ fn execute(opts: &BTreeMap<String, String>) -> Result<bool, Error> {
     .utterance_key()?;
     let state_path = get("state")?;
     let old = if state_path.exists() {
-        State::decode(&read(state_path)?)?
+        State::decode(&key, &read(state_path)?)?
     } else {
         State::default()
     };
@@ -73,13 +86,22 @@ fn execute(opts: &BTreeMap<String, String>) -> Result<bool, Error> {
         &read(get("ideas")?)?,
         &read(get("dispositions")?)?,
     )?;
-    std::fs::write(state_path, outcome.state.encode())
-        .map_err(|e| Error::Io(format!("write state: {}", e.kind())))?;
-    std::fs::write(get("out")?, outcome.certificate.encode())
-        .map_err(|e| Error::Io(format!("write certificate: {}", e.kind())))?;
+    // Certificate first, then state: a crash between them leaves the old
+    // state, so the next run redoes the work instead of skipping it.
+    write_atomic(get("out")?, &outcome.certificate.encode())?;
+    write_atomic(state_path, &outcome.state.encode(&key))?;
     print!("{}", outcome.report());
     Ok(outcome.clean())
 }
+
+const FLAGS: [&str; 6] = [
+    "source-dir",
+    "ideas",
+    "dispositions",
+    "state",
+    "key-file",
+    "out",
+];
 
 fn parse_args(args: &[String]) -> Option<BTreeMap<String, String>> {
     let mut it = args.iter();
@@ -88,8 +110,10 @@ fn parse_args(args: &[String]) -> Option<BTreeMap<String, String>> {
     }
     let mut opts = BTreeMap::new();
     while let Some(flag) = it.next() {
-        let name = flag.strip_prefix("--")?;
-        opts.insert(name.to_string(), it.next()?.clone());
+        let name = flag.strip_prefix("--").filter(|n| FLAGS.contains(n))?;
+        if opts.insert(name.to_string(), it.next()?.clone()).is_some() {
+            return None;
+        }
     }
     Some(opts)
 }

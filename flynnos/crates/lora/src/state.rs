@@ -10,7 +10,13 @@
 //!
 //! Appending to a file whose last line is quoted would merge into that last
 //! utterance and change its id, so new words must start after a blank or
-//! unquoted line; such a merge is refused as an edit.
+//! unquoted line; such a merge is refused with its own error
+//! ([`Error::SourceMerged`]).
+//!
+//! The file carries a key-check value, so a wrong key is a distinct
+//! [`Error::BadKey`] and not a flood of "edited" errors, and a final `mac`
+//! line, a keyed MAC over everything before it, so a tampered state file is
+//! refused.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,6 +25,8 @@ use crate::segment::{segment_all, SourceFile, Utterance};
 use crate::sha256::{hmac_sha256, Id};
 
 const FILE_TAG: &[u8] = b"lora/file/v1\0";
+const KEYCHECK_TAG: &[u8] = b"lora/keycheck/v1\0";
+const STATE_TAG: &[u8] = b"lora/state/v1\0";
 const HEADER: &str = "lora-state/1";
 
 /// What the last run recorded about one source file.
@@ -49,6 +57,12 @@ pub fn advance(
     old: &State,
     sources: &[SourceFile],
 ) -> Result<(State, Vec<Utterance>), Error> {
+    if let Some(f) = sources.iter().find(|f| f.name.contains(['\n', '\r'])) {
+        return Err(Error::BadInput(format!(
+            "file name has a line break: {:?}",
+            f.name
+        )));
+    }
     let by_name: BTreeMap<&str, &SourceFile> =
         sources.iter().map(|f| (f.name.as_str(), f)).collect();
     for name in old.files.keys() {
@@ -70,12 +84,13 @@ pub fn advance(
         let bytes = file.content.as_bytes();
         let ids = ids_by_file.get(name).cloned().unwrap_or_default();
         if let Some(rec) = old.files.get(*name) {
-            let intact = bytes.len() >= rec.len
-                && content_mac(key, &bytes[..rec.len]) == rec.mac
-                && ids.len() >= rec.ids.len()
-                && ids[..rec.ids.len()] == rec.ids[..];
-            if !intact {
+            let bytes_intact =
+                bytes.len() >= rec.len && content_mac(key, &bytes[..rec.len]) == rec.mac;
+            if !bytes_intact {
                 return Err(Error::SourceEdited((*name).to_string()));
+            }
+            if !(ids.len() >= rec.ids.len() && ids[..rec.ids.len()] == rec.ids[..]) {
+                return Err(Error::SourceMerged((*name).to_string()));
             }
         }
         for id in &ids {
@@ -95,12 +110,23 @@ pub fn advance(
     Ok((next, utterances))
 }
 
+fn keycheck(key: &[u8]) -> Id {
+    Id(hmac_sha256(key, KEYCHECK_TAG))
+}
+
+fn seal(key: &[u8], body: &str) -> String {
+    let mut msg = STATE_TAG.to_vec();
+    msg.extend_from_slice(body.as_bytes());
+    format!("{body}mac {}\n", Id(hmac_sha256(key, &msg)).hex())
+}
+
 impl State {
-    /// Canonical text form: header, then per file a `file <len> <mac> <name>`
-    /// line followed by its `u <id>` lines, then `leaf <id>` lines in order.
-    pub fn encode(&self) -> String {
-        let mut out = String::from(HEADER);
-        out.push('\n');
+    /// Canonical text form: header, key-check line, per file a
+    /// `file <len> <mac> <name>` line followed by its `u <id>` lines, then
+    /// `leaf <id>` lines in order, then a closing `mac` line. File names
+    /// never hold a line break ([`advance`] refuses them).
+    pub fn encode(&self, key: &[u8]) -> String {
+        let mut out = format!("{HEADER}\nkeycheck {}\n", keycheck(key).hex());
         for (name, rec) in &self.files {
             out.push_str(&format!("file {} {} {}\n", rec.len, rec.mac.hex(), name));
             for id in &rec.ids {
@@ -110,16 +136,36 @@ impl State {
         for id in &self.leaves {
             out.push_str(&format!("leaf {}\n", id.hex()));
         }
-        out
+        seal(key, &out)
     }
 
-    /// Parse the canonical form. Strict: any deviation is `BadState`.
-    pub fn decode(text: &str) -> Result<State, Error> {
+    /// Parse the canonical form under `key`. A key that does not match the
+    /// key-check line is `BadKey`; any other deviation, including a wrong
+    /// closing MAC, is `BadState`.
+    pub fn decode(key: &[u8], text: &str) -> Result<State, Error> {
         let bad = |n: usize, why: &str| Error::BadState(format!("line {n}: {why}"));
-        let mut lines = text.lines().enumerate();
+        let trimmed = text
+            .strip_suffix('\n')
+            .ok_or_else(|| bad(1, "no final line break"))?;
+        let (body, _last) = trimmed
+            .rsplit_once('\n')
+            .ok_or_else(|| bad(1, "too short"))?;
+        let body = format!("{body}\n");
+        let mut lines = body.lines().enumerate();
         match lines.next() {
             Some((_, HEADER)) => {}
             _ => return Err(bad(1, "missing header")),
+        }
+        match lines.next() {
+            Some((_, l)) if l.starts_with("keycheck ") => {
+                if Id::from_hex(&l["keycheck ".len()..]) != Some(keycheck(key)) {
+                    return Err(Error::BadKey("does not match the state file".to_string()));
+                }
+            }
+            _ => return Err(bad(2, "missing key check")),
+        }
+        if seal(key, &body) != text {
+            return Err(Error::BadState("mac mismatch".to_string()));
         }
         let mut state = State::default();
         let mut current: Option<String> = None;
@@ -252,12 +298,12 @@ mod tests {
     }
 
     #[test]
-    fn appending_straight_onto_the_last_utterance_is_refused_as_an_edit() {
+    fn appending_straight_onto_the_last_utterance_is_refused_as_a_merge() {
         let (state, _) = first_run();
         let merged = file("a.md", "> one\n>\n> two\n> more\n");
         assert_eq!(
             advance(KEY, &state, &[merged]),
-            Err(Error::SourceEdited("a.md".to_string()))
+            Err(Error::SourceMerged("a.md".to_string()))
         );
     }
 
@@ -291,6 +337,16 @@ mod tests {
     }
 
     #[test]
+    fn file_names_with_line_breaks_are_refused() {
+        for name in ["a\nb.md", "a\rb.md"] {
+            assert!(matches!(
+                advance(KEY, &State::default(), &[file(name, "> x\n")]),
+                Err(Error::BadInput(_))
+            ));
+        }
+    }
+
+    #[test]
     fn state_round_trips_and_holds_no_source_text() {
         let (state, _) = advance(
             KEY,
@@ -298,63 +354,102 @@ mod tests {
             &[file("a.md", "> quokka\n"), file("b.md", "> wombat\n")],
         )
         .unwrap();
-        let text = state.encode();
+        let text = state.encode(KEY);
         assert!(!text.contains("quokka") && !text.contains("wombat"));
-        assert_eq!(State::decode(&text), Ok(state));
-        assert_eq!(State::default().encode(), "lora-state/1\n");
-        assert_eq!(State::decode("lora-state/1\n"), Ok(State::default()));
+        assert_eq!(State::decode(KEY, &text), Ok(state));
+        let empty = State::default().encode(KEY);
+        assert!(empty.starts_with("lora-state/1\nkeycheck "));
+        assert_eq!(State::decode(KEY, &empty), Ok(State::default()));
     }
 
     #[test]
-    fn decode_refuses_malformed_state() {
+    fn a_wrong_key_is_a_bad_key_error() {
         let (state, _) = first_run();
-        let good = state.encode();
-        assert!(matches!(State::decode(""), Err(Error::BadState(_))));
-        assert!(matches!(
-            State::decode("other/1\n"),
-            Err(Error::BadState(_))
-        ));
-        assert!(matches!(
-            State::decode(&format!("{good}junk 1\n")),
-            Err(Error::BadState(_))
-        ));
-        assert!(matches!(
-            State::decode(&format!("{good}noseparator\n")),
-            Err(Error::BadState(_))
-        ));
-        assert!(matches!(
-            State::decode(&format!("{good}leaf zz\n")),
-            Err(Error::BadState(_))
-        ));
-        assert!(matches!(
-            State::decode(&format!("{good}leaf {}\n", "00".repeat(32))),
-            Err(Error::BadState(_))
-        ));
-        assert!(matches!(
-            State::decode(&format!("lora-state/1\nu {}\n", "00".repeat(32))),
-            Err(Error::BadState(_))
-        ));
-        assert!(matches!(
-            State::decode(&format!("lora-state/1\nfile 1 {} \n", "00".repeat(32))),
-            Err(Error::BadState(_))
-        ));
-        assert!(matches!(
-            State::decode(&format!("lora-state/1\nfile x {} f\n", "00".repeat(32))),
-            Err(Error::BadState(_))
-        ));
-        let dup = format!(
-            "lora-state/1\nfile 1 {m} f\nfile 1 {m} f\n",
-            m = "00".repeat(32)
+        let text = state.encode(KEY);
+        let other = b"another-synthetic-key-abcdefghij";
+        assert!(matches!(State::decode(other, &text), Err(Error::BadKey(_))));
+    }
+
+    #[test]
+    fn a_tampered_state_file_is_refused_by_its_mac() {
+        let (state, _) = first_run();
+        let text = state.encode(KEY);
+        let flipped = text.replacen("file ", "file 9", 1);
+        assert_eq!(
+            State::decode(KEY, &flipped),
+            Err(Error::BadState("mac mismatch".to_string()))
         );
-        assert!(matches!(State::decode(&dup), Err(Error::BadState(_))));
-        let missing_leaf = good
+        let no_mac: String = text
             .lines()
-            .filter(|l| !l.starts_with("leaf"))
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n";
+            .filter(|l| !l.starts_with("mac "))
+            .map(|l| format!("{l}\n"))
+            .collect();
         assert!(matches!(
-            State::decode(&missing_leaf),
+            State::decode(KEY, &no_mac),
+            Err(Error::BadState(_))
+        ));
+        assert!(matches!(
+            State::decode(KEY, text.trim_end()),
+            Err(Error::BadState(_))
+        ));
+    }
+
+    fn resealed(body: &str) -> String {
+        let head = format!("lora-state/1\nkeycheck {}\n", keycheck(KEY).hex());
+        seal(KEY, &format!("{head}{body}"))
+    }
+
+    #[test]
+    fn decode_refuses_malformed_state_even_when_sealed() {
+        let (state, _) = first_run();
+        let good = state.encode(KEY);
+        let good_body: String = good
+            .lines()
+            .skip(2)
+            .filter(|l| !l.starts_with("mac "))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert_eq!(State::decode(KEY, &resealed(&good_body)), Ok(state));
+        let z = "00".repeat(32);
+        let bodies = [
+            format!("{good_body}junk 1\n"),
+            format!("{good_body}noseparator\n"),
+            format!("{good_body}leaf zz\n"),
+            format!("{good_body}leaf {z}\n"),
+            format!("u {z}\n"),
+            format!("file 1 {z} \n"),
+            format!("file x {z} f\n"),
+            format!("file 1 {z} f\nfile 1 {z} f\n"),
+            good_body
+                .lines()
+                .filter(|l| !l.starts_with("leaf"))
+                .map(|l| format!("{l}\n"))
+                .collect(),
+        ];
+        for body in bodies {
+            assert!(
+                matches!(
+                    State::decode(KEY, &resealed(&body)),
+                    Err(Error::BadState(_))
+                ),
+                "{body:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_refuses_missing_header_or_key_check() {
+        assert!(matches!(State::decode(KEY, ""), Err(Error::BadState(_))));
+        assert!(matches!(
+            State::decode(KEY, "lora-state/1\n"),
+            Err(Error::BadState(_))
+        ));
+        assert!(matches!(
+            State::decode(KEY, &seal(KEY, "other/1\nkeycheck 00\n")),
+            Err(Error::BadState(_))
+        ));
+        assert!(matches!(
+            State::decode(KEY, &seal(KEY, "lora-state/1\nleaf 00\n")),
             Err(Error::BadState(_))
         ));
     }
