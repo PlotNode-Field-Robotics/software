@@ -119,3 +119,42 @@ pub fn bytes_sha256(b: &[u8]) -> String {
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
+
+/// Test support: a bound on how long one test body may run.
+#[cfg(test)]
+pub(crate) mod bounded {
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Duration;
+
+    /// Far above what any bounded body needs (well under a second each), far below the
+    /// mutation run's test timeout.
+    pub const LIMIT: Duration = Duration::from_secs(20);
+
+    /// Run `body` on its own thread and fail if it has not finished within `LIMIT`. A
+    /// mutant that turns a parser loop into one that never ends then fails the test fast
+    /// instead of hanging the whole run (a hang is not a catch, D-058). A panic in `body`
+    /// (a failed assertion) is passed on as is.
+    pub fn run<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = mpsc::channel();
+        let h = std::thread::spawn(move || {
+            let _ = tx.send(body());
+        });
+        match rx.recv_timeout(LIMIT) {
+            Ok(v) => v,
+            Err(RecvTimeoutError::Timeout) => {
+                panic!("did not finish within {LIMIT:?}: a loop that never ends")
+            }
+            Err(RecvTimeoutError::Disconnected) => match h.join() {
+                Err(p) => std::panic::resume_unwind(p),
+                Ok(()) => panic!("the body ended without a result"),
+            },
+        }
+    }
+
+    #[test]
+    fn passes_values_and_panics_through() {
+        assert_eq!(run(|| 7), 7);
+        let p = std::panic::catch_unwind(|| run(|| -> u8 { panic!("inner") })).unwrap_err();
+        assert_eq!(p.downcast_ref::<&str>(), Some(&"inner"));
+    }
+}
