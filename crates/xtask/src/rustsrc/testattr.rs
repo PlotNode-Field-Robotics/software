@@ -888,7 +888,7 @@ mod tests {
     /// every kind.
     fn full() -> String {
         format!(
-            "{SEED}cases rstest::rstest\nwith rstest::fixture\nwith case\ncases test_case::test_case\nwith rustfmt::skip\nbuiltin must_use\nbuiltin track_caller\nbuiltin derive\nbuiltin no_std\nbuiltin forbid\n"
+            "{SEED}cases rstest::rstest\nwith rstest::fixture\nwith case\ncases test_case::test_case\nwith rustfmt::skip\nbuiltin track_caller\n"
         )
     }
 
@@ -993,6 +993,14 @@ mod tests {
                 "Builtin cfg ",
                 "Builtin allow ",
                 "Builtin expect ",
+                "Builtin deny ",
+                "Builtin warn ",
+                "Builtin forbid ",
+                "Builtin no_std ",
+                "Builtin derive ",
+                "Builtin repr ",
+                "Builtin inline ",
+                "Builtin must_use ",
             ]
         );
     }

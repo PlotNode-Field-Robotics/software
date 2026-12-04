@@ -37,3 +37,19 @@ builtin ignore
 builtin cfg
 builtin allow
 builtin expect
+
+# Built into the compiler; they leave what a test checks unchanged, so an
+# ordinary product crate needs no card for them on day one (D-153).
+# On crate roots and modules around tests: lint levels decide only whether
+# a build fails; `no_std` says what the crate is built with. Not `feature`:
+# an unstable feature can switch on a custom test framework or custom
+# inner attributes, which change how tests are made and run.
+builtin deny
+builtin warn
+builtin forbid
+builtin no_std
+# On items in test code: layout, inlining and lint hints, and derives.
+builtin derive
+builtin repr
+builtin inline
+builtin must_use
