@@ -511,45 +511,49 @@ mod tests {
 
     #[test]
     fn tiff_png_webp_heic() {
-        assert!(rules(&tiff_bytes(false, false)).is_empty());
-        assert_eq!(rules(&tiff_bytes(true, false)), vec![ids::IMAGE_GPS]);
-        assert!(rules(&png_with(&[])).is_empty());
-        assert_eq!(
-            rules(&png_with(&[(b"eXIf", tiff_bytes(true, false))])),
-            vec![ids::IMAGE_GPS]
-        );
-        assert_eq!(
-            rules(&png_with(&[(
-                b"tEXt",
-                b"Raw profile type exif\0aa".to_vec()
-            )])),
-            vec![ids::IMAGE_UNPARSEABLE]
-        );
-        assert!(rules(&webp_with(&[(b"VP8 ", vec![0; 3])])).is_empty());
-        let ex = [b"Exif\0\0".as_slice(), &tiff_bytes(false, true)].concat();
-        assert_eq!(
-            rules(&webp_with(&[(b"EXIF", ex)])),
-            vec![ids::IMAGE_MAKERNOTE]
-        );
-        assert!(rules(&heic_with(b"mdat")).is_empty());
-        let ex = [b"\0\0\0\x06Exif\0\0".as_slice(), &tiff_bytes(true, false)].concat();
-        assert_eq!(rules(&heic_with(&ex)), vec![ids::IMAGE_GPS]);
-        assert_eq!(
-            rules(&heic_with(b"infe Exif item")),
-            vec![ids::IMAGE_UNPARSEABLE]
-        );
+        crate::bounded::run(|| {
+            assert!(rules(&tiff_bytes(false, false)).is_empty());
+            assert_eq!(rules(&tiff_bytes(true, false)), vec![ids::IMAGE_GPS]);
+            assert!(rules(&png_with(&[])).is_empty());
+            assert_eq!(
+                rules(&png_with(&[(b"eXIf", tiff_bytes(true, false))])),
+                vec![ids::IMAGE_GPS]
+            );
+            assert_eq!(
+                rules(&png_with(&[(
+                    b"tEXt",
+                    b"Raw profile type exif\0aa".to_vec()
+                )])),
+                vec![ids::IMAGE_UNPARSEABLE]
+            );
+            assert!(rules(&webp_with(&[(b"VP8 ", vec![0; 3])])).is_empty());
+            let ex = [b"Exif\0\0".as_slice(), &tiff_bytes(false, true)].concat();
+            assert_eq!(
+                rules(&webp_with(&[(b"EXIF", ex)])),
+                vec![ids::IMAGE_MAKERNOTE]
+            );
+            assert!(rules(&heic_with(b"mdat")).is_empty());
+            let ex = [b"\0\0\0\x06Exif\0\0".as_slice(), &tiff_bytes(true, false)].concat();
+            assert_eq!(rules(&heic_with(&ex)), vec![ids::IMAGE_GPS]);
+            assert_eq!(
+                rules(&heic_with(b"infe Exif item")),
+                vec![ids::IMAGE_UNPARSEABLE]
+            );
+        });
     }
 
     #[test]
     fn corrupt_ifd_loops_are_rejected() {
-        let mut t = b"II*\0".to_vec();
-        t.extend(8u32.to_le_bytes());
-        t.extend(0u16.to_le_bytes());
-        t.extend(8u32.to_le_bytes()); // next IFD points back at itself
-        assert_eq!(
-            rules(&jpeg_with(&[b"Exif\0\0".as_slice(), &t].concat())),
-            vec![ids::IMAGE_UNPARSEABLE]
-        );
+        crate::bounded::run(|| {
+            let mut t = b"II*\0".to_vec();
+            t.extend(8u32.to_le_bytes());
+            t.extend(0u16.to_le_bytes());
+            t.extend(8u32.to_le_bytes()); // next IFD points back at itself
+            assert_eq!(
+                rules(&jpeg_with(&[b"Exif\0\0".as_slice(), &t].concat())),
+                vec![ids::IMAGE_UNPARSEABLE]
+            );
+        });
     }
 
     #[test]
@@ -840,42 +844,44 @@ mod tests {
 
     #[test]
     fn jpeg_segment_walking() {
-        // Two segments: the second marker and length only line up if the first was skipped exactly.
-        let mut j = vec![0xFF, 0xD8];
-        j.extend(jseg(0xE0, b"JFIF\0\x01\x01"));
-        j.extend(exif_seg(&tiff_bytes(true, false)));
-        j.extend([0xFF, 0xD9]);
-        assert_eq!(rules(&j), vec![ids::IMAGE_GPS]);
-        // Standalone markers (TEM, RSTn) carry no length.
-        for m in [0x01u8, 0xD0, 0xD7] {
-            let mut j = vec![0xFF, 0xD8, 0xFF, m];
+        crate::bounded::run(|| {
+            // Two segments: the second marker and length only line up if the first was skipped exactly.
+            let mut j = vec![0xFF, 0xD8];
+            j.extend(jseg(0xE0, b"JFIF\0\x01\x01"));
             j.extend(exif_seg(&tiff_bytes(true, false)));
             j.extend([0xFF, 0xD9]);
-            assert_eq!(rules(&j), vec![ids::IMAGE_GPS], "marker {m:#x}");
-        }
-        // Fill bytes before a marker.
-        let mut j = vec![0xFF, 0xD8, 0xFF, 0xFF, 0xFF];
-        j.extend(&exif_seg(&tiff_bytes(false, true))[1..]);
-        j.extend([0xFF, 0xD9]);
-        assert_eq!(rules(&j), vec![ids::IMAGE_MAKERNOTE]);
-        // A segment with length 2 is empty but legal.
-        let mut j = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02];
-        j.extend(exif_seg(&tiff_bytes(true, false)));
-        j.extend([0xFF, 0xD9]);
-        assert_eq!(rules(&j), vec![ids::IMAGE_GPS]);
-        // Start of scan ends the walk, EOI too; anything after is not parsed.
-        let mut j = vec![0xFF, 0xD8, 0xFF, 0xDA];
-        j.extend(exif_seg(&tiff_bytes(true, false)));
-        assert!(rules(&j).is_empty());
-        // A byte that is not a marker prefix, or a length below 2, fails closed.
-        assert_eq!(
-            check(&[0xFF, 0xD8, 0x00, 0x00], Kind::Jpeg),
-            vec![ids::IMAGE_UNPARSEABLE]
-        );
-        assert_eq!(
-            check(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01, 0x00], Kind::Jpeg),
-            vec![ids::IMAGE_UNPARSEABLE]
-        );
+            assert_eq!(rules(&j), vec![ids::IMAGE_GPS]);
+            // Standalone markers (TEM, RSTn) carry no length.
+            for m in [0x01u8, 0xD0, 0xD7] {
+                let mut j = vec![0xFF, 0xD8, 0xFF, m];
+                j.extend(exif_seg(&tiff_bytes(true, false)));
+                j.extend([0xFF, 0xD9]);
+                assert_eq!(rules(&j), vec![ids::IMAGE_GPS], "marker {m:#x}");
+            }
+            // Fill bytes before a marker.
+            let mut j = vec![0xFF, 0xD8, 0xFF, 0xFF, 0xFF];
+            j.extend(&exif_seg(&tiff_bytes(false, true))[1..]);
+            j.extend([0xFF, 0xD9]);
+            assert_eq!(rules(&j), vec![ids::IMAGE_MAKERNOTE]);
+            // A segment with length 2 is empty but legal.
+            let mut j = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02];
+            j.extend(exif_seg(&tiff_bytes(true, false)));
+            j.extend([0xFF, 0xD9]);
+            assert_eq!(rules(&j), vec![ids::IMAGE_GPS]);
+            // Start of scan ends the walk, EOI too; anything after is not parsed.
+            let mut j = vec![0xFF, 0xD8, 0xFF, 0xDA];
+            j.extend(exif_seg(&tiff_bytes(true, false)));
+            assert!(rules(&j).is_empty());
+            // A byte that is not a marker prefix, or a length below 2, fails closed.
+            assert_eq!(
+                check(&[0xFF, 0xD8, 0x00, 0x00], Kind::Jpeg),
+                vec![ids::IMAGE_UNPARSEABLE]
+            );
+            assert_eq!(
+                check(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01, 0x00], Kind::Jpeg),
+                vec![ids::IMAGE_UNPARSEABLE]
+            );
+        });
     }
 
     #[test]
@@ -942,72 +948,76 @@ mod tests {
 
     #[test]
     fn heic_scans_every_exif_item() {
-        let item = |t: Vec<u8>| [b"\0\0\0\x06Exif\0\0".as_slice(), &t].concat();
-        let both = [
-            item(tiff_bytes(false, false)),
-            item(tiff_bytes(true, false)),
-        ]
-        .concat();
-        assert_eq!(rules(&heic_with(&both)), vec![ids::IMAGE_GPS]);
-        // A TIFF header without the Exif prefix is not an Exif item.
-        let bare = [b"junkjk".as_slice(), &tiff_bytes(true, false)].concat();
-        assert!(rules(&heic_with(&bare)).is_empty());
+        crate::bounded::run(|| {
+            let item = |t: Vec<u8>| [b"\0\0\0\x06Exif\0\0".as_slice(), &t].concat();
+            let both = [
+                item(tiff_bytes(false, false)),
+                item(tiff_bytes(true, false)),
+            ]
+            .concat();
+            assert_eq!(rules(&heic_with(&both)), vec![ids::IMAGE_GPS]);
+            // A TIFF header without the Exif prefix is not an Exif item.
+            let bare = [b"junkjk".as_slice(), &tiff_bytes(true, false)].concat();
+            assert!(rules(&heic_with(&bare)).is_empty());
+        });
     }
 
     #[test]
     fn metadata_text_walks_jpeg_markers_exactly() {
-        let strings = |t: Option<Vec<String>>| t.expect("walkable");
-        let mut j = vec![0xFF, 0xD8];
-        j.extend(jseg(0xFE, b"first comment"));
-        j.extend([0xFF, 0xFF, 0xFF, 0xD0]); // fill bytes, then a restart marker (no length)
-        j.extend([0xFF, 0x01]); // TEM: no length either
-        j.extend([0xFF, 0xD8]); // another standalone marker in the 0xD0..=0xD8 range
-        // Printable runs of 4+ bytes split at control bytes; a tab stays inside a run.
-        j.extend(jseg(0xE0, b"JFIF\0ab\x01wxyz\0\tp q r\0"));
-        j.extend(jseg(0xE2, b"\x02run one\x03twos\x7Fthree"));
-        j.extend(jseg(0xDB, b"not shown here")); // not COM, not APPn
-        j.extend(jseg(0xFE, b"second"));
-        j.extend([0xFF, 0xD9]); // EOI
-        j.extend(jseg(0xFE, b"after end"));
-        assert_eq!(
-            strings(metadata_text(&j, Kind::Jpeg)),
-            vec![
-                "first comment",
-                "JFIF",
-                "wxyz",
-                "\tp q r",
-                "run one",
-                "twos",
-                "three",
-                "second"
-            ]
-        );
-        // Scan data ends the walk the same way; what follows is not parsed (and not an error).
-        let mut j = vec![0xFF, 0xD8];
-        j.extend(jseg(0xFE, b"kept"));
-        j.extend([0xFF, 0xDA, 0xFF, 0xFE, 0xFF, 0xFF]);
-        assert_eq!(strings(metadata_text(&j, Kind::Jpeg)), vec!["kept"]);
-        // Restart markers sit between segments: the next segment must still be read.
-        for m in [0x01u8, 0xD0, 0xD4, 0xD8] {
-            let mut j = vec![0xFF, 0xD8, 0xFF, m];
-            j.extend(jseg(0xFE, b"after marker"));
+        crate::bounded::run(|| {
+            let strings = |t: Option<Vec<String>>| t.expect("walkable");
+            let mut j = vec![0xFF, 0xD8];
+            j.extend(jseg(0xFE, b"first comment"));
+            j.extend([0xFF, 0xFF, 0xFF, 0xD0]); // fill bytes, then a restart marker (no length)
+            j.extend([0xFF, 0x01]); // TEM: no length either
+            j.extend([0xFF, 0xD8]); // another standalone marker in the 0xD0..=0xD8 range
+            // Printable runs of 4+ bytes split at control bytes; a tab stays inside a run.
+            j.extend(jseg(0xE0, b"JFIF\0ab\x01wxyz\0\tp q r\0"));
+            j.extend(jseg(0xE2, b"\x02run one\x03twos\x7Fthree"));
+            j.extend(jseg(0xDB, b"not shown here")); // not COM, not APPn
+            j.extend(jseg(0xFE, b"second"));
+            j.extend([0xFF, 0xD9]); // EOI
+            j.extend(jseg(0xFE, b"after end"));
             assert_eq!(
                 strings(metadata_text(&j, Kind::Jpeg)),
-                vec!["after marker"],
-                "marker {m:#x}"
+                vec![
+                    "first comment",
+                    "JFIF",
+                    "wxyz",
+                    "\tp q r",
+                    "run one",
+                    "twos",
+                    "three",
+                    "second"
+                ]
             );
-        }
-        // A length of 0 or 1 reads as an empty segment (len.max(2)) and the walk goes on.
-        let mut j = vec![0xFF, 0xD8, 0xFF, 0xFE, 0x00, 0x01];
-        j.extend(jseg(0xFE, b"next"));
-        assert_eq!(strings(metadata_text(&j, Kind::Jpeg)), vec!["", "next"]);
-        // A segment that runs past the end of the file cannot be read.
-        let mut j = vec![0xFF, 0xD8];
-        j.extend(jseg(0xFE, b"cut short"));
-        j.truncate(j.len() - 1);
-        assert!(metadata_text(&j, Kind::Jpeg).is_none());
-        // A byte that is not a marker prefix.
-        assert!(metadata_text(&[0xFF, 0xD8, 0x41, 0x00, 0x00], Kind::Jpeg).is_none());
+            // Scan data ends the walk the same way; what follows is not parsed (and not an error).
+            let mut j = vec![0xFF, 0xD8];
+            j.extend(jseg(0xFE, b"kept"));
+            j.extend([0xFF, 0xDA, 0xFF, 0xFE, 0xFF, 0xFF]);
+            assert_eq!(strings(metadata_text(&j, Kind::Jpeg)), vec!["kept"]);
+            // Restart markers sit between segments: the next segment must still be read.
+            for m in [0x01u8, 0xD0, 0xD4, 0xD8] {
+                let mut j = vec![0xFF, 0xD8, 0xFF, m];
+                j.extend(jseg(0xFE, b"after marker"));
+                assert_eq!(
+                    strings(metadata_text(&j, Kind::Jpeg)),
+                    vec!["after marker"],
+                    "marker {m:#x}"
+                );
+            }
+            // A length of 0 or 1 reads as an empty segment (len.max(2)) and the walk goes on.
+            let mut j = vec![0xFF, 0xD8, 0xFF, 0xFE, 0x00, 0x01];
+            j.extend(jseg(0xFE, b"next"));
+            assert_eq!(strings(metadata_text(&j, Kind::Jpeg)), vec!["", "next"]);
+            // A segment that runs past the end of the file cannot be read.
+            let mut j = vec![0xFF, 0xD8];
+            j.extend(jseg(0xFE, b"cut short"));
+            j.truncate(j.len() - 1);
+            assert!(metadata_text(&j, Kind::Jpeg).is_none());
+            // A byte that is not a marker prefix.
+            assert!(metadata_text(&[0xFF, 0xD8, 0x41, 0x00, 0x00], Kind::Jpeg).is_none());
+        });
     }
 
     #[test]
