@@ -193,7 +193,9 @@ real gate.
      client at the limit (fetch 10 min, test 35 min; TERM, then KILL after
      20 s), and `docker rm -f <name>` then kills the container itself.
 
-   The reader runs nextest with `--retries 0 --no-tests fail`. The job
+   The reader runs nextest with `--retries 0 --no-tests fail` and
+   `--test-threads 8` (D-169: each test is a `docker exec`, so the run waits
+   on Docker more than on the 4 CPUs; the room's limits are unchanged). The job
    copies out only the regular files `list.json` and `junit.xml` from the
    reader's directory, and uploads them as an artifact (kept 1 day). Test
    output in the log sits inside `::stop-commands::` with a fresh token.
