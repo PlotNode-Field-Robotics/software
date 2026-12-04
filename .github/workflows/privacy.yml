@@ -1,8 +1,15 @@
 name: privacy
 
+# One run per purpose (D-169): this is the feedback lane for every pushed
+# branch. It does not run on pull_request: the same commit would be built and
+# tested again, and the judge (DUMONT) does its own privacy scan with main's
+# tools on the PR's diff, commits and text.
 on:
   push:
-  pull_request:
+
+concurrency:
+  group: privacy-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Read-only, no secrets, no pull_request_target.
 permissions: {}
