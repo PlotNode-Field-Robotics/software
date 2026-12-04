@@ -925,6 +925,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn luhn_doubled_digit_boundary_is_ten() {
+        // In the doubled place 5 makes 10, the smallest two-digit value: it loses 9 (to 1).
+        assert!(luhn(&[5, 9]), "1 + 9");
+        assert!(!luhn(&[5, 0]), "1 + 0, not 10 + 0");
+        // 4 makes 8, the largest one-digit value: it is kept.
+        assert!(luhn(&[4, 2]), "8 + 2");
+        assert!(!luhn(&[4, 1]), "8 + 1");
+        // The same boundary through the card rule: eight doubled fives, then eight fours.
+        let fives = ["5350", "5250", "5450", "5152"].concat();
+        assert_eq!(hits(&format!("card {fives}")), vec![ids::CARD]);
+        let off = ["5350", "5250", "5450", "5153"].concat();
+        assert!(hits(&format!("card {off}")).is_empty());
+        let fours = ["4340", "4240", "4440", "4146"].concat();
+        assert_eq!(hits(&format!("card {fours}")), vec![ids::CARD]);
+        let off = ["4340", "4240", "4440", "4147"].concat();
+        assert!(hits(&format!("card {off}")).is_empty());
+    }
 
     #[test]
     fn coords_rejected_after_word_or_dot() {
