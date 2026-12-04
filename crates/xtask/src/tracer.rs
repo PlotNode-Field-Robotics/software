@@ -646,7 +646,7 @@ pub fn not_a_test() {}
             ("flynnos/crates/pdemo/Cargo.toml", product_manifest),
             (
                 "flynnos/crates/pdemo/src/lib.rs",
-                "#[cfg(test)]\nmod tests {\n    /// satisfies: REQ-DEMO-0001 rev 1\n    #[test]\n    fn holds() {}\n}\n",
+                "/// satisfies: REQ-DEMO-0001 rev 1\n#[test]\nfn holds() {}\n",
             ),
             (crate::rustsrc::testattr::LIST, "builtin doc\n"),
         ];
@@ -662,7 +662,7 @@ pub fn not_a_test() {}
         }
         assert_eq!(
             &first[HEADER.len()..],
-            "REQ-DEMO-0001@1 demo tests::linked\nREQ-DEMO-0001@1 pdemo tests::holds\nREQ-DEMO-0002@4 demo tests::linked\nREQ-DEMO-0003@1 demo tests::block_comment\nREQ-DEMO-0004@1 demo tests::attribute_form\n"
+            "REQ-DEMO-0001@1 demo tests::linked\nREQ-DEMO-0001@1 pdemo holds\nREQ-DEMO-0002@4 demo tests::linked\nREQ-DEMO-0003@1 demo tests::block_comment\nREQ-DEMO-0004@1 demo tests::attribute_form\n"
         );
     }
 
