@@ -2503,22 +2503,27 @@ Every requirement the gate tracks is a plain record that a check can read,
 so nothing the owner asked for can be lost or quietly changed.
 ";
 
+/// `ram/HEAD` after that record: seq 0 and its chain hash.
+const RAM_SEED_HEAD: &str =
+    "seq: 0\nhead: 1af7fae6c111263d323ba3e5b10f904c4cd3526e7061aa22cc7344a0e4304b5d\n";
+
 #[test]
 fn ram_check_exit_codes() {
     let d = temp("ram");
     let dir = p(&d, "ram");
     put(&d, "ram/000000-IDEA-TOWER-0001.ram", RAM_SEED_0);
+    put(&d, "ram/HEAD", RAM_SEED_HEAD);
+    // The base tree has no ram/ yet: an empty base.
     let base = p(&d, "base");
     std::fs::create_dir_all(&base).unwrap();
-    let o = xtask(&[
-        "ram-check",
-        "--dir",
-        &dir,
-        "--today",
-        "2026-12-04",
-        "--base-dir",
-        &base,
-    ]);
+    let today = ["--today", "2026-12-04"];
+    let run = |extra: &[&str]| {
+        let mut a = vec!["ram-check"];
+        a.extend(extra);
+        a.extend(today);
+        xtask(&a)
+    };
+    let o = run(&["--dir", &dir, "--base-dir", &base]);
     assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
     assert!(
         o.stdout.contains("ram-check: ok (1 records, 0 deferred)"),
@@ -2532,22 +2537,16 @@ fn ram_check_exit_codes() {
         "{}",
         o.stdout
     );
-    // Without --base-dir the base is empty.
-    let o = xtask(&["ram-check", "--dir", &dir, "--today", "2026-12-04"]);
+    let o = run(&["--dir", &dir, "--genesis"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    let o = run(&["--dir", &dir, "--genesis", "--reverify-all"]);
     assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
     // A base record that the PR removed.
-    put(&d, "base/000000-IDEA-TOWER-0001.ram", RAM_SEED_0);
-    put(&d, "empty/.keep", "");
-    std::fs::remove_file(d.join("empty/.keep")).unwrap();
-    let o = xtask(&[
-        "ram-check",
-        "--dir",
-        &p(&d, "empty"),
-        "--today",
-        "2026-12-04",
-        "--base-dir",
-        &base,
-    ]);
+    put(&d, "base/ram/000000-IDEA-TOWER-0001.ram", RAM_SEED_0);
+    put(&d, "base/ram/HEAD", RAM_SEED_HEAD);
+    let empty = p(&d, "empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let o = run(&["--dir", &empty, "--base-dir", &base]);
     assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
     assert!(
         o.stdout.contains(
@@ -2562,23 +2561,49 @@ fn ram_check_exit_codes() {
         "{}",
         o.stdout
     );
-    // A changed record.
+    // An in-place rewrite: refused against the base, and there is no way to
+    // run without naming a base (or --genesis on purpose).
     put(
         &d,
         "ram/000000-IDEA-TOWER-0001.ram",
         &RAM_SEED_0.replace("quietly", "loudly"),
     );
-    let o = xtask(&["ram-check", "--dir", &dir, "--today", "2026-12-04"]);
+    let o = run(&["--dir", &dir, "--base-dir", &base]);
     assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout
+            .contains("ram-append-only: ram/000000-IDEA-TOWER-0001.ram: a base record was changed"),
+        "{}",
+        o.stdout
+    );
     assert!(o.stdout.contains("ram-text-rev"), "{}", o.stdout);
+    let o = run(&["--dir", &dir]);
+    assert_eq!(o.code, Some(2), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stderr
+            .contains("give exactly one of --base-dir DIR (the base tree) or --genesis"),
+        "{}",
+        o.stderr
+    );
+    let o = run(&["--dir", &dir, "--genesis", "--base-dir", &base]);
+    assert_eq!(o.code, Some(2), "{}{}", o.stdout, o.stderr);
     // Usage errors.
     for args in [
-        vec!["ram-check", "--dir", dir.as_str(), "--today", "2026-13-01"],
-        vec!["ram-check", "--dir", dir.as_str()],
         vec![
             "ram-check",
             "--dir",
             dir.as_str(),
+            "--genesis",
+            "--today",
+            "2026-13-01",
+        ],
+        vec!["ram-check", "--dir", dir.as_str(), "--genesis"],
+        vec!["ram-check", "--genesis", "--today", "2026-12-04"],
+        vec![
+            "ram-check",
+            "--dir",
+            dir.as_str(),
+            "--genesis",
             "--today",
             "2026-12-04",
             "--bogus",
@@ -2588,13 +2613,14 @@ fn ram_check_exit_codes() {
         let o = xtask(&args);
         assert_eq!(o.code, Some(2), "{args:?}: {}{}", o.stdout, o.stderr);
     }
-    // A directory that does not exist is a failed check, not a pass.
-    let o = xtask(&[
-        "ram-check",
-        "--dir",
-        &p(&d, "nope"),
-        "--today",
-        "2026-12-04",
-    ]);
+    // A directory or base tree that does not exist fails the check.
+    let o = run(&["--dir", &p(&d, "nope"), "--genesis"]);
     assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    let o = run(&["--dir", &dir, "--base-dir", &p(&d, "nope")]);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains("the base tree is not a directory"),
+        "{}",
+        o.stdout
+    );
 }
