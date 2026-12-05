@@ -11,8 +11,10 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// Tests run with the package root as the working directory, so paths are
+/// relative to it (no `env!`: that is a test-cfg escape hatch).
 fn root(sub: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(sub)
+    PathBuf::from(sub)
 }
 
 /// A RAM record file: a header with the real `phash` and a zero `prev`.
