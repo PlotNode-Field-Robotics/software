@@ -28,9 +28,14 @@
 //! DISC gains `Store::blob`, the basis becomes the envelope digest itself and
 //! this record goes away; the CARD payload already carries the envelope.
 //!
-//! Not checked here: the RAM chain, the RAM lifecycle rules, and that an
-//! approval file hashes to its envelope. That is `ram-check`'s job on the
-//! gate side; this crate only refuses what it cannot import faithfully.
+//! Not checked here, and verified only by the gate's `xtask ram-check`: the
+//! RAM chain (`prev`), the lifecycle and text rules, the pinned-key signature
+//! on each approval, nonce single use, that the CARD's `approves` equals the
+//! envelope's list, the envelope's created time and expiry, and that an
+//! approval file hashes to its envelope. Importing is therefore safe only for
+//! a tree that already passed `xtask ram-check`; this crate refuses only what
+//! it cannot import faithfully. See docs/ram.md section 3 ("Into DISC" and
+//! "Signed envelopes") for what carries over and for the stand-in basis.
 
 use disc::{append, payload_hash, Ctx, Digest, Draft, Refusal, State};
 use std::collections::{BTreeMap, BTreeSet};
@@ -83,6 +88,8 @@ pub enum ImportError {
     CardUnknown { name: String, card: String },
     /// No `approvals/<envelope>.approval` for a CARD's envelope.
     MissingApproval { envelope: String },
+    /// Two files with the same name in `approvals`.
+    DuplicateApproval { name: String },
     /// DISC refused batch `index` (0 based, in import order).
     Disc { index: usize, refusal: Refusal },
 }
@@ -121,10 +128,10 @@ pub fn stream_of<D: Digest>(d: &D, id: &str) -> u64 {
 fn parse_name(name: &str) -> Option<(u64, &str)> {
     let stem = name.strip_suffix(".ram")?;
     let (seq, id) = stem.split_once('-')?;
-    if seq.len() != 6 || kind_of_id(id).is_none() {
+    if seq.len() != 6 || !seq.bytes().all(|b| b.is_ascii_digit()) || kind_of_id(id).is_none() {
         return None;
     }
-    Some((num(seq)?, id))
+    Some((seq.parse().ok()?, id))
 }
 
 /// The RAM kind an ID's prefix names: `IDEA-...` 1 to `REG-...` 5.
@@ -230,11 +237,15 @@ fn parse_fields(payload: &[u8]) -> Result<Fields, &'static str> {
     let block = s.split_once("\n\n").map_or(s, |(f, _)| f);
     let (mut id, mut card, mut envelope) = (None, None, None);
     for line in block.split('\n') {
-        match line.split_once(": ") {
-            Some(("id", v)) => id = Some(v.to_string()),
-            Some(("card", v)) => card = Some(v.to_string()),
-            Some(("envelope", v)) => envelope = Some(v.to_string()),
-            _ => {}
+        let (slot, v) = match line.split_once(": ") {
+            Some(("id", v)) => (&mut id, v),
+            Some(("card", v)) => (&mut card, v),
+            Some(("envelope", v)) => (&mut envelope, v),
+            _ => continue,
+        };
+        // ram-check refuses a repeated field; so does the import.
+        if slot.replace(v.to_string()).is_some() {
+            return Err("a field is repeated");
         }
     }
     if envelope.as_deref().is_some_and(|e| !is_hex64(e)) {
@@ -258,11 +269,12 @@ pub fn import_batches<D: Digest>(files: &RamFiles, d: &D) -> Result<Vec<Batch>, 
         named.push((seq, id, name, bytes));
     }
     named.sort_by_key(|n| n.0);
-    let approvals: BTreeMap<&str, &[u8]> = files
-        .approvals
-        .iter()
-        .map(|(n, b)| (n.as_str(), b.as_slice()))
-        .collect();
+    let mut approvals: BTreeMap<&str, &[u8]> = BTreeMap::new();
+    for (n, b) in &files.approvals {
+        if approvals.insert(n.as_str(), b.as_slice()).is_some() {
+            return Err(ImportError::DuplicateApproval { name: n.clone() });
+        }
+    }
     let mut envelopes: BTreeMap<String, String> = BTreeMap::new();
     let mut imported: BTreeSet<String> = BTreeSet::new();
     let mut out = Vec::new();

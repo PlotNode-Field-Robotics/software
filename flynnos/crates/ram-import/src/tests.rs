@@ -78,7 +78,10 @@ fn fixture() -> RamFiles {
     read_dirs(&root("fixtures/ram"), &root("fixtures/approvals")).unwrap()
 }
 
-/// The first 263 records of main's own `ram/` (seq 0 to 262).
+/// The first 263 records of main's own `ram/` (seq 0 to 262). The pinned head
+/// below holds only while those files stay as they are: a re-pin, renumbering
+/// or rewrite of the seed records breaks it on purpose, and the vectors must
+/// then be re-derived independently.
 fn seed() -> RamFiles {
     let mut f = read_dirs(&root("../../../ram"), &root("../../../approvals")).unwrap();
     f.records
@@ -122,6 +125,8 @@ fn file_names() {
         Some((12, "REQ-TOWER-0007"))
     );
     assert_eq!(parse_name("000000-IDEA-A-1.ram"), Some((0, "IDEA-A-1")));
+    assert_eq!(parse_name("000262-REG-A-1.ram"), Some((262, "REG-A-1")));
+    assert_eq!(parse_name("999999-REG-A-1.ram"), Some((999_999, "REG-A-1")));
     for bad in [
         "00012-REQ-TOWER-0007.ram",
         "0000012-REQ-TOWER-0007.ram",
@@ -129,6 +134,8 @@ fn file_names() {
         "000012-REQ-TOWER-0007",
         "000012-XYZ-TOWER-0007.ram",
         "00001a-REQ-TOWER-0007.ram",
+        "+00012-REQ-TOWER-0007.ram",
+        "-00012-REQ-TOWER-0007.ram",
         "000012REQ-TOWER-0007.ram",
         "HEAD",
     ] {
@@ -527,6 +534,35 @@ fn the_seed_records_import_to_the_expected_head() {
         .records()
         .iter()
         .all(|r| r.header.label <= 1 && r.header.basis.is_none()));
+}
+
+#[test]
+fn repeated_fields_and_duplicate_approvals_are_refused() {
+    for p in [
+        "id: IDEA-T-0001\nid: IDEA-T-0001\nop: propose\n",
+        "id: REQ-T-0001\ncard: CARD-T-0001\ncard: CARD-T-0001\n",
+        &format!("id: CARD-T-0001\nenvelope: {ENV_A}\nenvelope: {ENV_A}\n"),
+    ] {
+        assert_eq!(
+            parse_fields(p.as_bytes()),
+            Err("a field is repeated"),
+            "{p}"
+        );
+    }
+    let mut f = files(
+        vec![card(0, 1, ENV_A)],
+        vec![approval(ENV_A), approval(ENV_A)],
+    );
+    assert_eq!(
+        err(&f),
+        ImportError::DuplicateApproval {
+            name: format!("{ENV_A}.approval")
+        }
+    );
+    f.approvals[1].1 = b"other".to_vec();
+    assert!(matches!(err(&f), ImportError::DuplicateApproval { .. }));
+    f.approvals.pop();
+    assert!(import_batches(&f, &D).is_ok());
 }
 
 #[test]
