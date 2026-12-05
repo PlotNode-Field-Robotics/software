@@ -77,6 +77,19 @@ from anyone. `flynn sign` signs only the MIRACLE, and `flynn card` is for inspec
 (NOT FOR APPROVAL). See `docs/gate.md`, "FLYNN KEY guard cards", for the commands
 and what the judge checks.
 
+A QUORRA round is answered with `flynn quorra answer <round file> --key <FLYNN key>.pub`
+(issue #121). It checks the round file against the corpus beside it (every card and
+approval must re-hash to what the file names), shows one screen: one letter per card,
+Batch A already accepted, Batch B accepted unless you type its numbers. "Neither" asks
+for one line. Enter shows the exact text Touch ID signs with its CODE PHRASE; type `sign`
+to sign. Only a fingerprint of a "neither" line is signed: its SHA-256 with a random
+32-byte secret salt made for that line (the nonce and card are public, so they alone
+would not stop a guess at a short line). The line and its salt are saved together, owner-only
+(directory 0700, file 0600), in `~/.flynn/lora-notes/` on the Mac, never in a repository.
+The signed question text also covers the rule's wording (a `rule-sha256` line). The envelope
+is written only after it is signed, never over an existing `--out` or beside an old `.sig`,
+and a session left open for more than 30 minutes is refused (its `created` is its start).
+
 Rules for the FLYNN KEY:
 - **Never load it into ssh-agent** (`ssh-add -K -S ...`) and never use it for SSH logins.
   `flynn sign` uses the key stub file directly, so each use prompts Touch ID.

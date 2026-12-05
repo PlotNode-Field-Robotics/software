@@ -178,7 +178,9 @@ fn e6_runs_and_a_seeded_round() {
     });
     let spots = spot_cards(&c, &agreed);
     let r = plan(&items, &rs, &spots, &Options::new(&digest)).unwrap();
-    // 4 disputes + 1 spot check, then 1 + 1. Picks worked out outside Rust.
+    // 4 disputes + 1 spot check, then 1 + 1. Picks worked out outside Rust
+    // (the spot order ranks sha256(seed, situation), and a situation now
+    // covers the rule text).
     let ids: Vec<Vec<&str>> = r.iter().map(card_ids).collect();
     assert_eq!(
         ids,
@@ -188,9 +190,9 @@ fn e6_runs_and_a_seeded_round() {
                 "REQ-2.2.05",
                 "REQ-2.2.06",
                 "REQ-3.3.07",
-                "REQ-5.5.05"
+                "REQ-3.3.04"
             ],
-            vec!["REQ-5.5.10", "REQ-1.1.08"],
+            vec!["REQ-5.5.10", "REQ-4.4.06"],
         ]
     );
     assert_eq!(r[0].approves, vec![req4]);
@@ -219,7 +221,8 @@ fn e6_card_for_3_07() {
     let q = &c.reqs[2];
     let sc = q.scenarios.iter().find(|s| s.id == "3.07").unwrap();
     let pt = format!(
-        "bits-probe/1\nreq REQ-3\nscenario 3.07\nscenario-sha256 {}\n",
+        "bits-probe/2\nreq REQ-3\nrule-sha256 {}\nscenario 3.07\nscenario-sha256 {}\n",
+        sha256_hex(q.text.as_bytes()),
         sha256_hex(sc.text.as_bytes())
     );
     assert_eq!(k.probe_text, pt);
@@ -256,7 +259,7 @@ fn e6_card_for_3_07() {
 #[test]
 fn constants() {
     assert_eq!(FORMAT, "quorra-corpus/1");
-    assert_eq!(PROBE_FORMAT, "bits-probe/1");
+    assert_eq!(PROBE_FORMAT, "bits-probe/2");
     assert_eq!(MIN_FORMALISERS, 3);
     assert_eq!(QUESTIONS_PER_ROUND, 5);
     assert_eq!(NEITHER, "neither");
@@ -968,7 +971,11 @@ fn searched_cards_show_the_probe() {
     let cards = dispute_cards(&c, &ds);
     assert_eq!(cards.len(), 4);
     let k = &cards[2];
-    let pt = "bits-probe/1\nreq REQ-P\nstart actor=agent\ncommand add-permission\n";
+    let pt = format!(
+        "bits-probe/2\nreq REQ-P\nrule-sha256 {}\nstart actor=agent\ncommand add-permission\n",
+        sha256_hex(c.reqs[0].text.as_bytes())
+    );
+    let pt = pt.as_str();
     assert_eq!(k.probe_text, pt);
     assert_eq!(k.situation, sha256_tag(pt.as_bytes()));
     assert_eq!(k.id, format!("REQ-P.p{}", &sha256_hex(pt.as_bytes())[..10]));
@@ -993,7 +1000,11 @@ fn searched_cards_show_the_probe() {
         spot[0].choices,
         v(&["needs-key", "no-approval", "refuse", NEITHER])
     );
-    let pt0 = "bits-probe/1\nreq REQ-P\n";
+    let pt0 = format!(
+        "bits-probe/2\nreq REQ-P\nrule-sha256 {}\n",
+        sha256_hex(c.reqs[0].text.as_bytes())
+    );
+    let pt0 = pt0.as_str();
     assert_eq!(spot[0].probe_text, pt0);
     assert_eq!(
         spot[0].text,
@@ -1022,11 +1033,15 @@ fn card_with_scenario_and_probe() {
         CardKind::Dispute,
     );
     let pt = format!(
-        "bits-probe/1\nreq REQ-1\nscenario 1.01\nscenario-sha256 {}\nstart j=w\nstart k=v\ncommand c\nfault f\nfault g\n",
+        "bits-probe/2\nreq REQ-1\nrule-sha256 {}\nscenario 1.01\nscenario-sha256 {}\nstart j=w\nstart k=v\ncommand c\nfault f\nfault g\n",
+        sha256_hex(q.text.as_bytes()),
         sha256_hex(sc.text.as_bytes())
     );
     assert_eq!(k.probe_text, pt);
-    assert_eq!(render::probe_text("REQ-1", Some(sc), &sc.probe), pt);
+    assert_eq!(
+        render::probe_text("REQ-1", &q.text, Some(sc), &sc.probe),
+        pt
+    );
     assert_eq!(k.id, "REQ-1.1.01");
     assert_eq!(k.choices, v(&["a", "b", NEITHER]));
     assert!(k.text.contains(&format!(
@@ -1072,7 +1087,7 @@ fn mk_card(id: &str) -> Card {
         id: id.into(),
         req: id.split('.').next().unwrap().into(),
         kind: CardKind::Dispute,
-        probe_text: format!("bits-probe/1\nreq {id}\n"),
+        probe_text: format!("bits-probe/2\nreq {id}\n"),
         situation: sha256_tag(id.as_bytes()),
         choices: v(&["x", "y", NEITHER]),
         text: String::new(),
@@ -1318,11 +1333,13 @@ fn veto_and_answers() {
                 card: "REQ-T-0009.a".into(),
                 situation: sha256_tag(b"REQ-T-0009.a"),
                 choice: NEITHER.into(),
+                note_sha256: None,
             },
             Answer {
                 card: "REQ-T-0009.b".into(),
                 situation: sha256_tag(b"REQ-T-0009.b"),
                 choice: "y".into(),
+                note_sha256: None,
             },
         ]
     );
@@ -1352,6 +1369,7 @@ fn contradiction_check() {
         card: card.into(),
         situation: sit.into(),
         choice: ch.into(),
+        note_sha256: None,
     };
     let all = vec![
         a("c1", "sha256:2", "x"),
@@ -1516,4 +1534,33 @@ fn plan_spot_checks() {
         plan(&items, &runs, &[spot("REQ-T-0003.a")], &o).unwrap_err(),
         "duplicate card REQ-T-0003.a"
     );
+}
+
+/// The signed situation covers the rule's wording (review finding): one
+/// changed character of the rule text is another situation, so a signature
+/// cannot be carried over to a card that says something else.
+#[test]
+fn the_rule_wording_is_part_of_the_signed_situation() {
+    // Golden: sha256("abc"), known independently.
+    assert_eq!(
+        render::probe_text("R", "abc", None, &Probe::default()),
+        "bits-probe/2\nreq R\nrule-sha256 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n"
+    );
+    let c = e6();
+    let q = &c.reqs[0];
+    let sc = &q.scenarios[0];
+    let k = card(q, Some(sc), &sc.probe, v(&["a", "b"]), CardKind::Dispute);
+    assert!(k.probe_text.contains(&format!(
+        "\nrule-sha256 {}\n",
+        sha256_hex(q.text.as_bytes())
+    )));
+    let mut q2 = q.clone();
+    q2.text.push('.');
+    let k2 = card(&q2, Some(sc), &sc.probe, v(&["a", "b"]), CardKind::Dispute);
+    assert_ne!(k2.probe_text, k.probe_text);
+    assert_ne!(k2.situation, k.situation);
+    assert_eq!(k2.id, k.id, "a scenario card keeps its id");
+    // The rule line sits right after the requirement id, before the scenario.
+    let lines: Vec<&str> = k.probe_text.lines().collect();
+    assert!(lines[2].starts_with("rule-sha256 ") && lines[3].starts_with("scenario "));
 }

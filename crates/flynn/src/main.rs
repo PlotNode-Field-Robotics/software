@@ -4,6 +4,7 @@
 use flynn::approval::{self, Envelope};
 use flynn::git::Git;
 use flynn::manifest::{self, DEFAULT_TTL, MAX_TTL, Manifest, NAMESPACE};
+use flynn::quorra::ui;
 use flynn::signers::AllowedSigners;
 use flynn::{approve, card, comment, miracle, sign, util};
 use std::collections::BTreeMap;
@@ -31,7 +32,14 @@ const USAGE: &str = "usage: flynn <command>
   miracle [--repo .] [--flynn-pub KEY.pub] [--portal-repo OWNER/NAME]
                                     write locks/miracle.toml
   verify-miracle --flynn-key-fp SHA256:... [--repo .]
-                                    MIRACLE check (as the judge runs it, at HEAD)";
+                                    MIRACLE check (as the judge runs it, at HEAD)
+  quorra answer ROUND.json --key KEY.pub [--corpus FILE] [--out FILE] [--expires-hours 72]
+          [--notes-dir DIR]         corpus default: corpus.json beside ROUND.json;
+                                    answer a QUORRA round on one screen, review the exact
+                                    signed text, sign it with Touch ID; \"neither\" lines are
+                                    saved only to DIR (default ~/.flynn/lora-notes, mode 0700)
+                                    with their secret salts; an existing --out or --out.sig
+                                    is refused; a session older than 30 minutes is refused";
 
 enum Fail {
     Usage(String),
@@ -266,6 +274,50 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 );
             }
         }
+        "quorra" => {
+            let a = args(
+                raw,
+                &["key", "corpus", "out", "expires-hours", "notes-dir"],
+                2,
+            )?;
+            if a.pos[0] != "answer" {
+                return Err(Fail::Usage(
+                    "quorra: the subcommand is `answer ROUND.json`".into(),
+                ));
+            }
+            let ttl = ttl(&a)?;
+            let key = PathBuf::from(a.get("key")?);
+            let rules = ui::Rules::RECOMMENDED;
+            let corpus = match a.opts.get("corpus") {
+                Some(c) => PathBuf::from(c),
+                None => ui::default_corpus(Path::new(&a.pos[1])),
+            };
+            let loaded =
+                ui::Loaded::parse(&read(&a.pos[1])?, &read(&corpus.to_string_lossy())?, &rules)?;
+            let signer = miracle::flynn_fingerprint(&read(&pub_path(&key).to_string_lossy())?)?;
+            let home = std::env::var("HOME").ok();
+            let notes_dir = match a.opts.get("notes-dir") {
+                Some(d) => PathBuf::from(d),
+                None => ui::default_notes_dir(home.as_deref())
+                    .ok_or("no home directory: give --notes-dir".to_string())?,
+            };
+            let default_out = format!("quorra-round-{}.json", loaded.round.number);
+            let out = PathBuf::from(a.get_or("out", &default_out));
+            // Fail before drawing anything if there is no terminal.
+            let tty = approve::open_tty()?;
+            let sign_as = ui::SignAs {
+                signer,
+                created: util::now_unix()?,
+                ttl,
+                nonce: util::random_nonce()?,
+            };
+            let mut s = ui::Session::new(loaded, rules, sign_as);
+            let outcome = ui::run(&mut s, &mut std::io::BufReader::new(&tty), &mut &tty)?;
+            let ui::Outcome::Sign(env, notes) = outcome else {
+                return Err(Fail::Check("quit; nothing signed".into()));
+            };
+            quorra_sign(&env, &notes, &key, &out, &notes_dir, util::now_unix()?)?;
+        }
         "verify-miracle" => {
             let a = args(raw, &["flynn-key-fp", "repo"], 0)?;
             let repo = a.get_or("repo", ".");
@@ -412,6 +464,100 @@ fn approve_in(
         util::escape(&sig)
     );
     Ok(())
+}
+
+/// Sign the envelope the review screen drew (in memory, on stdin), then
+/// save the "neither" lines for LORA. `now`: Unix seconds; a session older
+/// than [`ui::SESSION_MAX_SECS`] is refused (its `created` is its start).
+/// Nothing is written until the checks pass: an existing `out` or `out.sig`
+/// is refused untouched, the signature file is kept only if it verifies, and
+/// the envelope is written (never over a file) only after that, so a new
+/// envelope is never left beside an old signature.
+fn quorra_sign(
+    env: &Envelope,
+    notes: &[ui::Note],
+    key: &Path,
+    out: &Path,
+    notes_dir: &Path,
+    now: i64,
+) -> Result<(), Fail> {
+    quorra_sign_with(env, notes, out, notes_dir, now, |text, sig| {
+        sign_text(text, approval::NAMESPACE, key, sig)
+    })
+}
+
+/// [`quorra_sign`] with the signer given: `sign(text, sig_path)` must write
+/// `sig_path` only if the signature verifies.
+fn quorra_sign_with(
+    env: &Envelope,
+    notes: &[ui::Note],
+    out: &Path,
+    notes_dir: &Path,
+    now: i64,
+    sign: impl FnOnce(&str, &Path) -> Result<(), Fail>,
+) -> Result<(), Fail> {
+    use std::io::Write;
+    ui::session_fresh(util::parse_utc(&env.created)?, now)?;
+    let text = env.to_canonical();
+    let shown = util::escape(&out.display().to_string());
+    let sig = PathBuf::from(format!("{}.sig", out.display()));
+    for p in [out, sig.as_path()] {
+        if p.symlink_metadata().is_ok() {
+            return Err(Fail::Check(format!(
+                "{}: already exists; give another --out or move it away",
+                util::escape(&p.display().to_string())
+            )));
+        }
+    }
+    sign(&text, &sig)?;
+    let wrote = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(out)
+        .and_then(|mut f| f.write_all(text.as_bytes()));
+    if let Err(e) = wrote {
+        let _ = std::fs::remove_file(&sig);
+        return Err(Fail::Check(format!("{shown}: {e}")));
+    }
+    let digest = approval::answer::envelope_digest(text.as_bytes());
+    if let Some(p) = save_notes(notes_dir, &digest, &ui::notes_file(env, notes))? {
+        println!(
+            "saved your line(s) for LORA (this Mac only): {}",
+            util::escape(&p.display().to_string())
+        );
+    }
+    println!(
+        "next: flynn comment {shown} {} > {}/{}",
+        util::escape(&sig.display().to_string()),
+        approval::answer::STORE_DIR,
+        approval::answer::store_name(&digest)
+    );
+    Ok(())
+}
+
+/// Write the notes file `text` (owner-only, mode 0600) as `<digest>.notes`
+/// in `dir`, creating `dir` (mode 0700). Nothing when `text` is empty. Never overwrites.
+fn save_notes(dir: &Path, digest: &str, text: &str) -> Result<Option<PathBuf>, String> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let shown = |p: &Path| util::escape(&p.display().to_string());
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| format!("{}: {e}", shown(dir)))?;
+    let p = ui::notes_path(dir, digest);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&p)
+        .and_then(|mut f| f.write_all(text.as_bytes()))
+        .map_err(|e| format!("{}: {e}", shown(&p)))?;
+    Ok(Some(p))
 }
 
 /// `flynn sign`: Touch ID signature of a MIRACLE (`locks/miracle.toml`)
@@ -701,5 +847,255 @@ mod signing_tests {
             signature(out(0, b"\xff\xfe")),
             Err("ssh-keygen output is not text".to_string())
         );
+    }
+}
+
+/// `flynn quorra answer`: what runs before the screen, and after it.
+#[cfg(test)]
+mod quorra_tests {
+    use super::*;
+    use flynn_testkit::tempdir;
+
+    const ROUND: &str = include_str!("../tests/fixtures/quorra/round.json");
+    const CORPUS: &str = include_str!("../tests/fixtures/quorra/round-corpus.json");
+
+    fn raw(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn usage(r: Result<(), Fail>) -> String {
+        match r {
+            Err(Fail::Usage(m)) => m,
+            Err(Fail::Check(m)) => panic!("expected a usage error, got a check failure: {m}"),
+            Ok(()) => panic!("expected a usage error, got success"),
+        }
+    }
+
+    /// Unwrap a success (`Fail` has no `Debug`).
+    fn ok(r: Result<(), Fail>) {
+        if let Err(Fail::Check(m) | Fail::Usage(m)) = r {
+            panic!("expected success, got: {m}");
+        }
+    }
+
+    fn check(r: Result<(), Fail>) -> String {
+        match r {
+            Err(Fail::Check(m)) => m,
+            Err(Fail::Usage(m)) => panic!("expected a check failure, got a usage error: {m}"),
+            Ok(()) => panic!("expected a check failure, got success"),
+        }
+    }
+
+    #[test]
+    fn quorra_answer_checks_everything_before_the_terminal() {
+        let d = tempdir("quorra-answer");
+        let round = d.join("round-2.json");
+        std::fs::write(&round, ROUND).unwrap();
+        let r = round.display().to_string();
+        let key = d.join("k").display().to_string();
+        assert_eq!(
+            usage(run("quorra", &raw(&["ask", &r, "--key", &key]))),
+            "quorra: the subcommand is `answer ROUND.json`"
+        );
+        assert_eq!(usage(run("quorra", &raw(&["answer", &r]))), "missing --key");
+        assert_eq!(
+            usage(run(
+                "quorra",
+                &raw(&["answer", &r, "--key", &key, "--expires-hours", "0"])
+            )),
+            format!("--expires-hours must be 1..={}", MAX_TTL / 3600)
+        );
+        // No corpus beside the round file.
+        let e = check(run("quorra", &raw(&["answer", &r, "--key", &key])));
+        assert!(
+            e.starts_with(&format!("{}: ", d.join("corpus.json").display())),
+            "{e}"
+        );
+        // The wrong corpus.
+        std::fs::write(d.join("corpus.json"), format!("{CORPUS} ")).unwrap();
+        let e = check(run("quorra", &raw(&["answer", &r, "--key", &key])));
+        assert_eq!(
+            e,
+            "the corpus file is not the one this round was planned on"
+        );
+        // The right corpus named with --corpus; then the key is read.
+        let c = d.join("other.json");
+        std::fs::write(&c, CORPUS).unwrap();
+        let c = c.display().to_string();
+        let e = check(run(
+            "quorra",
+            &raw(&["answer", &r, "--corpus", &c, "--key", &key]),
+        ));
+        assert!(e.starts_with(&format!("{key}.pub: ")), "{e}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn notes_are_saved_owner_only_and_never_overwritten() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempdir("quorra-notes");
+        let dir = d.join("lora").join("notes");
+        assert_eq!(save_notes(&dir, "ab", ""), Ok(None));
+        assert!(!dir.exists(), "nothing to save, nothing made");
+        let p = save_notes(&dir, "ab", "quorra-notes/1\n").unwrap().unwrap();
+        assert_eq!(p, dir.join("ab.notes"));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "quorra-notes/1\n");
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        // The directory (and the one above it, made on the way) is owner-only.
+        for q in [&dir, dir.parent().unwrap()] {
+            let m = std::fs::metadata(q).unwrap().permissions().mode() & 0o777;
+            assert_eq!(m, 0o700, "{}", q.display());
+        }
+        let e = save_notes(&dir, "ab", "other\n").unwrap_err();
+        assert!(e.starts_with(&format!("{}: ", p.display())), "{e}");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "quorra-notes/1\n");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    const NOW: i64 = 1_796_119_300;
+
+    /// A finished session: one "neither" line, ready to sign.
+    fn signed_session() -> (Envelope, Vec<ui::Note>) {
+        let rules = ui::Rules::RECOMMENDED;
+        let l = ui::Loaded::parse(ROUND, CORPUS, &rules).unwrap();
+        let mut s = ui::Session::new(
+            l,
+            rules,
+            ui::SignAs {
+                signer: format!("SHA256:{}", "A".repeat(43)),
+                created: 1_796_119_200,
+                ttl: 3600,
+                nonce: "5a".repeat(16),
+            },
+        );
+        for line in ["AN", "a line", "", "sign"] {
+            s.apply(line).unwrap();
+        }
+        (s.outcome().unwrap().clone(), s.notes())
+    }
+
+    /// A signer that writes the signature file, as ssh-keygen does once the
+    /// signature verified.
+    fn fake_sig(_: &str, sig: &Path) -> Result<(), Fail> {
+        std::fs::write(sig, "SIG").map_err(|e| Fail::Check(e.to_string()))
+    }
+
+    #[test]
+    fn the_envelope_is_written_only_after_it_is_signed_and_never_over_a_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempdir("quorra-sign-ok");
+        let (env, notes) = signed_session();
+        let (out, nd) = (d.join("round.json"), d.join("lora"));
+        let sig = d.join("round.json.sig");
+        let seen = std::cell::RefCell::new(String::new());
+        ok(quorra_sign_with(&env, &notes, &out, &nd, NOW, |t, p| {
+            // At signing time nothing is on disk yet.
+            assert!(!out.exists() && !p.exists());
+            *seen.borrow_mut() = t.to_string();
+            fake_sig(t, p)
+        }));
+        assert_eq!(*seen.borrow(), env.to_canonical());
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), env.to_canonical());
+        assert_eq!(std::fs::read_to_string(&sig).unwrap(), "SIG");
+        let digest = approval::answer::envelope_digest(env.to_canonical().as_bytes());
+        let n = std::fs::read_to_string(ui::notes_path(&nd, &digest)).unwrap();
+        assert!(n.contains(&format!("salt {}\n", notes[0].salt)), "{n}");
+        let m = std::fs::metadata(&nd).unwrap().permissions().mode() & 0o777;
+        assert_eq!(m, 0o700);
+        // A second run to the same --out is refused and changes nothing.
+        let never = |_: &str, _: &Path| -> Result<(), Fail> { panic!("must not sign") };
+        let e = check(quorra_sign_with(&env, &notes, &out, &nd, NOW, never));
+        assert!(
+            e.ends_with("already exists; give another --out or move it away"),
+            "{e}"
+        );
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), env.to_canonical());
+        assert_eq!(std::fs::read_to_string(&sig).unwrap(), "SIG");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_old_signature_is_never_left_beside_a_new_envelope() {
+        let d = tempdir("quorra-sign-old");
+        let (env, notes) = signed_session();
+        let (out, nd) = (d.join("round.json"), d.join("lora"));
+        // Only an old .sig is there: refused, and it is kept as it was.
+        std::fs::write(d.join("round.json.sig"), "OLD").unwrap();
+        let never = |_: &str, _: &Path| -> Result<(), Fail> { panic!("must not sign") };
+        let e = check(quorra_sign_with(&env, &notes, &out, &nd, NOW, never));
+        assert!(e.contains("round.json.sig: already exists"), "{e}");
+        assert!(!out.exists() && !nd.exists());
+        assert_eq!(
+            std::fs::read_to_string(d.join("round.json.sig")).unwrap(),
+            "OLD"
+        );
+        // A signer that fails leaves nothing behind.
+        std::fs::remove_file(d.join("round.json.sig")).unwrap();
+        let fail = |_: &str, _: &Path| -> Result<(), Fail> { Err(Fail::Check("no touch".into())) };
+        let e = check(quorra_sign_with(&env, &notes, &out, &nd, NOW, fail));
+        assert_eq!(e, "no touch");
+        assert!(!out.exists() && !nd.exists());
+        assert!(!d.join("round.json.sig").exists());
+        // The file appears while the owner is at Touch ID: the envelope is not
+        // written over it, and the new signature is taken back.
+        let e = check(quorra_sign_with(&env, &notes, &out, &nd, NOW, |t, p| {
+            std::fs::write(&out, "RACE").unwrap();
+            fake_sig(t, p)
+        }));
+        assert!(e.starts_with(&format!("{}: ", out.display())), "{e}");
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "RACE");
+        assert!(!d.join("round.json.sig").exists());
+        assert!(!nd.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_session_left_open_too_long_is_not_signed() {
+        let d = tempdir("quorra-sign-age");
+        let (env, notes) = signed_session();
+        let (out, nd) = (d.join("round.json"), d.join("lora"));
+        let never = |_: &str, _: &Path| -> Result<(), Fail> { panic!("must not sign") };
+        let e = check(quorra_sign_with(
+            &env,
+            &notes,
+            &out,
+            &nd,
+            1_796_119_200 + ui::SESSION_MAX_SECS + 1,
+            never,
+        ));
+        assert!(
+            e.starts_with("this session is older than 30 minutes"),
+            "{e}"
+        );
+        assert!(!out.exists() && !nd.exists());
+        // At the limit it still signs.
+        ok(quorra_sign_with(
+            &env,
+            &notes,
+            &out,
+            &nd,
+            1_796_119_200 + ui::SESSION_MAX_SECS,
+            fake_sig,
+        ));
+        assert!(out.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn nothing_is_saved_for_lora_unless_the_signature_was_made() {
+        let d = tempdir("quorra-sign");
+        let (env, notes) = signed_session();
+        let (out, nd) = (d.join("round.json"), d.join("notes"));
+        // No signing key here: signing fails, and nothing at all is written.
+        let r = quorra_sign(&env, &notes, &d.join("no-key"), &out, &nd, NOW);
+        assert!(!check(r).is_empty());
+        assert!(
+            !out.exists(),
+            "the envelope is not written before it is signed"
+        );
+        assert!(!d.join("round.json.sig").exists());
+        assert!(!nd.exists(), "the line is saved only after signing");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

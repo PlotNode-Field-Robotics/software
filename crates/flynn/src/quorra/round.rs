@@ -272,6 +272,7 @@ pub fn answers(r: &Round, choices: &BTreeMap<String, String>) -> Result<Vec<Answ
                 card: c.id.clone(),
                 situation: c.situation.clone(),
                 choice: ch.clone(),
+                note_sha256: None,
             }),
             Some(_) => return Err(format!("{}: not one of the choices", c.id)),
             None => return Err(format!("{}: no answer", c.id)),

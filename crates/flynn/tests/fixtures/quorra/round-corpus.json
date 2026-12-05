@@ -1,0 +1,107 @@
+{
+  "format": "quorra-corpus/1",
+  "reqs": [
+    {
+      "id": "REQ-T-0101",
+      "text": "Removing a permission from a plugin needs the owner key.",
+      "labels": [
+        "needs-key",
+        "no-approval"
+      ],
+      "scenarios": [
+        {
+          "id": "s1",
+          "text": "One change removes a plugin permission and adds another to the same plugin."
+        }
+      ]
+    },
+    {
+      "id": "REQ-T-0102",
+      "text": "A failed update rolls back to the last good version.",
+      "labels": [
+        "retry",
+        "roll-back",
+        "stop"
+      ],
+      "space": {
+        "start": {
+          "power": [
+            "off",
+            "on"
+          ]
+        },
+        "commands": [
+          "update",
+          "fail"
+        ],
+        "faults": [
+          "disk-full"
+        ],
+        "max_commands": 2
+      }
+    }
+  ],
+  "readings": [
+    {
+      "formaliser": "A",
+      "contrarian": false,
+      "labels": {
+        "s1": "needs-key"
+      },
+      "models": {
+        "REQ-T-0102": {
+          "rules": [
+            {
+              "when": [
+                "do:fail"
+              ],
+              "then": "roll-back"
+            }
+          ],
+          "default": "stop"
+        }
+      }
+    },
+    {
+      "formaliser": "B",
+      "contrarian": false,
+      "labels": {
+        "s1": "needs-key"
+      },
+      "models": {
+        "REQ-T-0102": {
+          "rules": [
+            {
+              "when": [
+                "fault:disk-full"
+              ],
+              "then": "stop"
+            }
+          ],
+          "default": "retry"
+        }
+      }
+    },
+    {
+      "formaliser": "C",
+      "contrarian": true,
+      "labels": {
+        "s1": "no-approval"
+      },
+      "models": {
+        "REQ-T-0102": {
+          "rules": [
+            {
+              "when": [
+                "power=on",
+                "do:fail"
+              ],
+              "then": "retry"
+            }
+          ],
+          "default": "roll-back"
+        }
+      }
+    }
+  ]
+}

@@ -12,13 +12,16 @@
 //!   verifier ([`super::verify::verify`]) with what the RAM states: kind
 //!   `answer`, scope [`SOFTWARE_SCOPE`], no rule-set fingerprints, and an
 //!   `approves` list equal to the CARD's.
+//! - Notes: a "neither" answer may carry `note-sha256` ([`note_sha256`]),
+//!   the salted hash of the owner's one line; the line and its secret salt
+//!   stay on the Mac.
 //! - Storage: a signed envelope lives in `approvals/<digest>.approval`
 //!   ([`store_name`]), in the PR-comment form of [`super::card`]; `digest`
 //!   is the CARD's `envelope`, [`envelope_digest`] of the signed bytes.
 
 use super::verify::{Approved, PinnedKeys, Refusal, Want, verify};
 use super::{Envelope, Kind, SOFTWARE_SCOPE, What, phrase};
-use crate::util::{is_hex, is_sha256_tag, sha256_hex};
+use crate::util::{is_hex, is_sha256_tag, sha256_hex, sha256_tag};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -45,6 +48,59 @@ pub struct Answer {
     pub situation: String,
     /// The chosen answer.
     pub choice: String,
+    /// Only on a [`NOTE_CHOICE`] answer, and optional (absent = no field, so
+    /// an envelope without notes keeps its bytes): [`note_sha256`] of the one
+    /// line the owner typed. The line itself stays on the Mac (LORA); the
+    /// signed bytes commit to it. The hash is salted with a random secret
+    /// kept only on the Mac (the nonce and card are public, so they alone
+    /// would not stop a guess at a short line; the secret salt does).
+    #[serde(
+        rename = "note-sha256",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub note_sha256: Option<String>,
+}
+
+/// The answer that may carry a note: "none of these, here is what I mean".
+pub const NOTE_CHOICE: &str = crate::quorra::NEITHER;
+/// Longest note line, in characters (printable ASCII only).
+pub const NOTE_MAX: usize = 200;
+/// The domain tag of [`note_sha256`].
+pub const NOTE_FORMAT: &str = "quorra-note/2";
+/// A note salt: 64 lowercase hex characters (32 random bytes).
+pub fn is_salt(s: &str) -> bool {
+    is_hex(s, 64)
+}
+
+/// A note line the owner may type: 1 to [`NOTE_MAX`] printable ASCII
+/// characters, not blank (nothing a terminal could act on, one line).
+pub fn is_note(s: &str) -> bool {
+    !s.trim().is_empty() && s.len() <= NOTE_MAX && super::is_printable(s)
+}
+
+/// `sha256:` of `quorra-note/2 LF nonce LF card LF salt LF note LF`: the
+/// note hash of `note` on `card` in the envelope with `nonce`. `salt` is a
+/// random secret ([`is_salt`]) kept only in the owner's notes file beside the
+/// line; the nonce and card are public, so without the salt the hash cannot
+/// be used to test guesses at the line. Whoever holds the notes file (LORA)
+/// can recompute it.
+pub fn note_sha256(nonce: &str, card: &str, salt: &str, note: &str) -> String {
+    sha256_tag(format!("{NOTE_FORMAT}\n{nonce}\n{card}\n{salt}\n{note}\n").as_bytes())
+}
+
+/// Does `note`, with its `salt`, match the note hash on `card` in `e`?
+/// False for a malformed salt, a card with no answer, or no note hash.
+pub fn note_matches(e: &Envelope, card: &str, salt: &str, note: &str) -> bool {
+    is_salt(salt)
+        && e.what
+            .answers
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .find(|a| a.card == card)
+            .and_then(|a| a.note_sha256.as_deref())
+            == Some(note_sha256(&e.nonce, card, salt, note).as_str())
 }
 
 /// 1 to `max` characters of `[A-Za-z0-9._-]`.
@@ -91,9 +147,14 @@ pub fn validate(answers: &[Answer], approves: &[String]) -> Result<(), String> {
         return Err("what.answers must be sorted by card with no duplicates".into());
     }
     for a in answers {
+        let note_ok = match &a.note_sha256 {
+            None => true,
+            Some(n) => a.choice == NOTE_CHOICE && is_sha256_tag(n),
+        };
         if !is_token(&a.card, TOKEN_MAX)
             || !is_sha256_tag(&a.situation)
             || !is_token(&a.choice, TOKEN_MAX)
+            || !note_ok
         {
             return Err(format!(
                 "bad answer for card {:?}",
@@ -200,6 +261,9 @@ pub fn render(e: &Envelope) -> Result<String, String> {
             "  {}: {}  (situation {})\n",
             a.card, a.choice, a.situation
         ));
+        if let Some(n) = &a.note_sha256 {
+            s.push_str(&format!("    note {n}  (your line is kept on this Mac)\n"));
+        }
     }
     s.push_str(&format!(
         "APPROVES     {} (accepted as one list)\n",

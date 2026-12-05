@@ -132,6 +132,19 @@ pub fn random_nonce() -> Result<String, String> {
     Ok(hex(&buf))
 }
 
+/// 32 random bytes from the OS as 64 hex: a secret salt.
+pub fn random_salt() -> Result<String, String> {
+    use std::io::Read;
+    let mut buf = [0u8; 32];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut buf))
+        .map_err(|e| format!("cannot read /dev/urandom: {e}"))?;
+    if buf.iter().all(|&b| b == 0) {
+        return Err("random source returned all zeros".into());
+    }
+    Ok(hex(&buf))
+}
+
 /// Characters that must never reach a terminal or a log raw: C0 and C1
 /// controls and DEL (`char::is_control`), bidirectional controls
 /// (U+061C, U+200E/F, U+202A–202E, U+2066–2069), zero-width and other
@@ -278,6 +291,14 @@ mod tests {
         let a = random_nonce().unwrap();
         let b = random_nonce().unwrap();
         assert!(is_hex(&a, 32) && is_hex(&b, 32));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn salt_is_32_random_bytes_as_hex() {
+        let a = random_salt().unwrap();
+        let b = random_salt().unwrap();
+        assert!(is_hex(&a, 64) && is_hex(&b, 64));
         assert_ne!(a, b);
     }
 

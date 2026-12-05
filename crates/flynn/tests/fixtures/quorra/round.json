@@ -1,0 +1,60 @@
+{
+  "format": "quorra-round/1",
+  "number": 2,
+  "of": 3,
+  "corpus": "sha256:15292ae7c56ec04479d31e3358be06fe2e0c7f901aa817988939c246e317fda8",
+  "seed": "bd8553a90574aa94f42f00a7b56f5622d73cf4bf3a4733d21463313e4b12ba39",
+  "cards": [
+    {
+      "id": "REQ-T-0101.s1",
+      "req": "REQ-T-0101",
+      "kind": "dispute",
+      "scenario": "s1",
+      "outcomes": [
+        "needs-key",
+        "no-approval"
+      ],
+      "situation": "sha256:df55dd2e5523f30761232a4161c09e2cb5c36b3278ec01e8b4ac06bd03e312b7"
+    },
+    {
+      "id": "REQ-T-0102.p3a61a4ba04",
+      "req": "REQ-T-0102",
+      "kind": "dispute",
+      "probe": {
+        "start": {
+          "power": "on"
+        },
+        "commands": [
+          "update",
+          "fail"
+        ],
+        "faults": [
+          "disk-full"
+        ]
+      },
+      "outcomes": [
+        "retry",
+        "roll-back",
+        "stop"
+      ],
+      "situation": "sha256:3a61a4ba046a377c789dd5b826494cb9edbe417ca954797e8666d5e7169ca99d"
+    }
+  ],
+  "approves": [
+    {
+      "approval": "REQ-T-0201:accept:1:baa824342fc964aa19362d81d69aa0121a5befc6d81e9d8cb1268b1547686815",
+      "batch": "A",
+      "payload": "id: REQ-T-0201\nop: propose\nrev: 1\ntext-sha256: 41d89c9622db35259c13b96af441477942de9b4bc67e943db155d35b053fcf44\n\nThe gate refuses a change to a protected path without a valid card.\n"
+    },
+    {
+      "approval": "REQ-T-0202:accept:1:a309178d24d5dda8d7d3f95419a4c630b70fe4e1f28a01e8fced60d28cb07b9b",
+      "batch": "B",
+      "payload": "id: REQ-T-0202\nop: propose\nrev: 1\ntext-sha256: 77439068420acafbd980fcc04ba4a8b47f1f2a7e976815ca0b1970158e004750\n\nLists on the owner screen are numbered from one.\n"
+    },
+    {
+      "approval": "REQ-T-0203:accept:1:9a3e950b9878d51cba57d3cfeff2933d27dbcb546dbc3352a726886291ef27a3",
+      "batch": "B",
+      "payload": "id: REQ-T-0203\nop: propose\nrev: 1\ntext-sha256: 89f8e6fe0a08ca17dd12b2d1fc628a26bbcb60e20e09a0c43cd16ec494c10402\n\nA refused line leaves every earlier choice as it was.\n"
+    }
+  ]
+}
