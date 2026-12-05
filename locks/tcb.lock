@@ -87,6 +87,7 @@ crates/flynn/src/quorra/mod.rs
 crates/flynn/src/quorra/recognizer.rs
 crates/flynn/src/quorra/render.rs
 crates/flynn/src/quorra/round.rs
+crates/flynn/src/quorra/ui.rs
 crates/flynn/src/rinzler.rs
 crates/flynn/src/sign.rs
 crates/flynn/src/signers.rs
