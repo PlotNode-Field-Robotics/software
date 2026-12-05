@@ -616,7 +616,7 @@ mod tests {
         let h = s.records()[0].header;
         assert_eq!(
             (h.epoch, h.kind, h.sv, h.stream, h.sver, h.label),
-            (1, 0x1234, 0x0506, 0x0102030405060708, 0, 2)
+            (1, 0x1234, 0x0506, 0x0102030405060708, 1, 2)
         );
         assert_eq!(h.plen, 7);
         assert_eq!(h.phash, payload_hash(&Sha, b"payload"));
