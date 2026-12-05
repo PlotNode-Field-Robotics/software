@@ -3,9 +3,31 @@
 version = 4
 
 [[package]]
+name = "disc"
+version = "0.1.0"
+
+[[package]]
+name = "disc-sha256"
+version = "0.1.0"
+dependencies = [
+ "disc",
+]
+
+[[package]]
+name = "disc-store-file"
+version = "0.1.0"
+dependencies = [
+ "disc",
+]
+
+[[package]]
 name = "flynnos-smoke"
 version = "0.1.0"
 
 [[package]]
 name = "lora"
+version = "0.1.0"
+
+[[package]]
+name = "trail"
 version = "0.1.0"

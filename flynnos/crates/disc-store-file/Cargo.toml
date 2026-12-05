@@ -1,0 +1,10 @@
+[package]
+name = "disc-store-file"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "DISC storage behind one Store trait: an in-memory store and an append-only segment file (D-024). Product crate, std only."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+disc = { path = "../disc" }
