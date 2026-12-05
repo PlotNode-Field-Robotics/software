@@ -1,0 +1,15 @@
+v: 1
+seq: 3
+kind: 1
+sv: 1
+sver: 1
+prev: 9a5364d3918b641a864873c7e50de0e68a3dc6b4bb6af81f8c91e2173b8a7e10
+phash: bdf07965e491fb6c10847a9beffec3346cc5afbde4907a369d02c7e65588b2bf
+
+id: IDEA-TOWER-0002
+op: propose
+rev: 1
+source: D-135
+text-sha256: 7a583c4d505cad36d10b8608517d2efa161cd0b212dc270438673ee228386dd3
+
+Once waiver cards are live, consider a practice repository where the owner and agents rehearse gate changes without touching the real gate.

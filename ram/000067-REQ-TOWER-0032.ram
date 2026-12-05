@@ -1,0 +1,15 @@
+v: 1
+seq: 67
+kind: 2
+sv: 1
+sver: 1
+prev: c909be3bff58aaec90a4ce12372b6f2b6e9e95778ce8c4e9706a347310257cce
+phash: e1a970a9ad11798d0baaeeba0be013106e380397ffcf8cc760f2cd3a9c951352
+
+id: REQ-TOWER-0032
+op: propose
+rev: 1
+source: D-013 D-025
+text-sha256: febe75239fd0a0904a2a384be5d59bdcda4c649c2e660b0a20e25d07dbd89d4b
+
+Bounded model checking runs on every pull request over the kernel and the gate's pure cores, and every assumption in a harness is paired with a cover check.

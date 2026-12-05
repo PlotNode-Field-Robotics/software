@@ -1,0 +1,15 @@
+v: 1
+seq: 217
+kind: 2
+sv: 1
+sver: 1
+prev: 7b6b6fe4017b663cbda7bfbec17361041e52d3a76ee0f1b4559f33f7841eaa76
+phash: d5299cbc37f9b62c28731314a641055f6211e6b2752779bbd2e2fb78193767fe
+
+id: REQ-TOWER-0182
+op: propose
+rev: 1
+source: D-013
+text-sha256: b7ff5f99def23b089f35ecb4ce1c2c24a1e74b8bbba164a1762327011a109786
+
+A nightly job recomputes each requirement's assurance from its assumptions and evidence dates and opens an issue when evidence is stale.

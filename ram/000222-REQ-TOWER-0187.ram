@@ -1,0 +1,15 @@
+v: 1
+seq: 222
+kind: 2
+sv: 1
+sver: 1
+prev: cac95aef1fb339649cc35914fb4331e046e094affc7fb88a6439994f93dedee3
+phash: f83c33bb53ded42fcbe91434d86b54847474b23da23825c1478d11deb0cb9342
+
+id: REQ-TOWER-0187
+op: propose
+rev: 1
+source: D-014 D-164 D-167
+text-sha256: d2f4f3c2c39c8e6a1cb92772ab1eeb98eadaad4376c7244580dc167d870ca0b4
+
+The certificate is signed, contains no source text, and holds the Merkle root, the dispositions and the idea links.

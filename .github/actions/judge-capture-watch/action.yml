@@ -1,0 +1,181 @@
+# Stage 2 capture-loop checks, WATCH-ONLY (D-164 #4). Shared by judge.yml
+# (job capture-watch) and judge-selftest.yml.
+#
+# Runs main's xtask (attested build or built here, .github/actions/judge-tools)
+# on the target read as git data, and on the tests-run artifact as untrusted
+# data, like job tests-check. Nothing from the target is checked out or run.
+#   1. ram-check: the target's ram/ (and approvals/) against main's exported
+#      ram/ (and approvals/) as the base. The four card options are passed
+#      only when main's locks/allowed_signers pins a grid-approval key;
+#      until then no card is trusted (NoVerifierYet) and only proposals pass.
+#   2. ids-check: the target's tracer tags against its ram/ and
+#      locks/ids.lock, and against this judge run's own nextest list and
+#      JUnit (the tests-run artifact for this head).
+#   3. lora-verify: the target's lora/lora.cert against main's pinned
+#      locks/lora.pub, with main's lora/lora.cert as the previous certificate
+#      (--prev-cert none --genesis when main has none). Skipped, with a
+#      notice, while main pins no LORA key or the target has no certificate.
+#
+# Watch-only: every finding becomes a warning, each step exits 0 whatever
+# the check says, and ci-ok does not need the job that runs this. One small
+# card turns them blocking at stage 2 exit (docs/ram.md; s5 owner steps).
+#
+# Needs: main checked out in the workspace, `contents: read`, `actions: read`
+# (the tests-run artifact and the attested tools).
+name: judge-capture-watch
+description: Watch-only stage 2 checks (ram-check, ids-check, lora-verify) with main's xtask; never fails.
+inputs:
+  fetch-ref:
+    description: What to fetch from this repo, e.g. refs/pull/<n>/head or a full commit sha.
+    required: true
+  expected-sha:
+    description: The full commit sha the fetched ref must resolve to.
+    required: true
+  artifact-name:
+    description: Name of the tests-run artifact in this workflow run.
+    required: true
+  base-sha:
+    description: The commit the target is checked against (main's head in the judge); its ram/, approvals/, allowed_signers, lora.pub and lora.cert are the base.
+    required: true
+  flynn-key-fp:
+    description: The FLYNN KEY fingerprint (SHA256:...), used only when a grid-approval key is pinned.
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Check inputs
+      shell: bash
+      env:
+        FETCH_REF: ${{ inputs.fetch-ref }}
+        EXPECTED_SHA: ${{ inputs.expected-sha }}
+        BASE_SHA: ${{ inputs.base-sha }}
+      run: |
+        set -euo pipefail
+        [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad expected sha"; exit 1; }
+        [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad base sha"; exit 1; }
+        [[ "$FETCH_REF" =~ ^(refs/pull/[0-9]+/head|[0-9a-f]{40})$ ]] || { echo "::error::bad fetch ref"; exit 1; }
+
+    # Main's xtask (attested build, or built here) before any untrusted data is on disk.
+    - id: build
+      uses: ./.github/actions/judge-tools
+      with:
+        packages: xtask
+
+    - name: Fetch the target and export both trees (git data, nothing checked out)
+      shell: bash
+      env:
+        FETCH_REF: ${{ inputs.fetch-ref }}
+        EXPECTED_SHA: ${{ inputs.expected-sha }}
+        BASE_SHA: ${{ inputs.base-sha }}
+        J: ${{ steps.build.outputs.dir }}
+        DIGESTS: ${{ steps.build.outputs.digests }}
+        REPO: ${{ github.repository }}
+      run: |
+        set -euo pipefail
+        export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+        (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) || { echo "::error::xtask changed since build"; exit 1; }
+        git -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" \
+          "+$FETCH_REF:refs/remotes/watch-target"
+        [ "$(git rev-parse refs/remotes/watch-target)" = "$EXPECTED_SHA" ] || { echo "::error::target moved"; exit 1; }
+        git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null \
+          || git -c core.hooksPath=/dev/null fetch -q --no-tags "https://github.com/$REPO" "$BASE_SHA"
+        W="$RUNNER_TEMP/capture-watch"; mkdir -p "$W"
+        "$J/xtask" export-tree --git-dir .git --rev "$BASE_SHA" \
+          --paths "ram approvals lora locks/allowed_signers locks/lora.pub" --out "$W/base"
+        "$J/xtask" export-tree --git-dir .git --rev "$EXPECTED_SHA" \
+          --paths "ram approvals lora" --out "$W/target"
+        # export-tree writes nothing for a path the commit lacks.
+        mkdir -p "$W/base" "$W/target/ram" "$W/target/approvals"
+        {
+          echo "### Stage 2 capture-loop checks (watch-only, D-164 #4)"
+          echo "Findings here are warnings. They never change ci-ok."
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: ram-check (watch-only)
+      shell: bash
+      env:
+        J: ${{ steps.build.outputs.dir }}
+        DIGESTS: ${{ steps.build.outputs.digests }}
+        FLYNN_KEY_FP: ${{ inputs.flynn-key-fp }}
+      run: |
+        set -uo pipefail
+        set +e # watch-only: a check's exit code is reported, never fatal
+        (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) || { echo "::error::xtask changed since build"; exit 1; }
+        W="$RUNNER_TEMP/capture-watch"
+        args=(--dir "$W/target/ram" --today "$(date -u +%Y-%m-%d)" --base-dir "$W/base")
+        S="$W/base/locks/allowed_signers"
+        if [ -f "$S" ] && grep -Eq '^[^#].*namespaces="([^"]*,)?grid-approval(,[^"]*)?"' "$S"; then
+          args+=(--reverify-all --approvals "$W/target/approvals" --allowed-signers "$S" \
+            --flynn-key-fp "$FLYNN_KEY_FP" --now "$(date -u +%s)")
+          how="cards verified with main's grid-approval keys"
+        else
+          how="main pins no grid-approval key: no card is trusted yet"
+        fi
+        out=$("$J/xtask" ram-check "${args[@]}" 2>&1); rc=$?
+        printf '%s\n' "$out" | sed 's/^::error /::warning /'
+        echo "- ram-check: exit $rc ($how)" >> "$GITHUB_STEP_SUMMARY"
+        [ "$rc" = 0 ] || echo "::warning title=ram-check (watch-only)::exit $rc; see the log"
+        exit 0
+
+    # Untrusted artifact from tests-run: its own directory. It may be missing
+    # (tests-run failed); ids-check then reports the evidence as unusable.
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      continue-on-error: true
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ runner.temp }}/capture-watch-tests
+
+    - name: ids-check (watch-only)
+      shell: bash
+      env:
+        J: ${{ steps.build.outputs.dir }}
+        DIGESTS: ${{ steps.build.outputs.digests }}
+        EXPECTED_SHA: ${{ inputs.expected-sha }}
+      run: |
+        set -uo pipefail
+        set +e # watch-only: a check's exit code is reported, never fatal
+        (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) || { echo "::error::xtask changed since build"; exit 1; }
+        U="$RUNNER_TEMP/capture-watch-tests"
+        work=$(mktemp -d "$RUNNER_TEMP/ids-work.XXXXXX")
+        out=$("$J/xtask" ids-check --git-dir .git --rev "$EXPECTED_SHA" --work "$work" \
+          --list "$U/list.json" --junit "$U/junit.xml" \
+          --product-list "$U/product/list.json" --product-junit "$U/product/junit.xml" \
+          --product-inspect "$U/product/inspect.json" 2>&1); rc=$?
+        printf '%s\n' "$out" | sed 's/^::error /::warning /'
+        echo "- ids-check: exit $rc" >> "$GITHUB_STEP_SUMMARY"
+        [ "$rc" = 0 ] || echo "::warning title=ids-check (watch-only)::exit $rc; see the log"
+        exit 0
+
+    - name: lora-verify (watch-only)
+      shell: bash
+      env:
+        J: ${{ steps.build.outputs.dir }}
+        DIGESTS: ${{ steps.build.outputs.digests }}
+      run: |
+        set -uo pipefail
+        set +e # watch-only: a check's exit code is reported, never fatal
+        (cd "$J" && tr ';' '\n' <<< "$DIGESTS" | sed '/^$/d' | sha256sum --quiet -c -) || { echo "::error::xtask changed since build"; exit 1; }
+        W="$RUNNER_TEMP/capture-watch"
+        pin="$W/base/locks/lora.pub"
+        if ! { [ -f "$pin" ] && grep -Eq '^[[:space:]]*[^#[:space:]]' "$pin"; }; then
+          echo "::notice title=lora-verify (watch-only)::main pins no LORA key yet; skipped"
+          echo "- lora-verify: skipped (main pins no LORA key)" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+        if [ ! -f "$W/target/lora/lora.cert" ]; then
+          echo "::notice title=lora-verify (watch-only)::no lora/lora.cert in the target; skipped"
+          echo "- lora-verify: skipped (no certificate)" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+        if [ -f "$W/base/lora/lora.cert" ]; then
+          prev=(--prev-cert "$W/base/lora/lora.cert")
+        else
+          prev=(--prev-cert none --genesis)
+        fi
+        out=$("$J/xtask" lora-verify --cert "$W/target/lora/lora.cert" --pubkey-pin "$pin" \
+          --ram-dir "$W/target/ram" "${prev[@]}" 2>&1); rc=$?
+        printf '%s\n' "$out" | sed 's/^::error /::warning /'
+        echo "- lora-verify: exit $rc (previous: ${prev[1]})" >> "$GITHUB_STEP_SUMMARY"
+        [ "$rc" = 0 ] || echo "::warning title=lora-verify (watch-only)::exit $rc; see the log"
+        exit 0

@@ -1,0 +1,15 @@
+v: 1
+seq: 213
+kind: 2
+sv: 1
+sver: 1
+prev: 8803fe50c528a5bdb3f585eb0efcf9c4e247d9bd7254ded10e763414283849ba
+phash: dbb641f6a343ce74aaf6cc48ce1d46d67275a1bdd592a4093e5e12c5d71caceb
+
+id: REQ-TOWER-0178
+op: propose
+rev: 1
+source: D-009
+text-sha256: 4ec0073c8072f458fe84a24384a8713d532b5f606f398a665f2d029739196cf5
+
+Every accepted requirement maps to something the built binary exposes, and everything the binary exposes maps to a requirement.

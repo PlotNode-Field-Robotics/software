@@ -1,0 +1,15 @@
+v: 1
+seq: 91
+kind: 2
+sv: 1
+sver: 1
+prev: 6036795923d80f94cfe6640ae381705ba1480796614a3e69f93637f7c5d44a5c
+phash: 1c6f76081667c0d054ea5d38a707c26d3d84da437abcfdb00a454d6e5b9fe355
+
+id: REQ-TOWER-0056
+op: propose
+rev: 1
+source: D-025
+text-sha256: 9b0be8dc400f7206f405d24f10562fd364674ec76f79850bd196caa23eff0894
+
+The change on which the judge replays a known hole and now catches it is exempt from the open-hole block, so a fix cannot deadlock.

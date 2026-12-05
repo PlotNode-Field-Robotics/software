@@ -1,0 +1,15 @@
+v: 1
+seq: 119
+kind: 2
+sv: 1
+sver: 1
+prev: 514007cb3d5115f3706f4b9a5971ee8c6feeecd99451fe9be499ba909fcd181e
+phash: bcfd6931a06e5d4df9259b5329c32e25a53875bd7b08b771b52ebb34ec8286d0
+
+id: REQ-TOWER-0084
+op: propose
+rev: 1
+source: D-008 D-018
+text-sha256: 65ae2f86265104dfb795fe3083f4667536002725500e0b135f0203a29d000bc0
+
+The card shows text rendered by trusted code from the diff. No agent writes what the owner reads, and the owner approves examples and rendered sentences, never formulas or code diffs.

@@ -1,0 +1,15 @@
+v: 1
+seq: 136
+kind: 2
+sv: 1
+sver: 1
+prev: c2c3b8b0400b82f6997b8f9777f7fc0169b029f7372b7daea2edeb44b0493f62
+phash: c0cbd8a7ac47f7ce73cab214ae26874a384e3138d8f17967716ad87dbcacaa67
+
+id: REQ-TOWER-0101
+op: propose
+rev: 1
+source: D-152
+text-sha256: e6ed3325468b33205f5875508a6a982deb6e8fec304e542fd770b726934ad6e0
+
+The merger lands exactly the tree the judge tested, with a non-force update that fails unless the default branch is still at the tested base, and re-tests when it has moved.

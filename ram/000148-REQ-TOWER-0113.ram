@@ -1,0 +1,15 @@
+v: 1
+seq: 148
+kind: 2
+sv: 1
+sver: 1
+prev: 780487e6dbbedc5277a7c5e3af57a6c8d5b4fead641679e6a566b514a370bdd1
+phash: 83867d5732d2631880ab740b884fd62eb6bd285ba9337ccfb00c7ce4e9d41c58
+
+id: REQ-TOWER-0113
+op: propose
+rev: 1
+source: D-005
+text-sha256: dbe9b2ef91328b2f110a7aac8d06c96286a73acaebe1eaf326abdd8a9a68f054
+
+Advisory scanning of dependencies runs on every change and nightly, and new advisories block.

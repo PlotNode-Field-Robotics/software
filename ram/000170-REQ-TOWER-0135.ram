@@ -1,0 +1,15 @@
+v: 1
+seq: 170
+kind: 2
+sv: 1
+sver: 1
+prev: e76085b4a5b776b8c084f4827efdbc0e65b03cc270398beba1cfd64db69aa80a
+phash: e81190ceee08dd00c1ebc00da6e092d7e6459e4ada0df8743056f132a200b7f6
+
+id: REQ-TOWER-0135
+op: propose
+rev: 1
+source: D-004 D-005
+text-sha256: 8310933f9df171949e381685a9f442276590ba89df43fc5120291ecafb0b98c1
+
+The privacy gate runs a structural scanner for shaped personal data such as vehicle numbers, card numbers, coordinates, phone and email shapes, and it blocks.

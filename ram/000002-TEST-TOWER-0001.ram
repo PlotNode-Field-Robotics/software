@@ -1,0 +1,16 @@
+v: 1
+seq: 2
+kind: 4
+sv: 1
+sver: 1
+prev: 1dee2d410cbc8627bbdd03acb63087fdb4b9a27658fd18a0624fa878ab186fec
+phash: 42b52901b2f078ccaf6e72c765839efb5b4f732abbc865b5965f742bca2ec19d
+
+id: TEST-TOWER-0001
+op: propose
+rev: 1
+covers: REQ-TOWER-0001@1
+test: crates/xtask/src/ram.rs::tests::reword_without_rev_bump_fails
+text-sha256: afe659f5b4578b9ce776812592c547eca9496044e44dbe91f868edf728e23863
+
+Rewording a requirement in a new record that keeps the old revision fails.

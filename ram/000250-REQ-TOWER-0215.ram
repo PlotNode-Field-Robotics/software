@@ -1,0 +1,15 @@
+v: 1
+seq: 250
+kind: 2
+sv: 1
+sver: 1
+prev: 14979aafb77b077d2f52c3ab880d8d2813968e04cf20ddaf5309be5b08d3cee0
+phash: e9fcecdab5c5261e0e91c92394cfb20d83152752a0bf1118908293210fa457ad
+
+id: REQ-TOWER-0215
+op: propose
+rev: 1
+source: D-018
+text-sha256: 3909bc5411dc95d07f1281f2658a05c3440f7e17d9c06f57b27e0d7c9a0c06ca
+
+Rules judge the before and after states of a batch and never its intermediate steps.

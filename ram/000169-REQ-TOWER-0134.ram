@@ -1,0 +1,15 @@
+v: 1
+seq: 169
+kind: 2
+sv: 1
+sver: 1
+prev: 719f3acc64d0643f8686d59c1c274a53b24d6b8e524e7c2b4a6e35951eaad8fd
+phash: cc632b4d5437e4388e3d74a090ec1d530506dff35c6fd48ec280fd58de261393
+
+id: REQ-TOWER-0134
+op: propose
+rev: 1
+source: D-093
+text-sha256: be874cd952abad0793bbe6a0002cb5ee99eb63177f8b6e53241f853a4fa9fd51
+
+The privacy gate blocks well-known key formats: hosting-platform, cloud-provider and chat tokens, API keys with a common prefix, and private-key headers.

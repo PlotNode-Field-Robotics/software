@@ -1,0 +1,15 @@
+v: 1
+seq: 73
+kind: 2
+sv: 1
+sver: 1
+prev: f9fda342058bca20c6d4c0c5747d560c489934bb6aa8eef1da483b920a408ecd
+phash: 5876cee1895780d2c03007423afb4ff7111399929a4aef8bc2260c87837da644
+
+id: REQ-TOWER-0038
+op: propose
+rev: 1
+source: D-080
+text-sha256: 3ea20dbd17c849afbd90160c395cf70b5eb4c1b3ea319184dbf6264aa78e9b2f
+
+A lock file lists the database features the second engine lacks and the tests excluded for them, and each added exclusion needs a card.

@@ -1,0 +1,15 @@
+v: 1
+seq: 86
+kind: 2
+sv: 1
+sver: 1
+prev: e5a5f2e1b679133910969d500cdd9e76bff22d01c2dfa6d1e8970f6e1aac2705
+phash: 3667f19cf0f655d0bccaf94d9b00b52a7be5b60026b44302507ce66245bd5f45
+
+id: REQ-TOWER-0051
+op: propose
+rev: 1
+source: D-146
+text-sha256: e008ebe30f381bf6fb210873e08ecc57c6fd755f95403a37ab85c34daa56456a
+
+A stage can be signed off only when the most recent night run was green.

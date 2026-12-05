@@ -1,0 +1,15 @@
+v: 1
+seq: 115
+kind: 2
+sv: 1
+sver: 1
+prev: fb77b8a76ab5d2fb60c26a1cb3ee3144b733bb2725737fe6f35383e8d89e605a
+phash: 576ca8f8b72e8d229fd937de3471463d95336276973b8562424340fb5d3a6146
+
+id: REQ-TOWER-0080
+op: propose
+rev: 1
+source: D-035
+text-sha256: 8812d8eec90b03126ebe316ac18c0af143343be347ce57c42075ca389721d72d
+
+The behavioural weakening test runs the old judge and the new judge over the known-bad corpus, and a judge change is blocked if the new judge catches fewer.

@@ -1,0 +1,15 @@
+v: 1
+seq: 80
+kind: 2
+sv: 1
+sver: 1
+prev: b5973daa6b59d1b5b795eb58faed7c50fd41a742d3f0d7ef596dfc207507816e
+phash: 2b2c9d8e4424b53c38c1f8013f6867638e0a18309a19d4d85a822af53b56c8aa
+
+id: REQ-TOWER-0045
+op: propose
+rev: 1
+source: D-038 D-058 D-104
+text-sha256: a764fe2bfdee36eec7bbad8825ece8b0e486aec55ef573a0a11a09d7fc3d2f37
+
+Adding a line to the lock of known missed mutants needs a card.

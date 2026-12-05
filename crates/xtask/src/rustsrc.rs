@@ -280,6 +280,57 @@ pub struct TestFn {
     /// then holds one test per case, named like the fn or under a module
     /// named like the fn (`name::case_1`); see `inventory`.
     pub cases: bool,
+    /// S2 tracer: the doc-comment lines of the fn that start with
+    /// `satisfies:` (trimmed, any letter case), unparsed; `tracer` reads them.
+    pub satisfies: Vec<String>,
+    /// The fn, or a module around it, carries a `cfg` other than plain
+    /// `cfg(test)` (or a `cfg_attr`): whether it is built depends on the
+    /// build, so the tracer refuses its tags.
+    pub conditional: bool,
+}
+
+/// The lines of an item's doc comments that start with `satisfies:`
+/// (D-164 #1: a tag is a structured doc comment, never an attribute macro).
+/// Block doc comments count line by line.
+pub fn satisfies_lines(attrs: &[syn::Attribute]) -> Vec<String> {
+    let mut out = vec![];
+    for a in attrs {
+        if path_segs(a.path()) != ["doc"] {
+            continue;
+        }
+        let syn::Meta::NameValue(syn::MetaNameValue {
+            value:
+                syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(v),
+                    ..
+                }),
+            ..
+        }) = &a.meta
+        else {
+            continue;
+        };
+        for line in v.value().lines() {
+            let line = line.trim().trim_start_matches('*').trim();
+            if mentions_tag(line) {
+                out.push(line.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// A doc line that looks like an attempt at a tracer tag: it has the word
+/// `satisfies` (any letter case) followed, after spaces, by a colon. The
+/// tracer then either reads it as a tag or reports it as malformed, so a
+/// near miss (`satisfies :`, `- satisfies:`, a backticked tag) never
+/// silently drops a link. Prose like "satisfies the rule" is not one.
+fn mentions_tag(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.match_indices("satisfies").any(|(i, w)| {
+        lower[i + w.len()..]
+            .trim_start_matches(' ')
+            .starts_with(':')
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1278,6 +1329,16 @@ fn attr_test_only(a: &syn::Attribute) -> bool {
     }
 }
 
+/// `#[cfg(..)]` with anything but plain `test`, or any `#[cfg_attr(..)]`:
+/// whether the item is built depends on the build (tracer, S2).
+fn attr_cfg_other(a: &syn::Attribute) -> bool {
+    match &a.meta {
+        syn::Meta::List(l) if path_segs(&l.path) == ["cfg"] => !is_word(&l.tokens, "test"),
+        syn::Meta::List(l) => path_segs(&l.path) == ["cfg_attr"],
+        _ => false,
+    }
+}
+
 /// `#[cfg(<predicate that mentions test but is not test-only>)]`: code
 /// that differs between test and shipped builds.
 fn attr_divergent(a: &syn::Attribute) -> bool {
@@ -1841,6 +1902,8 @@ struct Ctx {
     /// attribute`). Refused as soon as a test function or test code is
     /// found inside.
     mod_bad: Option<String>,
+    /// Under a module with a `cfg` other than plain `cfg(test)`.
+    conditional: bool,
 }
 
 struct Walker<'a> {
@@ -2303,6 +2366,7 @@ impl Walker<'_> {
                 child.divergent = ctx.divergent || divergent;
                 child.skip_mutants = ctx.skip_mutants || m.attrs.iter().any(attr_mutants_skip);
                 child.depth += 1;
+                child.conditional = ctx.conditional || m.attrs.iter().any(attr_cfg_other);
                 if child.mod_bad.is_none()
                     && let Some(allow) = ctx.allow(self)
                 {
@@ -2413,6 +2477,8 @@ impl Walker<'_> {
                         file: ctx.file.clone(),
                         hash,
                         cases: made == Some(testattr::Kind::Cases),
+                        satisfies: satisfies_lines(&f.attrs),
+                        conditional: ctx.conditional || f.attrs.iter().any(attr_cfg_other),
                     });
                 }
                 // S1: `should_panic` on a product test is a listed hatch,
@@ -2652,6 +2718,7 @@ pub fn scan(tree: &Tree) -> Result<Scan, String> {
                 skip_mutants: false,
                 depth: 0,
                 mod_bad: None,
+                conditional: false,
             };
             w.walk_file(ctx)?;
             // testattr rule 7: each target is one crate.

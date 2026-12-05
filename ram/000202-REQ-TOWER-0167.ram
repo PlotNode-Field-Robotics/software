@@ -1,0 +1,15 @@
+v: 1
+seq: 202
+kind: 2
+sv: 1
+sver: 1
+prev: d772209486179c944dc4d819d8aae5310fe240fdf6f48a19022e0a9c55342447
+phash: 3fdacd1236a343b7b5c5845feea7f206ae3d6becbf130a9abf8f69539f194ff7
+
+id: REQ-TOWER-0167
+op: propose
+rev: 1
+source: D-005
+text-sha256: 2b89475f021cbede02f0042db5f71fac168b7f8ad5a0dfe50cbd899fce679405
+
+The gate fails on a requirement deleted without a recorded decision.

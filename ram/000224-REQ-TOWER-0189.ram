@@ -1,0 +1,15 @@
+v: 1
+seq: 224
+kind: 2
+sv: 1
+sver: 1
+prev: 6391fbf35e7ae438450545ad4a5059b60c0ad36d4804da1d06571733dff34cdb
+phash: 3e7306804cff1498c49dc0cecc72b368a0d32fddbe60ebd81e5583c6e991a822
+
+id: REQ-TOWER-0189
+op: propose
+rev: 1
+source: D-014 D-164
+text-sha256: 079abb64a0c519640cc34d4411676aabf776a6b7fe78e25398486211020338c2
+
+The public check verifies that every idea's utterance IDs are in the root and that the root only grows.

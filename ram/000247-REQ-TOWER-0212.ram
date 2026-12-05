@@ -1,0 +1,15 @@
+v: 1
+seq: 247
+kind: 2
+sv: 1
+sver: 1
+prev: 231e883b693d3254c6e4df3da19f64bfa1bb771c54479d6541f7e828c78d8631
+phash: 8857069646e842f0f15feba8257b730a05dd0623530ee3caa12cecb43b30ba64
+
+id: REQ-TOWER-0212
+op: propose
+rev: 1
+source: D-025
+text-sha256: 9084096d884329f34d895e5d94a5e788896cf37eb711b0a608736eb1a8b20f7f
+
+Adding a blind twin is free, and changing or removing one needs a card.

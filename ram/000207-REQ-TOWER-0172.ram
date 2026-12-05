@@ -1,0 +1,15 @@
+v: 1
+seq: 207
+kind: 2
+sv: 1
+sver: 1
+prev: 3a92f6ec3abd0956571904f2b1e472d520aa4f67b898a18ed85d59857485d43f
+phash: 6aff42eb53d3e327374f25606f592ae04fc944da8b43dcd85400f06e2615157f
+
+id: REQ-TOWER-0172
+op: propose
+rev: 1
+source: D-009 D-164
+text-sha256: 64a130d6d929866d3545be23581fc22a70bf6bd2cb5f5a51e7e0d9bff410bdcd
+
+The tracer reads a structured doc-comment tag naming a requirement and revision, with no attribute macro and no proc-macro crate.

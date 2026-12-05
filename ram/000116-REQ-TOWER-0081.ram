@@ -1,0 +1,15 @@
+v: 1
+seq: 116
+kind: 2
+sv: 1
+sver: 1
+prev: 35c7dd46aca9806201b60e9b0b073265b532129a5778e1c6fc804d0bda7a1f11
+phash: 3307378a3ce32cf432633fe5bd5eb732690fb37b5fc7f4a8b997a6f9945c2679
+
+id: REQ-TOWER-0081
+op: propose
+rev: 1
+source: D-035
+text-sha256: f60480022d2bb620e9ad7865bbd077caed70c0ceca8c009a507ba3b55ff85b2b
+
+While the known-bad corpus does not exist the weakening test is inactive and the card says so.

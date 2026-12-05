@@ -1,0 +1,15 @@
+v: 1
+seq: 50
+kind: 2
+sv: 1
+sver: 1
+prev: 6892870dc5179f3d104288cee2f3f75ca525f971e8f2dfb3c9da5140a0b0f3b9
+phash: 65ca88677f21b50f3dea79e2c1b18f36842dda4166996d75c0bdc8650ea54b58
+
+id: REQ-TOWER-0015
+op: propose
+rev: 1
+source: D-007 D-120
+text-sha256: fc32406f68a3c7ccaf5d331333a5f7e93d4fe7548d2cce34c600143c70ecbb85
+
+Agents cannot write to the default branch, and pull requests, comments and merges in the protected repositories go through the courier and the merger app.

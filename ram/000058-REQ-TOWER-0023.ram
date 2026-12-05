@@ -1,0 +1,15 @@
+v: 1
+seq: 58
+kind: 2
+sv: 1
+sver: 1
+prev: a2e0e9d91a08f0b3c954df0d8ae4b52fa4851b470146d08ae47af1f0965c5ffe
+phash: 840085ba0d4c8dca0476ed5e864541bff7c224b7c408322f5f89873cccdde8cc
+
+id: REQ-TOWER-0023
+op: propose
+rev: 1
+source: D-007
+text-sha256: babcbbc738971f8584ce5b8028ae48b21ce05d1689248978d33c01ba2cc410f0
+
+A cache is only a hint. No verdict relies on cached content as evidence.

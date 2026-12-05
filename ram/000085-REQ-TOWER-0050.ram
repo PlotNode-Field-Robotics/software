@@ -1,0 +1,15 @@
+v: 1
+seq: 85
+kind: 2
+sv: 1
+sver: 1
+prev: 9e53efb74098f85c654f4a6a43c5ec68a8e43950f632e3a67868222d82958dc4
+phash: 9bb5567c63c989182b4ce3dec574d4c8a25b8605aa495783cdd365d379f92c5e
+
+id: REQ-TOWER-0050
+op: propose
+rev: 1
+source: D-146
+text-sha256: ede1509d0fc6cf8703397a4c4df5eed30341dccdf2991f1d139778565cd18603
+
+If no night run has completed for seven days, pull requests that carry no card are stopped.

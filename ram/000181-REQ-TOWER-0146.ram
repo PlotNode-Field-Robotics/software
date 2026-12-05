@@ -1,0 +1,15 @@
+v: 1
+seq: 181
+kind: 2
+sv: 1
+sver: 1
+prev: fe996e3e2cfbd199c89757065897c87a9ea6e1098ae40fcd5641e600cab47450
+phash: d7aa36d60c873f208bebc3ca0374186ee877368cd9d5840f38aa9b63568d4ae2
+
+id: REQ-TOWER-0146
+op: propose
+rev: 1
+source: D-007 D-025
+text-sha256: 485448ddf9485ef497986620dc3ec4427baaa93682dba70b00db4291f9c68028
+
+At install the door check replays every card through the shipped binary.

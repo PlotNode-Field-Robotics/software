@@ -20,8 +20,11 @@
 //! - [`phrase`]: the D-045 code phrase;
 //! - [`card`]: PR-comment fences, the legacy (`flynn-guard/1`) mapping and
 //!   the judge's card check for both formats;
+//! - [`answer`]: `kind answer` (D-166 #1): a round's answers and RAM
+//!   approvals in one press, its card text, and the RAM CARD check;
 //! - [`enrol`]: D-043 recovery-key enrolment steps and the D-044 notice.
 
+pub mod answer;
 pub mod card;
 pub mod enrol;
 pub mod phrase;
@@ -90,7 +93,8 @@ impl Kind {
             Kind::Guard | Kind::Miracle => Some(&["base", "head", "files"]),
             Kind::MergeRequest => Some(&["repo", "pr", "head", "author"]),
             Kind::Rotate => Some(&["replaces", "new_key"]),
-            Kind::Answer | Kind::Override | Kind::Install | Kind::Redact => None,
+            Kind::Answer => Some(&["answers", "approves"]),
+            Kind::Override | Kind::Install | Kind::Redact => None,
         }
     }
 
@@ -174,6 +178,12 @@ pub struct What {
     pub replaces: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_key: Option<String>,
+    /// `kind answer`: the round's answers, one per question card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Vec<answer::Answer>>,
+    /// `kind answer`: RAM approvals `ID:op:rev:phash`, accepted as one list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approves: Option<Vec<String>>,
     pub digest: String,
 }
 
@@ -199,6 +209,10 @@ struct Subject<'a> {
     replaces: &'a Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     new_key: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answers: &'a Option<Vec<answer::Answer>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approves: &'a Option<Vec<String>>,
 }
 
 impl What {
@@ -218,6 +232,8 @@ impl What {
         add(self.author.is_some(), "author");
         add(self.replaces.is_some(), "replaces");
         add(self.new_key.is_some(), "new_key");
+        add(self.answers.is_some(), "answers");
+        add(self.approves.is_some(), "approves");
         v
     }
 
@@ -234,6 +250,8 @@ impl What {
             author: &self.author,
             replaces: &self.replaces,
             new_key: &self.new_key,
+            answers: &self.answers,
+            approves: &self.approves,
         };
         sha256_tag(&serde_json::to_vec(&s).unwrap_or_default())
     }
@@ -277,6 +295,16 @@ impl What {
             ..What::default()
         }
         .sealed(Kind::Rotate)
+    }
+
+    /// A round of answers and RAM approvals (`kind answer`, D-166 #1).
+    pub fn answer(answers: Vec<answer::Answer>, approves: Vec<String>) -> What {
+        What {
+            answers: Some(answers),
+            approves: Some(approves),
+            ..What::default()
+        }
+        .sealed(Kind::Answer)
     }
 
     fn validate(&self, kind: Kind) -> Result<(), String> {
@@ -324,6 +352,9 @@ impl What {
             if Some(key.fingerprint()) == self.replaces {
                 return Err("what.new_key is the key it replaces".into());
             }
+        }
+        if let (Some(a), Some(p)) = (&self.answers, &self.approves) {
+            answer::validate(a, p)?;
         }
         if self.digest != self.compute_digest(kind) {
             return Err("what.digest does not match the canonical subject".into());
@@ -500,6 +531,9 @@ impl Envelope {
             if !is_sha256_tag(v) {
                 return Err(format!("policy {k} must be sha256:<hex>"));
             }
+        }
+        if self.kind == Kind::Answer && !self.policy.is_empty() {
+            return Err("an answer envelope names no rule set (policy must be empty)".into());
         }
         let guard_kind = matches!(self.kind, Kind::Guard | Kind::Miracle);
         if guard_kind && !self.policy.contains_key("protected-paths") {

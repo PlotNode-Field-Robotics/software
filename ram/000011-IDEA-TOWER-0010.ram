@@ -1,0 +1,15 @@
+v: 1
+seq: 11
+kind: 1
+sv: 1
+sver: 1
+prev: aee48eb88db1887f410f594735619fb59cb78e2105406b2e87b1873a80bfb973
+phash: 1944b5c8511818ff578a3590c6cc8c3befd27de3c9b6f5e7fd33e119b0aa5f59
+
+id: IDEA-TOWER-0010
+op: propose
+rev: 1
+source: D-066
+text-sha256: cc6e6273bdb01f67ef0125fb3c591df776bfdfec2bd70c5fb8aa74870eec612f
+
+A lighter signing key for question cards may be revisited if approvals pile up.

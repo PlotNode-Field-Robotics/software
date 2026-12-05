@@ -1,0 +1,15 @@
+v: 1
+seq: 188
+kind: 2
+sv: 1
+sver: 1
+prev: 7b68ff7e975c84ff77a551e698aafcafdd74ac3a48a28ada42b3fc5f60e9e3d7
+phash: 4b6cb7f2ddf74e93ddaaeed0c18a2cf0e8fdda308bf4f739cc1ab29e9345a7fc
+
+id: REQ-TOWER-0153
+op: propose
+rev: 1
+source: D-138
+text-sha256: 7c841e67139c1189cabc906157243ec95433676ebb6bb6bb6ffcf09c09a95005
+
+The settings baseline lists each accepted gap by name.

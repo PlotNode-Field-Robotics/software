@@ -1,0 +1,15 @@
+v: 1
+seq: 228
+kind: 2
+sv: 1
+sver: 1
+prev: 0705df7ccf2ed245c5992c64468176f2ab5214291da8a190fcb9b5c795158037
+phash: 4fe0eca0d6466d0943cc0d70c815d1ed71e9d4c849207ce7c746e439f01e9c31
+
+id: REQ-TOWER-0193
+op: propose
+rev: 1
+source: D-167
+text-sha256: 5e86aaa8d42470dd7355e174fc0b81a0fa69019a3fdb0dd63e443af635a8599c
+
+Changing the pinned extraction key needs a card.

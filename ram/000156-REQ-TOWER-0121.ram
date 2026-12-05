@@ -1,0 +1,15 @@
+v: 1
+seq: 156
+kind: 2
+sv: 1
+sver: 1
+prev: 134a1c88b8832512209268710a79c065bb815deace65bac3ba3ba020db6d5253
+phash: 4c6a656c26a83224161c4d33e012fda9fab8cf1df02c8178c9d11038666ee285
+
+id: REQ-TOWER-0121
+op: propose
+rev: 1
+source: D-153
+text-sha256: fdec9870aca84a5267eeb4ff1004788ba38b0ccde0b919d8cf74de5904a412ca
+
+A linker argument directive in a product build script needs a card.

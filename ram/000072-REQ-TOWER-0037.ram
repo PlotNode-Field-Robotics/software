@@ -1,0 +1,15 @@
+v: 1
+seq: 72
+kind: 2
+sv: 1
+sver: 1
+prev: 0cd8ced2e43879a7a0f2898091852f2b2f7d5547e59f246fa27814aecd622822
+phash: d58bef0aecebf95c504c2d38762877e67806ce78e4e8e0836154ac6585bcc3de
+
+id: REQ-TOWER-0037
+op: propose
+rev: 1
+source: D-024 D-029 D-087 D-146
+text-sha256: 1d9d823222629b1cb118c8b30bf2d589b0e425cd83aaae8318acb995bbcf6ecb
+
+Every store test that is not in the exclusion lock runs on two independent engines in the nightly run, and any difference between them is an open hole that stops pull requests without a card until it is fixed.

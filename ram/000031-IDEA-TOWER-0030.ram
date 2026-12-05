@@ -1,0 +1,15 @@
+v: 1
+seq: 31
+kind: 1
+sv: 1
+sver: 1
+prev: 740e05023dea721c6903e2fdfafcba550850f35914b06c6a67f750c0ef113af6
+phash: cb4aa3cf278f370bca226490a92b72274be93a848858769cfd1c7108e545f64c
+
+id: IDEA-TOWER-0030
+op: propose
+rev: 1
+source: D-166
+text-sha256: 6ac059757b7510601128e1d718b65c67409eb5e1917207b4904ce3b989d2d7a5
+
+The 2026-12-03 words that were lost are a recorded gap for the exit test that every saved sentence is mapped.

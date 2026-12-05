@@ -1,0 +1,15 @@
+v: 1
+seq: 15
+kind: 1
+sv: 1
+sver: 1
+prev: 7f8540f8bae5231dbc035291638ab016891ef2cd4c895ec83ae404cd01662853
+phash: 5b03a7522c2194bdb06612a7d054f812bd10e527c00f81cb1ada60a3b99bd3b2
+
+id: IDEA-TOWER-0014
+op: propose
+rev: 1
+source: D-031
+text-sha256: a0b5bd10290e9c3f78de620da8c1e0368a1cea852e8ef15f68545e461f6dc8cc
+
+Plugins may improve themselves through proposed changes that are kept only if every check passes and a measured gain exists.

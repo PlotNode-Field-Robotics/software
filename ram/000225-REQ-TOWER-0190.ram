@@ -1,0 +1,15 @@
+v: 1
+seq: 225
+kind: 2
+sv: 1
+sver: 1
+prev: 3ef328153fb9bec5c23c5670573f46b77012fc17871893e2e85e41f9c9aa48f1
+phash: c17629ef4780fadfb9c32396a03fdbe5381609651e4b01f3713bccafe181bc6b
+
+id: REQ-TOWER-0190
+op: propose
+rev: 1
+source: D-014
+text-sha256: 4d91698760b1ddb95ee1df18f0c22bbedec823fe13e8b50fd560d6cd18d0b4e4
+
+Undisposed utterances block changes that touch the ledger.

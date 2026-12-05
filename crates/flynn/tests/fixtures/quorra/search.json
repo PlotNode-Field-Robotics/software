@@ -1,0 +1,59 @@
+{
+ "format": "quorra-corpus/1",
+ "reqs": [
+  {
+   "id": "REQ-P",
+   "text": "Removing a permission needs no approval. Adding a permission or deleting an accepted CI rule needs the FLYNN KEY.",
+   "labels": ["needs-key", "no-approval", "refuse"],
+   "space": {
+    "start": {"actor": ["owner", "agent"]},
+    "commands": ["add-permission", "delete-ci-rule", "remove-permission", "rename-file"],
+    "faults": ["key-offline"],
+    "max_commands": 3
+   }
+  }
+ ],
+ "readings": [
+  {
+   "formaliser": "A",
+   "contrarian": false,
+   "models": {
+    "REQ-P": {
+     "rules": [
+      {"when": ["do:delete-ci-rule"], "then": "needs-key"},
+      {"when": ["do:add-permission"], "then": "needs-key"}
+     ],
+     "default": "no-approval"
+    }
+   }
+  },
+  {
+   "formaliser": "B",
+   "contrarian": false,
+   "models": {
+    "REQ-P": {
+     "rules": [
+      {"when": ["actor=agent", "do:add-permission"], "then": "refuse"},
+      {"when": ["do:delete-ci-rule"], "then": "needs-key"},
+      {"when": ["do:add-permission"], "then": "needs-key"}
+     ],
+     "default": "no-approval"
+    }
+   }
+  },
+  {
+   "formaliser": "C",
+   "contrarian": true,
+   "models": {
+    "REQ-P": {
+     "rules": [
+      {"when": ["do:remove-permission"], "then": "no-approval"},
+      {"when": ["do:delete-ci-rule"], "then": "needs-key"},
+      {"when": ["do:add-permission"], "then": "needs-key"}
+     ],
+     "default": "no-approval"
+    }
+   }
+  }
+ ]
+}

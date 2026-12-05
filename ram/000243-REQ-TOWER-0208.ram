@@ -1,0 +1,15 @@
+v: 1
+seq: 243
+kind: 2
+sv: 1
+sver: 1
+prev: 5c0568250852107d7938bc0f7f955681d4cef6de0026ea8e94769ee3be3d89d8
+phash: 3d65a100ac7ec781508191f34b398044067953c720e6f8ab144e5c572fedbdf4
+
+id: REQ-TOWER-0208
+op: propose
+rev: 1
+source: D-018
+text-sha256: 743372752412d9da8114b84914d86f5ea8afcdf39c55165cb876a6afbd1d6047
+
+The rule enumerator classes a rule change as stricter, looser, same or incomparable.

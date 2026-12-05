@@ -1,0 +1,15 @@
+v: 1
+seq: 218
+kind: 2
+sv: 1
+sver: 1
+prev: 33966e7a0d142245ed60ba9e59ca0264c9496532ac6e760d972c665bd908f5b0
+phash: 2f49046ac591e4d1004c081b0922f1eba7e3d927155830bad425b103f4623556
+
+id: REQ-TOWER-0183
+op: propose
+rev: 1
+source: D-014 D-164
+text-sha256: 4552f0bc60870785a97baf4dc988819050da8b0d9759aaa663bd9c53d8660d23
+
+The extraction tool gives every source utterance a keyed ID using an injected keyed hash, and the key never leaves the private side.

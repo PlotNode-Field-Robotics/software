@@ -1,0 +1,15 @@
+v: 1
+seq: 121
+kind: 2
+sv: 1
+sver: 1
+prev: edb7a4e50019f46f9513fcf0f905a7c9108740a8eec0a03e9241105dd0adbfe8
+phash: 94962898477209f42e5bed06ea8bb6251daf583717c62545eeb47b4dcb592142
+
+id: REQ-TOWER-0086
+op: propose
+rev: 1
+source: D-133
+text-sha256: 487aacb5d9ec2f78df58d7fb26eccb1e5736cccd9756b4156d9730a2a4b4649a
+
+A waiver card lasts twenty-four hours by default and seventy-two hours at most.

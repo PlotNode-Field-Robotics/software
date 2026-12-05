@@ -1,0 +1,15 @@
+v: 1
+seq: 258
+kind: 2
+sv: 1
+sver: 1
+prev: 80097455fafe725c86f856053ead976c4e2649246289af4d5a5a9367c20b00ca
+phash: 899ca2a6fcfd729b8dd949f74cacb3cf82e4dcb8405beea191a23c2f00a72ba7
+
+id: REQ-TOWER-0223
+op: propose
+rev: 1
+source: D-005 D-021
+text-sha256: 0da84a261506198e7fd89178a156edffee1ff5a822cfe2db8b1ef3ece3eb99df
+
+Every stored format change ships a migration tested against old fixture data, and the gate fails a change without one.

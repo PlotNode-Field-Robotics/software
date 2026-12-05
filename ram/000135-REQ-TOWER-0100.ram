@@ -1,0 +1,15 @@
+v: 1
+seq: 135
+kind: 2
+sv: 1
+sver: 1
+prev: c9beaea3a2efbb8f13c843d60ea64f08239750bde96cc7398b4b86051d2d82b5
+phash: 4ce1aebab998593c3d1abb61ab480a6db782a734a8a5ae33befa90b04f379da9
+
+id: REQ-TOWER-0100
+op: propose
+rev: 1
+source: D-051 D-141
+text-sha256: 9fe82c1ee7ea2cd92f573c1d1a9e13c3d488b8a7f45df33994c5d1f41edf82b0
+
+The history check accounts for every first-parent commit on the default branch.

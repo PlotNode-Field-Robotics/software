@@ -1,0 +1,16 @@
+v: 1
+seq: 1
+kind: 2
+sv: 1
+sver: 1
+prev: 1af7fae6c111263d323ba3e5b10f904c4cd3526e7061aa22cc7344a0e4304b5d
+phash: 93966327e214de99cac8d9248ab8270a84b09215893c49e9dd44960f8cff98f1
+
+id: REQ-TOWER-0001
+op: propose
+rev: 1
+source: D-072 D-164
+from: IDEA-TOWER-0001
+text-sha256: bda3a0214a76c0e70f420f4722aeea83ea2719a0cb8be01ff7e6d215de80b70b
+
+The RAM check refuses a record whose text changed without a revision bump.

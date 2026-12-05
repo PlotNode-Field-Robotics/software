@@ -1,0 +1,15 @@
+v: 1
+seq: 65
+kind: 2
+sv: 1
+sver: 1
+prev: 77766295294fcc3bb5897c6e3b3ca9b1327165cb10a7022b6faed41217e738ee
+phash: 9086eddce709177d8140c7cc123054936d20e80d6493410b0963dcf2f76e439a
+
+id: REQ-TOWER-0030
+op: propose
+rev: 1
+source: D-040
+text-sha256: bc252cbdd79798a28a9b454b48589e07430f4289fb3fec46c91d7bc3369e6692
+
+A checked-in bounded-model-checker harness proving original and mutant equal over all inputs clears the mutant when the gate re-verifies it on every run.

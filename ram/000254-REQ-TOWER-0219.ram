@@ -1,0 +1,15 @@
+v: 1
+seq: 254
+kind: 2
+sv: 1
+sver: 1
+prev: 8f7ec5105baf10c1ade53374ce3ae614e0eafb986c1a8bdf9090c1df99b4afe8
+phash: f13a5d41678142813b590be9546b46e58f840fb9f9148bbb54346929155a8c7d
+
+id: REQ-TOWER-0219
+op: propose
+rev: 1
+source: D-029 D-030
+text-sha256: 54c3bcddebc2f63a4c84488ab801aaaea7d98551a8c8703717c489de993f8130
+
+A plugin's extra permissions beyond the defaults are shown on an install card with a reason and need a card.

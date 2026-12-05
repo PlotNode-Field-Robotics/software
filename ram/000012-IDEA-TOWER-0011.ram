@@ -1,0 +1,15 @@
+v: 1
+seq: 12
+kind: 1
+sv: 1
+sver: 1
+prev: 64b6f60b4052e0125994bbc9883122aad4c07b603e69537d48e263017265f547
+phash: 995bb4b4406e233afa5027e3798e312050e0a4c7fa811bd871946340b6ca2d08
+
+id: IDEA-TOWER-0011
+op: propose
+rev: 1
+source: D-102
+text-sha256: f9c13249b6238debd9df7b14da2ff0e6c5073f091855506581af94dd36baaffc
+
+The courier freeze alert should arrive through the local notification service once that service exists.

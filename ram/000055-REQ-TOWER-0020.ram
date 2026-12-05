@@ -1,0 +1,15 @@
+v: 1
+seq: 55
+kind: 2
+sv: 1
+sver: 1
+prev: 8d5a2e157b0251a35177242bedcfebacf1b082a3ca61ae0685fb0cba379fe3c1
+phash: 513fd41837c736b0782499c484ffeb3cbcc866a66a48c19da0e44915fdfe51e4
+
+id: REQ-TOWER-0020
+op: propose
+rev: 1
+source: D-053
+text-sha256: eab71f2061d4ad3b56a94c9df91e58b134c638ec2f7fbc0efb3e0125d36ebd00
+
+The sealed test room stops the code under test from writing its own report: results are read from outside the room and the code under test cannot forge them.

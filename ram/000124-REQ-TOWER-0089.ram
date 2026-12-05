@@ -1,0 +1,15 @@
+v: 1
+seq: 124
+kind: 2
+sv: 1
+sver: 1
+prev: d0f5b6a62b8488e2a1d189c01378b499ccc6e8a8bd4f6137821b458bcdb868e9
+phash: cff996f4dc3521ab0b48628bdec2d6308616994c308c714920c2b30d7ba1f88a
+
+id: REQ-TOWER-0089
+op: propose
+rev: 1
+source: D-120
+text-sha256: c4ab90c504b3da847b5753aa57845dd9508a483b1deeefe4300f0b5a1016d63b
+
+Open waivers are reported by the history check but do not turn it red.

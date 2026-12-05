@@ -1,0 +1,15 @@
+v: 1
+seq: 244
+kind: 2
+sv: 1
+sver: 1
+prev: f5ccfd519e9f2fe9dc99ee0fdb50d413c67cfde07383d01bbaa157d40df488aa
+phash: 368db49321de5753a79fc408ff7e682fc4deefd03e1ae8d943172c91f10d44ba
+
+id: REQ-TOWER-0209
+op: propose
+rev: 1
+source: D-018 D-035
+text-sha256: 0632f9577d9241846397a65a77936b2a53649c518702a11af2ddd7dc66730d25
+
+A looser or incomparable rule change is marked as weakening.

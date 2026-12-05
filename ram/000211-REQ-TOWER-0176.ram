@@ -1,0 +1,15 @@
+v: 1
+seq: 211
+kind: 2
+sv: 1
+sver: 1
+prev: 6689231996b73b3a3f65745dc87bc2840833cd88e534211507e496492dd53351
+phash: d213ed743a4f56052674b780e3f0c50a22904b030de7bbaef23ba44929f1730e
+
+id: REQ-TOWER-0176
+op: propose
+rev: 1
+source: D-009
+text-sha256: 7c623e11f3541f7afd633779795129ed42117cdf24c97a920d8fac1c62b94312
+
+The tracer refuses a linked test that did not run.

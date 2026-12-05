@@ -1,0 +1,15 @@
+v: 1
+seq: 185
+kind: 2
+sv: 1
+sver: 1
+prev: 5efe89c0c54feaf853ab252772630475e809607cac0d4c34514a8e42d6c27586
+phash: 830a11775a996953a68aba498fbbe22626ea2c52889f4b3ec73a7dfcd45e8465
+
+id: REQ-TOWER-0150
+op: propose
+rev: 1
+source: D-007
+text-sha256: 606f4e8d098bec44e3f023fede54484ec03fc080d19477c2fdc44aea5282c487
+
+The door check's own update is verified by the old door check before it hands over.

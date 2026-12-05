@@ -232,6 +232,8 @@ mod tests {
             file: "f.rs".into(),
             hash: "0".into(),
             cases: false,
+            satisfies: vec![],
+            conditional: false,
         }
     }
 

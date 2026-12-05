@@ -1,0 +1,15 @@
+v: 1
+seq: 13
+kind: 1
+sv: 1
+sver: 1
+prev: 2885e1fef3dccb35fcdda073c23f22ec4d193a744048e39131fb322c5fc58970
+phash: e12ddf271cc97fc60738fa59a79f7e68d6a9c394db379e9f4054b3794da41262
+
+id: IDEA-TOWER-0012
+op: propose
+rev: 1
+source: D-127
+text-sha256: d7a26ede34f98371656ba2d27bca4dbbb43e20654ebe2dbb143e42a3b1ad2fbf
+
+Starting the full known-bad run and mutation on merge to the default branch is held in reserve in case nightly freshness proves too slow.

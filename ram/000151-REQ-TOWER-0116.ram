@@ -1,0 +1,15 @@
+v: 1
+seq: 151
+kind: 2
+sv: 1
+sver: 1
+prev: a65ffc6f1d0043cff771c641636c279415aba126926b89cd07de82b98ef80a2a
+phash: 15cae3b986a9e37b10f9797e62665a6dcbfc3b645cccf79428e86bb678d7c6ca
+
+id: REQ-TOWER-0116
+op: propose
+rev: 1
+source: D-148
+text-sha256: cce42c1ef50cb0807f677994cffa333edb071508182ec8b999ce22c41454e517
+
+A vet exemption for a product dependency needs no card, and each one is listed in the judge summary.

@@ -1,0 +1,15 @@
+v: 1
+seq: 143
+kind: 2
+sv: 1
+sver: 1
+prev: a0cdb282394a409b955d4bfd360c03654894b0b19184cd1f5febec331be41144
+phash: 7e4e2b0869baffd5f69c61edc2ffb33b9853740038b0798d3ea0962d8d71408d
+
+id: REQ-TOWER-0108
+op: propose
+rev: 1
+source: D-036
+text-sha256: 2c41bb9c31a6c33e5bf507062f6b3f64ff5a8844743413d2ff826747c9eee5c1
+
+A lint rule requires the merge token request to include the workflow permission whenever it requests contents write.

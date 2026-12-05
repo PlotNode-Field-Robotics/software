@@ -1,0 +1,15 @@
+v: 1
+seq: 96
+kind: 2
+sv: 1
+sver: 1
+prev: 8c4eb1cb2ea4f6484a22eb15efb792cdad135f5b2910a547e641892de01c74f7
+phash: ac2df6a671815b7b57bba779f109faed582803f61f81e7c58510446b0ff12a94
+
+id: REQ-TOWER-0061
+op: propose
+rev: 1
+source: D-122
+text-sha256: 1f608adec86010509a50a9da80ac0aaab3cf35a8cb75679edabfd68ce3227484
+
+The per-pull-request attack marker means no worse than the default branch.

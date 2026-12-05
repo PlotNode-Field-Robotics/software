@@ -1,0 +1,15 @@
+v: 1
+seq: 34
+kind: 1
+sv: 1
+sver: 1
+prev: 7a9a4c9527ad731d9cd50011f5e160b532a60b3a6d7367dafb5c6252d6b3af4e
+phash: b1b969080b59cbff42b179f8d789da2b219ac550bc843d80e8c75c96bebebbc8
+
+id: IDEA-TOWER-0033
+op: propose
+rev: 1
+source: D-167
+text-sha256: 3d915e4d18d7feb86331445771034ef750ac427b922a5d7324c8a43af11eb8a6
+
+The small-model runner is used as AI agents that attack and exercise the core.

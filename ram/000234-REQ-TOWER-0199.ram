@@ -1,0 +1,15 @@
+v: 1
+seq: 234
+kind: 2
+sv: 1
+sver: 1
+prev: 782cda6a95d58cf30c8af262aee22722c9bff50ef8b73117542abfca0c00bb6c
+phash: cee852df32fe5f08df7d06a4522619010c29ecacbb77f290423eb259dab573ed
+
+id: REQ-TOWER-0199
+op: propose
+rev: 1
+source: D-084 D-107
+text-sha256: aecb52c85b2db2ddd17111905a82a6be70f1e898276211d9eb689171254ec317
+
+A small free model joining as a formaliser is advisory only: it may add questions and never decides.

@@ -1,0 +1,15 @@
+v: 1
+seq: 177
+kind: 2
+sv: 1
+sver: 1
+prev: 890c2765f47c082df98c6cf4a701f46c4aa2952faf1dbd8430121f169441245a
+phash: 73d141c91a37d06ecc42771053a118df1615a87b024d53ccdd7c35d0a9c87cf9
+
+id: REQ-TOWER-0142
+op: propose
+rev: 1
+source: D-007 D-015
+text-sha256: b23317ee18ddb235648c496bf2f4ff98f1baedd19214249ab4a0af9776638c81
+
+On every push to the default branch the merged tree is re-judged and built in a job without the signing permission.

@@ -1,0 +1,15 @@
+v: 1
+seq: 134
+kind: 2
+sv: 1
+sver: 1
+prev: 7129b3d1da8ae65927a62592d329796e6db5dba0b73e38167f9951238ee372d4
+phash: b8996b2b7f58c161bb52aea5b6058e44e7a8c45fdc0dce7fc53254b89459b7aa
+
+id: REQ-TOWER-0099
+op: propose
+rev: 1
+source: D-097 D-139
+text-sha256: f1a7fe32a0861485c88ecde36a13c145ed0a8c9d8ad466a72ff6461389412cd9
+
+An after-the-fact approval or a one-time allowlist window clears only the exact commits it names.

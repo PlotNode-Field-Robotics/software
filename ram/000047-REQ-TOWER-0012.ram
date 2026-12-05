@@ -1,0 +1,15 @@
+v: 1
+seq: 47
+kind: 2
+sv: 1
+sver: 1
+prev: 9e6761b2a90a009b9f5d6794258090edeeec71f15e8938c6bfbc3bf2525db001
+phash: aea18d546f6fea7e366eb120a31675aa0ee17e97ab1813b9e11363dbfdf93c28
+
+id: REQ-TOWER-0012
+op: propose
+rev: 1
+source: D-010 D-025
+text-sha256: edc8abe4f6ce87c952d9acb287b8c0c0c8b4defe8177ac471a3dd020c47d4756
+
+A missing, stale, inconclusive or timed-out result of a check that ran on a change is never a pass for that change.

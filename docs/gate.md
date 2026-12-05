@@ -463,6 +463,26 @@ real gate.
    RECTIFIER work package; this hook only references
    them by path.
 
+   Job `capture-watch` (`.github/actions/judge-capture-watch`) runs the
+   stage 2 capture-loop checks, **watch-only** (D-164 #4): main's xtask, the
+   PR read as git data, after `verify` and `tests-run`. `ram-check` checks
+   the PR's `ram/` and `approvals/` against main's exported `ram/` and
+   `approvals/` (the base); it gets the four card options only when main's
+   `locks/allowed_signers` pins a `grid-approval` key, so until then no card
+   is trusted and only proposals pass. `ids-check` checks the PR's tracer
+   tags against its `ram/` and `locks/ids.lock` and against this judge
+   run's own nextest list and JUnit (job `tests-run`'s artifact).
+   `lora-verify` checks the PR's `lora/lora.cert` against main's pinned
+   `locks/lora.pub`, with main's `lora/lora.cert` as the previous
+   certificate (`--prev-cert`; `--prev-cert none --genesis` when main has
+   none); it is skipped while main pins no LORA key or the PR has no
+   certificate. Every
+   finding is turned into a warning and every step exits 0. `ci-ok` does not
+   need this job, so it cannot change the verdict. One small card adds the
+   checks to `ci-ok` at stage 2 exit (`docs/ram.md`).
+   `judge-selftest.yml` runs the same action on the branch's own head with
+   a known-good commit as the base.
+
    These jobs are thin wrappers around the shared composite actions in
    `.github/actions/judge-tests-run`, `judge-tests-check`, `judge-guard`,
    `judge-canaries` and `judge-rectifier`.

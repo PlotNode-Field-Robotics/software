@@ -1,0 +1,15 @@
+v: 1
+seq: 198
+kind: 2
+sv: 1
+sver: 1
+prev: 984452dcda09ae8f7acc79237cfde364a198037ddb601c0fd3fe20447b594692
+phash: 0816948dcb45550691c178f4aedb4a481bc3a18a85c74abc3504cf2dd27e5b1a
+
+id: REQ-TOWER-0163
+op: propose
+rev: 1
+source: D-008 D-164
+text-sha256: 6d21ff9212d011e05c05012f7deaffe9bfbb325de321bf2ade1c4a47eb94af62
+
+Proposing and revising a proposed record is free, and every other state change names a signed card that approves exactly that record revision.

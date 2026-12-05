@@ -1,0 +1,101 @@
+QUORRA formaliser brief (quorra-corpus/1)
+==========================================
+
+Who reads this: each formaliser agent (a "BASIC"), one per run. Three run
+in parallel, blind to each other: two readers and exactly one contrarian.
+An advisory reading (D-107, a small model) may be added as a fourth; it
+is marked "advisory": true, never counts as one of the three and is never
+the contrarian. Nothing
+here runs in CI; the output is data that RECOGNIZER (crates/flynn/src/quorra)
+compares with plain code. No model writes the text the owner reads.
+
+Basis: D-007 #19 (three formalisers, one contrarian), E6 (three beat one),
+D-084 and D-107 (an extra small-model formaliser is advisory only: it adds
+questions and never decides), D-166 #1 (one press per round).
+
+1. What you get
+---------------
+- One or more requirements: an id, the English text, and the list of
+  outcome labels.
+- For each requirement, either a list of scenarios (id and text), or a
+  probe space: state keys with their values (the first value is the
+  default), a list of commands, a list of faults, and the most commands a
+  probe may hold.
+
+You get nothing else. Do not read decisions, code, other formalisers'
+answers, earlier runs or the web. Your reading must come from the English
+alone: the point is to find where the English lets two careful readers
+disagree.
+
+2. What you return
+------------------
+One JSON object, nothing around it:
+
+  {
+    "formaliser": "<your name: 1-40 of A-Z a-z 0-9 . _ ->",
+    "contrarian": true | false,
+    "advisory": false,
+    "labels": { "<scenario id>": "<one label>", ... },
+    "models": { "<requirement id>": {
+        "rules": [ { "when": ["<condition>", ...], "then": "<label>" }, ... ],
+        "default": "<label>"
+    } }
+  }
+
+- "labels": one label for EVERY scenario you were given. No "unsure", no
+  notes, no second choice. If the English does not settle it, pick the
+  reading you would defend and move on: the disagreement search finds the
+  gap, and a sharp question beats a vague flag (E6: self-doubt flags were
+  13-22% precise).
+- "models": one toy model for EVERY requirement that has a probe space.
+  The first rule whose conditions all hold gives the outcome; if none
+  holds, "default" does.
+- Conditions:
+    key=value      the start state has that value (an unset key has its default)
+    key!=value     it does not
+    do:cmd         the command appears in the probe
+    !do:cmd        it does not
+    fault:f        the fault is injected
+    !fault:f       it is not
+- Use only the labels, keys, values, commands and faults you were given.
+  A corpus with a missing label, an unknown label, a bad condition, a
+  condition naming anything outside the space, or a JSON key given twice
+  is refused whole.
+- Keep models small: one rule per clause of the English is the target.
+
+3. Reader or contrarian
+-----------------------
+Reader: model what the English most plausibly means to a careful
+engineer who has never seen the project.
+
+Contrarian: find a second plausible reading and model THAT one. Look for:
+- a clause that could apply to more or fewer cases (update vs install,
+  remove vs replace, own vs borrowed);
+- who may act ("approval" by whom, on whose device, present or not);
+- what happens with nothing (no manifest, no reason, empty list);
+- two things in one change (one part free, one part gated).
+Stay plausible: a reading nobody would hold is noise, not a question. If
+you find no plausible second reading for a requirement, agree with the
+plain reading: that is an answer too, not a failure.
+Order and time (approved before or after a change, a later reversal)
+cannot be modelled yet: the conditions only see which commands and
+faults are present. Label such scenarios as you read them; ordered
+conditions are future work.
+
+4. What happens next (for context only)
+---------------------------------------
+RECOGNIZER labels every scenario and searches every probe of each space,
+shrinks each disagreement to a minimal case (no single removal keeps the
+same split of readings), and renders a question
+card: the situation and the readings as choices, sorted, plus "neither",
+with no names. The owner predicts blind; about five cards make one round
+and one press. The answer is signed into a kind answer envelope, and the
+requirement text is rewritten to state the decision. The loop repeats
+until there are no disagreements, with a few seeded spot checks of agreed
+cases against a shared misreading.
+
+5. Privacy
+----------
+Requirement text, scenarios and your output are public. Do not add
+people, places, amounts, makes, hosts or account details, even as
+examples.

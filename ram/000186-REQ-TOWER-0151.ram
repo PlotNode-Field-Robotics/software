@@ -1,0 +1,15 @@
+v: 1
+seq: 186
+kind: 2
+sv: 1
+sver: 1
+prev: c9a254fe3e6ee60511b3c5d54f56fc1b5c1e8a2f42ac729e877a16e9795ecc6e
+phash: 578961bd978394571fe3819c6ca799e89a565e1a7620c63a9a0a80e127c2d9cd
+
+id: REQ-TOWER-0151
+op: propose
+rev: 1
+source: D-007 D-026
+text-sha256: e1f1cd34126658f759cb9938e54e3731bda30539eff65be8c7223b602af4f5b0
+
+The outside auditor re-checks the signatures and attestation of every merge, and any change to the auditor needs a card.

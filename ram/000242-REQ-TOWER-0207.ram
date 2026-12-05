@@ -1,0 +1,15 @@
+v: 1
+seq: 242
+kind: 2
+sv: 1
+sver: 1
+prev: d020721e89d39d5db08e5e0b4e1f1db2720a877f2161a7d4b2bcabe4b553fcbd
+phash: 41bbde9e5b1f3fc8fb50960ba70c4cae8fdbfbe8d01836f56547de9d60f4779c
+
+id: REQ-TOWER-0207
+op: propose
+rev: 1
+source: D-018 D-023
+text-sha256: f2bd36d28d13cc0fdfd934dc152da946b2d04913daf6762af359afaecadf6ed2
+
+Every rule or rule-pack change needs a card.

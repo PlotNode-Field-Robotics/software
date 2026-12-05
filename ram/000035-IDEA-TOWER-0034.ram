@@ -1,0 +1,15 @@
+v: 1
+seq: 35
+kind: 1
+sv: 1
+sver: 1
+prev: d982e0bf886ed9cde7cb15f708a463e1753ea18fd7205b8b075b777a3480e171
+phash: b4db28dac71d5bfd2af962e2d6be2db1c53c9e23feb3e15d5e830ba77118ca9f
+
+id: IDEA-TOWER-0034
+op: propose
+rev: 1
+source: D-023 D-167
+text-sha256: 382676ca4172881dc7150bf52addbd9722fc9a77d4f9177dcfa59b1b5b5e0b2b
+
+The home box twin is built in container actions at the earliest point possible, to prove and adjust the stage 4 work before real hardware.

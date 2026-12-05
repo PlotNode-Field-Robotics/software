@@ -1,0 +1,15 @@
+v: 1
+seq: 158
+kind: 2
+sv: 1
+sver: 1
+prev: 8d7ea858d79b696dc128f6f9049a1844a94b02b1c8d10e2784d2fb915b06c075
+phash: 3b165e308bc27eb0345a24bf2e4b3f01f269aca60c9fc7bfe10425f4159b4e30
+
+id: REQ-TOWER-0123
+op: propose
+rev: 1
+source: D-156
+text-sha256: 435e4991459b21bc352e45bd823569029fb9537dc1f08eec7f4caa450aef90c6
+
+On changes to product code the judge reads the built product test programs without running them and refuses one whose entry point is not the normal test runner, that has start-up constructors beyond the known baseline, or that links unexpected libraries, interpreters or search paths.

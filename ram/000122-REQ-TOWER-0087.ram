@@ -1,0 +1,15 @@
+v: 1
+seq: 122
+kind: 2
+sv: 1
+sver: 1
+prev: 92b17f170cecea57dd0e7d53010c3af0a012b9aa8a5bcd8c1dda1fda0074686a
+phash: 3838487d8d7f0610a294bb7d409f4d7e1c6ec4fc7918720e388f460aae916924
+
+id: REQ-TOWER-0087
+op: propose
+rev: 1
+source: D-120 D-124
+text-sha256: dd2cd9d1f58574a6a634998d8b62bb526d209a8c0d968a5b8139917c7fdeabc4
+
+Workflow-security lint rules and the protection of every trusted file can never be waived.

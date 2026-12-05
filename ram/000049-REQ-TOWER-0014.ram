@@ -1,0 +1,15 @@
+v: 1
+seq: 49
+kind: 2
+sv: 1
+sver: 1
+prev: 6e44bcfe00475034efcccfc679debbf676074674725c75c51a67c7e2f905473f
+phash: dc74e86109df59a0a9e97bd3d43371e2461ee17b12abf24cd56a4ed77e214ec4
+
+id: REQ-TOWER-0014
+op: propose
+rev: 1
+source: D-012 D-025
+text-sha256: 1530bbbf159fa6ba4313de9224a9d0f331ac2983a317a215996b86690d37cc97
+
+Every pull request runs every pull-request-level check. No check is skipped because a change looks small.

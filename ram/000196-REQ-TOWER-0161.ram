@@ -1,0 +1,15 @@
+v: 1
+seq: 196
+kind: 2
+sv: 1
+sver: 1
+prev: 0848a50afa80e178221193a25149a523575aabed3df5acb45d37002272495d47
+phash: 91fea195d9f9f67a535054f8de27b1561c78f92dde4f4b636213573d79f0882c
+
+id: REQ-TOWER-0161
+op: propose
+rev: 1
+source: D-007 D-047
+text-sha256: 0087049014d318311c30dd2c7e255d5b835ce958caa80b9bdc0a5293ef2bde6f
+
+The default branch ruleset requires the judge check named ci-ok with the app that posts it as its expected source, and requires zero human approvals.

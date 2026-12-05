@@ -14,15 +14,20 @@ mod gitscan;
 mod guard;
 mod inventory;
 mod lint;
+mod lora;
 mod mutants;
 mod mutcover;
 mod mutprod;
 mod mutrun;
 mod progcheck;
+mod ram;
+mod ram_seal;
+mod ramcard;
 mod rustsrc;
 mod sealed;
 mod seed;
 mod tcb;
+mod tracer;
 mod util;
 mod vet_store;
 
@@ -138,6 +143,41 @@ const USAGE: &str = "usage: xtask <command> [options]
                  --zoo: write the missing per-file zoo entries; --zoo --table: write the
                  table-driven entry instead, if missing. --explain: print why each file is in)
   check-ignored [--repo .]   (R7: no tracked file may be gitignored)
+  ram-check --dir ram --today YYYY-MM-DD (--base-dir DIR | --genesis) [--reverify-all]
+                (D-164, docs/ram.md: the RAM records in --dir: format, hash chain, ram/HEAD,
+                 text-hash and rev rule, lifecycle, cards, P1/P2; append-only against DIR/ram,
+                 DIR being the base tree (no DIR/ram = an empty base); --genesis: no base.
+                 --reverify-all: verify the card of every carded record, base ones too.
+                 Lists every deferred item. Watch-only: not part of ci-ok)
+            [--approvals DIR --allowed-signers FILE --flynn-key-fp SHA256:... --now UNIX]
+                (S5: verify each card's grid-approval/1 envelope, stored in DIR as
+                 <digest>.approval, against main's allowed_signers; all four or none;
+                 without a pinned grid-approval key no card is trusted. DIR is
+                 append-only against the base tree's approvals/. The base must be
+                 main's export: its records are not time-checked again)
+  ram-seal --dir ram --draft FILE --today YYYY-MM-DD [--dry-run true]
+                (D-164, docs/ram.md section 8: write the draft's records into --dir after the
+                 ones there, with seq, hashes and chain filled in; runs the whole ram-check
+                 first and writes nothing if it finds anything; never overwrites a file)
+  ids-lock --git-dir DIR --rev SHA --out F
+                (D-164 #1, S2: write locks/ids.lock for that commit: one line per
+                 `/// satisfies: <REQ ID> rev <N>` doc comment on a test of either workspace,
+                 `ID@rev <binary id> <test name>`, sorted; same source, same bytes. A malformed
+                 tag is refused)
+  ids-check --git-dir DIR --rev SHA --work DIR --list LIST.json --junit JUNIT.xml
+              [--product-list LIST.json --product-junit JUNIT.xml] [--product-inspect INSPECT.json]
+                (the tags at that commit against its ram/ and locks/ids.lock (both read from
+                 the commit into --work, a new or empty directory) and this run's evidence:
+                 rules tracer-ram-unclean (ram-check has findings), tracer-malformed,
+                 tracer-ambiguous, tracer-conditional, tracer-phantom, tracer-stale-rev,
+                 tracer-req-not-live, tracer-test-not-run, tracer-lock-stale. A tag links only when its test ran and passed. Watch-only:
+                 not part of ci-ok)
+  lora-verify --cert FILE --pubkey-pin FILE --ram-dir ram (--prev-cert FILE | --prev-cert none --genesis)
+                (D-164 #5, D-167 #1: the LORA certificate lora-cert/1: signed by the key pinned in
+                 locks/lora.pub, root recomputed, every RAM IDEA's U- ids in the root, every leaf
+                 covered or disposed, the root only grows against the previous certificate (signed, from the
+                 BASE tree, never the PR checkout).
+                 Exit 0 clean, 1 findings, 2 usage, 3 only undisposed utterances. Watch-only: not part of ci-ok)
   derezz-plan --graphql REFS.json --now YYYY-MM-DDTHH:MM:SSZ --max-age-days N --delete-out F --stale-out F
   sealed-run --nextest BIN --image IMG@sha256:.. --room NAME --src DIR --target DIR [--target-src DIR]
              --meta DIR --work DIR --out DIR [--pass-env NAME,NAME] [--product --baseline PROGRAM]
@@ -252,6 +292,8 @@ impl Args {
 enum Fail {
     Usage(String),
     Check(Vec<String>),
+    /// Watch-only findings: printed as warnings, exit code 3.
+    Watch(Vec<String>),
 }
 
 impl From<String> for Fail {
@@ -306,6 +348,8 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
         "zoo-diff" => &["night"],
         "rinzler-fresh" => &["warn-only"],
         "mutants-anchor" | "mutants-nightly" => &["full"],
+        "ram-check" => &["genesis", "reverify-all"],
+        "lora-verify" => &["genesis"],
         _ => &[],
     };
     let a = Args::parse(raw, flags).map_err(Fail::Usage)?;
@@ -1211,6 +1255,245 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             }
             println!("check-ignored: ok");
         }
+        "ram-check" => {
+            let card_opts = ["approvals", "allowed-signers", "flynn-key-fp", "now"];
+            let mut known = vec!["dir", "today", "base-dir"];
+            known.extend(card_opts);
+            usage(a.only(&known, 0))?;
+            let today = a.get("today").map_err(Fail::Usage)?;
+            if !ram::is_date(today) {
+                return Err(Fail::Usage(format!(
+                    "--today: not a date: {}",
+                    truncate(today, 40)
+                )));
+            }
+            let head = ram::read_dir(Path::new(a.get("dir").map_err(Fail::Usage)?))?;
+            let genesis = a.flags.iter().any(|f| f == "genesis");
+            let base = match (a.opts.get("base-dir"), genesis) {
+                (Some(d), false) => ram::read_base(Path::new(d))?,
+                (None, true) => BTreeMap::new(),
+                _ => {
+                    return Err(Fail::Usage(
+                        "give exactly one of --base-dir DIR (the base tree) or --genesis".into(),
+                    ));
+                }
+            };
+            let opts = ram::Options {
+                today,
+                reverify_all: a.flags.iter().any(|f| f == "reverify-all"),
+            };
+            // S5: cards are verified only with a pinned grid-approval key
+            // (main's allowed_signers and FLYNN_KEY_FP); else none is trusted.
+            let given = card_opts
+                .iter()
+                .filter(|k| a.opts.contains_key(**k))
+                .count();
+            // approvals/ is append-only against the base tree's approvals/.
+            let mut store_errs = vec![];
+            let verifier: Box<dyn ram::CardVerifier> = match given {
+                0 => Box::new(ram::NoVerifierYet),
+                4 => {
+                    let store = ramcard::read_store(Path::new(a.get("approvals")?))?;
+                    let base_store = match a.opts.get("base-dir") {
+                        Some(d) => ramcard::read_store(&Path::new(d).join(ramcard::STORE))?,
+                        None => BTreeMap::new(),
+                    };
+                    store_errs = ramcard::append_only(&store, &base_store);
+                    let allowed =
+                        flynn::signers::AllowedSigners::parse(&read(a.get("allowed-signers")?)?)?;
+                    let fp = a.get("flynn-key-fp")?;
+                    match flynn::approval::verify::PinnedKeys::from_allowed_signers(&allowed, fp) {
+                        Ok(keys) => {
+                            println!("ram-check: cards are verified as grid-approval/1 envelopes");
+                            Box::new(ramcard::EnvelopeVerifier::new(keys, store, a.num("now")?))
+                        }
+                        Err(e) => {
+                            println!(
+                                "ram-check: no pinned grid-approval key ({e}); no card is trusted"
+                            );
+                            Box::new(ram::NoVerifierYet)
+                        }
+                    }
+                }
+                _ => {
+                    return Err(Fail::Usage(
+                        "give all of --approvals, --allowed-signers, --flynn-key-fp and --now, or none"
+                            .into(),
+                    ));
+                }
+            };
+            let rep = ram::check(&head, &base, opts, verifier.as_ref());
+            for line in ram::notices(&rep) {
+                println!("{line}");
+            }
+            let mut errs: Vec<String> = rep.findings.iter().map(|f| f.to_string()).collect();
+            errs.extend(store_errs);
+            if !errs.is_empty() {
+                return Err(Fail::Check(errs));
+            }
+            println!(
+                "ram-check: ok ({} records, {} deferred)",
+                rep.records,
+                rep.deferred.len()
+            );
+        }
+        "ram-seal" => {
+            usage(a.only(&["dir", "draft", "today", "dry-run"], 0))?;
+            let today = a.get("today").map_err(Fail::Usage)?;
+            if !ram::is_date(today) {
+                return Err(Fail::Usage(format!(
+                    "--today: not a date: {}",
+                    truncate(today, 40)
+                )));
+            }
+            let dir = Path::new(a.get("dir").map_err(Fail::Usage)?);
+            let draft = read(a.get("draft").map_err(Fail::Usage)?)?;
+            let existing = ram::read_dir(dir)?;
+            let files = ram_seal::seal(&existing, &draft, today).map_err(Fail::Check)?;
+            if a.get_or("dry-run", "false") != "true" {
+                for (name, bytes) in &files {
+                    let path = dir.join(name);
+                    if name == ram::HEAD {
+                        // The one file every append rewrites.
+                        std::fs::write(&path, bytes)
+                            .map_err(|e| format!("{}: {e}", path.display()))?;
+                        continue;
+                    }
+                    use std::io::Write;
+                    let mut f = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&path)
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                    f.write_all(bytes.as_bytes())
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                }
+            }
+            println!(
+                "ram-seal: ok ({} records)",
+                files.iter().filter(|f| f.0 != ram::HEAD).count()
+            );
+        }
+        "ids-lock" => {
+            usage(a.only(&["git-dir", "rev", "out"], 0))?;
+            let s = bans::load(a.get("git-dir")?, a.sha("rev")?.as_str())?;
+            let (tags, bad) = tracer::collect(&s.scan.tests);
+            if !bad.is_empty() {
+                return Err(Fail::Check(bad));
+            }
+            write(a.get("out")?, &tracer::format_lock(&tags))?;
+            println!("ids-lock: {} tag(s)", tags.len());
+        }
+        "ids-check" => {
+            let known = [
+                "git-dir",
+                "rev",
+                "work",
+                "list",
+                "junit",
+                "product-list",
+                "product-junit",
+                "product-inspect",
+            ];
+            usage(a.only(&known, 0))?;
+            let (git_dir, rev) = (a.get("git-dir")?, a.sha("rev")?);
+            // ram/ and the committed lock are read from the commit, as data,
+            // like the source (never from a path in a checkout).
+            let work = Path::new(a.get("work")?);
+            gitscan::export_tree(git_dir, rev.as_str(), &["ram", tracer::LOCK], work)?;
+            let ram_dir = if work.join("ram").is_dir() {
+                ram::read_dir(&work.join("ram"))?
+            } else {
+                BTreeMap::new()
+            };
+            let committed = std::fs::read_to_string(work.join(tracer::LOCK)).ok();
+            // The IDs must be sound before tags are judged against them.
+            let opts = ram::Options {
+                today: "9999-12-31",
+                reverify_all: false,
+            };
+            let ram_rep = ram::check(&ram_dir, &BTreeMap::new(), opts, &ram::NoVerifierYet);
+            let unclean = tracer::ram_errors(&ram_rep);
+            if !unclean.is_empty() {
+                return Err(Fail::Check(unclean));
+            }
+            let items = ram_rep.items;
+            // The evidence is read as check-tests reads it: each workspace's
+            // results count for its own packages only.
+            let evidence = read_test_evidence(a.get("list")?, a.get("junit")?);
+            let (product_evidence, tripwire) =
+                match (a.opts.get("product-list"), a.opts.get("product-junit")) {
+                    (Some(l), Some(j)) => read_product_evidence(l, j),
+                    (None, None) => (evidence::ProductEvidence::Absent, vec![]),
+                    _ => {
+                        return Err(Fail::Usage(
+                            "--product-list and --product-junit go together".into(),
+                        ));
+                    }
+                };
+            let mut errs = tripwire;
+            let gate_results = match evidence {
+                Ok(t) => t,
+                Err(e) => {
+                    errs.push(format!("test evidence unusable: {e}"));
+                    vec![]
+                }
+            };
+            let head = bans::load(git_dir, rev.as_str())?;
+            let product_packages = product_package_names(&head.scan.packages);
+            let product_binaries = product_binary_ids(&head.scan.binaries, &product_packages);
+            let (results, e) = evidence::match_workspaces(
+                &gate_results,
+                evidence::ProductCheck {
+                    tree: evidence::product_tree_at(git_dir, rev.as_str())?,
+                    packages: &product_packages,
+                    demanded: false,
+                    evidence: product_evidence,
+                    inspection: a
+                        .opts
+                        .get("product-inspect")
+                        .map_or(evidence::Inspection::Absent, |f| read_inspection(f)),
+                    metadata: evidence::Metadata::Absent, // not demanded here
+                    expected: &product_binaries,
+                },
+            );
+            errs.extend(e);
+            let (tags, bad) = tracer::collect(&head.scan.tests);
+            let rep = tracer::check(&tags, &bad, &items, &results);
+            errs.extend(tracer::lock_errors(committed.as_deref(), &tags));
+            errs.extend(rep.errors);
+            if !errs.is_empty() {
+                return Err(Fail::Check(errs));
+            }
+            println!(
+                "ids-check: ok ({} tag(s), all linked to tests that ran and passed)",
+                rep.linked.len()
+            );
+        }
+        "lora-verify" => {
+            usage(a.only(&["cert", "pubkey-pin", "ram-dir", "prev-cert"], 0))?;
+            let prev = lora::parse_prev(
+                a.get("prev-cert").map_err(Fail::Usage)?,
+                a.flags.iter().any(|f| f == "genesis"),
+            )
+            .map_err(Fail::Usage)?;
+            let rep = lora::run(
+                a.get("cert").map_err(Fail::Usage)?,
+                a.get("pubkey-pin").map_err(Fail::Usage)?,
+                a.get("ram-dir").map_err(Fail::Usage)?,
+                prev,
+            )?;
+            if !rep.findings.is_empty() {
+                return Err(Fail::Check(rep.finding_lines()));
+            }
+            if !rep.undisposed.is_empty() {
+                return Err(Fail::Watch(rep.undisposed_lines()));
+            }
+            println!(
+                "lora-verify: ok ({} utterances, {} ideas, {} suggestions, signer {})",
+                rep.leaves, rep.ideas, rep.suggests, rep.signer
+            );
+        }
         "check-tests" => {
             let known = [
                 "list",
@@ -1717,6 +2000,12 @@ fn main() -> ExitCode {
                 println!("{}", error_line(cmd, e));
             }
             ExitCode::from(1)
+        }
+        Err(Fail::Watch(lines)) => {
+            for l in &lines {
+                println!("::warning title=xtask {cmd}::{}", truncate(l, 500));
+            }
+            ExitCode::from(3)
         }
     }
 }

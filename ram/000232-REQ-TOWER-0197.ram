@@ -1,0 +1,15 @@
+v: 1
+seq: 232
+kind: 2
+sv: 1
+sver: 1
+prev: d197c16c54b5db057d5301def744b028382f9fe8647c563a9aab4e0bb35d8823
+phash: 2336dde8b6703d4cf96ac34cf1893e8162925d458cfcc337e2b5d34474e15979
+
+id: REQ-TOWER-0197
+op: propose
+rev: 1
+source: D-007
+text-sha256: f0d8f234bad4b6c88077b97c05e444bc5533e7be170ba40d04cedb61532df78d
+
+A plain program searches the formalisers' models for disagreements and shrinks each to the smallest case, and the owner answers what should happen without seeing which model said what.

@@ -1,0 +1,15 @@
+v: 1
+seq: 112
+kind: 2
+sv: 1
+sver: 1
+prev: 632803bd8b906fd88e32333148403fb0d03d9dfb33c8c5fa7e9d57ca9e695332
+phash: 8f5a2974f4c9ef66be7deab67951e18763496ad3680fd63f2cfe883e84717df5
+
+id: REQ-TOWER-0077
+op: propose
+rev: 1
+source: D-044
+text-sha256: 48c8e51520c9aaad2412ed9d06d50d009b14e0aa4294aa3bdedf717d57718582
+
+Replacing the main signing key alone waits twenty-four hours and sends a notice.

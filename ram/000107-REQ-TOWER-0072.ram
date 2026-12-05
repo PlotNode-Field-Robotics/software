@@ -1,0 +1,15 @@
+v: 1
+seq: 107
+kind: 2
+sv: 1
+sver: 1
+prev: 984cc01ab362db340b95df3eb59912854af0aff6fa8ec970a8a037332caee3ba
+phash: 5d5604e526ee61d38a87f17db7d9a9d728617c90284584e292cdb1af59413a43
+
+id: REQ-TOWER-0072
+op: propose
+rev: 1
+source: D-067
+text-sha256: 15d97399403204bfc394c01269ca8851b1a9707dd7c9eab2b9ed47c7894801a5
+
+A card records what was approved, who approved it, until when, a nonce and which rules apply.

@@ -1,0 +1,15 @@
+v: 1
+seq: 82
+kind: 2
+sv: 1
+sver: 1
+prev: cd2145796582bc6c8e9aba71347df570f1063495653ca286c08e95ad1d28057d
+phash: 0e46344d9fd4699c729df9a928d9fb5443cf8a3254701ae2ed290ca58745ff7e
+
+id: REQ-TOWER-0047
+op: propose
+rev: 1
+source: D-115 D-146
+text-sha256: ff969df957e5ad0dba5605c40911e4cb1dce273c46dc1094db620eb095845ec5
+
+Full mutation testing runs every night on the default branch at a fixed time with a bounded parallelism, and a merge never starts it.

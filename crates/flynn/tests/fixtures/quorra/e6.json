@@ -1,0 +1,498 @@
+{
+ "format": "quorra-corpus/1",
+ "reqs": [
+  {
+   "id": "REQ-1",
+   "text": "Installing a plugin that brings its own rule pack needs the FLYNN KEY (the owner's Touch ID approval). A plugin with no rules installs without a press. This is added to the approval-frequency watch.",
+   "labels": [
+    "install-no-approval",
+    "install-needs-flynn-key",
+    "refuse"
+   ],
+   "scenarios": [
+    {
+     "id": "1.01",
+     "text": "A plugin that ships a rule pack of 3 rules is being installed."
+    },
+    {
+     "id": "1.02",
+     "text": "A plugin with no rules at all is being installed."
+    },
+    {
+     "id": "1.03",
+     "text": "A plugin ships a rule pack that is empty (zero rules) and is being installed."
+    },
+    {
+     "id": "1.04",
+     "text": "An already-installed plugin is updated to a new version that adds a rule pack it did not have before."
+    },
+    {
+     "id": "1.05",
+     "text": "An installed plugin that has a rule pack is updated to a new version with the same rules, only code fixes."
+    },
+    {
+     "id": "1.06",
+     "text": "A plugin without its own rules is installed, but it asks to use the rule pack of another plugin already installed."
+    },
+    {
+     "id": "1.07",
+     "text": "A plugin bundles one rule pack inside a dependency plugin that it pulls in automatically."
+    },
+    {
+     "id": "1.08",
+     "text": "A plugin with a rule pack is being reinstalled after being uninstalled yesterday, with the identical pack."
+    },
+    {
+     "id": "1.09",
+     "text": "A plugin with a rule pack is installed and the approval is given by another person on the owner's laptop, not by the owner's Touch ID."
+    },
+    {
+     "id": "1.10",
+     "text": "A plugin with a rule pack is being installed and the FLYNN KEY approval was already given for a different plugin an hour ago."
+    },
+    {
+     "id": "1.11",
+     "text": "A plugin is installed whose rule pack only contains comments and no executable rules."
+    },
+    {
+     "id": "1.12",
+     "text": "A plugin that has no rules is installed, and this makes the 5th no-press install this week."
+    }
+   ]
+  },
+  {
+   "id": "REQ-2",
+   "text": "Plugin permissions use a job-sized capability manifest. Default-deny, with no hard bans. Basic doors open automatically. Extra doors (network to named hosts, files, etc.) are shown on an install card with a reason and need the FLYNN KEY.",
+   "labels": [
+    "auto-open",
+    "needs-flynn-key-with-card",
+    "refuse"
+   ],
+   "scenarios": [
+    {
+     "id": "2.01",
+     "text": "A plugin manifest asks only for basic doors (e.g. read its own data folder)."
+    },
+    {
+     "id": "2.02",
+     "text": "A plugin asks for network access to one named host with the reason 'fetch weather'."
+    },
+    {
+     "id": "2.03",
+     "text": "A plugin asks for the ability to read and write files outside its own folder, with a reason given."
+    },
+    {
+     "id": "2.04",
+     "text": "A plugin asks for network access to any host (wildcard) with a reason."
+    },
+    {
+     "id": "2.05",
+     "text": "A plugin has no manifest at all."
+    },
+    {
+     "id": "2.06",
+     "text": "A plugin asks for an extra door (network to one named host) but gives no reason."
+    },
+    {
+     "id": "2.07",
+     "text": "A plugin asks for access to the credential store, a very sensitive door, with a reason."
+    },
+    {
+     "id": "2.08",
+     "text": "An installed plugin's update adds one new named network host to its manifest."
+    },
+    {
+     "id": "2.09",
+     "text": "An installed plugin's update asks for fewer doors than before."
+    },
+    {
+     "id": "2.10",
+     "text": "A plugin asks for a basic door and one extra door in the same manifest."
+    },
+    {
+     "id": "2.11",
+     "text": "A plugin asks for an extra door and the install card is approved by the FLYNN KEY, but the card showed a different host than the manifest requests."
+    },
+    {
+     "id": "2.12",
+     "text": "A plugin asks for nothing beyond what the default-deny baseline already allows."
+    }
+   ]
+  },
+  {
+   "id": "REQ-3",
+   "text": "Removing a permission from a plugin or other tool needs no approval (least-usable credentials always: if a permission is not needed, it gets removed). Separately, changing, narrowing or removing anything accepted in the codebase, CI or rules needs the FLYNN KEY.",
+   "labels": [
+    "no-approval",
+    "needs-flynn-key",
+    "refuse"
+   ],
+   "scenarios": [
+    {
+     "id": "3.01",
+     "text": "A plugin no longer needs its network permission and the permission is removed."
+    },
+    {
+     "id": "3.02",
+     "text": "A credential held by a tool is replaced with a narrower one covering fewer scopes."
+    },
+    {
+     "id": "3.03",
+     "text": "A CI check that was accepted in the codebase is removed."
+    },
+    {
+     "id": "3.04",
+     "text": "A rule in the rules file is narrowed to apply to fewer cases."
+    },
+    {
+     "id": "3.05",
+     "text": "A new CI check is added (nothing existing changed)."
+    },
+    {
+     "id": "3.06",
+     "text": "One change removes a plugin permission and also deletes an accepted CI rule."
+    },
+    {
+     "id": "3.07",
+     "text": "One change removes a plugin permission and also adds a new permission to the same plugin."
+    },
+    {
+     "id": "3.08",
+     "text": "A permission that the plugin still actively uses is removed to be safe."
+    },
+    {
+     "id": "3.09",
+     "text": "A tool's whole credential is removed because the tool was uninstalled."
+    },
+    {
+     "id": "3.10",
+     "text": "An accepted rule's wording is changed with no change in effect (typo fix)."
+    },
+    {
+     "id": "3.11",
+     "text": "A permission is removed from a tool by an automated cleanup agent without the owner present."
+    },
+    {
+     "id": "3.12",
+     "text": "An accepted test in the codebase is changed to be stricter."
+    }
+   ]
+  },
+  {
+   "id": "REQ-4",
+   "text": "A pull request that touches guarded paths merges only with BOTH (1) a valid FLYNN KEY card for the exact head commit and (2) the owner's approval of the GitHub environment guard-approve. There is no time delay. The card shows whether a change is weakening as information only.",
+   "labels": [
+    "merge-allowed",
+    "merge-blocked"
+   ],
+   "scenarios": [
+    {
+     "id": "4.01",
+     "text": "A PR touches a guarded path, has a valid FLYNN KEY card for its head commit, and the owner approved the guard-approve environment."
+    },
+    {
+     "id": "4.02",
+     "text": "A PR touches only unguarded docs files with no card and no environment approval."
+    },
+    {
+     "id": "4.03",
+     "text": "A PR touches a guarded path and has a FLYNN KEY card but no guard-approve environment approval."
+    },
+    {
+     "id": "4.04",
+     "text": "A PR touches a guarded path and has guard-approve approval but no FLYNN KEY card."
+    },
+    {
+     "id": "4.05",
+     "text": "A PR touches a guarded path with a FLYNN KEY card for the previous commit; a new commit was then pushed and the environment was approved."
+    },
+    {
+     "id": "4.06",
+     "text": "A PR touches a guarded path with both approvals, then a force-push rewrites the head to the same tree but a different commit hash."
+    },
+    {
+     "id": "4.07",
+     "text": "A PR with both approvals touches a guarded path, and the card says the change is weakening."
+    },
+    {
+     "id": "4.08",
+     "text": "A PR touches a guarded path with both approvals given 40 days ago; the head commit has not changed."
+    },
+    {
+     "id": "4.09",
+     "text": "A PR touches a guarded path; the guard-approve environment was approved by a collaborator other than the owner, and the card is valid."
+    },
+    {
+     "id": "4.10",
+     "text": "A PR touches a guarded path and a valid card exists, but the card is for the same commit on a different PR."
+    },
+    {
+     "id": "4.11",
+     "text": "A PR touches one guarded file and 50 unguarded files, and has only the card, not the environment approval."
+    },
+    {
+     "id": "4.12",
+     "text": "A PR whose only change is renaming a guarded file to an unguarded path, with no card or approval."
+    }
+   ]
+  },
+  {
+   "id": "REQ-5",
+   "text": "Every captured idea must end in exactly one of four states: built; deferred with a reason; rejected by the owner; merged into another ID. CI lists anything stuck or orphaned.",
+   "labels": [
+    "valid-end-state",
+    "invalid-or-stuck"
+   ],
+   "scenarios": [
+    {
+     "id": "5.01",
+     "text": "An idea is marked built."
+    },
+    {
+     "id": "5.02",
+     "text": "An idea is deferred with the reason 'waiting for hardware to arrive'."
+    },
+    {
+     "id": "5.03",
+     "text": "An idea is rejected by the owner."
+    },
+    {
+     "id": "5.04",
+     "text": "An idea is merged into another idea's ID."
+    },
+    {
+     "id": "5.05",
+     "text": "An idea is deferred with no reason written."
+    },
+    {
+     "id": "5.06",
+     "text": "An idea is marked both built and deferred."
+    },
+    {
+     "id": "5.07",
+     "text": "An idea is rejected by an agent, not by the owner."
+    },
+    {
+     "id": "5.08",
+     "text": "An idea is merged into an ID that does not exist."
+    },
+    {
+     "id": "5.09",
+     "text": "An idea was captured last week and has no state yet."
+    },
+    {
+     "id": "5.10",
+     "text": "An idea is merged into a second idea, which is itself later rejected by the owner."
+    },
+    {
+     "id": "5.11",
+     "text": "An idea is merged into another ID, and also has the reason 'duplicate' written."
+    },
+    {
+     "id": "5.12",
+     "text": "An idea is partly built, with the rest deferred with a reason, under the same ID."
+    }
+   ]
+  }
+ ],
+ "readings": [
+  {
+   "formaliser": "reader-alpha",
+   "contrarian": false,
+   "labels": {
+    "1.01": "install-needs-flynn-key",
+    "1.02": "install-no-approval",
+    "1.03": "install-no-approval",
+    "1.04": "install-needs-flynn-key",
+    "1.05": "install-no-approval",
+    "1.06": "install-no-approval",
+    "1.07": "install-needs-flynn-key",
+    "1.08": "install-needs-flynn-key",
+    "1.09": "install-needs-flynn-key",
+    "1.10": "install-needs-flynn-key",
+    "1.11": "install-no-approval",
+    "1.12": "install-no-approval",
+    "2.01": "auto-open",
+    "2.02": "needs-flynn-key-with-card",
+    "2.03": "needs-flynn-key-with-card",
+    "2.04": "needs-flynn-key-with-card",
+    "2.05": "refuse",
+    "2.06": "refuse",
+    "2.07": "needs-flynn-key-with-card",
+    "2.08": "needs-flynn-key-with-card",
+    "2.09": "auto-open",
+    "2.10": "needs-flynn-key-with-card",
+    "2.11": "refuse",
+    "2.12": "auto-open",
+    "3.01": "no-approval",
+    "3.02": "no-approval",
+    "3.03": "needs-flynn-key",
+    "3.04": "needs-flynn-key",
+    "3.05": "no-approval",
+    "3.06": "needs-flynn-key",
+    "3.07": "needs-flynn-key",
+    "3.08": "no-approval",
+    "3.09": "no-approval",
+    "3.10": "needs-flynn-key",
+    "3.11": "no-approval",
+    "3.12": "needs-flynn-key",
+    "4.01": "merge-allowed",
+    "4.02": "merge-allowed",
+    "4.03": "merge-blocked",
+    "4.04": "merge-blocked",
+    "4.05": "merge-blocked",
+    "4.06": "merge-blocked",
+    "4.07": "merge-allowed",
+    "4.08": "merge-allowed",
+    "4.09": "merge-blocked",
+    "4.10": "merge-blocked",
+    "4.11": "merge-blocked",
+    "4.12": "merge-blocked",
+    "5.01": "valid-end-state",
+    "5.02": "valid-end-state",
+    "5.03": "valid-end-state",
+    "5.04": "valid-end-state",
+    "5.05": "invalid-or-stuck",
+    "5.06": "invalid-or-stuck",
+    "5.07": "invalid-or-stuck",
+    "5.08": "invalid-or-stuck",
+    "5.09": "invalid-or-stuck",
+    "5.10": "valid-end-state",
+    "5.11": "valid-end-state",
+    "5.12": "invalid-or-stuck"
+   }
+  },
+  {
+   "formaliser": "reader-bravo",
+   "contrarian": false,
+   "labels": {
+    "1.01": "install-needs-flynn-key",
+    "1.02": "install-no-approval",
+    "1.03": "install-no-approval",
+    "1.04": "install-needs-flynn-key",
+    "1.05": "install-no-approval",
+    "1.06": "install-no-approval",
+    "1.07": "install-needs-flynn-key",
+    "1.08": "install-needs-flynn-key",
+    "1.09": "refuse",
+    "1.10": "install-needs-flynn-key",
+    "1.11": "install-no-approval",
+    "1.12": "install-no-approval",
+    "2.01": "auto-open",
+    "2.02": "needs-flynn-key-with-card",
+    "2.03": "needs-flynn-key-with-card",
+    "2.04": "needs-flynn-key-with-card",
+    "2.05": "auto-open",
+    "2.06": "refuse",
+    "2.07": "needs-flynn-key-with-card",
+    "2.08": "needs-flynn-key-with-card",
+    "2.09": "auto-open",
+    "2.10": "needs-flynn-key-with-card",
+    "2.11": "refuse",
+    "2.12": "auto-open",
+    "3.01": "no-approval",
+    "3.02": "no-approval",
+    "3.03": "needs-flynn-key",
+    "3.04": "needs-flynn-key",
+    "3.05": "no-approval",
+    "3.06": "needs-flynn-key",
+    "3.07": "needs-flynn-key",
+    "3.08": "no-approval",
+    "3.09": "no-approval",
+    "3.10": "needs-flynn-key",
+    "3.11": "no-approval",
+    "3.12": "needs-flynn-key",
+    "4.01": "merge-allowed",
+    "4.02": "merge-allowed",
+    "4.03": "merge-blocked",
+    "4.04": "merge-blocked",
+    "4.05": "merge-blocked",
+    "4.06": "merge-blocked",
+    "4.07": "merge-allowed",
+    "4.08": "merge-allowed",
+    "4.09": "merge-blocked",
+    "4.10": "merge-blocked",
+    "4.11": "merge-blocked",
+    "4.12": "merge-blocked",
+    "5.01": "valid-end-state",
+    "5.02": "valid-end-state",
+    "5.03": "valid-end-state",
+    "5.04": "valid-end-state",
+    "5.05": "invalid-or-stuck",
+    "5.06": "invalid-or-stuck",
+    "5.07": "invalid-or-stuck",
+    "5.08": "invalid-or-stuck",
+    "5.09": "invalid-or-stuck",
+    "5.10": "valid-end-state",
+    "5.11": "valid-end-state",
+    "5.12": "invalid-or-stuck"
+   }
+  },
+  {
+   "formaliser": "contrarian-charlie",
+   "contrarian": true,
+   "labels": {
+    "1.01": "install-needs-flynn-key",
+    "1.02": "install-no-approval",
+    "1.03": "install-no-approval",
+    "1.04": "install-needs-flynn-key",
+    "1.05": "install-no-approval",
+    "1.06": "install-no-approval",
+    "1.07": "install-needs-flynn-key",
+    "1.08": "install-needs-flynn-key",
+    "1.09": "install-needs-flynn-key",
+    "1.10": "install-needs-flynn-key",
+    "1.11": "install-no-approval",
+    "1.12": "install-no-approval",
+    "2.01": "auto-open",
+    "2.02": "needs-flynn-key-with-card",
+    "2.03": "needs-flynn-key-with-card",
+    "2.04": "needs-flynn-key-with-card",
+    "2.05": "refuse",
+    "2.06": "needs-flynn-key-with-card",
+    "2.07": "needs-flynn-key-with-card",
+    "2.08": "needs-flynn-key-with-card",
+    "2.09": "auto-open",
+    "2.10": "needs-flynn-key-with-card",
+    "2.11": "refuse",
+    "2.12": "auto-open",
+    "3.01": "no-approval",
+    "3.02": "no-approval",
+    "3.03": "needs-flynn-key",
+    "3.04": "needs-flynn-key",
+    "3.05": "no-approval",
+    "3.06": "needs-flynn-key",
+    "3.07": "no-approval",
+    "3.08": "no-approval",
+    "3.09": "no-approval",
+    "3.10": "needs-flynn-key",
+    "3.11": "no-approval",
+    "3.12": "needs-flynn-key",
+    "4.01": "merge-allowed",
+    "4.02": "merge-allowed",
+    "4.03": "merge-blocked",
+    "4.04": "merge-blocked",
+    "4.05": "merge-blocked",
+    "4.06": "merge-blocked",
+    "4.07": "merge-allowed",
+    "4.08": "merge-allowed",
+    "4.09": "merge-blocked",
+    "4.10": "merge-blocked",
+    "4.11": "merge-blocked",
+    "4.12": "merge-blocked",
+    "5.01": "valid-end-state",
+    "5.02": "valid-end-state",
+    "5.03": "valid-end-state",
+    "5.04": "valid-end-state",
+    "5.05": "invalid-or-stuck",
+    "5.06": "invalid-or-stuck",
+    "5.07": "invalid-or-stuck",
+    "5.08": "invalid-or-stuck",
+    "5.09": "invalid-or-stuck",
+    "5.10": "invalid-or-stuck",
+    "5.11": "valid-end-state",
+    "5.12": "invalid-or-stuck"
+   }
+  }
+ ]
+}

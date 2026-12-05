@@ -1,0 +1,15 @@
+v: 1
+seq: 48
+kind: 2
+sv: 1
+sver: 1
+prev: e058714e5e145a3e68caf5fb7f77c7fac0ef38f9110bb02879152a1245e73efd
+phash: 43a3ef26cd13f70f2087cb8e37f634428ba3fc9712cbc764a8c84709516699a1
+
+id: REQ-TOWER-0013
+op: propose
+rev: 1
+source: D-058
+text-sha256: e8f2e4e27ceb01b6cc7c5ff18dea3e6d2d8dabe077e26ae4eeea7d15ebc463cc
+
+A mutant that times out or has nothing to test counts as not caught. The mutant list is required even when it is empty.

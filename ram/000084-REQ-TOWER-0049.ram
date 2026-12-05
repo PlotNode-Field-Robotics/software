@@ -1,0 +1,15 @@
+v: 1
+seq: 84
+kind: 2
+sv: 1
+sver: 1
+prev: 0eebf9e976e938d3f660b17125dfbf140e567db8ede2ce148d53718898dd12ec
+phash: 1807fe902ee1e67d22d5caeadbc064714389c9bed1a1666a5b04c4215b44d792
+
+id: REQ-TOWER-0049
+op: propose
+rev: 1
+source: D-146
+text-sha256: ab1c1c2bc966af341b0c82626e3e9d54f321abdfbb2a7f8ab4e4378ea914ba40
+
+Three red mutation nights in a row stop pull requests that carry no card, and a red mutation night opens a to-do.

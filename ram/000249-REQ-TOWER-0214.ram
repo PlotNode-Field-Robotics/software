@@ -1,0 +1,15 @@
+v: 1
+seq: 249
+kind: 2
+sv: 1
+sver: 1
+prev: 5adb3a8261c8c52a70d3d101da24325bea70a886fa67b700e72907ef66486936
+phash: a222803c648e7a3a0d366f550385941b9dcd5ec9b98fc933b7185c07adcae3a4
+
+id: REQ-TOWER-0214
+op: propose
+rev: 1
+source: D-018
+text-sha256: bcd6492f7744c5915c870b47ef39637f9bf6e0dad6b3811c1df024b78deb12dd
+
+A rule moves through backtest, then shadow, then enforce, and exemptions are lists of record IDs only.

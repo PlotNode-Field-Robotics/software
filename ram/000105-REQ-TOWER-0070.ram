@@ -1,0 +1,15 @@
+v: 1
+seq: 105
+kind: 2
+sv: 1
+sver: 1
+prev: ec6a021ace66a283bf6c447b8e6121a4f1841735c51ff89e5cafde74d679b44e
+phash: 4a7179b9a8d11e6f66ebcf19edb844d37c7d67fc1f4cd8f009ea6aa90aaf92dc
+
+id: REQ-TOWER-0070
+op: propose
+rev: 1
+source: D-006 D-023
+text-sha256: 2a893449f2da3c260748982fb8eaa5c809e020756cc864031bcca99d4cbda083
+
+A card is single-use for one exact diff, and any new commit voids it.

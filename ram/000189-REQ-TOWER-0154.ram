@@ -1,0 +1,15 @@
+v: 1
+seq: 189
+kind: 2
+sv: 1
+sver: 1
+prev: ceab3e877aaa4c1ab7d418c99ecc720bfe5da040d223704a79dbb1297ac3fbd0
+phash: 881e91f054cfedc56de1dbec287cb805a7d28b725ad2fab398533c4dfc4f06f6
+
+id: REQ-TOWER-0154
+op: propose
+rev: 1
+source: D-100 D-138
+text-sha256: a0a02a9b3632dbd3fb4ae8955f266026b6adfa1e3b179983bc958eb7ebf86022
+
+The audit identity is read-only.

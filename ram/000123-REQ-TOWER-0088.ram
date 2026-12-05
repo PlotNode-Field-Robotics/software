@@ -1,0 +1,15 @@
+v: 1
+seq: 123
+kind: 2
+sv: 1
+sver: 1
+prev: 9aa358df9819a3382f546a04a06be2dc3ecbf94380bf1a4a22ef244d044491d8
+phash: 838bd2c65182a1e4f43a56676525bc5a45a9190d5205b1342f7fbbb87fe4f2dc
+
+id: REQ-TOWER-0088
+op: propose
+rev: 1
+source: D-120 D-124
+text-sha256: 32ee09ea6d9cd337839383e191eab22b19e21ebe24e97358b3a0dc4245962797
+
+The append-only rule for known-bad entries and the diff check can never be waived.

@@ -1,0 +1,15 @@
+v: 1
+seq: 167
+kind: 2
+sv: 1
+sver: 1
+prev: 9e8912b5b5da09d62417b81d6c4da627baf95e21bba0b134a19e207be55e1108
+phash: 4996f25419073c0a359d3fae146bbb9b179dd660bfd3cf827edc1c1b39a74e3a
+
+id: REQ-TOWER-0132
+op: propose
+rev: 1
+source: D-076
+text-sha256: f73ff8934abf2fd210018ecb593ec3cbef846af8b5aa734ba97041a932322e2a
+
+Public requirement text describes product behaviour only, with no amounts, places, makes or people.

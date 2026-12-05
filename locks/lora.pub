@@ -1,0 +1,4 @@
+# The pinned LORA public key (D-167 #1): ONE line, an OpenSSH ecdsa-sha2-nistp256
+# public key, put here once by a FLYNN KEY card. `xtask lora-verify --pubkey-pin
+# locks/lora.pub` refuses every certificate while no key line is present.
+# No key is pinned yet. On the move to ARCADE (stage 5) one card replaces the key.

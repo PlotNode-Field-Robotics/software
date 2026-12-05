@@ -1,0 +1,15 @@
+v: 1
+seq: 97
+kind: 2
+sv: 1
+sver: 1
+prev: a59ebff569d4f1ba8c93349e390478a2490a24217a4ec0471035840d74790361
+phash: 9d5f5476a93380746574431cfa422b3caf18dc3e171900245f4019e7b0171f1f
+
+id: REQ-TOWER-0062
+op: propose
+rev: 1
+source: D-126
+text-sha256: 647386f8479fd074c26adf317a443c81e5aae8ce70a027887d1450578e394663
+
+The two-judge attack run on a pull request happens only when trusted-base lock files change.

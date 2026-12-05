@@ -1,0 +1,15 @@
+v: 1
+seq: 182
+kind: 2
+sv: 1
+sver: 1
+prev: 7239f3f0de21e54de09f3b263a5714a06f42f1ce31f03528d09084972250c281
+phash: aff481c8d6143ba920effc6c002f76bbfde3910a6054f342f648152fea69e946
+
+id: REQ-TOWER-0147
+op: propose
+rev: 1
+source: D-007 D-025
+text-sha256: 02b926c35542624e2bcb0b5630279cd47638ee2886a0c9430ec572c7e480d63e
+
+At install the door check refuses and alerts on any failure.

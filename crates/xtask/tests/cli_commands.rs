@@ -2768,3 +2768,742 @@ fn mutants_run_takes_product_only_with_a_full_shard() {
             .contains("give exactly one of --plan, --full (--product only with --full)")
     );
 }
+
+/// The first seed record (docs/ram.md): written by a second, independent
+/// writer, so the CLI also checks that both agree on every hash.
+const RAM_SEED_0: &str = "v: 1
+seq: 0
+kind: 1
+sv: 1
+sver: 1
+prev: 0000000000000000000000000000000000000000000000000000000000000000
+phash: 389254f4748ca74acb7bd7b175f801a6a64e99a3af8cf0daeb5b160936713ed1
+
+id: IDEA-TOWER-0001
+op: propose
+rev: 1
+source: D-164
+text-sha256: 20058be8f2421370fde7e6807ac325344c34c9bb7fa80b879eb0492b4d951a96
+
+Every requirement the gate tracks is a plain record that a check can read,
+so nothing the owner asked for can be lost or quietly changed.
+";
+
+/// `ram/HEAD` after that record: seq 0 and its chain hash.
+const RAM_SEED_HEAD: &str =
+    "seq: 0\nhead: 1af7fae6c111263d323ba3e5b10f904c4cd3526e7061aa22cc7344a0e4304b5d\n";
+
+#[test]
+fn ram_check_exit_codes() {
+    let d = temp("ram");
+    let dir = p(&d, "ram");
+    put(&d, "ram/000000-IDEA-TOWER-0001.ram", RAM_SEED_0);
+    put(&d, "ram/HEAD", RAM_SEED_HEAD);
+    // The base tree has no ram/ yet: an empty base.
+    let base = p(&d, "base");
+    std::fs::create_dir_all(&base).unwrap();
+    let today = ["--today", "2026-12-04"];
+    let run = |extra: &[&str]| {
+        let mut a = vec!["ram-check"];
+        a.extend(extra);
+        a.extend(today);
+        xtask(&a)
+    };
+    let o = run(&["--dir", &dir, "--base-dir", &base]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains("ram-check: ok (1 records, 0 deferred)"),
+        "{}",
+        o.stdout
+    );
+    assert!(
+        o.stdout.contains(
+            "::notice title=ram waiting::IDEA-TOWER-0001 is proposed and waits for a decision"
+        ),
+        "{}",
+        o.stdout
+    );
+    let o = run(&["--dir", &dir, "--genesis"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    let o = run(&["--dir", &dir, "--genesis", "--reverify-all"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    // A base record that the PR removed.
+    put(&d, "base/ram/000000-IDEA-TOWER-0001.ram", RAM_SEED_0);
+    put(&d, "base/ram/HEAD", RAM_SEED_HEAD);
+    let empty = p(&d, "empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let o = run(&["--dir", &empty, "--base-dir", &base]);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains(
+            "::error title=xtask ram-check::ram-append-only: ram/000000-IDEA-TOWER-0001.ram: a base record was removed"
+        ),
+        "{}",
+        o.stdout
+    );
+    assert!(
+        o.stdout
+            .contains("ram-p1-req-deleted: ram/IDEA-TOWER-0001:"),
+        "{}",
+        o.stdout
+    );
+    // An in-place rewrite: refused against the base, and there is no way to
+    // run without naming a base (or --genesis on purpose).
+    put(
+        &d,
+        "ram/000000-IDEA-TOWER-0001.ram",
+        &RAM_SEED_0.replace("quietly", "loudly"),
+    );
+    let o = run(&["--dir", &dir, "--base-dir", &base]);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout
+            .contains("ram-append-only: ram/000000-IDEA-TOWER-0001.ram: a base record was changed"),
+        "{}",
+        o.stdout
+    );
+    assert!(o.stdout.contains("ram-text-rev"), "{}", o.stdout);
+    let o = run(&["--dir", &dir]);
+    assert_eq!(o.code, Some(2), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stderr
+            .contains("give exactly one of --base-dir DIR (the base tree) or --genesis"),
+        "{}",
+        o.stderr
+    );
+    let o = run(&["--dir", &dir, "--genesis", "--base-dir", &base]);
+    assert_eq!(o.code, Some(2), "{}{}", o.stdout, o.stderr);
+    // Usage errors.
+    for args in [
+        vec![
+            "ram-check",
+            "--dir",
+            dir.as_str(),
+            "--genesis",
+            "--today",
+            "2026-13-01",
+        ],
+        vec!["ram-check", "--dir", dir.as_str(), "--genesis"],
+        vec!["ram-check", "--genesis", "--today", "2026-12-04"],
+        vec![
+            "ram-check",
+            "--dir",
+            dir.as_str(),
+            "--genesis",
+            "--today",
+            "2026-12-04",
+            "--bogus",
+            "x",
+        ],
+    ] {
+        let o = xtask(&args);
+        assert_eq!(o.code, Some(2), "{args:?}: {}{}", o.stdout, o.stderr);
+    }
+    // A directory or base tree that does not exist fails the check.
+    let o = run(&["--dir", &p(&d, "nope"), "--genesis"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    let o = run(&["--dir", &dir, "--base-dir", &p(&d, "nope")]);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains("the base tree is not a directory"),
+        "{}",
+        o.stdout
+    );
+}
+
+#[test]
+fn ram_seal_exit_codes_and_files() {
+    let d = temp("ramseal");
+    let dir = p(&d, "ram");
+    std::fs::create_dir_all(&dir).unwrap();
+    let draft1 = put(
+        &d,
+        "d1.txt",
+        "record IDEA-TS-0001 propose\nsource: D-164\n| An idea.\n\
+         record REQ-TS-0001 propose\nsource: D-164\nfrom: IDEA-TS-0001\n| A requirement.\n",
+    );
+    let o = xtask(&[
+        "ram-seal",
+        "--dir",
+        &dir,
+        "--draft",
+        &draft1,
+        "--today",
+        "2026-12-04",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains("ram-seal: ok (2 records)"),
+        "{}",
+        o.stdout
+    );
+    assert!(d.join("ram/000000-IDEA-TS-0001.ram").is_file());
+    assert!(d.join("ram/000001-REQ-TS-0001.ram").is_file());
+    let head1 = std::fs::read_to_string(d.join("ram/HEAD")).unwrap();
+    assert!(head1.starts_with("seq: 1\nhead: "), "{head1}");
+    // What it wrote passes the check.
+    let o = xtask(&[
+        "ram-check",
+        "--dir",
+        &dir,
+        "--today",
+        "2026-12-04",
+        "--genesis",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    // A dry run writes nothing.
+    let draft2 = put(
+        &d,
+        "d2.txt",
+        "record REQ-TS-0002 propose\nsource: D-164\n| Another.\n",
+    );
+    let o = xtask(&[
+        "ram-seal",
+        "--dir",
+        &dir,
+        "--draft",
+        &draft2,
+        "--today",
+        "2026-12-04",
+        "--dry-run",
+        "true",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(!d.join("ram/000002-REQ-TS-0002.ram").exists());
+    assert_eq!(std::fs::read_to_string(d.join("ram/HEAD")).unwrap(), head1);
+    // An append adds the file and rewrites HEAD.
+    let o = xtask(&[
+        "ram-seal",
+        "--dir",
+        &dir,
+        "--draft",
+        &draft2,
+        "--today",
+        "2026-12-04",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains("ram-seal: ok (1 records)"),
+        "{}",
+        o.stdout
+    );
+    assert!(d.join("ram/000002-REQ-TS-0002.ram").is_file());
+    let head2 = std::fs::read_to_string(d.join("ram/HEAD")).unwrap();
+    assert!(head2.starts_with("seq: 2\nhead: "), "{head2}");
+    assert_ne!(head1, head2);
+    // A refused draft (the ID exists) writes nothing and exits 1.
+    let draft3 = put(
+        &d,
+        "d3.txt",
+        "record REQ-TS-0002 propose\nsource: D-164\n| Again.\n",
+    );
+    let o = xtask(&[
+        "ram-seal",
+        "--dir",
+        &dir,
+        "--draft",
+        &draft3,
+        "--today",
+        "2026-12-04",
+    ]);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains("ram-lifecycle") || o.stdout.contains("ram-id-reused"),
+        "{}",
+        o.stdout
+    );
+    assert!(!d.join("ram/000003-REQ-TS-0002.ram").exists());
+    assert_eq!(std::fs::read_to_string(d.join("ram/HEAD")).unwrap(), head2);
+    // Usage errors.
+    for args in [
+        vec!["ram-seal", "--dir", dir.as_str(), "--today", "2026-12-04"],
+        vec![
+            "ram-seal",
+            "--dir",
+            dir.as_str(),
+            "--draft",
+            draft2.as_str(),
+        ],
+        vec![
+            "ram-seal",
+            "--dir",
+            dir.as_str(),
+            "--draft",
+            draft2.as_str(),
+            "--today",
+            "2026-13-01",
+        ],
+        vec![
+            "ram-seal",
+            "--dir",
+            dir.as_str(),
+            "--draft",
+            draft2.as_str(),
+            "--today",
+            "2026-12-04",
+            "--bogus",
+            "x",
+        ],
+    ] {
+        let o = xtask(&args);
+        assert_eq!(o.code, Some(2), "{args:?}: {}{}", o.stdout, o.stderr);
+    }
+}
+
+/// The second seed record (the REQ the tracer tags name).
+const RAM_SEED_1: &str = "v: 1
+seq: 1
+kind: 2
+sv: 1
+sver: 1
+prev: 1af7fae6c111263d323ba3e5b10f904c4cd3526e7061aa22cc7344a0e4304b5d
+phash: 93966327e214de99cac8d9248ab8270a84b09215893c49e9dd44960f8cff98f1
+
+id: REQ-TOWER-0001
+op: propose
+rev: 1
+source: D-072 D-164
+from: IDEA-TOWER-0001
+text-sha256: bda3a0214a76c0e70f420f4722aeea83ea2719a0cb8be01ff7e6d215de80b70b
+
+The RAM check refuses a record whose text changed without a revision bump.
+";
+
+// ---- ids-lock and ids-check (S2 tracer) ------------------------------------
+
+/// The third seed record and `ram/HEAD`: with the two above, a RAM that
+/// `ram-check` accepts.
+const RAM_SEED_2: &str = "v: 1
+seq: 2
+kind: 4
+sv: 1
+sver: 1
+prev: 1dee2d410cbc8627bbdd03acb63087fdb4b9a27658fd18a0624fa878ab186fec
+phash: 42b52901b2f078ccaf6e72c765839efb5b4f732abbc865b5965f742bca2ec19d
+
+id: TEST-TOWER-0001
+op: propose
+rev: 1
+covers: REQ-TOWER-0001@1
+test: crates/xtask/src/ram.rs::tests::reword_without_rev_bump_fails
+text-sha256: afe659f5b4578b9ce776812592c547eca9496044e44dbe91f868edf728e23863
+
+Rewording a requirement in a new record that keeps the old revision fails.
+";
+const RAM_HEAD: &str = "seq: 2
+head: 9a5364d3918b641a864873c7e50de0e68a3dc6b4bb6af81f8c91e2173b8a7e10
+";
+
+const IDS_MANIFEST: &str = "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
+const IDS_PRODUCT_MANIFEST: &str =
+    "[package]\nname = \"pdemo\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
+
+const IDS_SRC: &str = "#[cfg(test)]
+mod tests {
+    /// satisfies: REQ-TOWER-0001 rev 1
+    #[test]
+    fn holds() {}
+}
+";
+const IDS_PRODUCT_SRC: &str = "/// satisfies: REQ-TOWER-0001 rev 1
+#[test]
+fn holds() {}
+";
+
+/// How the fixture commits `locks/ids.lock`.
+enum IdsLock<'a> {
+    /// The one `ids-lock` writes for the commit.
+    Generated,
+    Text(&'a str),
+    Missing,
+}
+
+/// A repo with a gate crate (and, with `product`, a product crate) whose
+/// tests carry tracer tags, the RAM seed records as `ram/`, and the lock.
+/// Returns (repo dir, head sha).
+fn ids_repo(src: &str, product: bool, ram: bool, lock: IdsLock) -> (PathBuf, String) {
+    let d = temp("ids");
+    put(&d, "crates/demo/Cargo.toml", IDS_MANIFEST);
+    put(&d, "crates/demo/src/lib.rs", src);
+    if product {
+        put(
+            &d,
+            "flynnos/Cargo.toml",
+            "[workspace]\nresolver = \"2\"\nmembers = [\"crates/*\"]\n",
+        );
+        put(&d, "flynnos/Cargo.lock", "version = 4\n");
+        put(&d, "flynnos/crates/pdemo/Cargo.toml", IDS_PRODUCT_MANIFEST);
+        put(&d, "flynnos/crates/pdemo/src/lib.rs", IDS_PRODUCT_SRC);
+        put(&d, "locks/product/test-attributes", "builtin doc\n");
+    }
+    if ram {
+        put(&d, "ram/000000-IDEA-TOWER-0001.ram", RAM_SEED_0);
+        put(&d, "ram/000001-REQ-TOWER-0001.ram", RAM_SEED_1);
+        put(&d, "ram/000002-TEST-TOWER-0001.ram", RAM_SEED_2);
+        put(&d, "ram/HEAD", RAM_HEAD);
+    }
+    git(&d, &["init", "-q"]);
+    git(&d, &["add", "-A"]);
+    git(&d, &["commit", "-q", "-m", "source"]);
+    match lock {
+        IdsLock::Missing => {}
+        IdsLock::Text(t) => {
+            put(&d, "locks/ids.lock", t);
+        }
+        IdsLock::Generated => {
+            std::fs::create_dir_all(d.join("locks")).unwrap();
+            let (gd, head) = (p(&d, ".git"), git(&d, &["rev-parse", "HEAD"]));
+            let o = xtask(&[
+                "ids-lock",
+                "--git-dir",
+                &gd,
+                "--rev",
+                &head,
+                "--out",
+                &p(&d, "locks/ids.lock"),
+            ]);
+            assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+        }
+    }
+    git(&d, &["add", "-A"]);
+    git(&d, &["commit", "-q", "--allow-empty", "-m", "lock"]);
+    let head = git(&d, &["rev-parse", "HEAD"]);
+    (d, head)
+}
+
+fn ids_list(binary: &str, names: &[&str]) -> String {
+    let cases: Vec<String> = names
+        .iter()
+        .map(|n| {
+            format!("\"{n}\":{{\"ignored\":false,\"filter-match\":{{\"status\":\"matches\"}}}}")
+        })
+        .collect();
+    format!(
+        "{{\"rust-suites\":{{\"{binary}\":{{\"status\":\"listed\",\"testcases\":{{{}}}}}}}}}",
+        cases.join(",")
+    )
+}
+
+/// `product`: each case carries libtest's own success line (D-157).
+fn ids_junit(binary: &str, names: &[&str], product: bool) -> String {
+    let out = "<system-out>running 1 test\ntest x ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n</system-out>";
+    let cases: String = names
+        .iter()
+        .map(|n| {
+            let body = if product { out } else { "" };
+            format!("<testcase classname=\"{binary}\" name=\"{n}\">{body}</testcase>")
+        })
+        .collect();
+    format!("<testsuites><testsuite name=\"{binary}\">{cases}</testsuite></testsuites>")
+}
+
+/// `ids-check` at `head` with the gate's evidence for `gate_ran` (listed and
+/// passed) and, when given, the product's.
+fn ids_check(d: &Path, head: &str, gate_ran: &[&str], product_ran: Option<&[&str]>) -> Out {
+    let (l, j) = (
+        put(d, "ev/list.json", &ids_list("demo", gate_ran)),
+        put(d, "ev/junit.xml", &ids_junit("demo", gate_ran, false)),
+    );
+    let work = p(d, &format!("work-{}", &head[..8]));
+    let _ = std::fs::remove_dir_all(&work);
+    let mut args = vec![
+        "ids-check",
+        "--git-dir",
+        d.join(".git").to_str().unwrap(),
+        "--rev",
+        head,
+        "--work",
+        &work,
+        "--list",
+        &l,
+        "--junit",
+        &j,
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect::<Vec<_>>();
+    if let Some(names) = product_ran {
+        args.extend([
+            "--product-list".to_string(),
+            put(d, "ev/plist.json", &ids_list("pdemo", names)),
+            "--product-junit".to_string(),
+            put(d, "ev/pjunit.xml", &ids_junit("pdemo", names, true)),
+        ]);
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    xtask(&refs)
+}
+
+#[test]
+fn ids_lock_writes_the_tags_and_refuses_a_malformed_one() {
+    let (d, head) = ids_repo(IDS_SRC, false, true, IdsLock::Missing);
+    let gd = p(&d, ".git");
+    let (a, b) = (p(&d, "a.lock"), p(&d, "b.lock"));
+    for out in [&a, &b] {
+        let o = xtask(&["ids-lock", "--git-dir", &gd, "--rev", &head, "--out", out]);
+        assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+        assert_eq!(o.stdout.trim(), "ids-lock: 1 tag(s)");
+    }
+    let text = std::fs::read_to_string(&a).unwrap();
+    assert_eq!(text, std::fs::read_to_string(&b).unwrap());
+    assert!(
+        text.ends_with("REQ-TOWER-0001@1 demo tests::holds\n"),
+        "{text}"
+    );
+    let (d2, head2) = ids_repo(
+        &IDS_SRC.replace("rev 1", "rev one"),
+        false,
+        true,
+        IdsLock::Missing,
+    );
+    let o = xtask(&[
+        "ids-lock",
+        "--git-dir",
+        &p(&d2, ".git"),
+        "--rev",
+        &head2,
+        "--out",
+        &p(&d2, "x.lock"),
+    ]);
+    assert_error(&o, "ids-lock", "tracer-malformed");
+    assert!(!d2.join("x.lock").exists());
+}
+
+#[test]
+fn ids_check_links_only_a_test_that_ran_and_passed() {
+    let (d, head) = ids_repo(IDS_SRC, false, true, IdsLock::Generated);
+    let o = ids_check(&d, &head, &["tests::holds"], None);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("ids-check: ok (1 tag(s)"), "{}", o.stdout);
+    // Listed but not run (no junit case), and not even compiled.
+    let gd = p(&d, ".git");
+    let (l, j) = (
+        put(&d, "ev/list.json", &ids_list("demo", &["tests::holds"])),
+        put(&d, "ev/junit.xml", "<testsuites/>"),
+    );
+    let work = p(&d, "work-skipped");
+    let o = xtask(&[
+        "ids-check",
+        "--git-dir",
+        &gd,
+        "--rev",
+        &head,
+        "--work",
+        &work,
+        "--list",
+        &l,
+        "--junit",
+        &j,
+    ]);
+    assert_error(&o, "ids-check", "tracer-test-not-run");
+    let o = ids_check(&d, &head, &["tests::other"], None);
+    assert_error(&o, "ids-check", "tracer-test-not-run");
+    // The lock is read from the commit: a stale one, and a missing one.
+    let (d2, h2) = ids_repo(IDS_SRC, false, true, IdsLock::Text("# old\n"));
+    assert_error(
+        &ids_check(&d2, &h2, &["tests::holds"], None),
+        "ids-check",
+        "tracer-lock-stale",
+    );
+    let (d3, h3) = ids_repo(IDS_SRC, false, true, IdsLock::Missing);
+    assert_error(
+        &ids_check(&d3, &h3, &["tests::holds"], None),
+        "ids-check",
+        "tracer-lock-stale",
+    );
+    // Edits in the checkout do not count: only the commit does.
+    put(&d, "locks/ids.lock", "# edited after the commit\n");
+    let o = ids_check(&d, &head, &["tests::holds"], None);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+}
+
+#[test]
+fn ids_check_refuses_a_phantom_id_and_an_unclean_ram() {
+    // No ram/ at that commit: the ID is a phantom.
+    let (d, head) = ids_repo(IDS_SRC, false, false, IdsLock::Generated);
+    assert_error(
+        &ids_check(&d, &head, &["tests::holds"], None),
+        "ids-check",
+        "tracer-phantom",
+    );
+    // A ram/ that ram-check refuses (its HEAD does not match): the tracer
+    // refuses first, with its own rule.
+    let (d, head) = ids_repo(IDS_SRC, false, true, IdsLock::Generated);
+    put(&d, "ram/HEAD", "seq: 0\nhead: 00\n");
+    git(&d, &["add", "-A"]);
+    git(&d, &["commit", "-q", "-m", "bad head"]);
+    let bad = git(&d, &["rev-parse", "HEAD"]);
+    let o = ids_check(&d, &bad, &["tests::holds"], None);
+    assert_error(&o, "ids-check", "tracer-ram-unclean: ram-head");
+    assert!(!o.stdout.contains("tracer-phantom"), "{}", o.stdout);
+    let o = ids_check(&d, &head, &["tests::holds"], None);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+}
+
+#[test]
+fn ids_check_takes_product_tags_from_the_product_run_only() {
+    let (d, head) = ids_repo(IDS_SRC, true, true, IdsLock::Generated);
+    let lock = std::fs::read_to_string(d.join("locks/ids.lock")).unwrap();
+    assert!(lock.contains("REQ-TOWER-0001@1 pdemo holds\n"), "{lock}");
+    // Both runs report their own tests: both tags link.
+    let o = ids_check(&d, &head, &["tests::holds"], Some(&["holds"]));
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("ids-check: ok (2 tag(s)"), "{}", o.stdout);
+    // No product report: the product tag did not run.
+    let o = ids_check(&d, &head, &["tests::holds"], None);
+    assert_error(&o, "ids-check", "tracer-test-not-run");
+    // The product report is there but does not hold the test.
+    let o = ids_check(&d, &head, &["tests::holds"], Some(&["other"]));
+    assert_error(&o, "ids-check", "tracer-test-not-run");
+    // The gate's run reports a product test: it counts for nothing.
+    let gate_list = ids_list("pdemo", &["holds"]);
+    let l = put(&d, "ev/glist.json", &gate_list);
+    let j = put(&d, "ev/gjunit.xml", &ids_junit("pdemo", &["holds"], false));
+    let work = p(&d, "work-wrong");
+    let o = xtask(&[
+        "ids-check",
+        "--git-dir",
+        &p(&d, ".git"),
+        "--rev",
+        &head,
+        "--work",
+        &work,
+        "--list",
+        &l,
+        "--junit",
+        &j,
+    ]);
+    assert_error(
+        &o,
+        "ids-check",
+        "evidence-wrong-workspace: the gate run reports a test of product package pdemo",
+    );
+    assert_error(&o, "ids-check", "tracer-test-not-run");
+}
+
+/// S5: the card options come as a group of four. With a pinned
+/// `grid-approval` key the envelope verifier is used; without one (today's
+/// allowed_signers) no card is trusted, as before.
+#[test]
+fn ram_check_card_verifier_options() {
+    let d = temp("ram-cards");
+    let dir = p(&d, "ram");
+    put(&d, "ram/000000-IDEA-TOWER-0001.ram", RAM_SEED_0);
+    put(&d, "ram/HEAD", RAM_SEED_HEAD);
+    let key = flynn_testkit::TestKey::sk(1).pub_line("");
+    let pinned = put(
+        &d,
+        "pinned",
+        &format!("joshua namespaces=\"grid-approval\" {key}"),
+    );
+    let legacy = put(
+        &d,
+        "legacy",
+        &format!("flynn namespaces=\"grid-guard,grid-miracle\" {key}"),
+    );
+    let fp = flynn::signers::AllowedSigners::parse(&std::fs::read_to_string(&pinned).unwrap())
+        .unwrap()
+        .signers[0]
+        .key
+        .fingerprint();
+    let store = p(&d, "approvals");
+    let run = |signers: &str, extra: &[&str]| {
+        let mut a = vec![
+            "ram-check",
+            "--dir",
+            dir.as_str(),
+            "--genesis",
+            "--today",
+            "2026-12-04",
+            "--approvals",
+            store.as_str(),
+            "--allowed-signers",
+            signers,
+            "--flynn-key-fp",
+            fp.as_str(),
+        ];
+        a.extend(extra);
+        xtask(&a)
+    };
+    let o = run(&pinned, &["--now", "1796119200"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout
+            .contains("ram-check: cards are verified as grid-approval/1 envelopes"),
+        "{}",
+        o.stdout
+    );
+    let o = run(&legacy, &["--now", "1796119200"]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout
+            .contains("ram-check: no pinned grid-approval key (the pinned keys must hold exactly one joshua key (found 0)); no card is trusted"),
+        "{}",
+        o.stdout
+    );
+    // Three of the four: a usage error.
+    let o = run(&pinned, &[]);
+    assert_eq!(o.code, Some(2), "{}{}", o.stdout, o.stderr);
+    assert!(
+        o.stderr.contains(
+            "give all of --approvals, --allowed-signers, --flynn-key-fp and --now, or none"
+        ),
+        "{}",
+        o.stderr
+    );
+    // A bad time or an unreadable signers file fails.
+    let o = run(&pinned, &["--now", "soon"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    let o = run(&p(&d, "nope"), &["--now", "1"]);
+    assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+    // approvals/ is append-only against the base tree's approvals/, with or
+    // without a pinned key.
+    put(&d, "base/approvals/old.approval", "kept\n");
+    let base = p(&d, "base");
+    for signers in [&pinned, &legacy] {
+        let o = xtask(&[
+            "ram-check",
+            "--dir",
+            dir.as_str(),
+            "--base-dir",
+            base.as_str(),
+            "--today",
+            "2026-12-04",
+            "--approvals",
+            store.as_str(),
+            "--allowed-signers",
+            signers.as_str(),
+            "--flynn-key-fp",
+            fp.as_str(),
+            "--now",
+            "1796119200",
+        ]);
+        assert_eq!(o.code, Some(1), "{}{}", o.stdout, o.stderr);
+        assert!(
+            o.stdout.contains(
+                "ram-approvals-append-only: approvals/old.approval: a base envelope was removed"
+            ),
+            "{}",
+            o.stdout
+        );
+    }
+    put(&d, "approvals/old.approval", "kept\n");
+    let o = xtask(&[
+        "ram-check",
+        "--dir",
+        dir.as_str(),
+        "--base-dir",
+        base.as_str(),
+        "--today",
+        "2026-12-04",
+        "--approvals",
+        store.as_str(),
+        "--allowed-signers",
+        pinned.as_str(),
+        "--flynn-key-fp",
+        fp.as_str(),
+        "--now",
+        "1796119200",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+}

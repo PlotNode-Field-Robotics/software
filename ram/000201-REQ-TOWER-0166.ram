@@ -1,0 +1,15 @@
+v: 1
+seq: 201
+kind: 2
+sv: 1
+sver: 1
+prev: dc99c158b5006c59f178a8fa90c17a54c26a5b9894a079be77cb385b0c8d76a3
+phash: 4ab702af05df042cfe85857308d88e2fc9d03b1504e9340f60f39a7ec40efbbd
+
+id: REQ-TOWER-0166
+op: propose
+rev: 1
+source: D-005
+text-sha256: 82cc6e55756c9a22b78625c9721ded68138f6904bc834c737335386021c8f6f8
+
+The gate fails on a test or code that cites a missing ID.

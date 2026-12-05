@@ -9,6 +9,7 @@
 # protected change (locks/): it needs a FLYNN KEY card. Sorted, one path per line.
 .github/actions/install-cargo-mutants/action.yml
 .github/actions/judge-canaries/action.yml
+.github/actions/judge-capture-watch/action.yml
 .github/actions/judge-guard/action.yml
 .github/actions/judge-guard/fetch-markers.sh
 .github/actions/judge-rectifier/action.yml
@@ -66,6 +67,7 @@ crates/flynn-lives/src/seal.rs
 crates/flynn-lives/src/settings.rs
 crates/flynn-lives/src/trust.rs
 crates/flynn/Cargo.toml
+crates/flynn/src/approval/answer.rs
 crates/flynn/src/approval/card.rs
 crates/flynn/src/approval/enrol.rs
 crates/flynn/src/approval/mod.rs
@@ -81,6 +83,10 @@ crates/flynn/src/main.rs
 crates/flynn/src/manifest.rs
 crates/flynn/src/miracle.rs
 crates/flynn/src/protected.rs
+crates/flynn/src/quorra/mod.rs
+crates/flynn/src/quorra/recognizer.rs
+crates/flynn/src/quorra/render.rs
+crates/flynn/src/quorra/round.rs
 crates/flynn/src/rinzler.rs
 crates/flynn/src/sign.rs
 crates/flynn/src/signers.rs
@@ -121,18 +127,22 @@ crates/xtask/src/gitscan.rs
 crates/xtask/src/guard.rs
 crates/xtask/src/inventory.rs
 crates/xtask/src/lint.rs
+crates/xtask/src/lora.rs
 crates/xtask/src/main.rs
 crates/xtask/src/mutants.rs
 crates/xtask/src/mutcover.rs
 crates/xtask/src/mutprod.rs
 crates/xtask/src/mutrun.rs
 crates/xtask/src/progcheck.rs
+crates/xtask/src/ram.rs
+crates/xtask/src/ramcard.rs
 crates/xtask/src/rustsrc.rs
 crates/xtask/src/rustsrc/product.rs
 crates/xtask/src/rustsrc/testattr.rs
 crates/xtask/src/sealed.rs
 crates/xtask/src/seed.rs
 crates/xtask/src/tcb.rs
+crates/xtask/src/tracer.rs
 crates/xtask/src/util.rs
 crates/xtask/src/vet_store.rs
 deny.toml
@@ -141,6 +151,8 @@ locks/allowed_signers
 locks/approval-words.txt
 locks/escape-hatches.lock
 locks/flynn-lives-allowlist.toml
+locks/ids.lock
+locks/lora.pub
 locks/miracle.toml
 locks/miracle.toml.sig
 locks/mutants-floor.lock

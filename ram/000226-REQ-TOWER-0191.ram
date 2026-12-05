@@ -1,0 +1,15 @@
+v: 1
+seq: 226
+kind: 2
+sv: 1
+sver: 1
+prev: 271dccb160e0937800629b8cfbe4b751ae516144f014e589c11d845f7fe1963f
+phash: bcf738ab434e6ffe0489d2336544d354a3f54855eba99e491d0aab7759bcda2e
+
+id: REQ-TOWER-0191
+op: propose
+rev: 1
+source: D-164
+text-sha256: b8544684f3519cd0bca6c0db8e347437c33eff3dc6eb3904d9bed3d56c570872
+
+The extraction tool is one binary built and tested for the home box architecture, with the key store behind one small interface.

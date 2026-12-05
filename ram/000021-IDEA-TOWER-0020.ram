@@ -1,0 +1,15 @@
+v: 1
+seq: 21
+kind: 1
+sv: 1
+sver: 1
+prev: 1e3d819b4870a6f43cf1283f23f7de5681436ecf751c9cf630d603ee3eaa92f1
+phash: 52215a44d6882466251492b1b843016b07c5038cb839424e96287fee9ebf547e
+
+id: IDEA-TOWER-0020
+op: propose
+rev: 1
+source: D-027 D-074
+text-sha256: 07f3b32503de73f3450ee155e4cd6b191e93f06c0d8863c3c680d9dd264b9b53
+
+Every rule decision record cites the core log chain head it was judged against, and the door check and auditor verify it was the current head.

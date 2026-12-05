@@ -1,0 +1,15 @@
+v: 1
+seq: 197
+kind: 2
+sv: 1
+sver: 1
+prev: 55a2947e2b062dfaad15da5d6e0ee8e64ebfa483e79f6bf0f6729ad6e054c700
+phash: eed657bde8153159f721f30bb10069b4477a48b82ee49a29c598c640d83c9da2
+
+id: REQ-TOWER-0162
+op: propose
+rev: 1
+source: D-019 D-164
+text-sha256: cb0a1b8d07131d1e076893ebe8af5a4127f028d3f5cb441889bd0a65247b77e9
+
+The ledger starts with five record kinds: idea, requirement, card, test and register entry.

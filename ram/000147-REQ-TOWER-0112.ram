@@ -1,0 +1,15 @@
+v: 1
+seq: 147
+kind: 2
+sv: 1
+sver: 1
+prev: 0ce66d52d5cc579a93009da528975fc1c590774cb788b03440585abe7da501e6
+phash: 26da7f6978cf6bf6418a2504af9e2e4afd62e0dcef65f8bd0543cbbb4095460f
+
+id: REQ-TOWER-0112
+op: propose
+rev: 1
+source: D-021
+text-sha256: 165fd920e26b4209ca8e5563db40ddea168afcf175d88e7c312ddfcb0bc75678
+
+A change that touches a dependency manifest or lock runs the dependency audit and license check as a required check.

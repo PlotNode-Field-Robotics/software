@@ -1,0 +1,15 @@
+v: 1
+seq: 62
+kind: 2
+sv: 1
+sver: 1
+prev: 2af06aa20028d7194fd4b5ea65113953fe78c7223a98e5d7440cfda9d1d7d3c6
+phash: d10a1ad4dd9bd52cb5de243ffaa98b8b646e738905d0cafb23dfcc0121b2cbdb
+
+id: REQ-TOWER-0027
+op: propose
+rev: 1
+source: D-005
+text-sha256: a2b515ae3d1d48fca2487655274554d59b2e7caf3b5d27c735ba588b169cdfdf
+
+The gate blocks the agent shortcuts: deleting or skipping tests to get green, weakening assertions, and stub macros such as todo or unimplemented in shipped code, unless a recorded approval exists.

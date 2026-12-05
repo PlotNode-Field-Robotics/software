@@ -1,0 +1,15 @@
+v: 1
+seq: 179
+kind: 2
+sv: 1
+sver: 1
+prev: e5471f6467d5222b59109f0bbfb6471788248bb43a532d2da5eefeabe0da17da
+phash: 8707b560083c3a80e93ee414bc7d44f268695586131b22431cd4c1fed65b1a3d
+
+id: REQ-TOWER-0144
+op: propose
+rev: 1
+source: D-007
+text-sha256: 77291a76a9eacf4ada80f27846012b6ad700f9af422fb5ed99da004090c051fb
+
+The signed verdict covers the artefact digest, judge version, every lock hash, ledger head and evidence summary.

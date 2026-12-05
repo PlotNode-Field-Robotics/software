@@ -1,0 +1,15 @@
+v: 1
+seq: 54
+kind: 2
+sv: 1
+sver: 1
+prev: f6ed4964f98a89a06e800b1579a8411413011abc51b16bc1e22f859470c272e9
+phash: cf940436d0aa0cba6899ea555c421f8e71264479db9fa276c3416e441404838b
+
+id: REQ-TOWER-0019
+op: propose
+rev: 1
+source: D-009 D-013
+text-sha256: fd3a8bdca114cf1b1cb99d63c605c525b75595152f7de9ea96691edaa7b53244
+
+The test seed used for a judged run is published so the run can be replayed.

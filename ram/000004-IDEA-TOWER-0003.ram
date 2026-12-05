@@ -1,0 +1,15 @@
+v: 1
+seq: 4
+kind: 1
+sv: 1
+sver: 1
+prev: 965dbfd85d34759be25deb22657683848cfe7743bb6d0af4fe6fd032df8dee17
+phash: 45d7715532c0ae0e2f7dd7a64539f05006183e3792f45e3aa30bf007e145b448
+
+id: IDEA-TOWER-0003
+op: propose
+rev: 1
+source: D-130
+text-sha256: 92d71e49db16cef936f3fa461cf899132dec24dfb91283b6236e6bbe261ff3ed
+
+Later, test-only changes in gate crates may need no card, but only after waiver cards and on-merge checks are live.

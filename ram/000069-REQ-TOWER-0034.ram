@@ -1,0 +1,15 @@
+v: 1
+seq: 69
+kind: 2
+sv: 1
+sver: 1
+prev: d329a4e8886cb61a1cb77a5715062bbf6e3adfce8fea61a7d2eb05c3f52aa4cd
+phash: 9aac66f5975ef6f04c65c42aa2ed05b3fe5e6fada2ed930538b87b08377af0c2
+
+id: REQ-TOWER-0034
+op: propose
+rev: 1
+source: D-013 D-026
+text-sha256: a5a7d2a26d5e6bef5c64cbd1964566ab96deaecbda305cf8c76d7160607f5e5e
+
+The prover version is pinned and the hash of every proved statement is locked.

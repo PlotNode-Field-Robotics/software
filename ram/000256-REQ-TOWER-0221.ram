@@ -1,0 +1,15 @@
+v: 1
+seq: 256
+kind: 2
+sv: 1
+sver: 1
+prev: 5d5e0615422c5e7ef1995042476ec011a00466fc4e88a2a0197fbda3f66a232f
+phash: 23c1baccd5327696721543dfa8c4f389a4df19654fe4bdb2f41e1cb7ef2c2475
+
+id: REQ-TOWER-0221
+op: propose
+rev: 1
+source: D-030
+text-sha256: d5b1fba581b9437ab6e2296f86bf9fed008898664eb2ff90ef6098ef1b4edb83
+
+Removing a permission from a plugin or other tool needs no approval.

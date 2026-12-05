@@ -1,0 +1,15 @@
+v: 1
+seq: 32
+kind: 1
+sv: 1
+sver: 1
+prev: 977b0a19a2d9c22d01950958f2ac5e983795bd8bacaed908c19225d83f930c19
+phash: 74c3c58f9dc4400986acbdacaf7742dbecce91a5ac4734322e1e6cfdb10310c3
+
+id: IDEA-TOWER-0031
+op: propose
+rev: 1
+source: D-167
+text-sha256: 6eb5eb3ce035f816badf573ae40a348c50caf623fafbd4617beffb0aacca0e16
+
+The dark-space hazard matrix and the owner-rights design are built at the start of stage 4, before the core commands and rules they constrain, and about fifteen hazards are written down as idea records.

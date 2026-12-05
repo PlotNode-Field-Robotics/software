@@ -1,0 +1,15 @@
+v: 1
+seq: 8
+kind: 1
+sv: 1
+sver: 1
+prev: a56ac58d0db26634de61114dac46271922ab3a50c2d07b4b7bb4c018d2fda383
+phash: 5d5dcf6f3e46adf000fb51d759f356df9c6f80a1330b0d1437091719b061da8e
+
+id: IDEA-TOWER-0007
+op: propose
+rev: 1
+source: D-079
+text-sha256: 1b8689d9af2ab8d2e6e0c5efd43725b5b5e50975300b90e025c4029e5cb6fee6
+
+An agent might register an identity fingerprint before it can work, and cross-checks might use a different model tier.

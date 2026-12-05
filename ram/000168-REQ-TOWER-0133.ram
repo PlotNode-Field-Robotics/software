@@ -1,0 +1,15 @@
+v: 1
+seq: 168
+kind: 2
+sv: 1
+sver: 1
+prev: 604bdde802e64ade87d9a2e2549b3154febc3ce917020101aaf6143b920c4fe1
+phash: 63271c1f3620ba78aa72097b0b319ae1cd270d6589fd5d48a67d36f3f66a8463
+
+id: REQ-TOWER-0133
+op: propose
+rev: 1
+source: D-077
+text-sha256: eb8c53ed0f71a2b6482a400a4b38f15bd554583808d736a2df5f24873b74e16d
+
+The pre-push privacy check uses no AI model, not even as advice.

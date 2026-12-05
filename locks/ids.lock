@@ -1,0 +1,6 @@
+# The requirement tags (D-009, D-164). One tag per line:
+# `<REQ ID>@<rev> <nextest binary id> <test name>`, sorted.
+# Generated from the `/// satisfies: <ID> rev <N>` doc comments on tests by
+# `xtask ids-lock`; `xtask ids-check` compares it with the source. Any change
+# to this file is a protected change (locks/): it needs a FLYNN KEY card.
+REQ-TOWER-0001@1 xtask::bin/xtask ram::tests::reword_without_rev_bump_fails
