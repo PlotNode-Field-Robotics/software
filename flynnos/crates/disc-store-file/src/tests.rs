@@ -52,21 +52,31 @@ fn frame(records: &[&[u8]]) -> Vec<u8> {
     out
 }
 
-fn read_all(s: &impl Store) -> Vec<Vec<u8>> {
-    (0..s.len()).map(|i| s.read(i).unwrap().unwrap()).collect()
+/// Append `records`; returns the `seq` of the first one.
+fn put(s: &mut impl Store<Error = StoreError>, records: &[&[u8]]) -> Result<u64, StoreError> {
+    let first = s.len()?;
+    let batch: Vec<Vec<u8>> = records.iter().map(|r| r.to_vec()).collect();
+    s.append_batch(&batch)?;
+    Ok(first)
+}
+
+fn read_all(s: &impl Store<Error = StoreError>) -> Vec<Vec<u8>> {
+    (0..s.len().unwrap())
+        .map(|i| s.read(i).unwrap().unwrap())
+        .collect()
 }
 
 /// The same checks run against every store, as SQLite's will in stage 4.
-fn exercise(s: &mut impl Store) {
-    assert!(s.is_empty());
-    assert_eq!(s.len(), 0);
+fn exercise(s: &mut impl Store<Error = StoreError>) {
+    assert!(s.is_empty().unwrap());
+    assert_eq!(s.len().unwrap(), 0);
     assert_eq!(s.read(0).unwrap(), None);
-    assert_eq!(s.append_batch(&[]), Err(StoreError::EmptyBatch));
-    assert_eq!(s.append_batch(&[b"one", b"", b"three"]), Ok(0));
-    assert!(!s.is_empty());
-    assert_eq!(s.len(), 3);
-    assert_eq!(s.append_batch(&[b"four"]), Ok(3));
-    assert_eq!(s.len(), 4);
+    assert_eq!(put(s, &[]), Err(StoreError::EmptyBatch));
+    assert_eq!(put(s, &[b"one", b"", b"three"]), Ok(0));
+    assert!(!s.is_empty().unwrap());
+    assert_eq!(s.len().unwrap(), 3);
+    assert_eq!(put(s, &[b"four"]), Ok(3));
+    assert_eq!(s.len().unwrap(), 4);
     assert_eq!(s.read(0).unwrap(), Some(b"one".to_vec()));
     assert_eq!(s.read(1).unwrap(), Some(Vec::new()));
     assert_eq!(s.read(2).unwrap(), Some(b"three".to_vec()));
@@ -122,7 +132,7 @@ fn new_file_is_just_the_magic() {
     let dir = TempDir::new();
     let p = dir.file("a.seg");
     let s = open(&p).unwrap();
-    assert!(s.is_empty());
+    assert!(s.is_empty().unwrap());
     assert_eq!(fs::read(&p).unwrap(), b"DISCSEG1");
 }
 
@@ -131,7 +141,7 @@ fn on_disk_layout_is_exactly_the_documented_one() {
     let dir = TempDir::new();
     let p = dir.file("a.seg");
     let mut s = open(&p).unwrap();
-    s.append_batch(&[b"ab", b""]).unwrap();
+    put(&mut s, &[b"ab", b""]).unwrap();
     let mut want = b"DISCSEG1".to_vec();
     want.extend_from_slice(&[0, 0, 0, 2]); // count
     want.extend_from_slice(&[0, 0, 0, 10]); // body_len
@@ -147,19 +157,19 @@ fn reopen_reads_everything_back_and_appends_continue() {
     let p = dir.file("a.seg");
     {
         let mut s = open(&p).unwrap();
-        s.append_batch(&[b"r0", b"r1"]).unwrap();
-        s.append_batch(&[b"r2"]).unwrap();
+        put(&mut s, &[b"r0", b"r1"]).unwrap();
+        put(&mut s, &[b"r2"]).unwrap();
     }
     let mut s = open(&p).unwrap();
-    assert_eq!(s.len(), 3);
+    assert_eq!(s.len().unwrap(), 3);
     assert_eq!(
         read_all(&s),
         [b"r0".to_vec(), b"r1".to_vec(), b"r2".to_vec()]
     );
-    assert_eq!(s.append_batch(&[b"r3", b"r4"]), Ok(3));
+    assert_eq!(put(&mut s, &[b"r3", b"r4"]), Ok(3));
     drop(s);
     let s = open(&p).unwrap();
-    assert_eq!(s.len(), 5);
+    assert_eq!(s.len().unwrap(), 5);
     assert_eq!(s.read(4).unwrap(), Some(b"r4".to_vec()));
 }
 
@@ -169,7 +179,7 @@ fn large_record_round_trips() {
     let p = dir.file("a.seg");
     let big: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
     let mut s = open(&p).unwrap();
-    s.append_batch(&[b"x", &big]).unwrap();
+    put(&mut s, &[b"x", &big]).unwrap();
     drop(s);
     let s = open(&p).unwrap();
     assert_eq!(s.read(1).unwrap(), Some(big));
@@ -180,7 +190,7 @@ fn empty_batch_writes_nothing() {
     let dir = TempDir::new();
     let p = dir.file("a.seg");
     let mut s = open(&p).unwrap();
-    assert_eq!(s.append_batch(&[]), Err(StoreError::EmptyBatch));
+    assert_eq!(put(&mut s, &[]), Err(StoreError::EmptyBatch));
     assert_eq!(fs::read(&p).unwrap(), b"DISCSEG1");
 }
 
@@ -189,8 +199,8 @@ fn truncation_at_every_byte_of_the_last_frame_is_a_torn_tail() {
     let dir = TempDir::new();
     let p = dir.file("a.seg");
     let mut s = open(&p).unwrap();
-    s.append_batch(&[b"first", b"second"]).unwrap();
-    s.append_batch(&[b"third"]).unwrap();
+    put(&mut s, &[b"first", b"second"]).unwrap();
+    put(&mut s, &[b"third"]).unwrap();
     drop(s);
     let full = fs::read(&p).unwrap();
     let good_len = 8 + frame(&[b"first", b"second"]).len();
@@ -218,8 +228,8 @@ fn truncate_recovery_cuts_to_the_last_whole_frame_and_appends_work() {
     let dir = TempDir::new();
     let p = dir.file("a.seg");
     let mut s = open(&p).unwrap();
-    s.append_batch(&[b"first", b"second"]).unwrap();
-    s.append_batch(&[b"third"]).unwrap();
+    put(&mut s, &[b"first", b"second"]).unwrap();
+    put(&mut s, &[b"third"]).unwrap();
     drop(s);
     let full = fs::read(&p).unwrap();
     let good_len = 8 + frame(&[b"first", b"second"]).len();
@@ -232,10 +242,10 @@ fn truncate_recovery_cuts_to_the_last_whole_frame_and_appends_work() {
             "cut {cut}"
         );
         assert_eq!(fs::read(&p).unwrap().len(), good_len);
-        assert_eq!(s.append_batch(&[b"again"]), Ok(2));
+        assert_eq!(put(&mut s, &[b"again"]), Ok(2));
         drop(s);
         let s = open(&p).unwrap();
-        assert_eq!(s.len(), 3);
+        assert_eq!(s.len().unwrap(), 3);
         assert_eq!(s.read(2).unwrap(), Some(b"again".to_vec()));
     }
 }
@@ -245,7 +255,7 @@ fn a_whole_file_cut_inside_the_first_frame_keeps_only_the_magic() {
     let dir = TempDir::new();
     let p = dir.file("a.seg");
     let mut s = open(&p).unwrap();
-    s.append_batch(&[b"only"]).unwrap();
+    put(&mut s, &[b"only"]).unwrap();
     drop(s);
     let full = fs::read(&p).unwrap();
     fs::write(&p, &full[..full.len() - 2]).unwrap();
@@ -257,7 +267,7 @@ fn a_whole_file_cut_inside_the_first_frame_keeps_only_the_magic() {
         }
     );
     let s = open_truncating(&p).unwrap();
-    assert!(s.is_empty());
+    assert!(s.is_empty().unwrap());
     assert_eq!(fs::read(&p).unwrap(), b"DISCSEG1");
 }
 
@@ -275,9 +285,9 @@ fn a_torn_magic_is_a_torn_tail_and_recovers_to_an_empty_store() {
             }
         );
         let mut s = open_truncating(&p).unwrap();
-        assert!(s.is_empty());
+        assert!(s.is_empty().unwrap());
         assert_eq!(fs::read(&p).unwrap(), b"DISCSEG1");
-        assert_eq!(s.append_batch(&[b"x"]), Ok(0));
+        assert_eq!(put(&mut s, &[b"x"]), Ok(0));
     }
 }
 
@@ -287,7 +297,7 @@ fn an_empty_file_is_made_into_a_store() {
     let p = dir.file("a.seg");
     fs::write(&p, b"").unwrap();
     let s = open(&p).unwrap();
-    assert!(s.is_empty());
+    assert!(s.is_empty().unwrap());
     assert_eq!(fs::read(&p).unwrap(), b"DISCSEG1");
 }
 
@@ -308,8 +318,8 @@ fn a_flipped_byte_in_the_last_frame_is_a_torn_tail_never_read() {
     let dir = TempDir::new();
     let p = dir.file("a.seg");
     let mut s = open(&p).unwrap();
-    s.append_batch(&[b"keep"]).unwrap();
-    s.append_batch(&[b"damaged"]).unwrap();
+    put(&mut s, &[b"keep"]).unwrap();
+    put(&mut s, &[b"damaged"]).unwrap();
     drop(s);
     let mut bytes = fs::read(&p).unwrap();
     let good_len = 8 + frame(&[b"keep"]).len();
@@ -332,8 +342,8 @@ fn a_flipped_byte_before_the_end_is_corruption_and_never_repaired() {
     let dir = TempDir::new();
     let p = dir.file("a.seg");
     let mut s = open(&p).unwrap();
-    s.append_batch(&[b"first"]).unwrap();
-    s.append_batch(&[b"second"]).unwrap();
+    put(&mut s, &[b"first"]).unwrap();
+    put(&mut s, &[b"second"]).unwrap();
     drop(s);
     let mut bytes = fs::read(&p).unwrap();
     bytes[8 + 12 + 5] ^= 0x80; // inside the first frame's record
@@ -439,13 +449,13 @@ fn poisoned_store_refuses_appends_and_reopen_recovers() {
     let dir = TempDir::new();
     let p = dir.file("a.seg");
     let mut s = open(&p).unwrap();
-    s.append_batch(&[b"one"]).unwrap();
+    put(&mut s, &[b"one"]).unwrap();
     s.poisoned = true;
-    assert_eq!(s.append_batch(&[b"two"]), Err(StoreError::Poisoned));
-    assert_eq!(s.len(), 1);
+    assert_eq!(put(&mut s, &[b"two"]), Err(StoreError::Poisoned));
+    assert_eq!(s.len().unwrap(), 1);
     drop(s);
     let mut s = open(&p).unwrap();
-    assert_eq!(s.append_batch(&[b"two"]), Ok(1));
+    assert_eq!(put(&mut s, &[b"two"]), Ok(1));
 }
 
 #[test]
@@ -460,9 +470,9 @@ fn reads_do_not_disturb_appends() {
     let dir = TempDir::new();
     let p = dir.file("a.seg");
     let mut s = open(&p).unwrap();
-    s.append_batch(&[b"one"]).unwrap();
+    put(&mut s, &[b"one"]).unwrap();
     assert_eq!(s.read(0).unwrap(), Some(b"one".to_vec()));
-    s.append_batch(&[b"two"]).unwrap();
+    put(&mut s, &[b"two"]).unwrap();
     assert_eq!(s.read(0).unwrap(), Some(b"one".to_vec()));
     assert_eq!(s.read(1).unwrap(), Some(b"two".to_vec()));
     drop(s);

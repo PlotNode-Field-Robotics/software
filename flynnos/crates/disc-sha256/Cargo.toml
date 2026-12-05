@@ -5,3 +5,6 @@ edition = "2021"
 publish = false
 description = "The shipped SHA-256 for DISC (D-072): FIPS 180-4, no dependency, no std. Product crate."
 license = "MIT OR Apache-2.0"
+
+[dependencies]
+disc = { path = "../disc" }
