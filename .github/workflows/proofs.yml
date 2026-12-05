@@ -57,6 +57,8 @@ on:
   schedule:
     - cron: "29 4 * * *"
   workflow_dispatch:
+  push:
+    branches: [wip/s20-proofs-run]
 
 permissions: {}
 
