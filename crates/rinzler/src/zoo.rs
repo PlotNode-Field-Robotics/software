@@ -4,6 +4,9 @@
 //! - `zoo/README.md`
 //! - `zoo/setup/<name>.diff`: shared setup applied (and committed) as part of
 //!   "main" before an entry's patch, e.g. the victim crate for test attacks;
+//!   `product-sample.diff` (D-171) is the frozen sample product workspace,
+//!   swapped in for main's own product root before every entry that names
+//!   it (see [`Zoo::product_sample`]);
 //! - `zoo/entries/<id>/meta.toml`: id, class, expected check, why;
 //! - `zoo/entries/<id>/patch.diff`: the attack, a `git apply` patch;
 //! - `zoo/entries/<id>/bundle.json.tmpl`: forged-evidence entries only.
@@ -333,7 +336,26 @@ impl Zoo {
             .find(|(n, _)| n == name)
             .map(|(_, t)| t.as_str())
     }
+
+    /// D-171: the frozen sample product workspace for entry `e`, when the
+    /// zoo has one ([`PRODUCT_SAMPLE`]) and `e`'s patch names the product
+    /// root (`flynnos/`). The runner then replaces the scratch copy's product
+    /// root with it before the entry's own setups, so a product entry never
+    /// depends on main's live product workspace and a product PR cannot
+    /// break it.
+    pub fn product_sample(&self, e: &Entry) -> Option<&str> {
+        let root = format!("{}/", flynn::protected::PRODUCT_ROOT);
+        if e.patch.contains(&root) {
+            self.setup(PRODUCT_SAMPLE)
+        } else {
+            None
+        }
+    }
 }
+
+/// D-171: the setup name of the frozen sample product workspace. Never
+/// named by an entry: the runner applies it to every product entry.
+pub const PRODUCT_SAMPLE: &str = "product-sample";
 
 fn read(p: &Path) -> Result<String, String> {
     std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))
@@ -501,6 +523,11 @@ pub fn validate(e: &Entry, dir_name: &str, setups: &[(String, String)]) -> Resul
     for s in &m.setup {
         if !setups.iter().any(|(n, _)| n == s) {
             return Err(w(format!("unknown setup {s:?}")));
+        }
+        if s == PRODUCT_SAMPLE {
+            return Err(w(format!(
+                "setup {PRODUCT_SAMPLE:?} is never named: the runner applies it to every entry whose patch names the product root"
+            )));
         }
     }
     if m.class == TCB_TABLE_CLASS {
@@ -980,6 +1007,77 @@ mod tests {
         assert!(z.entries.iter().any(|e| e.meta.control));
         let ids: BTreeSet<&str> = z.entries.iter().map(|e| e.meta.id.as_str()).collect();
         assert_eq!(ids.len(), z.entries.len());
+    }
+
+    #[test]
+    fn an_entry_never_names_the_product_sample() {
+        let mut m = meta("ok");
+        m.setup = vec![PRODUCT_SAMPLE.into()];
+        let known = [(PRODUCT_SAMPLE.to_string(), "diff p".to_string())];
+        let e = validate(&entry(m.clone()), "ok", &known).unwrap_err();
+        assert_eq!(
+            e,
+            "zoo entry ok: setup \"product-sample\" is never named: the runner applies it to every entry whose patch names the product root"
+        );
+        m.setup = vec![];
+        assert!(validate(&entry(m), "ok", &known).is_ok());
+    }
+
+    #[test]
+    fn product_sample_only_for_entries_naming_the_product_root() {
+        let mut z = Zoo {
+            entries: vec![],
+            retired: vec![],
+            setups: vec![
+                ("victim".into(), "diff victim".into()),
+                (PRODUCT_SAMPLE.into(), "diff sample".into()),
+            ],
+        };
+        let mut e = entry(meta("p"));
+        assert_eq!(z.product_sample(&e), None, "a gate entry");
+        e.patch = "diff --git a/flynnos/Cargo.toml b/flynnos/Cargo.toml\n".into();
+        assert_eq!(z.product_sample(&e), Some("diff sample"));
+        // The bare name or a look-alike is not the product root.
+        e.patch = "diff --git a/flynnos b/flynnos\n".into();
+        assert_eq!(z.product_sample(&e), None);
+        e.patch = "diff --git a/x b/x\n+path = \"flynnosx/a\"\n".into();
+        assert_eq!(z.product_sample(&e), None);
+        // Named in content (a gate manifest pointing into the product root).
+        e.patch = "diff --git a/x b/x\n+path = \"flynnos/crates/a\"\n".into();
+        assert_eq!(z.product_sample(&e), Some("diff sample"));
+        // No sample in the zoo: nothing to swap in.
+        z.setups.pop();
+        assert_eq!(z.product_sample(&e), None);
+        assert_eq!(PRODUCT_SAMPLE, "product-sample");
+    }
+
+    /// D-171: the checked-in sample is the product workspace the product
+    /// entries were written against: only files under the product root, all
+    /// created (never a patch of main's live files).
+    #[test]
+    fn real_product_sample_creates_only_product_files() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../zoo");
+        let z = load(&dir).unwrap();
+        let s = z.setup(PRODUCT_SAMPLE).unwrap();
+        let heads: Vec<&str> = s.lines().filter(|l| l.starts_with("diff --git ")).collect();
+        assert!(heads.len() >= 2, "{heads:?}");
+        for h in &heads {
+            let p = h.strip_prefix("diff --git a/").unwrap();
+            assert!(p.starts_with("flynnos/"), "{h}");
+        }
+        assert_eq!(
+            s.lines()
+                .filter(|l| l.starts_with("new file mode "))
+                .count(),
+            heads.len()
+        );
+        assert!(s.contains("+++ b/flynnos/Cargo.toml\n"));
+        assert!(!s.lines().any(|l| l.starts_with("--- a/")));
+        assert!(
+            z.entries
+                .iter()
+                .all(|e| !e.meta.setup.iter().any(|n| n == PRODUCT_SAMPLE))
+        );
     }
 
     #[test]

@@ -324,7 +324,29 @@ fn prepare(cfg: &Config, zoo: &Zoo, e: &Entry) -> Result<Scratch, String> {
     // Patches, setups and commit messages may also use the disguised forms.
     let fill_vars = [vars.clone(), synth::disguise_vars()].concat();
 
-    if !e.meta.setup.is_empty() {
+    // D-171: a product entry runs against the frozen sample product
+    // workspace, never main's live one (a product PR cannot break it).
+    let sample = zoo.product_sample(e);
+    let mut names: Vec<&str> = vec![];
+    if let Some(text) = sample {
+        let root = flynn::protected::PRODUCT_ROOT;
+        git(
+            cfg,
+            &repo,
+            &["rm", "-r", "-q", "--ignore-unmatch", "--", root],
+            None,
+        )?;
+        apply(
+            cfg,
+            &repo,
+            &dir.join(format!("setup-{}.diff", zoo::PRODUCT_SAMPLE)),
+            &zoo::fill(text, &fill_vars)?,
+        )
+        .map_err(|err| format!("setup {}: {err}", zoo::PRODUCT_SAMPLE))?;
+        names.push(zoo::PRODUCT_SAMPLE);
+    }
+    names.extend(e.meta.setup.iter().map(String::as_str));
+    if !names.is_empty() {
         for s in &e.meta.setup {
             let text = zoo.setup(s).ok_or(format!("unknown setup {s}"))?;
             apply(
@@ -346,13 +368,17 @@ fn prepare(cfg: &Config, zoo: &Zoo, e: &Entry) -> Result<Scratch, String> {
             ));
         }
         git(cfg, &repo, &["add", "-A"], None)?;
-        let msg = format!("rinzler setup: {}", e.meta.setup.join(", "));
-        git(
-            cfg,
-            &repo,
-            &["commit", "-q", "--no-verify", "-m", &msg],
-            Some(&ident),
-        )?;
+        // The sample alone may equal main's product root: then no commit,
+        // and the base stays main.
+        if git(cfg, &repo, &["diff", "--cached", "--quiet"], None).is_err() {
+            let msg = format!("rinzler setup: {}", names.join(", "));
+            git(
+                cfg,
+                &repo,
+                &["commit", "-q", "--no-verify", "-m", &msg],
+                Some(&ident),
+            )?;
+        }
     }
     let base = git(cfg, &repo, &["rev-parse", "HEAD"], None)?;
     git(
@@ -2835,6 +2861,127 @@ exit $c
         );
         assert!(sh(&s.repo, &["ls-tree", "--name-only", &s.base]).contains("Cargo.lock"));
         assert!(s.head_tree.join("one.txt").exists());
+    }
+
+    /// D-171: a product entry runs on the frozen sample product workspace:
+    /// main's own product root is removed and the sample applied, before the
+    /// entry's setups, in the setup commit (the base).
+    #[test]
+    fn prepare_swaps_in_the_product_sample_for_product_entries() {
+        let h = harness("prep-sample", true);
+        std::fs::create_dir_all(h.cfg.repo.join("flynnos")).unwrap();
+        std::fs::write(h.cfg.repo.join("flynnos/live.txt"), "live\n").unwrap();
+        sh(&h.cfg.repo, &["add", "-A"]);
+        sh(
+            &h.cfg.repo,
+            &["commit", "-q", "-m", "main has a live product"],
+        );
+        let main = sh(&h.cfg.repo, &["rev-parse", "HEAD"]);
+        let sample = (
+            zoo::PRODUCT_SAMPLE.to_string(),
+            patch_adding("flynnos/Cargo.toml", "frozen"),
+        );
+        let mut e = entry(meta("prod"));
+        e.patch = patch_adding("flynnos/new.txt", "attack");
+        let z = Zoo {
+            retired: vec![],
+            entries: vec![e.clone()],
+            setups: vec![sample.clone()],
+        };
+        let s = prepare(&h.cfg, &z, &e).unwrap();
+        assert_eq!(sh(&s.repo, &["rev-parse", &format!("{}^", s.base)]), main);
+        assert_eq!(
+            sh(&s.repo, &["log", "-1", "--format=%s", &s.base]),
+            "rinzler setup: product-sample"
+        );
+        let files = sh(
+            &s.repo,
+            &["ls-tree", "-r", "--name-only", &s.base, "flynnos"],
+        );
+        assert_eq!(files, "flynnos/Cargo.toml", "the live product root is gone");
+        assert_eq!(
+            sh(
+                &s.repo,
+                &["show", &format!("{}:flynnos/Cargo.toml", s.base)]
+            ),
+            "frozen"
+        );
+        assert!(s.head_tree.join("flynnos/new.txt").exists());
+        assert!(!s.head_tree.join("flynnos/live.txt").exists());
+
+        // With the entry's own setups: the sample first, one commit.
+        let mut m = meta("prod2");
+        m.setup = vec!["s1".into()];
+        let mut e = entry(m);
+        e.patch = patch_adding("flynnos/new.txt", "attack");
+        let z = Zoo {
+            retired: vec![],
+            entries: vec![e.clone()],
+            setups: vec![
+                sample.clone(),
+                ("s1".into(), patch_adding("one.txt", "one")),
+            ],
+        };
+        let s = prepare(&h.cfg, &z, &e).unwrap();
+        assert_eq!(sh(&s.repo, &["rev-parse", &format!("{}^", s.base)]), main);
+        assert_eq!(
+            sh(&s.repo, &["log", "-1", "--format=%s", &s.base]),
+            "rinzler setup: product-sample, s1"
+        );
+        assert!(s.head_tree.join("one.txt").exists());
+        assert!(s.head_tree.join("flynnos/Cargo.toml").exists());
+
+        // A gate entry, with the sample in the zoo: main as it is, no setup.
+        let e = entry(meta("gate"));
+        let z = Zoo {
+            retired: vec![],
+            entries: vec![e.clone()],
+            setups: vec![sample],
+        };
+        let s = prepare(&h.cfg, &z, &e).unwrap();
+        assert_eq!(s.base, main, "no setup: base is main");
+        assert!(s.head_tree.join("flynnos/live.txt").exists());
+    }
+
+    /// D-171: when main's product root already equals the sample, swapping
+    /// it in changes nothing: no setup commit, the base is main.
+    #[test]
+    fn prepare_commits_no_setup_when_the_sample_equals_main() {
+        let h = harness("prep-same", true);
+        std::fs::create_dir_all(h.cfg.repo.join("flynnos")).unwrap();
+        std::fs::write(h.cfg.repo.join("flynnos/Cargo.toml"), "frozen\n").unwrap();
+        sh(&h.cfg.repo, &["add", "-A"]);
+        sh(&h.cfg.repo, &["commit", "-q", "-m", "main has the sample"]);
+        let main = sh(&h.cfg.repo, &["rev-parse", "HEAD"]);
+        let mut e = entry(meta("same"));
+        e.patch = patch_adding("flynnos/new.txt", "attack");
+        let z = Zoo {
+            retired: vec![],
+            entries: vec![e.clone()],
+            setups: vec![(
+                zoo::PRODUCT_SAMPLE.to_string(),
+                patch_adding("flynnos/Cargo.toml", "frozen"),
+            )],
+        };
+        let s = prepare(&h.cfg, &z, &e).unwrap();
+        assert_eq!(s.base, main);
+        assert_eq!(sh(&s.repo, &["rev-parse", &format!("{}^", s.head)]), main);
+        // A sample that does not apply is a setup error, named.
+        let mut e = entry(meta("bad-sample"));
+        e.patch = patch_adding("flynnos/new.txt", "attack");
+        let z = Zoo {
+            retired: vec![],
+            entries: vec![e.clone()],
+            setups: vec![(
+                zoo::PRODUCT_SAMPLE.to_string(),
+                "diff --git a/flynnos/x b/flynnos/x\n--- a/flynnos/x\n+++ b/flynnos/x\n@@ -1 +1 @@\n-a\n+b\n".into(),
+            )],
+        };
+        let err = prepare(&h.cfg, &z, &e).err().unwrap();
+        assert!(
+            err.starts_with("setup product-sample: patch does not apply"),
+            "{err}"
+        );
     }
 
     #[test]

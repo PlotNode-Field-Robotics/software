@@ -51,6 +51,12 @@ delete of the old entry's files.
   `victim-helper.diff`, `victim-trivial.diff` and `victim-buildhelper.diff`
   build on it; `victim-buildhelper-underscore.diff` builds on
   `victim-buildhelper.diff` (the old `[build_dependencies]` spelling).
+  `product-sample.diff` (D-171) is the frozen sample product workspace
+  (`flynnos/` as the product entries were written against). No entry names
+  it: before every entry whose patch names `flynnos/`, the runner removes
+  the scratch copy's `flynnos/` and applies it (in the setup commit), so a
+  product PR can never break a zoo entry. Like every setup it is never
+  edited; a new sample is a new setup.
 - `entries/<id>/meta.toml`:
   - `id` (= directory name), `class`, `why`;
   - `expected`: the check that must catch it, and exactly one of
