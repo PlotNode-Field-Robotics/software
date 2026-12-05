@@ -6,13 +6,13 @@ permissions: {}
 jobs:
   x:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        h: [x1_nonlen, x2_len_all, x3_low, x4_flags]
+        h: [q1_clean, q2_decode_only, q3_tamper200, q4_append_only]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,7 +27,10 @@ jobs:
           printf '[package]\nname = "disc-kani"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\ndisc = { path = "%s/flynnos/crates/disc" }\n[workspace]\n' "$GITHUB_WORKSPACE" > "$pkg/Cargo.toml"
           cd "$pkg" && cargo generate-lockfile
           s=$(date +%s)
-          timeout 1700 cargo kani --harness "proofs::${{ matrix.h }}" --exact < /dev/null > log.txt 2>&1 || true
+          timeout 800 cargo kani --harness "proofs::${{ matrix.h }}" --exact < /dev/null > log.txt 2>&1 || true
           e=$(date +%s)
           { echo "${{ matrix.h }} $((e-s)) s"; grep -E '^VERIFICATION|Status: (FAIL|UNSAT|UNREACH)|Failed Checks|unwinding' log.txt | sort | uniq -c | head; } | tee "$GITHUB_STEP_SUMMARY"
           echo "RESULT ${{ matrix.h }} $((e-s)) $(grep -E '^VERIFICATION' log.txt | tail -1)"
+          tail -c 3000 log.txt | tee -a "$GITHUB_STEP_SUMMARY" | tail -12
+          grep -E 'Runtime|VCC|Generated|size of program|Unwinding loop' log.txt | grep -v 'Unwinding loop' | head -20
+          grep -o 'Unwinding loop [^ ]*' log.txt | sort | uniq -c | sort -rn | cut -c1-140 | head -8

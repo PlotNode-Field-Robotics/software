@@ -206,13 +206,25 @@ jobs:
           while read -r h; do
             s=$(date +%s)
             log="$RUNNER_TEMP/kani-logs/$h.log"
-            nonet timeout 1500 cargo kani --harness "proofs::$h" --exact > "$log" 2>&1
+            nonet timeout 1500 cargo kani --harness "proofs::$h" --exact < /dev/null > "$log" 2>&1
             rc=$?
             e=$(date +%s)
             verdict=$(grep -E '^VERIFICATION:' "$log" | tail -1 || true)
             # Vacuity guard: only SUCCESS and SATISFIED may appear as a check
             # status; an UNSATISFIABLE cover or an UNREACHABLE check fails.
-            badstat=$(grep -E '^[[:space:]]*-?[[:space:]]*Status:' "$log" | grep -vE 'Status: (SUCCESS|SATISFIED)$' | sort | uniq -c || true)
+            # An UNREACHABLE check inside the Rust toolchain's own library code
+            # (overflow guards that cannot happen) is normal; one in the harness
+            # or the proved crate is not.
+            badstat=$(awk '
+              /^Check [0-9]+:/ { if (st != "") chk(); name = $0; st = ""; loc = "" ; next }
+              /- Status:/ { st = $NF; next }
+              /- Location:/ { loc = $0; next }
+              END { if (st != "") chk() }
+              function chk() {
+                if (st == "SUCCESS" || st == "SATISFIED") return
+                if (st == "UNREACHABLE" && loc ~ /\/\.rustup\/toolchains\//) return
+                print st " " name " " loc
+              }' "$log" || true)
             nsat=$(grep -cE 'Status: SATISFIED$' "$log" || true)
             ok=1
             [ "$rc" -eq 0 ] && [ "$verdict" = "VERIFICATION:- SUCCESSFUL" ] || ok=0

@@ -368,71 +368,49 @@ mod proofs {
     }
 
     // ---- EXPERIMENT (temporary) ----
-    fn tamper_ledger() -> (Option<disc::Head>, Vec<u8>) {
+    #[kani::proof]
+    #[kani::unwind(110)]
+    fn q1_clean() {
         let s = append(&State::new(), &[draft(1, b"hi")], &ctx(1000), &Lin).expect("append");
-        (s.head(), encode_all(s.records()).expect("encode"))
+        let bytes = encode_all(s.records()).expect("encode");
+        let rs = decode_all(&bytes).expect("decode");
+        assert!(verify_chain(&rs, &Lin) == Ok(s.head()));
     }
 
-    fn detected(bytes: &[u8], head: Option<disc::Head>) -> bool {
-        match decode_all(bytes) {
+    #[kani::proof]
+    #[kani::unwind(110)]
+    fn q2_decode_only() {
+        let s = append(&State::new(), &[draft(1, b"hi")], &ctx(1000), &Lin).expect("append");
+        let mut bytes = encode_all(s.records()).expect("encode");
+        let m: u8 = kani::any();
+        kani::assume(m != 0);
+        bytes[200] ^= m;
+        let _ = decode_all(&bytes);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(110)]
+    fn q3_tamper200() {
+        let s = append(&State::new(), &[draft(1, b"hi")], &ctx(1000), &Lin).expect("append");
+        let head = s.head();
+        let mut bytes = encode_all(s.records()).expect("encode");
+        let m: u8 = kani::any();
+        kani::assume(m != 0);
+        bytes[200] ^= m;
+        let ok = match decode_all(&bytes) {
             Err(_) => true,
             Ok(rs) => match verify_chain(&rs, &Lin) {
                 Err(_) => true,
                 Ok(h) => h != head,
             },
-        }
-    }
-
-    const LENPOS: [usize; 10] = [36, 37, 38, 39, 40, 143, 144, 145, 146, 147];
-
-    #[kani::proof]
-    #[kani::unwind(110)]
-    fn x1_nonlen() {
-        let (head, orig) = tamper_ledger();
-        let mut bytes = orig.clone();
-        let i: usize = kani::any();
-        kani::assume(i < bytes.len());
-        for p in LENPOS {
-            kani::assume(i != p);
-        }
-        let m: u8 = kani::any();
-        kani::assume(m != 0);
-        bytes[i] ^= m;
-        for p in LENPOS {
-            bytes[p] = orig[p];
-        }
-        assert!(detected(&bytes, head));
+        };
+        assert!(ok);
     }
 
     #[kani::proof]
     #[kani::unwind(170)]
-    fn x2_len_all() {
-        let (head, mut bytes) = tamper_ledger();
-        let i: usize = kani::any();
-        kani::assume(LENPOS.contains(&i));
-        let m: u8 = kani::any();
-        kani::assume(m != 0);
-        bytes[i] ^= m;
-        assert!(detected(&bytes, head));
-    }
-
-    #[kani::proof]
-    #[kani::unwind(170)]
-    fn x3_low() {
-        let (head, mut bytes) = tamper_ledger();
-        let m: u8 = kani::any();
-        kani::assume(m != 0);
-        bytes[40] ^= m;
-        assert!(detected(&bytes, head));
-    }
-
-    #[kani::proof]
-    #[kani::unwind(170)]
-    fn x4_flags() {
-        let (head, mut bytes) = tamper_ledger();
-        let m: u8 = kani::any();
-        kani::assume(m != 0);
-        bytes[36] ^= m;
-        assert!(detected(&bytes, head));
+    fn q4_append_only() {
+        let s = append(&State::new(), &[draft(1, b"hi")], &ctx(kani::any()), &Lin).expect("append");
+        assert!(s.records().len() == 2);
     }
 }
