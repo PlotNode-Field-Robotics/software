@@ -22,7 +22,9 @@ pub struct Draft {
     pub kind: u16,
     pub sv: u16,
     pub stream: u64,
-    /// The stream version the caller based this write on (optimistic check).
+    /// The version this write creates: the stream's current version plus one
+    /// (records are numbered from 1 within a stream, as RAM numbers them).
+    /// Anything else is a stale write and is refused (optimistic check).
     pub sver: u32,
     /// The lowest label among the inputs; DISC lowers it to the ceiling.
     pub label: u8,
@@ -80,7 +82,7 @@ pub enum Refusal {
     BasisNotInLedger {
         index: usize,
     },
-    /// Draft `index` was based on an old stream version.
+    /// Draft `index` is not the stream's next version (`current` + 1).
     StaleVersion {
         index: usize,
         current: u32,
@@ -146,11 +148,11 @@ pub fn append<D: Digest>(
             return Err(Refusal::BasisNotInLedger { index });
         }
         let current = st.stream_version(dr.stream);
-        if dr.sver != current {
+        let next = current
+            .checked_add(1)
+            .ok_or(Refusal::StreamFull { index })?;
+        if dr.sver != next {
             return Err(Refusal::StaleVersion { index, current });
-        }
-        if current == u32::MAX {
-            return Err(Refusal::StreamFull { index });
         }
         let flags = clamp
             | if dr.basis.is_some() { FLAG_BASIS } else { 0 }
@@ -212,11 +214,11 @@ mod tests {
     /// envelope (ledger-envelope.md section 1, 2): one draft (kind 1, sv 1,
     /// stream 7, sver 0, label 1, payload "hello") at t 1000, tsrc 1, rules 0,
     /// steps 1, signer 0, then its seal.
-    const EXPORT: &str = "010000000000000000000100000000000003e8000100010000000000000007000000000100000000057399169b7ac3dce8f879cf00ba60b8ede40c27f8d4c7738d72f9595154a42b52000000000000000000000000000000000000000000000000000000000000000068656c6c6f010000000000000001000100000000000003e80000000100000000000000000000000000000000002de645e1d168e167b35c80a52af2b4bc56a345aadeb8fe60bf5fe430922df37b8d732b947e643995a20c99ca77525eab0d038264bd8cf6d47c93d03acd86aa0d1f000000000000000000010000000000000000000000000000000000000000000000000000000000000000010100";
+    const EXPORT: &str = "010000000000000000000100000000000003e8000100010000000000000007000000010100000000057399169b7ac3dce8f879cf00ba60b8ede40c27f8d4c7738d72f9595154a42b52000000000000000000000000000000000000000000000000000000000000000068656c6c6f010000000000000001000100000000000003e80000000100000000000000000000000000000000002de645e1d168e167b35c80a52af2b4bc56a345aadeb8fe60bf5fe430922df37b8d54db794a4cfb1cf63980dc008a3df22cfd26592baae191f78face5c5137ca983000000000000000000010000000000000000000000000000000000000000000000000000000000000000010100";
 
     fn one(t: i64) -> (State, Ctx) {
         let c = ctx(t);
-        let s = append(&State::new(), &[draft(1, 7, 0, 1, b"hello")], &c, &Sha).unwrap();
+        let s = append(&State::new(), &[draft(1, 7, 1, 1, b"hello")], &c, &Sha).unwrap();
         (s, c)
     }
 
@@ -228,7 +230,7 @@ mod tests {
             s.head(),
             Some(Head {
                 seq: 1,
-                h: unhex32("57899f872a0204bb455aa5eed19b45abaa6104ba9d865d9492535b383f4d4ff5")
+                h: unhex32("840003c79b2b98f5358eb422fc1b452a60e9333e9ff91aa6252f7931987c5a02")
             })
         );
         assert_eq!(s.records().len(), 2);
@@ -237,8 +239,8 @@ mod tests {
     #[test]
     fn append_is_pure_and_deterministic() {
         let before = State::new();
-        let a = append(&before, &[draft(1, 7, 0, 1, b"hello")], &ctx(1000), &Sha).unwrap();
-        let b = append(&before, &[draft(1, 7, 0, 1, b"hello")], &ctx(1000), &Sha).unwrap();
+        let a = append(&before, &[draft(1, 7, 1, 1, b"hello")], &ctx(1000), &Sha).unwrap();
+        let b = append(&before, &[draft(1, 7, 1, 1, b"hello")], &ctx(1000), &Sha).unwrap();
         assert_eq!(a, b);
         assert_eq!(before, State::new());
         assert!(before.records().is_empty());
@@ -250,7 +252,7 @@ mod tests {
         let (s, c) = one(1000);
         let s = append(
             &s,
-            &[draft(1, 7, 1, 1, b"a"), draft(2, 8, 0, 1, b"b")],
+            &[draft(1, 7, 2, 1, b"a"), draft(2, 8, 1, 1, b"b")],
             &c,
             &Sha,
         )
@@ -281,10 +283,10 @@ mod tests {
             steps: 5,
             signer: 2,
         };
-        let s = append(&State::new(), &[draft(1, 1, 0, 1, b"x")], &ctx(1), &Sha).unwrap();
+        let s = append(&State::new(), &[draft(1, 1, 1, 1, b"x")], &ctx(1), &Sha).unwrap();
         let s = append(
             &s,
-            &[draft(1, 2, 0, 1, b"y"), draft(1, 3, 0, 1, b"z")],
+            &[draft(1, 2, 1, 1, b"y"), draft(1, 3, 1, 1, b"z")],
             &c,
             &Sha,
         )
@@ -319,12 +321,12 @@ mod tests {
         let cases: [(&[Draft], Ctx, Refusal); 3] = [
             (&[], c, Refusal::EmptyBatch),
             (
-                &[draft(0, 1, 0, 1, b"")],
+                &[draft(0, 1, 1, 1, b"")],
                 c,
                 Refusal::ReservedKind { index: 0 },
             ),
             (
-                &[draft(2, 9, 0, 1, b"ok"), draft(2, 7, 0, 1, b"")],
+                &[draft(2, 9, 1, 1, b"ok"), draft(2, 7, 1, 1, b"")],
                 c,
                 Refusal::StaleVersion {
                     index: 1,
@@ -344,7 +346,7 @@ mod tests {
             append(&State::new(), &[], &ctx(0), &Sha),
             Err(Refusal::EmptyBatch)
         );
-        let big: Vec<Draft> = (0..65536u64).map(|i| draft(1, i, 0, 1, b"")).collect();
+        let big: Vec<Draft> = (0..65536u64).map(|i| draft(1, i, 1, 1, b"")).collect();
         assert_eq!(
             append(&State::new(), &big, &ctx(0), &Sha),
             Err(Refusal::BatchTooLarge)
@@ -353,7 +355,7 @@ mod tests {
 
     #[test]
     fn time_source_and_ceiling_are_range_checked() {
-        let d = [draft(1, 1, 0, 1, b"x")];
+        let d = [draft(1, 1, 1, 1, b"x")];
         for tsrc in 0..=4u8 {
             let c = Ctx { tsrc, ..ctx(5) };
             let s = append(&State::new(), &d, &c, &Sha).unwrap();
@@ -399,17 +401,17 @@ mod tests {
 
     #[test]
     fn reserved_kind_and_label_name_the_draft() {
-        let ok = draft(1, 1, 0, 1, b"x");
+        let ok = draft(1, 1, 1, 1, b"x");
         let r = append(
             &State::new(),
-            &[ok.clone(), draft(0, 2, 0, 1, b"")],
+            &[ok.clone(), draft(0, 2, 1, 1, b"")],
             &ctx(1),
             &Sha,
         );
         assert_eq!(r, Err(Refusal::ReservedKind { index: 1 }));
         let r = append(
             &State::new(),
-            &[ok.clone(), ok.clone(), draft(1, 2, 0, 5, b"")],
+            &[ok.clone(), draft(1, 3, 1, 1, b"y"), draft(1, 2, 1, 5, b"")],
             &ctx(1),
             &Sha,
         );
@@ -427,7 +429,7 @@ mod tests {
             (3, 2, 2),
         ];
         for (label, ceiling, want) in cases {
-            let mut dr = draft(1, 1, 0, label, b"x");
+            let mut dr = draft(1, 1, 1, label, b"x");
             dr.basis = Some([9u8; 32]);
             let c = Ctx { ceiling, ..ctx(1) };
             let s = append(&State::new(), &[dr], &c, &Sha).unwrap();
@@ -440,11 +442,11 @@ mod tests {
     fn document_and_joshua_labels_need_a_basis() {
         let c = ctx(1);
         for label in [3u8, 4] {
-            let r = append(&State::new(), &[draft(1, 1, 0, label, b"x")], &c, &Sha);
+            let r = append(&State::new(), &[draft(1, 1, 1, label, b"x")], &c, &Sha);
             assert_eq!(r, Err(Refusal::BasisRequired { index: 0 }));
         }
         // A document label with a basis is fine, with any digest.
-        let mut dr = draft(1, 1, 0, 3, b"x");
+        let mut dr = draft(1, 1, 1, 3, b"x");
         dr.basis = Some([5u8; 32]);
         let s = append(&State::new(), &[dr.clone()], &c, &Sha).unwrap();
         let h = s.records()[0].header;
@@ -454,7 +456,7 @@ mod tests {
         );
         // The ceiling can lower the label below the demand.
         let low = Ctx { ceiling: 2, ..c };
-        let s = append(&State::new(), &[draft(1, 1, 0, 4, b"x")], &low, &Sha).unwrap();
+        let s = append(&State::new(), &[draft(1, 1, 1, 4, b"x")], &low, &Sha).unwrap();
         assert_eq!(s.records()[0].header.label, 2);
     }
 
@@ -462,7 +464,7 @@ mod tests {
     fn joshua_needs_a_basis_already_sealed_in_the_ledger() {
         let (s, c) = one(1000);
         let known = s.records()[0].header.phash;
-        let mut dr = draft(2, 8, 0, 4, b"approved");
+        let mut dr = draft(2, 8, 1, 4, b"approved");
         dr.basis = Some([1u8; 32]);
         assert_eq!(
             append(&s, &[dr.clone()], &c, &Sha),
@@ -471,9 +473,17 @@ mod tests {
         dr.basis = Some(known);
         let s2 = append(&s, &[dr], &c, &Sha).unwrap();
         assert_eq!(s2.records()[2].header.label, 4);
+        // A seal is not a basis, whatever its payload hash.
+        let seal_hash = s.records()[1].header.phash;
+        let mut on_seal = draft(2, 8, 1, 4, b"q");
+        on_seal.basis = Some(seal_hash);
+        assert_eq!(
+            append(&s, &[on_seal], &c, &Sha),
+            Err(Refusal::BasisNotInLedger { index: 0 })
+        );
         // A record of the same, still open batch does not count.
-        let first = draft(2, 8, 0, 1, b"zzz");
-        let mut joshua = draft(2, 8, 1, 4, b"q");
+        let first = draft(2, 8, 1, 1, b"zzz");
+        let mut joshua = draft(2, 8, 2, 4, b"q");
         joshua.basis = Some(payload_hash(&Sha, b"zzz"));
         let r = append(&State::new(), &[first, joshua], &c, &Sha);
         assert_eq!(r, Err(Refusal::BasisNotInLedger { index: 1 }));
@@ -484,27 +494,34 @@ mod tests {
         let (s, c) = one(1000);
         // stream 7 is at version 1
         assert_eq!(
-            append(&s, &[draft(1, 7, 0, 1, b"x")], &c, &Sha),
+            append(&s, &[draft(1, 7, 1, 1, b"x")], &c, &Sha),
             Err(Refusal::StaleVersion {
                 index: 0,
                 current: 1
             })
         );
         assert_eq!(
-            append(&s, &[draft(1, 7, 2, 1, b"x")], &c, &Sha),
+            append(&s, &[draft(1, 7, 3, 1, b"x")], &c, &Sha),
             Err(Refusal::StaleVersion {
                 index: 0,
                 current: 1
             })
         );
-        assert!(append(&s, &[draft(1, 7, 1, 1, b"x")], &c, &Sha).is_ok());
-        // an unseen stream starts at 0
-        assert!(append(&s, &[draft(1, 99, 0, 1, b"x")], &c, &Sha).is_ok());
+        assert!(append(&s, &[draft(1, 7, 2, 1, b"x")], &c, &Sha).is_ok());
+        // an unseen stream starts at 0, so its first record is version 1
+        assert_eq!(
+            append(&s, &[draft(1, 99, 0, 1, b"x")], &c, &Sha),
+            Err(Refusal::StaleVersion {
+                index: 0,
+                current: 0
+            })
+        );
+        assert!(append(&s, &[draft(1, 99, 1, 1, b"x")], &c, &Sha).is_ok());
         // within one batch the version moves on after each draft
-        let two = [draft(1, 5, 0, 1, b"a"), draft(1, 5, 1, 1, b"b")];
+        let two = [draft(1, 5, 1, 1, b"a"), draft(1, 5, 2, 1, b"b")];
         let t = append(&State::new(), &two, &c, &Sha).unwrap();
-        assert_eq!(t.records()[1].header.sver, 1);
-        let dup = [draft(1, 5, 0, 1, b"a"), draft(1, 5, 0, 1, b"b")];
+        assert_eq!(t.records()[1].header.sver, 2);
+        let dup = [draft(1, 5, 1, 1, b"a"), draft(1, 5, 1, 1, b"b")];
         assert_eq!(
             append(&State::new(), &dup, &c, &Sha),
             Err(Refusal::StaleVersion {
@@ -521,14 +538,14 @@ mod tests {
         let r = append(&s, &[draft(1, 3, u32::MAX, 1, b"x")], &ctx(1), &Sha);
         assert_eq!(r, Err(Refusal::StreamFull { index: 0 }));
         s.set_stream_version(3, u32::MAX - 1);
-        assert!(append(&s, &[draft(1, 3, u32::MAX - 1, 1, b"x")], &ctx(1), &Sha).is_ok());
+        assert!(append(&s, &[draft(1, 3, u32::MAX, 1, b"x")], &ctx(1), &Sha).is_ok());
     }
 
     #[test]
     fn time_is_clamped_never_backwards_and_flagged() {
         let (s, _) = one(1000);
         // later: kept, not flagged
-        let later = append(&s, &[draft(1, 8, 0, 1, b"x")], &ctx(2000), &Sha).unwrap();
+        let later = append(&s, &[draft(1, 8, 1, 1, b"x")], &ctx(2000), &Sha).unwrap();
         assert_eq!(
             (later.records()[2].header.t, later.records()[2].header.flags),
             (2000, 0)
@@ -538,7 +555,7 @@ mod tests {
             (2000, 0)
         );
         // equal: kept, not flagged
-        let same = append(&s, &[draft(1, 8, 0, 1, b"x")], &ctx(1000), &Sha).unwrap();
+        let same = append(&s, &[draft(1, 8, 1, 1, b"x")], &ctx(1000), &Sha).unwrap();
         assert_eq!(
             (same.records()[2].header.t, same.records()[2].header.flags),
             (1000, 0)
@@ -546,7 +563,7 @@ mod tests {
         // earlier: clamped to the last t, b2 on every record of the batch and the seal
         let early = append(
             &s,
-            &[draft(1, 8, 0, 1, b"x"), draft(1, 9, 0, 1, b"y")],
+            &[draft(1, 8, 1, 1, b"x"), draft(1, 9, 1, 1, b"y")],
             &ctx(10),
             &Sha,
         )
@@ -556,7 +573,7 @@ mod tests {
             assert_eq!(early.records()[i].header.flags, FLAG_CLAMPED);
         }
         // the first record of an empty ledger is never clamped, even if negative
-        let neg = append(&State::new(), &[draft(1, 1, 0, 1, b"x")], &ctx(-5), &Sha).unwrap();
+        let neg = append(&State::new(), &[draft(1, 1, 1, 1, b"x")], &ctx(-5), &Sha).unwrap();
         assert_eq!(
             (neg.records()[0].header.t, neg.records()[0].header.flags),
             (-5, 0)
@@ -565,14 +582,14 @@ mod tests {
 
     #[test]
     fn flags_follow_the_draft() {
-        let mut cred = draft(1, 1, 0, 1, b"x");
+        let mut cred = draft(1, 1, 1, 1, b"x");
         cred.credential = true;
-        let mut based = draft(1, 2, 0, 1, b"x");
+        let mut based = draft(1, 2, 1, 1, b"x");
         based.basis = Some([3u8; 32]);
-        let mut both = draft(1, 3, 0, 1, b"x");
+        let mut both = draft(1, 3, 1, 1, b"x");
         both.credential = true;
         both.basis = Some([3u8; 32]);
-        let plain = draft(1, 4, 0, 1, b"x");
+        let plain = draft(1, 4, 1, 1, b"x");
         let (s, _) = one(1000);
         let s = append(&s, &[cred, based, both, plain], &ctx(10), &Sha).unwrap();
         let f: Vec<u8> = s.records()[2..6].iter().map(|r| r.header.flags).collect();
@@ -586,14 +603,14 @@ mod tests {
                 4
             ]
         );
-        let s = append(&s, &[draft(1, 1, 1, 1, b"x")], &ctx(5000), &Sha).unwrap();
+        let s = append(&s, &[draft(1, 1, 2, 1, b"x")], &ctx(5000), &Sha).unwrap();
         assert_eq!(s.records()[7].header.flags, 0);
     }
 
     #[test]
     fn records_carry_the_draft_fields() {
         let c = ctx(77);
-        let mut dr = draft(0x1234, 0x0102030405060708, 0, 2, b"payload");
+        let mut dr = draft(0x1234, 0x0102030405060708, 1, 2, b"payload");
         dr.sv = 0x0506;
         let s = append(&State::new(), &[dr], &c, &Sha).unwrap();
         let h = s.records()[0].header;
@@ -615,7 +632,7 @@ mod tests {
         }
         crate::testutil::rechain(&mut rs);
         let s2 = crate::state::replay(&rs, &Sha).unwrap();
-        let s3 = append(&s2, &[draft(1, 7, 1, 1, b"x")], &c, &Sha).unwrap();
+        let s3 = append(&s2, &[draft(1, 7, 2, 1, b"x")], &c, &Sha).unwrap();
         assert!(s3.records()[2..].iter().all(|r| r.header.epoch == 2));
     }
 }

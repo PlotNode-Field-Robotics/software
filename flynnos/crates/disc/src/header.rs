@@ -210,7 +210,7 @@ mod tests {
     use crate::testutil::{hex, unhex, unhex32, Sha};
 
     const A_HEX: &str = "010000000000000000000100000000000003e8000100010000000000000007000000000100000000057399169b7ac3dce8f879cf00ba60b8ede40c27f8d4c7738d72f9595154a42b520000000000000000000000000000000000000000000000000000000000000000";
-    const B_HEX: &str = "0100000000000000030001fffffffffffffffb0102030401020304050607080a0b0c0d04070000000027f0e75d4f0dd39d20ca458aaad8cc01e525e614c675cd45a1ca600f88572c94aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    const B_HEX: &str = "0100000000000000030001fffffffffffffffb0102030401020304050607080a0b0c0d04070000000027f0e75d4f0dd39d20ca458aaad8cc01e525e614c675cd45a1ca600f88572c94aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
     /// Golden header A (python3 struct.pack, see digest.rs known answers).
     fn a() -> Header {
@@ -278,6 +278,8 @@ mod tests {
         let eb = b().encode().unwrap();
         assert_eq!(eb.len(), 137);
         assert_eq!(hex(&eb), B_HEX);
+        assert_eq!(A_HEX.len(), 210);
+        assert_eq!(B_HEX.len(), 274);
     }
 
     #[test]
@@ -552,5 +554,63 @@ mod tests {
         .encode()
         .unwrap();
         assert_eq!(Record::decode(&huge), Err(FormatError::Short));
+    }
+
+    /// Acceptance vector: the first three records of RAM (branch wip/s10-ram,
+    /// ram/000000..000002, header fields from docs/ram.md section 3) give RAM's
+    /// own chain hashes: each next `prev` and `ram/HEAD`. Reproduced with python3
+    /// hashlib from the record files before it was written here.
+    #[test]
+    fn ram_seed_headers_give_rams_chain_hashes() {
+        // (seq, kind, stream, sver, plen, phash, expected chain hash)
+        let rows: [(u64, u16, u64, u32, u32, &str, &str); 3] = [
+            (
+                0,
+                1,
+                0x1cd467352025ba4e,
+                1,
+                270,
+                "389254f4748ca74acb7bd7b175f801a6a64e99a3af8cf0daeb5b160936713ed1",
+                "1af7fae6c111263d323ba3e5b10f904c4cd3526e7061aa22cc7344a0e4304b5d",
+            ),
+            (
+                1,
+                2,
+                0x0c78a157e935b590,
+                1,
+                234,
+                "93966327e214de99cac8d9248ab8270a84b09215893c49e9dd44960f8cff98f1",
+                "1dee2d410cbc8627bbdd03acb63087fdb4b9a27658fd18a0624fa878ab186fec",
+            ),
+            (
+                2,
+                4,
+                0x24ae2ddb4e215a1c,
+                1,
+                286,
+                "42b52901b2f078ccaf6e72c765839efb5b4f732abbc865b5965f742bca2ec19d",
+                "9a5364d3918b641a864873c7e50de0e68a3dc6b4bb6af81f8c91e2173b8a7e10",
+            ),
+        ];
+        let mut prev = [0u8; 32];
+        for (seq, kind, stream, sver, plen, phash, want) in rows {
+            let h = Header {
+                seq,
+                epoch: 1,
+                t: 0,
+                kind,
+                sv: 1,
+                stream,
+                sver,
+                label: LABEL_AI_GUESS,
+                flags: 0,
+                plen,
+                phash: unhex32(phash),
+                prev,
+                basis: None,
+            };
+            prev = h.chain_hash(&Sha).unwrap();
+            assert_eq!(hex(&prev), want);
+        }
     }
 }
