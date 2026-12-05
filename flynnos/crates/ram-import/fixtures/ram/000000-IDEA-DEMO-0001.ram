@@ -1,0 +1,15 @@
+v: 1
+seq: 0
+kind: 1
+sv: 1
+sver: 1
+prev: 0000000000000000000000000000000000000000000000000000000000000000
+phash: 90b51d0a7fe0747db4882e3811a509ecfecf48f1b7c4569d5aa9e60487fcdf63
+
+id: IDEA-DEMO-0001
+op: propose
+rev: 1
+source: D-001
+text-sha256: c91c1d72165ef3f26ae602fd839a8974d9912e0d4e0919646ac695e8ee7c1efc
+
+A fixture idea: show every record in the order it was added.

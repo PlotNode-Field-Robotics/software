@@ -1,0 +1,15 @@
+v: 1
+seq: 2
+kind: 1
+sv: 1
+sver: 2
+prev: 04cee963b56dcb245a88fec7a5334bc88f5836a0c6fbcd9e44b0fb3e422ba002
+phash: a5eae35fca74c09723fb07bd810eca226dbe9e3582ad9b9a14f3001e9415af39
+
+id: IDEA-DEMO-0001
+op: revise
+rev: 2
+source: D-001
+text-sha256: f48e5fb4d19e08c2604c9d0bb34171500736a44a4937c9ba1456e523d14db6bc
+
+A fixture idea, reworded in a second revision.

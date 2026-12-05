@@ -1,0 +1,16 @@
+v: 1
+seq: 1
+kind: 2
+sv: 1
+sver: 1
+prev: deaacd12bca899919bb0fe60a40a807d28802a3d98d5cac633a461c2e42ec3cd
+phash: 57153c47731784f083013ef9eaaf031edd50da9fe86b01871d0fc4b81af2b7d5
+
+id: REQ-DEMO-0001
+op: propose
+rev: 1
+source: D-001
+from: IDEA-DEMO-0001
+text-sha256: 64671b0f07b18eb971d0109c324ca6e3922663b2d2bc62c9e43ad500d371da7f
+
+A fixture requirement: replay gives the same bytes.

@@ -1,0 +1,16 @@
+v: 1
+seq: 3
+kind: 4
+sv: 1
+sver: 1
+prev: 1c0100009eb4490cf559d4c68475ff658ead58442b49e5b5d890fc2408a3fcfa
+phash: 7e4868621aabc0b1802c00844957caa58ac0e3562a37269d26c82a68968f4bcc
+
+id: TEST-DEMO-0001
+op: propose
+rev: 1
+covers: REQ-DEMO-0001@1
+test: crates/demo/src/lib.rs::tests::replays
+text-sha256: f834028fe52bb9c54cea6d2423a04cf7c83c96db23dd4fafd5976404bd12ef68
+
+A fixture test text.

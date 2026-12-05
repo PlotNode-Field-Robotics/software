@@ -1,0 +1,14 @@
+[package]
+name = "ram-import"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "The mechanical RAM to DISC import (stage 3, S5): ram/ files in, DISC batches out. Pure and deterministic. Product crate."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+disc = { path = "../disc" }
+
+[dev-dependencies]
+disc-sha256 = { path = "../disc-sha256" }
+disc-store-file = { path = "../disc-store-file" }
