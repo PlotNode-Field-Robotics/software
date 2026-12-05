@@ -1,0 +1,262 @@
+# Proofs: Kani harnesses and Verus proofs for the DISC kernel core (stage 3,
+# slices S3, S4 and S6; D-013 #1-#5).
+#
+# WHEN: every night at 04:29 UTC (clear of the 03:17 space-paranoids, the
+# 05:41 canary, RINZLER at 06:17 and the 08:00 mutation night), and by manual
+# dispatch. NEVER on a pull request and never on a push: a proof run is not
+# part of the by-day PR path. (The plan's "Kani on every PR" is a later,
+# carded step: add a `pull_request` trigger here only with a card.)
+#
+# WHERE: refs/heads/main, or a refs/heads/wip/ branch dispatched by hand to
+# get evidence before a change lands. Anything else fails in job `plan`.
+# Only this repository's code at the dispatched commit runs. No secrets, a
+# read-only token, no caches restored into the verify step.
+#
+# SANDBOX: the product root is never named in this file (rule
+# product-root-outside-sandbox). The harness and the crate it proves are
+# found with `git ls-files`. The crate is checked to have no dependencies and
+# no build script before anything is built, so no third-party or build-time
+# code runs. The proof itself runs with the network cut (`unshare --net`) and
+# as the unprivileged runner user. Tool installs run before that, with the
+# network, and never touch the product's code.
+#
+# KANI: pinned (cargo install --locked, then setup; E8: about 20 s cold).
+# The harness file is copied as `src/lib.rs` into a throwaway package under
+# the runner temp directory that depends on the proved crate by path, so no
+# product manifest changes. Each harness runs on its own, with its own time.
+# Unwinding assertions stay on (the default; never pass a flag that turns
+# them off). A cheat scan fails the job on `assume(false)`, a stub or a
+# `should_panic` in the harness file.
+#
+# VERUS: pinned release, sha256-checked before it is unpacked. It runs only
+# when a Verus proof file exists (none until slice S4); until then the job
+# says so and succeeds. Proof files run with `--no-cheating`, after a scan
+# for assume, admit, external_body, external and unsafe impl.
+#
+# Numbers for the proof pilot (D-013 #1): install time, and time and verdict
+# per harness, go to the job summary; the logs are kept 3 days.
+#
+# YAML because GitHub Actions requires it; the proof content is in the
+# harness and proof files, not here.
+name: proofs
+
+on:
+  schedule:
+    - cron: "29 4 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash # -eo pipefail: a failed command piped into tee still fails the step
+
+concurrency:
+  group: proofs-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  KANI_VERSION: "0.68.0"
+  VERUS_TAG: "release/0.2026.11.29.f823b28"
+  VERUS_ASSET_BASE: "verus-0.2026.11.29.f823b28"
+  VERUS_SHA256_X86_64: "1cb9ec46bb68674a46697f1abb50b2471eda7bd91604cc5fca616821678acb16"
+  VERUS_SHA256_AARCH64: "04d4734090552428266cf1b15435f0b604603c4b9ec02dbb1dd1120e62bc3e09"
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Main or a wip branch only
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/main | refs/heads/wip/*) ;;
+            *) echo "::error::proofs runs on main or a wip branch, not $GITHUB_REF"; exit 1 ;;
+          esac
+          [ "$GITHUB_EVENT_NAME" != schedule ] || [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::the nightly runs on main only"; exit 1; }
+
+  kani:
+    name: kani (${{ matrix.runner }})
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Find the harness and check the crate it proves
+        run: |
+          set -euo pipefail
+          harness=$(git ls-files -- '*/tests/fixtures/kani/disc_kani.rs')
+          [ -n "$harness" ] && [ "$(printf '%s\n' "$harness" | wc -l)" -eq 1 ] || { echo "::error::expected exactly one disc_kani.rs harness, found: ${harness:-none}"; exit 1; }
+          crate=$(cd "$(dirname "$harness")/../../.." && pwd)
+          [ -f "$crate/Cargo.toml" ] || { echo "::error::no Cargo.toml above the harness"; exit 1; }
+          # The cheat scan: a harness may not hide a failure.
+          if grep -nE 'assume\(false\)|kani::stub|kani::should_panic|no-unwinding-checks' "$harness"; then
+            echo "::error::cheat scan: the harness file uses a forbidden construct"; exit 1
+          fi
+          # Zero dependencies and no build script: no outside or build-time code runs.
+          [ ! -e "$crate/build.rs" ] || { echo "::error::the proved crate has a build script"; exit 1; }
+          if sed -n '/^\[\(dev-\|build-\)\?dependencies\]/,/^\[/p' "$crate/Cargo.toml" | grep -vE '^\[|^[[:space:]]*(#|$)' | grep -q .; then
+            echo "::error::the proved crate has dependencies"; exit 1
+          fi
+          grep -qE '^\[target\..*dependencies\]' "$crate/Cargo.toml" && { echo "::error::target-specific dependencies"; exit 1; }
+          { echo "HARNESS=$GITHUB_WORKSPACE/$harness"; echo "PROVED_CRATE=$crate"; } >> "$GITHUB_ENV"
+          # The harness names, from the file itself, so a new one is run without editing this workflow.
+          awk '/#\[kani::proof\]/ {p=1; next} p && match($0, /fn [a-z_0-9]+/) {print substr($0, RSTART+3, RLENGTH-3); p=0}' "$harness" > "$RUNNER_TEMP/harnesses.txt"
+          [ -s "$RUNNER_TEMP/harnesses.txt" ] || { echo "::error::no harness found in the file"; exit 1; }
+          echo "harnesses: $(tr '\n' ' ' < "$RUNNER_TEMP/harnesses.txt")"
+
+      - name: Install Kani (pinned)
+        env:
+          RUNNER: ${{ matrix.runner }}
+        run: |
+          set -euo pipefail
+          t0=$(date +%s)
+          cargo install --locked kani-verifier --version "$KANI_VERSION" > "$RUNNER_TEMP/install.log" 2>&1 || { tail -20 "$RUNNER_TEMP/install.log"; exit 1; }
+          cargo-kani setup > "$RUNNER_TEMP/setup.log" 2>&1 || { tail -20 "$RUNNER_TEMP/setup.log"; exit 1; }
+          t1=$(date +%s)
+          {
+            echo "## Kani $KANI_VERSION on $RUNNER ($(uname -m))"
+            echo "- install and setup: $((t1 - t0)) s"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Prove (network cut, one harness at a time)
+        env:
+          RUNNER: ${{ matrix.runner }}
+        run: |
+          set -uo pipefail
+          # Throwaway package: the harness as src/lib.rs, the proved crate by path.
+          pkg="$RUNNER_TEMP/disc-kani"
+          mkdir -p "$pkg/src"
+          cp "$HARNESS" "$pkg/src/lib.rs"
+          {
+            echo '[package]'
+            echo 'name = "disc-kani"'
+            echo 'version = "0.0.0"'
+            echo 'edition = "2021"'
+            echo 'publish = false'
+            echo '[dependencies]'
+            echo "disc = { path = \"$PROVED_CRATE\" }"
+            echo '[workspace]'
+          } > "$pkg/Cargo.toml"
+          (cd "$pkg" && cargo generate-lockfile) || { echo "::error::could not write the lock file"; exit 1; }
+          # No network, no extra rights: the proof only reads the tree and the Kani bundle.
+          nonet() { sudo unshare --net -- setpriv --reuid "$(id -u)" --regid "$(id -g)" --clear-groups -- env "PATH=$PATH" "HOME=$HOME" CARGO_NET_OFFLINE=true "$@"; }
+          cd "$pkg"
+          { echo; echo "| harness | verdict | seconds |"; echo "|---|---|---|"; } >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p "$RUNNER_TEMP/kani-logs"
+          allok=1
+          while read -r h; do
+            s=$(date +%s)
+            nonet timeout 1500 cargo kani --harness "$h" > "$RUNNER_TEMP/kani-logs/$h.log" 2>&1
+            rc=$?
+            e=$(date +%s)
+            verdict=$(grep -E '^VERIFICATION:' "$RUNNER_TEMP/kani-logs/$h.log" | tail -1 || true)
+            [ "$rc" -eq 0 ] && [ "$verdict" = "VERIFICATION:- SUCCESSFUL" ] || allok=0
+            echo "| $h | ${verdict:-no verdict (rc $rc)} | $((e - s)) |" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$rc" -ne 0 ]; then
+              { echo '```'; grep -E 'Failed Checks|unwinding assertion|FAILURE|error' "$RUNNER_TEMP/kani-logs/$h.log" | head -8; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done < "$RUNNER_TEMP/harnesses.txt"
+          if [ "$allok" -eq 1 ]; then
+            echo "**RESULT: PASS - every Kani harness verified on $RUNNER**" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "**RESULT: FAIL - a Kani harness did not verify on $RUNNER**" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: kani-logs-${{ matrix.runner }}
+          path: ${{ runner.temp }}/kani-logs
+          retention-days: 3
+          if-no-files-found: ignore
+
+  verus:
+    name: verus (${{ matrix.runner }})
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Find the Verus proof files
+        run: |
+          set -euo pipefail
+          git ls-files -- 'proofs/*.rs' '*/tests/fixtures/verus/*.rs' > "$RUNNER_TEMP/verus-files.txt"
+          if [ ! -s "$RUNNER_TEMP/verus-files.txt" ]; then
+            echo "## Verus: no proof files in the tree yet (slice S4). Nothing to run." >> "$GITHUB_STEP_SUMMARY"
+            echo "NONE=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Cheat scan
+        if: env.NONE != '1'
+        run: |
+          set -euo pipefail
+          while read -r f; do
+            if grep -nE '\b(assume|admit)\b|external_body|#\[verifier::external\b|unsafe[[:space:]]+impl' "$f"; then
+              echo "::error::cheat scan: $f uses assume, admit, external_body, external or unsafe impl"; exit 1
+            fi
+          done < "$RUNNER_TEMP/verus-files.txt"
+
+      - name: Install Verus (pinned, sha256 checked)
+        if: env.NONE != '1'
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            x86_64) arch=x86-linux; want="$VERUS_SHA256_X86_64" ;;
+            aarch64) arch=arm64-linux; want="$VERUS_SHA256_AARCH64" ;;
+            *) echo "::error::unknown architecture"; exit 1 ;;
+          esac
+          t0=$(date +%s)
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o verus.zip "https://github.com/verus-lang/verus/releases/download/$VERUS_TAG/$VERUS_ASSET_BASE-$arch.zip"
+          echo "$want  verus.zip" | sha256sum -c -
+          mkdir -p "$HOME/verus-unz" && unzip -q verus.zip -d "$HOME/verus-unz"
+          d=$(dirname "$(find "$HOME/verus-unz" -name verus -type f | head -1)")
+          rm -rf "$HOME/verus"; mv "$d" "$HOME/verus"; chmod +x "$HOME/verus/"*
+          # The first run names the Rust toolchain this release wants (E8).
+          "$HOME/verus/verus" --version > v.log 2>&1 || true
+          tc=$(sed 's/\x1b\[[0-9;]*m//g' v.log | grep -oE 'rustup install [^ `"]+' | head -1 | awk '{print $3}' || true)
+          if [ -n "$tc" ]; then rustup toolchain install "$tc" --profile minimal > tc.log 2>&1 || { tail -10 tc.log; exit 1; }; fi
+          t1=$(date +%s)
+          echo "## Verus $VERUS_TAG on $(uname -m): install $((t1 - t0)) s (toolchain: ${tc:-none needed})" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify (network cut, --no-cheating)
+        if: env.NONE != '1'
+        run: |
+          set -uo pipefail
+          nonet() { sudo unshare --net -- setpriv --reuid "$(id -u)" --regid "$(id -g)" --clear-groups -- env "PATH=$PATH" "HOME=$HOME" "$@"; }
+          { echo; echo "| proof file | verdict | seconds |"; echo "|---|---|---|"; } >> "$GITHUB_STEP_SUMMARY"
+          allok=1
+          while read -r f; do
+            s=$(date +%s)
+            nonet timeout 1500 "$HOME/verus/verus" --no-cheating "$f" > "$RUNNER_TEMP/verus.log" 2>&1
+            rc=$?
+            e=$(date +%s)
+            verdict=$(grep -E 'verification results' "$RUNNER_TEMP/verus.log" | tail -1 || true)
+            [ "$rc" -eq 0 ] || allok=0
+            echo "| $f | ${verdict:-no verdict (rc $rc)} | $((e - s)) |" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$rc" -ne 0 ]; then { echo '```'; tail -15 "$RUNNER_TEMP/verus.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; fi
+          done < "$RUNNER_TEMP/verus-files.txt"
+          if [ "$allok" -eq 1 ]; then echo "**RESULT: PASS - every Verus proof verified**" >> "$GITHUB_STEP_SUMMARY"; else echo "**RESULT: FAIL - a Verus proof did not verify**" >> "$GITHUB_STEP_SUMMARY"; exit 1; fi
