@@ -88,7 +88,7 @@ fn execute(opts: &BTreeMap<String, String>) -> Result<bool, Error> {
     )?;
     // Certificate first, then state: a crash between them leaves the old
     // state, so the next run redoes the work instead of skipping it.
-    write_atomic(get("out")?, &outcome.certificate.encode())?;
+    write_atomic(get("out")?, &outcome.certificate.encode()?)?;
     write_atomic(state_path, &outcome.state.encode(&key))?;
     print!("{}", outcome.report());
     Ok(outcome.clean())
