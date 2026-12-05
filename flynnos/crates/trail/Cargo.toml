@@ -1,0 +1,7 @@
+[package]
+name = "trail"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "TRAIL: the DISC core lane read through upcasters, plus the projection rebuild harness (stage 3, S7)."
+license = "MIT OR Apache-2.0"
