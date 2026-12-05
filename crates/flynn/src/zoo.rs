@@ -36,11 +36,14 @@
 //!   [`reads_judge_input`]). If `locks/tcb.lock` is missing, unreadable,
 //!   empty, unsorted, duplicated or malformed at any of the three, every
 //!   protected path outside `zoo/` counts (fail closed);
-//! - if it changes the judge, the guard job cannot run the PR's judge, so B
-//!   needs a fresh green RINZLER run of main's workflow over exactly the PR
-//!   head (`rinzler-pr.yml` dispatched on main with `pr_sha`, marker checked by
-//!   `crate::rinzler`); without one it blocks with rule `zoo-diff-not-run`
-//!   (review-2 J-12.a, D-035 B). The card shows "NOT RUN here" for it;
+//! - if it changes the judge, the guard job cannot run the PR's judge. D-171:
+//!   the judge ([`check_night`], `xtask zoo-diff --night`) lets it pass by
+//!   day (it is protected, so it needs the FLYNN card); the behavioural
+//!   zoo-diff runs at night over what merged (`rinzler.yml`, main's judge
+//!   before and after, warn-only at first). The card says so. The older
+//!   per-PR rule ([`check_with_behaviour`]: a fresh green `rinzler-pr.yml`
+//!   marker for exactly the PR head, else rule `zoo-diff-not-run`, review-2
+//!   J-12.a, D-035 B) stays callable for a later decision;
 //! - new entries match rule ids (`expect_rule`), never prose: old entries
 //!   keep `expect_message` (append-only, D-037; review-2 J-12.b).
 
@@ -425,9 +428,10 @@ pub fn count(git: &Git, rev: &str) -> Result<usize, String> {
     Ok(layout(git, rev)?.entries.len())
 }
 
-/// One-line status for the card, for the change `base..head`.
+/// One-line status for the card, for the change `base..head`: the judge's
+/// day check ([`check_night`], D-171), so the card says what the judge does.
 pub fn status(git: &Git, base: &str, head: &str) -> Result<String, String> {
-    match check(git, base, Some(head)) {
+    match check_night(git, base, Some(head)) {
         Ok(s) => Ok(s),
         Err(e) => Ok(format!("BLOCKS: {e}")),
     }
@@ -463,7 +467,7 @@ pub fn check_with_behaviour(
     pr: Option<&str>,
     behaviour: &dyn Fn(&str) -> Result<String, String>,
 ) -> Result<String, String> {
-    let (summary, judge_paths) = check_counted(git, main, pr)?;
+    let (summary, judge_paths) = check_counted(git, main, pr, false)?;
     let Some(pr) = pr.filter(|_| judge_paths > 0) else {
         return Ok(summary);
     };
@@ -482,7 +486,17 @@ pub fn check_with_behaviour(
 /// changes judge paths gets "NOT RUN here" (for the card); the judge itself
 /// uses [`check_with_behaviour`].
 pub fn check(git: &Git, main: &str, pr: Option<&str>) -> Result<String, String> {
-    check_counted(git, main, pr).map(|(s, _)| s)
+    check_counted(git, main, pr, false).map(|(s, _)| s)
+}
+
+/// D-171: the judge's check by day. Everything [`check`] checks (layout,
+/// append-only, rule ids, swap-only retirements) still blocks; a PR that
+/// changes judge paths no longer needs a RINZLER marker for its head. The
+/// behavioural zoo-diff runs at night over what merged (`rinzler.yml`,
+/// warn-only at first), and such a PR is protected, so it needs the FLYNN
+/// card anyway. [`check_with_behaviour`] stays for a later decision.
+pub fn check_night(git: &Git, main: &str, pr: Option<&str>) -> Result<String, String> {
+    check_counted(git, main, pr, true).map(|(s, _)| s)
 }
 
 /// Parse `locks/tcb.lock` the way `xtask tcb` does (`parse_lock`): trimmed
@@ -578,7 +592,12 @@ fn is_judge_path(path: &str, tcb: &BTreeSet<String>) -> bool {
         || reads_judge_input(path)
 }
 
-fn check_counted(git: &Git, main: &str, pr: Option<&str>) -> Result<(String, usize), String> {
+fn check_counted(
+    git: &Git,
+    main: &str,
+    pr: Option<&str>,
+    night: bool,
+) -> Result<(String, usize), String> {
     let at_main = layout(git, main).map_err(|e| {
         format!(
             "zoo at main is malformed ({e}); the zoo-diff runner cannot read it; failing closed"
@@ -706,6 +725,10 @@ fn check_counted(git: &Git, main: &str, pr: Option<&str>) -> Result<(String, usi
     let summary = if judge_paths == 0 {
         format!(
             "zoo {n} entries ({added} new), none dropped or changed{swapped}; the PR changes no judge path, so its judge is main's judge: equal catches; {rule}"
+        )
+    } else if night {
+        format!(
+            "zoo {n} entries ({added} new), none dropped or changed{swapped}; the PR changes {judge_paths} judge path(s): behavioural zoo-diff runs at night (D-171: no RINZLER run by day; the FLYNN card guards this PR, and the next night compares main's judge before and after it, warn-only); {rule}"
         )
     } else {
         format!(

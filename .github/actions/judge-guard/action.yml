@@ -21,11 +21,11 @@
 #     decides.
 #   - D-087 (and D-115 for the mutants night): a valid FLYNN card for
 #     exactly this head lets a red or stale night pass, with a warning.
-#   - zoo-diff (B): "zoo empty: B not active" while zoo/ is empty; the zoo
-#     is append-only and new entries match rule ids; a PR that changes
-#     judge paths needs a green `rinzler-pr-marker` for exactly its head
-#     (main's rinzler-pr.yml dispatched on main with pr_sha; same checks),
-#     else rule zoo-diff-not-run.
+#   - zoo-diff (B, `xtask zoo-diff --night`): "zoo empty: B not active"
+#     while zoo/ is empty; the zoo is append-only and new entries match rule
+#     ids. D-171: no RINZLER run by day, so a PR that changes judge paths
+#     needs no `rinzler-pr-marker` (it needs the FLYNN card, above); the
+#     behavioural zoo-diff runs at night over what merged (rinzler.yml).
 #   - verify-miracle: the MIRACLE on this tree is signed by the pinned FLYNN
 #     KEY, allowed_signers still matches it, and the guard state equals it
 #     while no protected change has landed since (see crates/flynn/src/miracle.rs).
@@ -152,15 +152,13 @@ runs:
           --git-dir .git --commit "$MIRACLE_AT" | tee -a "$GITHUB_STEP_SUMMARY"
         # D-035 B and D-115: RINZLER's and the nightly mutants run's markers,
         # as API data (decided by xtask).
-        RN="$W/rinzler-nightly"; RP="$W/rinzler-pr"; MN="$W/mutants-nightly"; mkdir -p "$RN" "$RP" "$MN"
+        RN="$W/rinzler-nightly"; MN="$W/mutants-nightly"; mkdir -p "$RN" "$MN"
         if [ -n "$FIXTURE" ]; then
           cp "$F"/rinzler-nightly/* "$RN/"
-          if [ -d "$F/rinzler-pr" ]; then cp "$F"/rinzler-pr/* "$RP/"; fi
           cp "$F"/mutants-nightly/* "$MN/"
         else
           fetch_markers() { bash "$GITHUB_ACTION_PATH/fetch-markers.sh" "$@"; }
           fetch_markers rinzler-last-run "$RN" rinzler.yml
-          fetch_markers rinzler-pr-marker "$RP"
           fetch_markers mutants-nightly-marker "$MN" mutants-nightly.yml
         fi
         # D-087: a valid FLYNN card for this exact head lets a red or stale
@@ -171,9 +169,10 @@ runs:
         # main must be fresh and green; the same card rule (D-087).
         "$J/xtask" mutants-fresh --mutants-api "$MN" --git-dir .git --rev "$MIRACLE_AT" --now "$NOW" \
           --guard "$W/guard.json" --head "$EXPECTED_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
-        # B: behavioural weakening test (main's judge vs the PR's judge over zoo/).
+        # B: the zoo's static rules by day; the behavioural zoo-diff (main's
+        # judge before and after a merge) runs at night (D-171).
         "$J/xtask" zoo-diff --git-dir .git --rev "$MIRACLE_AT" --pr-rev "$EXPECTED_SHA" \
-          --rinzler-api "$RP" --now "$NOW" | tee -a "$GITHUB_STEP_SUMMARY"
+          --night | tee -a "$GITHUB_STEP_SUMMARY"
         {
           echo "guarded=$(jq -r '.guarded' "$W/guard.json")"
           echo "comment_id=$(jq -r '.comment_id' "$W/guard.json")"

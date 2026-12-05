@@ -54,13 +54,14 @@ const USAGE: &str = "usage: xtask <command> [options]
               (FLYNN KEY: protected paths need a valid guard card for exactly this head)
   verify-miracle --locks DIR --flynn-key-fp SHA256:... --git-dir DIR --commit SHA
                 (MIRACLE signature, pinned key, allowed_signers hash, guard state)
-  zoo-diff --git-dir DIR --rev MAIN_SHA [--pr-rev SHA] [--rinzler-api DIR --now UNIX]
-                (B hook: zoo layout, no dropped entries, new entries match rule ids; a PR
-                 that changes judge paths needs a fresh green RINZLER run of main's
-                 workflow over its head (artifact rinzler-pr-marker, API data in DIR), else
-                 rule zoo-diff-not-run. Without --pr-rev, the judge-guard fetch ref
-                 refs/remotes/guard-target is the PR; without --rinzler-api, judge-path
-                 PRs are blocked)
+  zoo-diff --git-dir DIR --rev MAIN_SHA [--pr-rev SHA] [--night | --rinzler-api DIR --now UNIX]
+                (B hook: zoo layout, no dropped entries, new entries match rule ids. With
+                 --night (D-171, the judge's mode) that is all: the behavioural zoo-diff
+                 runs at night over what merged. Without it, a PR that changes judge paths
+                 needs a fresh green RINZLER run of main's workflow over its head (artifact
+                 rinzler-pr-marker, API data in DIR), else rule zoo-diff-not-run. Without
+                 --pr-rev, the judge-guard fetch ref refs/remotes/guard-target is the PR;
+                 without --night or --rinzler-api, judge-path PRs are blocked)
   rinzler-fresh --rinzler-api DIR --git-dir DIR --rev MAIN_SHA --now UNIX [--guard GUARD.json --head SHA]
                 (D-035 B, night shift: the newest completed RINZLER run on main, from API
                  data in DIR, is not red, and one completed within 7 days; rule
@@ -302,6 +303,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
         "tcb" => &["check", "explain", "zoo", "table"],
         "check-tests" => &["no-mutants"],
         "sealed-run" | "mutants-run" | "mutants-lock" => &["product"],
+        "zoo-diff" => &["night"],
         "mutants-anchor" | "mutants-nightly" => &["full"],
         _ => &[],
     };
@@ -677,6 +679,20 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                 Some(_) => Some(a.sha("pr-rev")?.to_string()),
                 None => git.commit(ZOO_PR_REF).ok(),
             };
+            // D-171: by day the judge runs the static checks only; the
+            // behavioural zoo-diff runs at night over what merged.
+            if a.flags.iter().any(|f| f == "night") {
+                if a.opts.contains_key("rinzler-api") || a.opts.contains_key("now") {
+                    return Err(Fail::Usage(
+                        "--night takes no RINZLER API data (--rinzler-api, --now)".into(),
+                    ));
+                }
+                println!(
+                    "zoo-diff: {}",
+                    flynn::zoo::check_night(&git, &main, pr.as_deref())?
+                );
+                return Ok(());
+            }
             let api = a.opts.get("rinzler-api").map(Path::new);
             let now: Option<i64> = match a.opts.get("now") {
                 Some(_) => Some(a.num("now")?),

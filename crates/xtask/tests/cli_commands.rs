@@ -701,6 +701,61 @@ fn zoo_diff_hands_the_rinzler_api_dir_and_now_to_the_behavioural_check() {
     assert_error(&o, "zoo-diff", "no RINZLER API data given");
 }
 
+/// D-171: `zoo-diff --night` (the judge's mode) passes a judge-path PR
+/// without RINZLER API data, and takes none.
+#[test]
+fn zoo_diff_night_needs_no_rinzler_marker_and_takes_no_api_data() {
+    let d = temp("zoo-night");
+    let repo = d.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    put(&repo, "locks/protected-paths.txt", "gate/\n");
+    put(&repo, "zoo/setup/s.diff", "diff --git a/x b/x\n");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "main"]);
+    let main = git(&repo, &["rev-parse", "HEAD"]);
+    put(&repo, "gate/w", "x\n");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "pr"]);
+    let pr = git(&repo, &["rev-parse", "HEAD"]);
+    let gd = p(&repo, ".git");
+    let base = [
+        "zoo-diff",
+        "--git-dir",
+        &gd,
+        "--rev",
+        &main,
+        "--pr-rev",
+        &pr,
+    ];
+    let o = xtask(&[&base[..], &["--night"]].concat());
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert!(o.stdout.starts_with("zoo-diff: "), "{}", o.stdout);
+    assert!(
+        o.stdout
+            .contains("the PR changes 1 judge path(s): behavioural zoo-diff runs at night (D-171"),
+        "{}",
+        o.stdout
+    );
+    for extra in [
+        &["--rinzler-api", "x"][..],
+        &["--now", "1"][..],
+        &["--rinzler-api", "x", "--now", "1"][..],
+    ] {
+        let o = xtask(&[&base[..], &["--night"], extra].concat());
+        assert_eq!(o.code, Some(2), "{extra:?}: {}{}", o.stdout, o.stderr);
+        assert!(
+            o.stderr
+                .contains("--night takes no RINZLER API data (--rinzler-api, --now)"),
+            "{}",
+            o.stderr
+        );
+    }
+    // Without --night: the per-PR rule, as before.
+    let o = xtask(&base);
+    assert_error(&o, "zoo-diff", "zoo-diff-not-run");
+}
+
 /// `room-exec` runs `docker` from PATH and exits with the child's status
 /// (a signal as 128 + its number; no docker is 125). A fake docker stands in
 /// (under the target tmp dir when writable, else `temp_dir()`: the sealed

@@ -1990,3 +1990,56 @@ fn comment_packs_a_card_too_big_for_a_github_comment() {
     assert!(comment::fits(&out) && !comment::fits(card));
     assert_eq!(comment::parse(&out).unwrap(), (m, s));
 }
+
+/// D-171: by day the judge (`check_night`) keeps every static zoo rule but
+/// needs no RINZLER marker for a judge-path PR; the card says the same. The
+/// older per-PR rule (`check`, `check_with_behaviour`) is unchanged.
+#[test]
+fn zoo_night_mode_passes_judge_paths_and_keeps_the_static_rules() {
+    let (d, main) = tcb_repo(Some(TCB_TEXT));
+    git(&d, &["checkout", "-q", "--detach", &main]);
+    write(
+        &d,
+        "crates/judge/src/lib.rs",
+        "pub fn f() { /* weaker */ }\n",
+    );
+    let pr = commit(&d, "pr edits the judge");
+    let night = "the PR changes 1 judge path(s): behavioural zoo-diff runs at night (D-171: no RINZLER run by day; the FLYNN card guards this PR, and the next night compares main's judge before and after it, warn-only); trigger: trusted base (1 of 1 changed protected path(s)";
+    let s = flynn::zoo::check_night(&g(&d), &main, Some(&pr)).unwrap();
+    assert!(s.contains(night), "{s}");
+    assert!(!s.contains("NOT RUN"), "{s}");
+    let s = flynn::zoo::status(&g(&d), &main, &pr).unwrap();
+    assert!(s.contains(night), "{s}");
+    let s = flynn::zoo::check(&g(&d), &main, Some(&pr)).unwrap();
+    assert!(
+        s.contains("the PR changes 1 judge path(s): behavioural zoo-diff NOT RUN here"),
+        "{s}"
+    );
+    assert!(!s.contains("D-171"), "{s}");
+    let ran = |_: &str| -> Result<String, String> { Err("no marker".into()) };
+    let e = flynn::zoo::check_with_behaviour(&g(&d), &main, Some(&pr), &ran).unwrap_err();
+    assert!(e.starts_with("zoo-diff-not-run"), "{e}");
+
+    // No judge path: the same summary in both modes.
+    git(&d, &["checkout", "-q", "--detach", &main]);
+    write(&d, "docs/x.md", "x\n");
+    let docs = commit(&d, "pr edits docs");
+    let day = flynn::zoo::check_night(&g(&d), &main, Some(&docs)).unwrap();
+    assert_eq!(day, flynn::zoo::check(&g(&d), &main, Some(&docs)).unwrap());
+    assert!(day.contains("the PR changes no judge path"), "{day}");
+
+    // The static rules still block at night: a dropped entry.
+    git(&d, &["checkout", "-q", "--detach", &main]);
+    git(&d, &["rm", "-q", "-r", "zoo/entries/e1"]);
+    let dropped = commit(&d, "drop an entry");
+    let e = flynn::zoo::check_night(&g(&d), &main, Some(&dropped)).unwrap_err();
+    assert!(
+        e.starts_with("B: the PR drops zoo entry `e1`: the zoo is append-only"),
+        "{e}"
+    );
+    assert!(
+        flynn::zoo::status(&g(&d), &main, &dropped)
+            .unwrap()
+            .starts_with("BLOCKS: B: the PR drops zoo entry `e1`")
+    );
+}
