@@ -1,11 +1,17 @@
 //! The ledger state, the chain head, and replay (`verify_chain`).
 //!
-//! `replay` folds records one by one under the same rules `append` follows,
-//! so a history that replays is a history `append` could have made.
+//! `replay` folds records one by one and checks every rule `append` enforces
+//! that can be seen in the records: canonical headers, gap-free `seq`, `prev`,
+//! `phash`, monotone `t` and b2 only on a clamp, the stream version count, a
+//! seal after every batch that covers it exactly, a canonical seal header, one
+//! `t`, b2 and epoch per batch, and a sealed basis for label `joshua`. What it
+//! cannot see (the ceiling, the caller's `t_src`) it does not check.
 
 use crate::digest::{payload_hash, Digest};
-use crate::header::{FormatError, Record, FLAG_CLAMPED, LABEL_JOSHUA};
-use crate::seal::{Seal, SEAL_KIND};
+use crate::header::{
+    FormatError, Record, FLAG_CLAMPED, FLAG_CREDENTIAL, LABEL_JOSHUA, LABEL_OUTSIDE,
+};
+use crate::seal::{Seal, SEAL_KIND, SEAL_SV};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
@@ -72,12 +78,13 @@ impl State {
         self.epoch
     }
 
-    /// Records written so far for `stream` (not counting seals).
+    /// The stream's version: the `sver` of its newest record (records are
+    /// numbered from 1 within a stream; seals are not counted). 0 if none.
     pub(crate) fn stream_version(&self, stream: u64) -> u32 {
         self.streams.get(&stream).copied().unwrap_or(0)
     }
 
-    /// Is this payload hash that of a record in a sealed batch?
+    /// Is this payload hash that of a non-seal record in a sealed batch?
     pub(crate) fn is_sealed(&self, phash: &[u8; 32]) -> bool {
         self.sealed.contains(phash)
     }
@@ -92,7 +99,7 @@ impl State {
     pub(crate) fn push(&mut self, r: Record, h: [u8; 32]) {
         let hd = r.header;
         if hd.kind != SEAL_KIND {
-            self.streams.insert(hd.stream, hd.sver + 1);
+            self.streams.insert(hd.stream, hd.sver);
         }
         self.head = Some(Head { seq: hd.seq, h });
         self.t_prev = Some(hd.t);
@@ -103,7 +110,9 @@ impl State {
     /// A seal was pushed: the batch from index `first` is now in the ledger.
     pub(crate) fn commit(&mut self, first: usize) {
         for r in &self.records[first..] {
-            self.sealed.insert(r.header.phash);
+            if r.header.kind != SEAL_KIND {
+                self.sealed.insert(r.header.phash);
+            }
         }
     }
 }
@@ -130,12 +139,16 @@ pub enum VerifyKind {
     Clamp,
     /// The epoch went down.
     Epoch,
-    /// `sver` is not the stream's version.
+    /// `sver` is not the stream's version plus one.
     Sver,
     /// Label `joshua` with a basis that is in no sealed batch.
     Basis,
     /// A seal's `first` or `count` does not match its batch.
     SealCoverage,
+    /// A seal header is not label 0, stream 0, sver 0, `sv` 1, no basis, no b1.
+    SealHeader,
+    /// A record of a batch has another `t`, b2 or epoch than the one before it.
+    BatchShape,
     /// The history ends before a batch's seal.
     Incomplete,
 }
@@ -171,16 +184,30 @@ pub fn replay<D: Digest>(records: &[Record], d: &D) -> Result<State, VerifyError
         if hd.epoch < st.epoch() {
             return Err(fail(VerifyKind::Epoch));
         }
+        if i > first {
+            let p = &records[i - 1].header;
+            if hd.t != p.t || (hd.flags ^ p.flags) & FLAG_CLAMPED != 0 || hd.epoch != p.epoch {
+                return Err(fail(VerifyKind::BatchShape));
+            }
+        }
         let is_seal = hd.kind == SEAL_KIND;
         if is_seal {
+            let plain = hd.label == LABEL_OUTSIDE
+                && hd.stream == 0
+                && hd.sver == 0
+                && hd.sv == SEAL_SV
+                && hd.basis.is_none()
+                && hd.flags & FLAG_CREDENTIAL == 0;
+            if !plain {
+                return Err(fail(VerifyKind::SealHeader));
+            }
             let s = Seal::decode(&r.payload).map_err(|e| fail(VerifyKind::Format(e)))?;
             let count = i - first;
             if s.first != first as u64 || count == 0 || usize::from(s.count) != count {
                 return Err(fail(VerifyKind::SealCoverage));
             }
         } else {
-            let cur = st.stream_version(hd.stream);
-            if hd.sver != cur {
+            if st.stream_version(hd.stream).checked_add(1) != Some(hd.sver) {
                 return Err(fail(VerifyKind::Sver));
             }
             if hd.label == LABEL_JOSHUA && !hd.basis.is_some_and(|b| st.is_sealed(&b)) {
@@ -240,15 +267,15 @@ mod tests {
     fn history() -> State {
         let s = append(
             &State::new(),
-            &[draft(1, 7, 0, 1, b"hello"), draft(2, 8, 0, 2, b"world")],
+            &[draft(1, 7, 1, 1, b"hello"), draft(2, 8, 1, 2, b"world")],
             &ctx(1000),
             &Sha,
         )
         .unwrap();
-        let mut cred = draft(1, 7, 1, 1, b"again");
+        let mut cred = draft(1, 7, 2, 1, b"again");
         cred.credential = true;
         let s = append(&s, &[cred], &ctx(500), &Sha).unwrap();
-        let mut j = draft(3, 9, 0, 4, b"ok");
+        let mut j = draft(3, 9, 1, 4, b"ok");
         j.basis = Some(s.records()[0].header.phash);
         append(&s, &[j], &ctx(3000), &Sha).unwrap()
     }
@@ -298,7 +325,7 @@ mod tests {
             assert_eq!(p.head().unwrap().seq, (n - 1) as u64);
         }
         // appending after a replay equals appending to the original
-        let next = [draft(1, 7, 2, 1, b"more")];
+        let next = [draft(1, 7, 3, 1, b"more")];
         let a = append(&s, &next, &ctx(4000), &Sha).unwrap();
         let b = append(&r, &next, &ctx(4000), &Sha).unwrap();
         assert_eq!(encode_all(a.records()), encode_all(b.records()));
@@ -556,6 +583,7 @@ mod tests {
         // same t is fine
         let mut rs = good.clone();
         rs[3].header.flags &= !FLAG_CLAMPED;
+        rs[4].header.flags &= !FLAG_CLAMPED;
         rechain(&mut rs);
         assert!(verify_chain(&rs, &Sha).is_ok());
         // b2 on a record whose t differs from the one before
@@ -563,6 +591,59 @@ mod tests {
         rs[5].header.flags |= FLAG_CLAMPED;
         rechain(&mut rs);
         assert_eq!(err(&rs), at(5, VerifyKind::Clamp));
+    }
+
+    #[test]
+    fn seal_headers_must_be_plain() {
+        let good = history().records().to_vec();
+        let forge = |f: &dyn Fn(&mut Header)| {
+            let mut rs = good.clone();
+            f(&mut rs[2].header);
+            rechain(&mut rs);
+            rs
+        };
+        let k = VerifyKind::SealHeader;
+        assert_eq!(err(&forge(&|h| h.label = 1)), at(2, k));
+        assert_eq!(err(&forge(&|h| h.stream = 1)), at(2, k));
+        assert_eq!(err(&forge(&|h| h.sver = 1)), at(2, k));
+        assert_eq!(err(&forge(&|h| h.sv = 2)), at(2, k));
+        assert_eq!(
+            err(&forge(&|h| h.flags |= crate::header::FLAG_CREDENTIAL)),
+            at(2, k)
+        );
+        assert_eq!(
+            err(&forge(&|h| {
+                h.flags |= FLAG_BASIS;
+                h.basis = Some([1u8; 32]);
+            })),
+            at(2, k)
+        );
+    }
+
+    #[test]
+    fn a_batch_shares_one_time_clamp_flag_and_epoch() {
+        let good = history().records().to_vec();
+        // record 1 and the seal 2 share record 0's t
+        let mut rs = good.clone();
+        rs[1].header.t += 1;
+        rechain(&mut rs);
+        assert_eq!(err(&rs), at(1, VerifyKind::BatchShape));
+        let mut rs = good.clone();
+        rs[2].header.t += 1;
+        rechain(&mut rs);
+        assert_eq!(err(&rs), at(2, VerifyKind::BatchShape));
+        // b2 must agree inside the batch (batch 2 is clamped, records 3 and 4)
+        let mut rs = good.clone();
+        rs[4].header.flags &= !FLAG_CLAMPED;
+        rechain(&mut rs);
+        assert_eq!(err(&rs), at(4, VerifyKind::BatchShape));
+        // another credential bit does not matter
+        let mut rs = good.clone();
+        rs[1].header.flags |= crate::header::FLAG_CREDENTIAL;
+        rechain(&mut rs);
+        assert!(verify_chain(&rs, &Sha).is_ok());
+        // a different t in the next batch is fine
+        assert_ne!(good[2].header.t, good[5].header.t);
     }
 
     #[test]
@@ -578,14 +659,20 @@ mod tests {
         assert_eq!(replay(&up, &Sha).unwrap().epoch(), 2);
         let mut down = good.clone();
         down[3].header.epoch = 2;
+        down[4].header.epoch = 2;
         rechain(&mut down);
-        assert_eq!(err(&down), at(4, VerifyKind::Epoch));
+        assert_eq!(err(&down), at(5, VerifyKind::Epoch));
+        // the epoch may not change inside a batch
+        let mut mid = good.clone();
+        mid[4].header.epoch = 2;
+        rechain(&mut mid);
+        assert_eq!(err(&mid), at(4, VerifyKind::BatchShape));
     }
 
     #[test]
     fn stream_versions_must_count_up() {
         let good = history().records().to_vec();
-        for (i, v) in [(0usize, 1u32), (1, 1), (3, 0), (3, 3), (5, 1)] {
+        for (i, v) in [(0usize, 0u32), (0, 2), (1, 2), (3, 1), (3, 3), (5, 2)] {
             let mut rs = good.clone();
             rs[i].header.sver = v;
             rechain(&mut rs);
@@ -611,11 +698,11 @@ mod tests {
         first.header.stream = 11;
         let mut second = good[5].clone();
         second.header.stream = 11;
-        second.header.sver = 1;
+        second.header.sver = 2;
         second.header.basis = Some(payload_hash(&Sha, &first.payload));
         two.push(first);
         two.push(second);
-        let mut seal = good[4].clone();
+        let mut seal = good[6].clone();
         seal.payload = Seal {
             first: 5,
             count: 2,
@@ -652,7 +739,7 @@ mod tests {
                 batch.push(draft(
                     1 + k as u16,
                     stream,
-                    s.stream_version(stream),
+                    s.stream_version(stream) + 1,
                     3,
                     b"x",
                 ));

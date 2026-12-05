@@ -107,6 +107,7 @@ pub fn hex(b: &[u8]) -> String {
 }
 
 pub fn unhex(s: &str) -> Vec<u8> {
+    assert_eq!(s.len() % 2, 0, "odd-length hex");
     let v = |c: u8| match c {
         b'0'..=b'9' => c - b'0',
         _ => c - b'a' + 10,
