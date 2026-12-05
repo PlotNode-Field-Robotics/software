@@ -234,13 +234,15 @@ jobs:
     # the known-good commit as the base (no ram/, no keys: the genesis case)
     # and job tests-run's artifact for that commit (so ids-check warns that
     # the tags' tests did not run there). Watch-only: read the summary.
-    needs: [tests-run]
-    if: always()
+    needs: [build-tools, tests-run]
+    if: always() && needs.build-tools.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
       actions: read # download job A's artifact and the attested judge tools
+    env:
+      JUDGE_TOOLS_PREBUILT: ${{ needs.build-tools.outputs.prebuilt }} # D-169: sha256-checked in judge-tools
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
