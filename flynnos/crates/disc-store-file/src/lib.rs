@@ -241,7 +241,8 @@ impl FileStore {
         Ok(())
     }
 
-    /// Read every frame, filling `index` and `end`.
+    /// Read every frame, filling `index` and `end` frame by frame, so after a
+    /// torn-tail error they describe exactly the whole frames before it.
     fn scan(&mut self, file_len: u64) -> Result<(), StoreError> {
         let mut r = BufReader::new(&self.file);
         r.seek(SeekFrom::Start(0))?;
@@ -257,7 +258,8 @@ impl FileStore {
                 file_len,
             });
         }
-        let mut index = Vec::new();
+        self.index.clear();
+        self.end = 8;
         let mut pos = 8u64;
         while pos < file_len {
             let torn = StoreError::TornTail {
@@ -303,16 +305,15 @@ impl FileStore {
                 if stop > body.len() {
                     return Err(corrupt);
                 }
-                index.push((pos + FRAME_HEADER + start as u64, len));
+                self.index.push((pos + FRAME_HEADER + start as u64, len));
                 at = stop;
             }
             if at != body.len() {
                 return Err(corrupt);
             }
             pos = frame_end;
+            self.end = pos;
         }
-        self.index = index;
-        self.end = pos;
         Ok(())
     }
 }
