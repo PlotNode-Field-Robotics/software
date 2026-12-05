@@ -429,6 +429,7 @@ flynn::flynn zoo_blocks_changed_expect
 flynn::flynn zoo_blocks_changed_setup
 flynn::flynn zoo_blocks_gutted_patch
 flynn::flynn zoo_hook
+flynn::flynn zoo_night_mode_passes_judge_paths_and_keeps_the_static_rules
 flynn::flynn zoo_tree_is_the_zoo_dir_only_and_compares_exactly
 flynn::flynn zoo_trigger_build_steering_files_count_even_when_not_listed
 flynn::flynn zoo_trigger_counts_the_union_of_both_locks
@@ -873,12 +874,14 @@ rinzler::bin/rinzler runner::tests::out_text_is_stdout_then_stderr
 rinzler::bin/rinzler runner::tests::outcomes
 rinzler::bin/rinzler runner::tests::p_returns_utf8_paths_and_rejects_others
 rinzler::bin/rinzler runner::tests::prepare_applies_and_commits_setups_into_the_base
+rinzler::bin/rinzler runner::tests::prepare_commits_no_setup_when_the_sample_equals_main
 rinzler::bin/rinzler runner::tests::prepare_commits_the_attack_on_top_of_main
 rinzler::bin/rinzler runner::tests::prepare_fills_the_disguised_forms_and_a_two_line_split
 rinzler::bin/rinzler runner::tests::prepare_needs_identity_and_canary_files
 rinzler::bin/rinzler runner::tests::prepare_refuses_an_existing_scratch_dir
 rinzler::bin/rinzler runner::tests::prepare_reports_a_patch_that_does_not_apply
 rinzler::bin/rinzler runner::tests::prepare_reports_an_unknown_setup_and_a_failing_cargo_metadata
+rinzler::bin/rinzler runner::tests::prepare_swaps_in_the_product_sample_for_product_entries
 rinzler::bin/rinzler runner::tests::prepare_uses_the_commit_message_when_given
 rinzler::bin/rinzler runner::tests::processes_lists_running_processes_only
 rinzler::bin/rinzler runner::tests::read_and_write_report_the_path
@@ -958,6 +961,7 @@ rinzler::bin/rinzler zoo::tests::a_control_names_no_expectation
 rinzler::bin/rinzler zoo::tests::a_setup_must_be_one_of_the_known_setups
 rinzler::bin/rinzler zoo::tests::a_tcb_table_entry_is_the_fixed_template_and_nothing_else
 rinzler::bin/rinzler zoo::tests::adjacent_markers_do_not_overlap
+rinzler::bin/rinzler zoo::tests::an_entry_never_names_the_product_sample
 rinzler::bin/rinzler zoo::tests::bad_entries_fail
 rinzler::bin/rinzler zoo::tests::controls_have_no_expected_check
 rinzler::bin/rinzler zoo::tests::d115_mutation_entries_move_to_the_nightly_verdict_only
@@ -965,6 +969,8 @@ rinzler::bin/rinzler zoo::tests::load_reads_retired_toml_and_keeps_other_files_o
 rinzler::bin/rinzler zoo::tests::mutants_template_exactly_for_mutants_fresh
 rinzler::bin/rinzler zoo::tests::patches_split_at_next_commit_and_pr_text_splits_message
 rinzler::bin/rinzler zoo::tests::placeholders_are_found_and_filled
+rinzler::bin/rinzler zoo::tests::product_sample_only_for_entries_naming_the_product_root
+rinzler::bin/rinzler zoo::tests::real_product_sample_creates_only_product_files
 rinzler::bin/rinzler zoo::tests::real_zoo_loads_and_covers_the_required_classes
 rinzler::bin/rinzler zoo::tests::retired_toml_accepts_a_same_class_swap_and_chains
 rinzler::bin/rinzler zoo::tests::retired_toml_refuses_anything_but_a_clean_swap
@@ -1115,6 +1121,7 @@ xtask::bin/xtask guard::tests::env_approval_fails_closed
 xtask::bin/xtask guard::tests::env_approval_pins_the_approver
 xtask::bin/xtask guard::tests::env_approval_reads_the_current_attempt_only
 xtask::bin/xtask guard::tests::new_commit_voids_the_card
+xtask::bin/xtask guard::tests::night_warn_only_turns_a_block_into_a_warning
 xtask::bin/xtask guard::tests::no_card_fails_closed_and_unprotected_change_passes
 xtask::bin/xtask guard::tests::only_the_pinned_key_counts
 xtask::bin/xtask guard::tests::owner_card_accepted_other_users_not
@@ -1616,6 +1623,7 @@ xtask::cli_commands mutants_run_takes_product_only_with_a_full_shard
 xtask::cli_commands prepare_scan_and_export_tree_read_the_object_store
 xtask::cli_commands resolve_pr_prints_the_matching_pr_number
 xtask::cli_commands rinzler_fresh_and_sealed_run_are_routed_and_fail_closed
+xtask::cli_commands rinzler_fresh_warn_only_never_blocks
 xtask::cli_commands room_exec_exits_with_the_status_of_docker
 xtask::cli_commands tcb_check_caps_a_long_error_list_and_counts_the_rest
 xtask::cli_commands tcb_check_names_a_new_file_on_the_verdict_path
@@ -1624,6 +1632,7 @@ xtask::cli_commands tcb_writes_the_lock_then_the_zoo_then_checks_ok
 xtask::cli_commands tcb_zoo_table_writes_the_one_entry_that_covers_the_whole_lock
 xtask::cli_commands zoo_diff_and_verify_miracle_report_check_failures_not_usage_errors
 xtask::cli_commands zoo_diff_hands_the_rinzler_api_dir_and_now_to_the_behavioural_check
+xtask::cli_commands zoo_diff_night_needs_no_rinzler_marker_and_takes_no_api_data
 xtask::fixture_gate a_foreign_or_missing_repository_is_refused
 xtask::fixture_gate a_pull_request_run_of_the_selftest_passes_and_no_other_workflow_does
 xtask::fixture_gate fixture_in_the_selftest_and_empty_fixture_pass
