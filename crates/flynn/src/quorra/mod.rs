@@ -11,7 +11,10 @@
 //!   (`start state + commands (+ faults) -> outcome`) and its text;
 //! - [`round`]: the round planner (about five questions per round, the
 //!   zero-disagreement list in the same press, D-166 #1) and the answers
-//!   that go into a `kind answer` envelope.
+//!   that go into a `kind answer` envelope;
+//! - [`ui`]: the owner's round screen (`flynn quorra answer`): a round file
+//!   checked against its own hashes, one screen of cards and batches,
+//!   keystroke checks, and the review that shows exactly what is signed.
 //!
 //! A corpus is JSON ([`Corpus`], format [`FORMAT`]). [`Corpus::parse`]
 //! refuses anything incomplete or ambiguous: a duplicate JSON key, a
@@ -24,6 +27,7 @@
 pub mod recognizer;
 pub mod render;
 pub mod round;
+pub mod ui;
 
 use crate::approval::is_printable;
 use crate::util::sha256_tag;
@@ -283,7 +287,7 @@ fn text_ok(s: &str) -> bool {
     !s.trim().is_empty() && s.len() <= TEXT_MAX && is_printable(s)
 }
 
-fn probe_ok(p: &Probe) -> bool {
+pub(crate) fn probe_ok(p: &Probe) -> bool {
     let n = |s: &String| is_name(s, NAME_MAX);
     p.start.iter().all(|(k, v)| n(k) && n(v))
         && p.commands.iter().all(n)
