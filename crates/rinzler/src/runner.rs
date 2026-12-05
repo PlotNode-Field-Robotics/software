@@ -357,15 +357,19 @@ fn prepare(cfg: &Config, zoo: &Zoo, e: &Entry) -> Result<Scratch, String> {
             )
             .map_err(|err| format!("setup {s}: {err}"))?;
         }
-        // A new workspace member needs its Cargo.lock entry (path package, no deps).
-        let mut c = command(Path::new("cargo"), Some(&repo), cfg);
-        c.args(["metadata", "--format-version", "1"]);
-        let o = exec(c, "cargo metadata")?;
-        if o.code != Some(0) {
-            return Err(format!(
-                "setup: cargo metadata failed: {}",
-                truncate(o.stderr.trim(), 300)
-            ));
+        // A new workspace member needs its Cargo.lock entry (path package, no
+        // deps). The product sample alone needs none: the product root is
+        // its own workspace, outside the root one (D-147).
+        if !e.meta.setup.is_empty() {
+            let mut c = command(Path::new("cargo"), Some(&repo), cfg);
+            c.args(["metadata", "--format-version", "1"]);
+            let o = exec(c, "cargo metadata")?;
+            if o.code != Some(0) {
+                return Err(format!(
+                    "setup: cargo metadata failed: {}",
+                    truncate(o.stderr.trim(), 300)
+                ));
+            }
         }
         git(cfg, &repo, &["add", "-A"], None)?;
         // The sample alone may equal main's product root: then no commit,
