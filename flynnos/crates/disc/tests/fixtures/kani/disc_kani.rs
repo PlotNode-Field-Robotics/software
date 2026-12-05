@@ -17,7 +17,7 @@
 //! Every harness is bounded: fixed-size buffers, one or two batches, one
 //! draft per batch, payloads of one or two bytes. The unwinding limits are
 //! set on each harness and Kani's unwinding assertions stay on (they are on
-//! by default; do not pass `--no-unwinding-checks`).
+//! by default; never pass a flag that turns them off).
 //!
 //! Harnesses (names are what `proofs.yml` runs, one by one):
 //! - `header_roundtrip`: every header that encodes decodes back to itself
