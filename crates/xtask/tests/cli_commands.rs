@@ -2769,7 +2769,6 @@ fn mutants_run_takes_product_only_with_a_full_shard() {
     );
 }
 
-
 /// The first seed record (docs/ram.md): written by a second, independent
 /// writer, so the CLI also checks that both agree on every hash.
 const RAM_SEED_0: &str = "v: 1

@@ -1453,6 +1453,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
                         .opts
                         .get("product-inspect")
                         .map_or(evidence::Inspection::Absent, |f| read_inspection(f)),
+                    metadata: evidence::Metadata::Absent, // not demanded here
                     expected: &product_binaries,
                 },
             );
