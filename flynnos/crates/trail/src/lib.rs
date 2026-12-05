@@ -69,6 +69,8 @@ pub enum TrailError {
     BadPayload { kind: u16, sv: u16 },
     /// Something is already registered for this `(kind, sv)`.
     Duplicate { kind: u16, sv: u16 },
+    /// A kind's current version may not be lowered.
+    CurrentLowered { kind: u16, now: u16, sv: u16 },
     /// A step must move to a strictly higher version.
     NotForward { kind: u16, from: u16, to: u16 },
     /// The kind is the seal, which has no payload to upgrade.
@@ -78,20 +80,17 @@ pub enum TrailError {
 /// A pure payload translation from one version to a newer one.
 pub type UpcastFn = fn(&[u8]) -> Result<Vec<u8>, TrailError>;
 
-/// What a registered `(kind, sv)` entry does.
-#[derive(Clone, Copy, Debug)]
-enum Action {
-    /// This version is current: the payload is already in its final layout.
-    Identity,
-    /// Translate to a higher version.
-    Step { to: u16, run: UpcastFn },
-}
-
 /// The registry of upcasters. It can grow but nothing can be removed from it:
-/// there is deliberately no way to delete or replace a step.
+/// there is deliberately no way to delete or replace a step, and a kind's
+/// current version can only rise.
+///
+/// Two parts: the steps, keyed `(kind, from)` and each going to a higher
+/// version, and for each kind the current version. A payload at the current
+/// version needs no translation.
 #[derive(Clone, Debug, Default)]
 pub struct Registry {
-    steps: BTreeMap<(u16, u16), Action>,
+    steps: BTreeMap<(u16, u16), (u16, UpcastFn)>,
+    current: BTreeMap<u16, u16>,
 }
 
 impl Registry {
@@ -100,22 +99,32 @@ impl Registry {
         Self::default()
     }
 
-    /// The registry for stage 3: an identity upcaster for each RAM kind at sv 1.
+    /// The registry for stage 3: each RAM kind is current at sv 1.
     pub fn stage3() -> Self {
         let mut reg = Self::new();
         for kind in RAM_KINDS {
-            // The registry is empty of these keys, so this cannot clash.
-            reg.steps.insert((kind, SV_1), Action::Identity);
+            reg.current.insert(kind, SV_1);
         }
         reg
     }
 
-    /// Register an identity upcaster: `(kind, sv)` is the current layout.
-    pub fn add_identity(&mut self, kind: u16, sv: u16) -> Result<(), TrailError> {
-        self.insert(kind, sv, Action::Identity)
+    /// Declare `sv` the current version of `kind`. It may stay the same or
+    /// rise, never fall.
+    pub fn set_current(&mut self, kind: u16, sv: u16) -> Result<(), TrailError> {
+        if kind == KIND_SEAL {
+            return Err(TrailError::SealHasNoUpcaster);
+        }
+        if let Some(&now) = self.current.get(&kind) {
+            if sv < now {
+                return Err(TrailError::CurrentLowered { kind, now, sv });
+            }
+        }
+        self.current.insert(kind, sv);
+        Ok(())
     }
 
     /// Register a step from version `from` to a strictly higher version `to`.
+    /// The kind's current version rises to `to` if it was lower.
     pub fn add_step(
         &mut self,
         kind: u16,
@@ -123,52 +132,65 @@ impl Registry {
         to: u16,
         run: UpcastFn,
     ) -> Result<(), TrailError> {
-        if to <= from {
-            return Err(TrailError::NotForward { kind, from, to });
-        }
-        self.insert(kind, from, Action::Step { to, run })
-    }
-
-    fn insert(&mut self, kind: u16, sv: u16, action: Action) -> Result<(), TrailError> {
         if kind == KIND_SEAL {
             return Err(TrailError::SealHasNoUpcaster);
         }
-        if self.steps.contains_key(&(kind, sv)) {
-            return Err(TrailError::Duplicate { kind, sv });
+        if to <= from {
+            return Err(TrailError::NotForward { kind, from, to });
         }
-        self.steps.insert((kind, sv), action);
+        if self.steps.contains_key(&(kind, from)) {
+            return Err(TrailError::Duplicate { kind, sv: from });
+        }
+        self.steps.insert((kind, from), (to, run));
+        let now = self.current.get(&kind).copied().unwrap_or(0);
+        if to > now {
+            self.current.insert(kind, to);
+        }
         Ok(())
     }
 
-    /// Whether something is registered for `(kind, sv)`.
+    /// Whether a payload at `(kind, sv)` can be read: it is current, or a
+    /// step starts there.
     pub fn has(&self, kind: u16, sv: u16) -> bool {
-        self.steps.contains_key(&(kind, sv))
+        self.current.get(&kind) == Some(&sv) || self.steps.contains_key(&(kind, sv))
     }
 
-    /// How many `(kind, sv)` entries are registered.
+    /// The current version of `kind`, if the kind is known.
+    pub fn current(&self, kind: u16) -> Option<u16> {
+        self.current.get(&kind).copied()
+    }
+
+    /// How many steps plus known kinds are registered.
     pub fn len(&self) -> usize {
-        self.steps.len()
+        self.steps.len() + self.current.len()
     }
 
     /// Whether nothing is registered.
     pub fn is_empty(&self) -> bool {
-        self.steps.is_empty()
+        self.steps.is_empty() && self.current.is_empty()
     }
 
-    /// The `(kind, sv)` keys that `earlier` has and this registry lacks.
-    /// An upcaster may be added but never removed, so for every later
-    /// registry this list must be empty.
+    /// What `earlier` has and this registry lacks: each step key
+    /// `(kind, from)`, then each kind whose current version is lower here
+    /// (or unknown), as `(kind, earlier current)`. An upcaster may be added
+    /// but never removed, so for every later registry this list is empty.
     pub fn missing_from(&self, earlier: &Registry) -> Vec<(u16, u16)> {
-        earlier
+        let mut out: Vec<(u16, u16)> = earlier
             .steps
             .keys()
             .filter(|key| !self.steps.contains_key(key))
             .copied()
-            .collect()
+            .collect();
+        for (&kind, &sv) in &earlier.current {
+            if self.current.get(&kind).is_none_or(|&mine| mine < sv) {
+                out.push((kind, sv));
+            }
+        }
+        out
     }
 
-    /// Upgrade one entry to the newest layout, following steps until a
-    /// version marked current is reached.
+    /// Upgrade one entry to the newest layout, following steps until the
+    /// kind's current version is reached.
     pub fn upgrade(&self, entry: &Entry) -> Result<Entry, TrailError> {
         if entry.kind == KIND_SEAL {
             return Err(TrailError::SealHasNoUpcaster);
@@ -176,19 +198,17 @@ impl Registry {
         let mut out = entry.clone();
         // Each step moves strictly forward, so this ends within `len` hops.
         for _ in 0..=self.steps.len() {
-            match self.steps.get(&(out.kind, out.sv)) {
-                None => {
-                    return Err(TrailError::NoUpcaster {
-                        kind: out.kind,
-                        sv: out.sv,
-                    })
-                }
-                Some(Action::Identity) => return Ok(out),
-                Some(Action::Step { to, run }) => {
-                    out.payload = run(&out.payload)?;
-                    out.sv = *to;
-                }
+            let unreadable = TrailError::NoUpcaster {
+                kind: out.kind,
+                sv: out.sv,
+            };
+            let current = self.current.get(&out.kind).ok_or(unreadable.clone())?;
+            if out.sv == *current {
+                return Ok(out);
             }
+            let (to, run) = self.steps.get(&(out.kind, out.sv)).ok_or(unreadable)?;
+            out.payload = run(&out.payload)?;
+            out.sv = *to;
         }
         Err(TrailError::NoUpcaster {
             kind: out.kind,
@@ -350,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn stage3_has_identity_for_kinds_1_to_5_only() {
+    fn stage3_is_current_at_sv_1_for_kinds_1_to_5_only() {
         let reg = Registry::stage3();
         assert_eq!(reg.len(), 5);
         assert!(!reg.is_empty());
@@ -400,7 +420,7 @@ mod tests {
             Err(TrailError::SealHasNoUpcaster)
         );
         assert_eq!(
-            reg.add_identity(KIND_SEAL, 1),
+            reg.set_current(KIND_SEAL, 1),
             Err(TrailError::SealHasNoUpcaster)
         );
         assert_eq!(
@@ -414,7 +434,7 @@ mod tests {
         let mut reg = Registry::stage3();
         reg.add_step(KIND_REQ, 1, 2, prepend_one).unwrap();
         reg.add_step(KIND_REQ, 2, 3, prepend_two).unwrap();
-        reg.add_identity(KIND_REQ, 3).unwrap();
+        assert_eq!(reg.current(KIND_REQ), Some(3));
         // sv 1 -> 2 -> 3
         let up = reg.upgrade(&entry(4, KIND_REQ, 1, b"ab")).unwrap();
         assert_eq!(up.sv, 3);
@@ -431,20 +451,64 @@ mod tests {
     }
 
     #[test]
-    fn a_chain_that_ends_without_a_current_version_is_refused() {
+    fn unreadable_versions_are_refused() {
+        // Unknown kind.
+        assert_eq!(
+            Registry::new().upgrade(&entry(0, KIND_IDEA, 1, b"x")),
+            Err(TrailError::NoUpcaster { kind: 1, sv: 1 })
+        );
         let mut reg = Registry::new();
-        reg.add_step(KIND_IDEA, 1, 2, prepend_one).unwrap();
+        reg.add_step(KIND_IDEA, 2, 3, prepend_one).unwrap();
+        // Below current with no step starting there.
         assert_eq!(
             reg.upgrade(&entry(0, KIND_IDEA, 1, b"x")),
-            Err(TrailError::NoUpcaster { kind: 1, sv: 2 })
+            Err(TrailError::NoUpcaster { kind: 1, sv: 1 })
         );
+        // Above current.
+        assert_eq!(
+            reg.upgrade(&entry(0, KIND_IDEA, 4, b"x")),
+            Err(TrailError::NoUpcaster { kind: 1, sv: 4 })
+        );
+        // Readable.
+        assert!(reg.upgrade(&entry(0, KIND_IDEA, 2, b"x")).is_ok());
+        assert!(reg.upgrade(&entry(0, KIND_IDEA, 3, b"x")).is_ok());
+    }
+
+    #[test]
+    fn a_ram_kind_can_get_a_step_from_sv_1() {
+        let mut reg = Registry::stage3();
+        assert_eq!(reg.current(KIND_CARD), Some(1));
+        reg.add_step(KIND_CARD, 1, 2, prepend_one).unwrap();
+        assert_eq!(reg.current(KIND_CARD), Some(2));
+        assert_eq!(reg.current(KIND_TEST), Some(1));
+        assert!(reg.has(KIND_CARD, 1));
+        assert!(reg.has(KIND_CARD, 2));
+        let up = reg.upgrade(&entry(0, KIND_CARD, 1, b"z")).unwrap();
+        assert_eq!((up.sv, up.payload), (2, vec![1, b'z']));
+    }
+
+    #[test]
+    fn current_version_can_rise_but_never_fall() {
+        let mut reg = Registry::stage3();
+        assert_eq!(reg.set_current(KIND_REG, 1), Ok(()));
+        assert_eq!(reg.set_current(KIND_REG, 4), Ok(()));
+        assert_eq!(reg.current(KIND_REG), Some(4));
+        assert_eq!(
+            reg.set_current(KIND_REG, 3),
+            Err(TrailError::CurrentLowered {
+                kind: 5,
+                now: 4,
+                sv: 3
+            })
+        );
+        assert_eq!(reg.current(KIND_REG), Some(4));
+        assert_eq!(reg.current(KIND_SEGMENT), None);
     }
 
     #[test]
     fn a_refusing_upcaster_surfaces_its_error() {
         let mut reg = Registry::new();
         reg.add_step(KIND_REQ, 1, 2, refuse).unwrap();
-        reg.add_identity(KIND_REQ, 2).unwrap();
         assert_eq!(
             reg.upgrade(&entry(0, KIND_REQ, 1, b"x")),
             Err(TrailError::BadPayload { kind: 2, sv: 1 })
@@ -454,12 +518,10 @@ mod tests {
     #[test]
     fn registration_refuses_duplicates_and_backward_steps() {
         let mut reg = Registry::stage3();
+        assert_eq!(reg.add_step(KIND_IDEA, 1, 2, prepend_one), Ok(()));
+        assert_eq!(reg.len(), 6);
         assert_eq!(
-            reg.add_identity(KIND_IDEA, 1),
-            Err(TrailError::Duplicate { kind: 1, sv: 1 })
-        );
-        assert_eq!(
-            reg.add_step(KIND_IDEA, 1, 2, prepend_one),
+            reg.add_step(KIND_IDEA, 1, 3, prepend_two),
             Err(TrailError::Duplicate { kind: 1, sv: 1 })
         );
         assert_eq!(
@@ -478,9 +540,9 @@ mod tests {
                 to: 2
             })
         );
-        assert_eq!(reg.len(), 5);
-        assert_eq!(reg.add_step(KIND_IDEA, 2, 3, prepend_one), Ok(()));
         assert_eq!(reg.len(), 6);
+        assert_eq!(reg.add_step(KIND_IDEA, 2, 3, prepend_one), Ok(()));
+        assert_eq!(reg.len(), 7);
     }
 
     #[test]
@@ -493,11 +555,15 @@ mod tests {
         // A registry that lost one is caught, and the report names it.
         let mut shrunk = Registry::new();
         for kind in [KIND_IDEA, KIND_REQ, KIND_TEST, KIND_REG] {
-            shrunk.add_identity(kind, 1).unwrap();
+            shrunk.set_current(kind, 1).unwrap();
         }
         assert_eq!(shrunk.missing_from(&old), vec![(KIND_CARD, 1)]);
         // And the old one is missing what grew.
-        assert_eq!(old.missing_from(&grown), Vec::<(u16, u16)>::new());
+        // The reverse is a loss: the step and the lower current version.
+        assert_eq!(
+            old.missing_from(&grown),
+            vec![(KIND_CARD, 1), (KIND_CARD, 2)]
+        );
         assert_eq!(Registry::new().missing_from(&old).len(), 5);
     }
 
@@ -506,7 +572,7 @@ mod tests {
         // The pinned list: once a step is here it may never leave.
         let mut pinned = Registry::new();
         for kind in RAM_KINDS {
-            pinned.add_identity(kind, SV_1).unwrap();
+            pinned.set_current(kind, SV_1).unwrap();
         }
         assert_eq!(Registry::stage3().missing_from(&pinned), vec![]);
     }
@@ -549,7 +615,6 @@ mod tests {
     fn upgrades_apply_before_the_projection_sees_an_entry() {
         let mut reg = Registry::stage3();
         reg.add_step(KIND_IDEA, 1, 2, prepend_one).unwrap();
-        reg.add_identity(KIND_IDEA, 2).unwrap();
         let state = rebuild::<Tally>(&reg, &[entry(0, KIND_IDEA, 1, b"abc")]).unwrap();
         // Length 4 means the projection saw the upgraded payload.
         assert_eq!(state.get(&KIND_IDEA), Some(&(1, 4)));
@@ -576,7 +641,6 @@ mod tests {
         let mut reg = Registry::stage3();
         let before = rebuild::<Tally>(&reg, &corpus()).unwrap();
         reg.add_step(KIND_TEST, 1, 2, prepend_one).unwrap();
-        reg.add_identity(KIND_TEST, 2).unwrap();
         let after = rebuild::<Tally>(&reg, &corpus()).unwrap();
         assert_eq!(before.get(&KIND_TEST), Some(&(1, 0)));
         assert_eq!(after.get(&KIND_TEST), Some(&(1, 1)));
