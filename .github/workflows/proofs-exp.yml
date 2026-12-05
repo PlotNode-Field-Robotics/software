@@ -1,0 +1,33 @@
+name: proofs-exp
+on:
+  push:
+    branches: [wip/s20-proofs-run]
+permissions: {}
+jobs:
+  x:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        h: [x1_nonlen, x2_len_all, x3_low, x4_flags]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          cargo install --locked kani-verifier --version 0.68.0 > "$RUNNER_TEMP/i.log" 2>&1
+          curl -fsSL -o "$RUNNER_TEMP/b.tgz" https://github.com/model-checking/kani/releases/download/kani-0.68.0/kani-0.68.0-x86_64-unknown-linux-gnu.tar.gz
+          cargo-kani setup --use-local-bundle "$RUNNER_TEMP/b.tgz" > "$RUNNER_TEMP/s.log" 2>&1
+          pkg="$RUNNER_TEMP/k"; mkdir -p "$pkg/src"
+          cp flynnos/crates/disc/tests/fixtures/kani/disc_kani.rs "$pkg/src/lib.rs"
+          printf '[package]\nname = "disc-kani"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\ndisc = { path = "%s/flynnos/crates/disc" }\n[workspace]\n' "$GITHUB_WORKSPACE" > "$pkg/Cargo.toml"
+          cd "$pkg" && cargo generate-lockfile
+          s=$(date +%s)
+          timeout 1700 cargo kani --harness "proofs::${{ matrix.h }}" --exact < /dev/null > log.txt 2>&1 || true
+          e=$(date +%s)
+          { echo "${{ matrix.h }} $((e-s)) s"; grep -E '^VERIFICATION|Status: (FAIL|UNSAT|UNREACH)|Failed Checks|unwinding' log.txt | sort | uniq -c | head; } | tee "$GITHUB_STEP_SUMMARY"
+          echo "RESULT ${{ matrix.h }} $((e-s)) $(grep -E '^VERIFICATION' log.txt | tail -1)"
