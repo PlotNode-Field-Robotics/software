@@ -1318,11 +1318,13 @@ fn veto_and_answers() {
                 card: "REQ-T-0009.a".into(),
                 situation: sha256_tag(b"REQ-T-0009.a"),
                 choice: NEITHER.into(),
+                note_sha256: None,
             },
             Answer {
                 card: "REQ-T-0009.b".into(),
                 situation: sha256_tag(b"REQ-T-0009.b"),
                 choice: "y".into(),
+                note_sha256: None,
             },
         ]
     );
@@ -1352,6 +1354,7 @@ fn contradiction_check() {
         card: card.into(),
         situation: sit.into(),
         choice: ch.into(),
+        note_sha256: None,
     };
     let all = vec![
         a("c1", "sha256:2", "x"),

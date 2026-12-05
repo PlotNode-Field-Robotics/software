@@ -12,13 +12,15 @@
 //!   verifier ([`super::verify::verify`]) with what the RAM states: kind
 //!   `answer`, scope [`SOFTWARE_SCOPE`], no rule-set fingerprints, and an
 //!   `approves` list equal to the CARD's.
+//! - Notes: a "neither" answer may carry `note-sha256` ([`note_sha256`]),
+//!   the salted hash of the owner's one line; the line stays on the Mac.
 //! - Storage: a signed envelope lives in `approvals/<digest>.approval`
 //!   ([`store_name`]), in the PR-comment form of [`super::card`]; `digest`
 //!   is the CARD's `envelope`, [`envelope_digest`] of the signed bytes.
 
 use super::verify::{Approved, PinnedKeys, Refusal, Want, verify};
 use super::{Envelope, Kind, SOFTWARE_SCOPE, What, phrase};
-use crate::util::{is_hex, is_sha256_tag, sha256_hex};
+use crate::util::{is_hex, is_sha256_tag, sha256_hex, sha256_tag};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -45,6 +47,50 @@ pub struct Answer {
     pub situation: String,
     /// The chosen answer.
     pub choice: String,
+    /// Only on a [`NOTE_CHOICE`] answer, and optional (absent = no field, so
+    /// an envelope without notes keeps its bytes): [`note_sha256`] of the one
+    /// line the owner typed. The line itself stays on the Mac (LORA); the
+    /// signed bytes commit to it, salted with the envelope nonce so a short
+    /// line cannot be guessed from the public file.
+    #[serde(
+        rename = "note-sha256",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub note_sha256: Option<String>,
+}
+
+/// The answer that may carry a note: "none of these, here is what I mean".
+pub const NOTE_CHOICE: &str = crate::quorra::NEITHER;
+/// Longest note line, in characters (printable ASCII only).
+pub const NOTE_MAX: usize = 200;
+/// The domain tag of [`note_sha256`].
+pub const NOTE_FORMAT: &str = "quorra-note/1";
+
+/// A note line the owner may type: 1 to [`NOTE_MAX`] printable ASCII
+/// characters, not blank (nothing a terminal could act on, one line).
+pub fn is_note(s: &str) -> bool {
+    !s.trim().is_empty() && s.len() <= NOTE_MAX && super::is_printable(s)
+}
+
+/// `sha256:` of `quorra-note/1 LF nonce LF card LF note LF`: the note hash
+/// of `note` on `card` in the envelope with `nonce`. Anyone holding the
+/// line (LORA) can recompute it; nobody can guess it from the envelope alone.
+pub fn note_sha256(nonce: &str, card: &str, note: &str) -> String {
+    sha256_tag(format!("{NOTE_FORMAT}\n{nonce}\n{card}\n{note}\n").as_bytes())
+}
+
+/// Does `note` match the note hash on `card` in `e`? False when the card has
+/// no answer or no note hash.
+pub fn note_matches(e: &Envelope, card: &str, note: &str) -> bool {
+    e.what
+        .answers
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .find(|a| a.card == card)
+        .and_then(|a| a.note_sha256.as_deref())
+        == Some(note_sha256(&e.nonce, card, note).as_str())
 }
 
 /// 1 to `max` characters of `[A-Za-z0-9._-]`.
@@ -91,9 +137,14 @@ pub fn validate(answers: &[Answer], approves: &[String]) -> Result<(), String> {
         return Err("what.answers must be sorted by card with no duplicates".into());
     }
     for a in answers {
+        let note_ok = match &a.note_sha256 {
+            None => true,
+            Some(n) => a.choice == NOTE_CHOICE && is_sha256_tag(n),
+        };
         if !is_token(&a.card, TOKEN_MAX)
             || !is_sha256_tag(&a.situation)
             || !is_token(&a.choice, TOKEN_MAX)
+            || !note_ok
         {
             return Err(format!(
                 "bad answer for card {:?}",
@@ -200,6 +251,9 @@ pub fn render(e: &Envelope) -> Result<String, String> {
             "  {}: {}  (situation {})\n",
             a.card, a.choice, a.situation
         ));
+        if let Some(n) = &a.note_sha256 {
+            s.push_str(&format!("    note {n}  (your line is kept on this Mac)\n"));
+        }
     }
     s.push_str(&format!(
         "APPROVES     {} (accepted as one list)\n",
