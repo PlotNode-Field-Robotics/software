@@ -4,6 +4,15 @@
 # more scenarios over a second runner. Nightly QEMU boot smoke runs a Debian arm64 kernel to a shell.
 # YAML because GitHub Actions requires it; the logic is in twin/ (shell, because it only drives
 # docker/qemu). See twin/README.md.
+#
+# D-172: warn-only until stage 5, and logged. Nothing reads this workflow's result (not the judge,
+# not SAILER, not a PR check), so it never blocks a PR; a failed twin or boot smoke is a warning,
+# not a red run. Every run logs its results: one `SPACE-PARANOIDS-RESULT` line per leg and for the
+# boot smoke, the twins' summary.md and the boot tail, in the job log and the step summary (kept
+# with the run, the repository's log retention). The artifacts `arcade-twin-results-<leg>` and
+# `arcade-qemu-results` keep the files for 3 days (lint-workflows rule 6 caps artifacts at 3; a
+# longer store, e.g. a results branch, is a later change). So a body of data from the virtual
+# ARCADE is waiting when the real box arrives. It switches to blocking at stage 5 (a later change).
 name: space paranoids
 
 on:
@@ -134,7 +143,14 @@ jobs:
           BUDGET_KB: "262144"
         run: |
           export BIN_DIR="$RUNNER_TEMP/bin-new" OLD_DIR="$RUNNER_TEMP/bin-old" OUT="$RUNNER_TEMP/twin-out"
-          ./twin/run-twins.sh
+          # D-172: warn-only until stage 5; the exit code is logged (result.txt), not fatal.
+          rc=0
+          ./twin/run-twins.sh || rc=$?
+          mkdir -p "$OUT"
+          echo "leg=$LEG rc=$rc sha=$GITHUB_SHA run=$GITHUB_RUN_ID event=$GITHUB_EVENT_NAME at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$OUT/result.txt"
+          if [ "$rc" -ne 0 ]; then
+            echo "::warning title=SPACE PARANOIDS::twins leg $LEG failed (exit $rc); warn-only until stage 5 (D-172)"
+          fi
 
       - name: Job summary
         if: always()
@@ -150,14 +166,17 @@ jobs:
             mkdir -p "$RUNNER_TEMP/keep/$(basename "$d")"
             cp "$d"/*.res "$d"/*.time "$d"/job.log "$d"/job.rc "$d"/meta "$RUNNER_TEMP/keep/$(basename "$d")/" 2>/dev/null || true
           done
-          cp "$RUNNER_TEMP"/twin-out/summary.md "$RUNNER_TEMP/keep/" 2>/dev/null || true
+          cp "$RUNNER_TEMP"/twin-out/summary.md "$RUNNER_TEMP"/twin-out/result.txt "$RUNNER_TEMP/keep/" 2>/dev/null || true
+          # D-172: the results in the run log too (kept with the run).
+          echo "SPACE-PARANOIDS-RESULT twins $(cat "$RUNNER_TEMP/twin-out/result.txt" 2>/dev/null || echo "leg=${{ matrix.leg }} rc=unknown")" | tee -a "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/twin-out/summary.md" 2>/dev/null || true
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: arcade-twin-results-${{ matrix.leg }}
           path: ${{ runner.temp }}/keep
-          retention-days: 3
+          retention-days: 3 # xtask lint-workflows rule 6 (1..=3); the run log below keeps the results
           if-no-files-found: warn
 
   qemu:
@@ -210,4 +229,18 @@ jobs:
             tail -n 25 "$RUNNER_TEMP/qemu.log" | tr -d '\r'
             echo '```'
           } >>"$GITHUB_STEP_SUMMARY"
-          grep -q ARCADE-QEMU-SMOKE-OK "$RUNNER_TEMP/qemu.log"
+          ok=false; if grep -q ARCADE-QEMU-SMOKE-OK "$RUNNER_TEMP/qemu.log"; then ok=true; fi
+          mkdir -p "$RUNNER_TEMP/qemu-keep"
+          tr -d '\r' < "$RUNNER_TEMP/qemu.log" | tail -n 400 > "$RUNNER_TEMP/qemu-keep/qemu.log"
+          echo "ok=$ok secs=$secs sha=$GITHUB_SHA run=$GITHUB_RUN_ID event=$GITHUB_EVENT_NAME at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$RUNNER_TEMP/qemu-keep/result.txt"
+          echo "SPACE-PARANOIDS-RESULT qemu $(cat "$RUNNER_TEMP/qemu-keep/result.txt")" | tee -a "$GITHUB_STEP_SUMMARY"
+          # D-172: warn-only until stage 5.
+          [ "$ok" = true ] || echo "::warning title=SPACE PARANOIDS::QEMU boot smoke did not reach ARCADE-QEMU-SMOKE-OK; warn-only until stage 5 (D-172)"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: arcade-qemu-results
+          path: ${{ runner.temp }}/qemu-keep
+          retention-days: 3 # xtask lint-workflows rule 6 (1..=3); the run log below keeps the results
+          if-no-files-found: warn
