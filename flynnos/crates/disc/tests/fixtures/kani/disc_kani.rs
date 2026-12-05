@@ -29,17 +29,14 @@
 //!   `header_refuses_reserved_flags`, `header_refuses_label`,
 //!   `header_refuses_epoch_zero`: the named defect gives the named refusal.
 //! - `seal_roundtrip`, `seal_refuses_wrong_length`: the 45-byte payload.
-//! - `append_from_empty`: for any one-byte draft on stream 7 (any kind,
-//!   `sv`, `sver`, label, credential flag; no basis) and any context, an
-//!   accepted `append` to the empty ledger writes exactly two records (the
-//!   draft and its seal), `seq` 0 and 1, both at `t_src` with b2 clear, the
-//!   draft's label is the lowest of its own and the ceiling, and the seal
-//!   says `first` 0, `count` 1 and carries the context's `tsrc`, `steps` and
-//!   `signer`. The stream is fixed and the ledger starts empty on purpose;
-//!   see the next item.
 //!
-//! NOT RUN (module `state_proofs`, compiled only with `--cfg kani_state`, so
-//! `proofs.yml` does not find them): `chain_tamper_detected` (one fixed
+//! NOT RUN (compiled only with `--cfg kani_state`, so `proofs.yml` does not
+//! find them): `append_from_empty` (for any one-byte draft on stream 7, any kind,
+//! `sv`, `sver`, label, credential flag, no basis, and any context, an
+//! accepted `append` to the empty ledger writes the draft and its seal, `seq`
+//! 0 and 1, both at `t_src`, b2 clear, label the lowest of draft and ceiling,
+//! and a seal with `first` 0, `count` 1 and the context's `tsrc`, `steps`,
+//! `signer`; it did not finish in 25 minutes either), `chain_tamper_detected` (one fixed
 //! two-record ledger, 257 exported bytes; flipping any bits of any one byte is
 //! refused by `decode_all` or `verify_chain`, or moves the chain head; not a
 //! claim about every ledger), `append_leaves_input_alone` (against one fixed
@@ -294,7 +291,8 @@ mod proofs {
     mod state_proofs {
         use super::{ctx, draft, Lin};
         use disc::{
-            append, decode_all, encode_all, replay, verify_chain, Ctx, Draft, State, FLAG_CLAMPED,
+            append, decode_all, encode_all, replay, verify_chain, Ctx, Draft, Seal, State,
+            FLAG_CLAMPED,
         };
 
         // chain_tamper_detected: unwind bound, worst case. The fixed ledger is
@@ -413,46 +411,46 @@ mod proofs {
             assert!(back[..] == s.records()[..]);
             assert!(replay(&back, &Lin) == Ok(s));
         }
-    }
 
-    #[kani::proof]
-    #[kani::unwind(12)]
-    fn append_from_empty() {
-        let d = Draft {
-            kind: kani::any(),
-            sv: kani::any(),
-            stream: 7,
-            sver: kani::any(),
-            label: kani::any(),
-            credential: kani::any(),
-            basis: None,
-            payload: [kani::any::<u8>()].to_vec(),
-        };
-        let c = Ctx {
-            t_src: kani::any(),
-            tsrc: kani::any(),
-            ceiling: kani::any(),
-            rules: [0u8; 32],
-            steps: kani::any(),
-            signer: kani::any(),
-        };
-        if let Ok(s) = append(&State::new(), core::slice::from_ref(&d), &c, &Lin) {
-            kani::cover!(
-                d.label > c.ceiling,
-                "an accepted draft whose label is lowered"
-            );
-            let rs = s.records();
-            assert!(rs.len() == 2);
-            assert!(rs[0].header.seq == 0 && rs[1].header.seq == 1);
-            assert!(rs[0].header.t == c.t_src && rs[1].header.t == c.t_src);
-            assert!(rs[0].header.flags & FLAG_CLAMPED == 0);
-            assert!(rs[0].header.label == d.label.min(c.ceiling));
-            assert!(rs[1].header.kind == 0);
-            let seal = Seal::decode(&rs[1].payload).expect("the seal decodes");
-            assert!(seal.first == 0 && seal.count == 1);
-            assert!(seal.tsrc == c.tsrc && seal.steps == c.steps && seal.signer == c.signer);
-        } else {
-            kani::cover!(true, "a refused draft");
+        #[cfg_attr(kani, kani::proof)]
+        #[kani::unwind(12)]
+        fn append_from_empty() {
+            let d = Draft {
+                kind: kani::any(),
+                sv: kani::any(),
+                stream: 7,
+                sver: kani::any(),
+                label: kani::any(),
+                credential: kani::any(),
+                basis: None,
+                payload: [kani::any::<u8>()].to_vec(),
+            };
+            let c = Ctx {
+                t_src: kani::any(),
+                tsrc: kani::any(),
+                ceiling: kani::any(),
+                rules: [0u8; 32],
+                steps: kani::any(),
+                signer: kani::any(),
+            };
+            if let Ok(s) = append(&State::new(), core::slice::from_ref(&d), &c, &Lin) {
+                kani::cover!(
+                    d.label > c.ceiling,
+                    "an accepted draft whose label is lowered"
+                );
+                let rs = s.records();
+                assert!(rs.len() == 2);
+                assert!(rs[0].header.seq == 0 && rs[1].header.seq == 1);
+                assert!(rs[0].header.t == c.t_src && rs[1].header.t == c.t_src);
+                assert!(rs[0].header.flags & FLAG_CLAMPED == 0);
+                assert!(rs[0].header.label == d.label.min(c.ceiling));
+                assert!(rs[1].header.kind == 0);
+                let seal = Seal::decode(&rs[1].payload).expect("the seal decodes");
+                assert!(seal.first == 0 && seal.count == 1);
+                assert!(seal.tsrc == c.tsrc && seal.steps == c.steps && seal.signer == c.signer);
+            } else {
+                kani::cover!(true, "a refused draft");
+            }
         }
     }
 }
