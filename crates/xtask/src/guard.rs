@@ -151,6 +151,19 @@ pub fn rinzler_fresh_or_carded(
     fresh_or_carded(&RINZLER_NIGHT, fresh, guard, head)
 }
 
+/// D-171 #2: the RINZLER night is warn-only at first. rinzler-fresh's verdict
+/// (after the card rule) never blocks: a block becomes a warning line and a
+/// pass; a pass is printed as it is.
+pub fn night_warn_only(verdict: Result<String, String>) -> String {
+    match verdict {
+        Ok(line) => line,
+        Err(e) => format!(
+            "::warning title=xtask rinzler-fresh::D-171: warn-only, not blocking: {}\nrinzler-fresh: warn-only (D-171), not blocking",
+            e.replace(['\n', '\r'], " ")
+        ),
+    }
+}
+
 /// A nightly run on main whose red or stale marker blocks every PR unless
 /// a valid FLYNN card covers exactly the PR head.
 pub struct Night {
@@ -502,6 +515,22 @@ pub fn check_env_approval(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn night_warn_only_turns_a_block_into_a_warning() {
+        assert_eq!(
+            night_warn_only(Ok("rinzler-fresh: green".into())),
+            "rinzler-fresh: green"
+        );
+        assert_eq!(
+            night_warn_only(Err("rinzler-stale: red\nmore".into())),
+            "::warning title=xtask rinzler-fresh::D-171: warn-only, not blocking: rinzler-stale: red more\nrinzler-fresh: warn-only (D-171), not blocking"
+        );
+        assert_eq!(
+            night_warn_only(Err("a\rb".into())),
+            "::warning title=xtask rinzler-fresh::D-171: warn-only, not blocking: a b\nrinzler-fresh: warn-only (D-171), not blocking"
+        );
+    }
     use flynn::manifest::Manifest;
     use flynn_testkit::{TestKey, git, tempdir};
     use serde_json::json;

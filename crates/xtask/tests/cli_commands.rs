@@ -701,6 +701,31 @@ fn zoo_diff_hands_the_rinzler_api_dir_and_now_to_the_behavioural_check() {
     assert_error(&o, "zoo-diff", "no RINZLER API data given");
 }
 
+/// D-171 #2: `rinzler-fresh --warn-only` (the judge's mode) turns a red or
+/// stale night into a warning and exits 0.
+#[test]
+fn rinzler_fresh_warn_only_never_blocks() {
+    let d = temp("warn-only");
+    std::fs::create_dir_all(d.join("api")).unwrap();
+    let o = xtask(&[
+        "rinzler-fresh",
+        "--rinzler-api",
+        &p(&d, "api"),
+        "--git-dir",
+        &p(&d, "no-such.git"),
+        "--rev",
+        SHA,
+        "--now",
+        "1796119200",
+        "--warn-only",
+    ]);
+    assert_eq!(o.code, Some(0), "{}{}", o.stdout, o.stderr);
+    assert_eq!(
+        o.stdout,
+        "::warning title=xtask rinzler-fresh::D-171: warn-only, not blocking: rinzler-stale: the RINZLER night shift on main: no run list (runs.json); failing closed\nrinzler-fresh: warn-only (D-171), not blocking\n"
+    );
+}
+
 /// D-171: `zoo-diff --night` (the judge's mode) passes a judge-path PR
 /// without RINZLER API data, and takes none.
 #[test]

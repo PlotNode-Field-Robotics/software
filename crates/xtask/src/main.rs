@@ -62,7 +62,7 @@ const USAGE: &str = "usage: xtask <command> [options]
                  rinzler-pr-marker, API data in DIR), else rule zoo-diff-not-run. Without
                  --pr-rev, the judge-guard fetch ref refs/remotes/guard-target is the PR;
                  without --night or --rinzler-api, judge-path PRs are blocked)
-  rinzler-fresh --rinzler-api DIR --git-dir DIR --rev MAIN_SHA --now UNIX [--guard GUARD.json --head SHA]
+  rinzler-fresh --rinzler-api DIR --git-dir DIR --rev MAIN_SHA --now UNIX [--guard GUARD.json --head SHA] [--warn-only]
                 (D-035 B, night shift: the newest completed RINZLER run on main, from API
                  data in DIR, is not red, and one completed within 7 days; rule
                  rinzler-stale. D-087: with
@@ -304,6 +304,7 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
         "check-tests" => &["no-mutants"],
         "sealed-run" | "mutants-run" | "mutants-lock" => &["product"],
         "zoo-diff" => &["night"],
+        "rinzler-fresh" => &["warn-only"],
         "mutants-anchor" | "mutants-nightly" => &["full"],
         _ => &[],
     };
@@ -739,10 +740,13 @@ fn run(cmd: &str, raw: &[String]) -> Result<(), Fail> {
             // D-087: guard-check's verdict for this head (same job).
             let guard = a.opts.get("guard").map(|f| read_json(f)).transpose()?;
             let head = a.opts.get("head").map(String::as_str).unwrap_or("");
-            println!(
-                "{}",
-                guard::rinzler_fresh_or_carded(ok, guard.as_ref(), head)?
-            );
+            let verdict = guard::rinzler_fresh_or_carded(ok, guard.as_ref(), head);
+            // D-171 #2: the RINZLER night is warn-only at first (the judge's mode).
+            if a.flags.iter().any(|f| f == "warn-only") {
+                println!("{}", guard::night_warn_only(verdict));
+            } else {
+                println!("{}", verdict?);
+            }
         }
         "mutants-fresh" => {
             usage(a.only(

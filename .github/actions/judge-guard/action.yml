@@ -15,7 +15,8 @@
 #     checks (`xtask rinzler-fresh`, `xtask mutants-fresh`): none completed
 #     for 7 days blocks (dead-man); else the newest decides: green passes
 #     however old, a succeeded run whose marker expired passes with a
-#     notice, red RINZLER blocks at once, red mutation blocks only once the
+#     notice, red RINZLER only warns (D-171 #2, `--warn-only`; was: blocks
+#     at once), red mutation blocks only once the
 #     reds since the last green fall on 3 distinct UTC dates. This step only
 #     downloads API data (fetch-markers.sh); crates/flynn/src/rinzler.rs
 #     decides.
@@ -163,8 +164,10 @@ runs:
         fi
         # D-087: a valid FLYNN card for this exact head lets a red or stale
         # nightly pass (with a warning); unsigned PRs stay blocked.
+        # D-171 #2: the RINZLER night is warn-only at first (--warn-only:
+        # a red or stale night is a warning, never a block).
         "$J/xtask" rinzler-fresh --rinzler-api "$RN" --git-dir .git --rev "$MIRACLE_AT" --now "$NOW" \
-          --guard "$W/guard.json" --head "$EXPECTED_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+          --guard "$W/guard.json" --head "$EXPECTED_SHA" --warn-only | tee -a "$GITHUB_STEP_SUMMARY"
         # D-115: no mutation testing per PR, so the nightly mutants run on
         # main must be fresh and green; the same card rule (D-087).
         "$J/xtask" mutants-fresh --mutants-api "$MN" --git-dir .git --rev "$MIRACLE_AT" --now "$NOW" \

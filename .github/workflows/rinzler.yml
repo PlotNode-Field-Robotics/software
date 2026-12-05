@@ -23,18 +23,19 @@
 #     "true". The zoo itself is guarded by day: the judge's `xtask zoo-diff`
 #     keeps zoo/ append-only (entries and setups never edited or dropped);
 #   - scoreboard: any entry its expected check lets through is a GRID BUG
-#     and fails the run with an R7 message (D-146: a red night stops PRs
-#     without a card at once; D-087: a card passes);
+#     and fails the run with an R7 message (a red night; D-171 #2: the
+#     judge only warns on it at first, `xtask rinzler-fresh --warn-only`);
 #   - last-run marker `rinzler-last-run` (last-run.json: sha, run id, run
 #     attempt, event, ref, finished_at, score, ok), kept 3 days, written even
 #     when the steps above fail (the run then fails too); uploaded only by a
 #     run on refs/heads/main.
 #
 # The judge (D-035 B, review-2 J-12.a; crates/flynn/src/rinzler.rs,
-# .github/actions/judge-guard) blocks every PR without a card when the
-# newest completed run of this workflow on main (push, schedule or dispatch;
-# cancelled runs skipped) is red, or none completed for 7 days (`xtask
-# rinzler-fresh`, D-146). Pending or old runs never block. D-171: a PR that
+# .github/actions/judge-guard) reads the newest completed run of this
+# workflow on main (push, schedule or dispatch; cancelled runs skipped):
+# red, or none completed for 7 days, is `rinzler-stale` (D-146). D-171 #2:
+# warn-only at first (`xtask rinzler-fresh --warn-only`), so it never
+# blocks a PR; a later decision may make it block uncarded PRs again. D-171: a PR that
 # changes judge paths needs no RINZLER run of its own; it needs the FLYNN
 # card, and the next night compares the judge before and after it.
 #

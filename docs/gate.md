@@ -1268,8 +1268,11 @@ escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge'
     diff is a warning and a summary entry, never a red run or a red marker.
     A later decision may make it block. The scoreboard still decides: an
     entry the tip's judge lets through (or a runner error) makes the night
-    red, which stops PRs without a card at once (D-146); a card passes it
-    (D-087). A judge weakened by day shows up there.
+    red. A judge weakened by day shows up there. D-171 #2 makes the
+    whole night warn-only at first: the judge runs `xtask rinzler-fresh
+    --warn-only`, so a red or stale RINZLER night (or a missing one) is a
+    warning on the summary and never blocks a PR; a later decision may
+    make it block uncarded PRs again.
   - One shared queue: all three RINZLER workflows use the concurrency group
     `rinzler-queue` (`cancel-in-progress: false`, `queue: max`), so one
     RINZLER run at a time (at most 3 jobs, under the ~10 cap of D-017 Q8)
