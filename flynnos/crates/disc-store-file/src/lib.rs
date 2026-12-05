@@ -1,4 +1,4 @@
-//! DISC storage behind one [`Store`] trait (D-024, stage 3 slice S2).
+//! DISC storage behind the core's [`disc::Store`] trait (D-024, stage 3 slice S2).
 //!
 //! The store keeps opaque byte records in order. A record's number (`seq`) is
 //! its position: the first record ever appended is 0, then 1, with no gaps.
@@ -10,10 +10,8 @@
 //! [`FileStore`] (one append-only file). The SQLite store comes in stage 4
 //! and implements the same trait; nothing in the trait is file-shaped.
 //!
-//! SEAM: the S1 core (`wip/s18-disc-core`) defines DISC's own `Store` trait
-//! (plan section 2: `append_batch` / `read` / `head` / `seal_by_idem` /
-//! `blob`). This is the byte-level base it sits on. When S1 lands, either
-//! this trait becomes S1's `Store`, or S1's trait is implemented over this one.
+//! Both implement the core's byte-level [`disc::Store`] (`len`, `read`,
+//! `append_batch`, `sync`) with `Error = StoreError`.
 //!
 //! # File format (version 1, all integers big-endian)
 //!
@@ -46,14 +44,16 @@
 //! [`Recovery::TruncateTornTail`] cuts the file back to the last whole frame.
 //! A bad frame with more data after it is [`StoreError::Corrupt`]: that is
 //! damage, not a torn write, and it is never repaired automatically. Caveat
-//! for truncation: damage to the length field of the very last frame looks
-//! like a torn tail, and truncating would drop that frame; use `Refuse` and
-//! look first when that matters.
+//! for truncation: any damage to the very last frame (its length field, or a
+//! bad CRC on an otherwise whole frame) looks like a torn tail, so truncating
+//! drops that whole frame, a batch that may have been written fully; use
+//! `Refuse` and look first when that matters.
 //!
 //! One writer at a time: there is no file lock here (TRON holds the lock, D-024).
 
 #![forbid(unsafe_code)]
 
+use disc::Store;
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
@@ -110,27 +110,6 @@ impl From<io::Error> for StoreError {
     }
 }
 
-/// Append-only storage of opaque records, numbered from 0 without gaps.
-pub trait Store {
-    /// Append `records` as one all-or-nothing batch. Returns the `seq` of the
-    /// first record (the rest follow in order). An empty batch is refused.
-    fn append_batch(&mut self, records: &[&[u8]]) -> Result<u64, StoreError>;
-
-    /// The record at `seq`, or `None` when there is none yet.
-    fn read(&self, seq: u64) -> Result<Option<Vec<u8>>, StoreError>;
-
-    /// How many records are stored (the next `seq` to be assigned).
-    fn len(&self) -> u64;
-
-    /// True when no record is stored.
-    fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// Make everything appended so far durable.
-    fn sync(&mut self) -> Result<(), StoreError>;
-}
-
 /// An in-memory [`Store`] for tests.
 #[derive(Clone, Debug, Default)]
 pub struct MemStore {
@@ -145,13 +124,14 @@ impl MemStore {
 }
 
 impl Store for MemStore {
-    fn append_batch(&mut self, records: &[&[u8]]) -> Result<u64, StoreError> {
+    type Error = StoreError;
+
+    fn append_batch(&mut self, records: &[Vec<u8>]) -> Result<(), StoreError> {
         if records.is_empty() {
             return Err(StoreError::EmptyBatch);
         }
-        let first = self.records.len() as u64;
-        self.records.extend(records.iter().map(|r| r.to_vec()));
-        Ok(first)
+        self.records.extend(records.iter().cloned());
+        Ok(())
     }
 
     fn read(&self, seq: u64) -> Result<Option<Vec<u8>>, StoreError> {
@@ -161,8 +141,8 @@ impl Store for MemStore {
             .cloned())
     }
 
-    fn len(&self) -> u64 {
-        self.records.len() as u64
+    fn len(&self) -> Result<u64, StoreError> {
+        Ok(self.records.len() as u64)
     }
 
     fn sync(&mut self) -> Result<(), StoreError> {
@@ -317,11 +297,14 @@ impl FileStore {
                 let len =
                     u32::from_be_bytes([len_bytes[0], len_bytes[1], len_bytes[2], len_bytes[3]]);
                 let start = at + 4;
-                if start + len as usize > body.len() {
+                let Some(stop) = start.checked_add(len as usize) else {
+                    return Err(corrupt);
+                };
+                if stop > body.len() {
                     return Err(corrupt);
                 }
                 index.push((pos + FRAME_HEADER + start as u64, len));
-                at = start + len as usize;
+                at = stop;
             }
             if at != body.len() {
                 return Err(corrupt);
@@ -335,7 +318,9 @@ impl FileStore {
 }
 
 impl Store for FileStore {
-    fn append_batch(&mut self, records: &[&[u8]]) -> Result<u64, StoreError> {
+    type Error = StoreError;
+
+    fn append_batch(&mut self, records: &[Vec<u8>]) -> Result<(), StoreError> {
         if self.poisoned {
             return Err(StoreError::Poisoned);
         }
@@ -371,12 +356,11 @@ impl Store for FileStore {
             self.poisoned = true;
             return Err(e.into());
         }
-        let first = self.index.len() as u64;
         let base = self.end + FRAME_HEADER;
         self.index
             .extend(spans.into_iter().map(|(off, len)| (base + off, len)));
         self.end += frame.len() as u64;
-        Ok(first)
+        Ok(())
     }
 
     fn read(&self, seq: u64) -> Result<Option<Vec<u8>>, StoreError> {
@@ -390,8 +374,8 @@ impl Store for FileStore {
         Ok(Some(buf))
     }
 
-    fn len(&self) -> u64 {
-        self.index.len() as u64
+    fn len(&self) -> Result<u64, StoreError> {
+        Ok(self.index.len() as u64)
     }
 
     fn sync(&mut self) -> Result<(), StoreError> {

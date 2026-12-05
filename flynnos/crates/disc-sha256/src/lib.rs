@@ -7,10 +7,9 @@
 //! own `lora::sha256`, which is a second, independent implementation
 //! (RT-16.b). The two crates share vectors, never code.
 //!
-//! SEAM: the S1 core (`wip/s18-disc-core`) owns the real `Digest` trait.
-//! The trait below is a minimal local stand-in with the same shape (bytes in,
-//! 32 bytes out). When S1 lands, delete it and implement S1's trait for
-//! [`Sha256Digest`] instead.
+//! [`Sha256Digest`] implements the core's [`disc::Digest`]: it hashes the
+//! concatenation of the parts by streaming them through [`Sha256`], so no
+//! buffer is built.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -30,20 +29,17 @@ const H0: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
-/// A hash that turns bytes into 32 bytes (a minimal local stand-in for the
-/// S1 core's `Digest` trait; see the SEAM note at the top of this file).
-pub trait Digest {
-    /// The 32-byte digest of `data`.
-    fn digest(&self, data: &[u8]) -> [u8; 32];
-}
-
 /// The shipped digest: SHA-256.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Sha256Digest;
 
-impl Digest for Sha256Digest {
-    fn digest(&self, data: &[u8]) -> [u8; 32] {
-        sha256(data)
+impl disc::Digest for Sha256Digest {
+    fn digest(&self, parts: &[&[u8]]) -> [u8; 32] {
+        let mut h = Sha256::new();
+        for part in parts {
+            h.update(part);
+        }
+        h.finalize()
     }
 }
 
