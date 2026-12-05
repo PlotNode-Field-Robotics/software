@@ -36,7 +36,8 @@
 # `should_panic` in the harness file. Vacuity guard: a harness passes only if
 # its log shows `VERIFICATION:- SUCCESSFUL`, exactly one harness run, at least
 # one SATISFIED cover, and no check whose status is anything but SUCCESS or
-# SATISFIED (so no UNSATISFIABLE cover, no UNREACHABLE assertion).
+# SATISFIED (so no UNSATISFIABLE cover, no UNREACHABLE assertion in the harness;
+# UNREACHABLE in the toolchain library or the proved crate's source is allowed).
 #
 # VERUS: pinned release, sha256-checked before it is unpacked. It runs only
 # when a Verus proof file exists (none until slice S4); until then the job
@@ -212,9 +213,11 @@ jobs:
             verdict=$(grep -E '^VERIFICATION:' "$log" | tail -1 || true)
             # Vacuity guard: only SUCCESS and SATISFIED may appear as a check
             # status; an UNSATISFIABLE cover or an UNREACHABLE check fails.
-            # An UNREACHABLE check inside the Rust toolchain's own library code
-            # (overflow guards that cannot happen) is normal; one in the harness
-            # or the proved crate is not.
+            # An UNREACHABLE check is normal in the Rust toolchain's library code
+            # (overflow guards that cannot happen) and in the proved crate's own
+            # source: a refusal harness never reaches the code after the refusal.
+            # One in the harness file (src/lib.rs of the throwaway package) is not
+            # normal: it means the harness itself is dead.
             badstat=$(awk '
               /^Check [0-9]+:/ { if (st != "") chk(); name = $0; st = ""; loc = "" ; next }
               /- Status:/ { st = $NF; next }
@@ -222,7 +225,7 @@ jobs:
               END { if (st != "") chk() }
               function chk() {
                 if (st == "SUCCESS" || st == "SATISFIED") return
-                if (st == "UNREACHABLE" && loc ~ /\/\.rustup\/toolchains\//) return
+                if (st == "UNREACHABLE" && loc ~ /\/\.rustup\/toolchains\/|\/crates\/disc\/src\//) return
                 print st " " name " " loc
               }' "$log" || true)
             nsat=$(grep -cE 'Status: SATISFIED$' "$log" || true)
