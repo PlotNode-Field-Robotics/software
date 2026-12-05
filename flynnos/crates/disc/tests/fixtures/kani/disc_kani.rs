@@ -388,8 +388,8 @@ mod proofs {
 
     // ---- EXPERIMENT (temporary) ----
     #[kani::proof]
-    #[kani::unwind(40)]
-    fn q1_clean() {
+    #[kani::unwind(34)]
+    fn r1_clean34() {
         let s = append(&State::new(), &[draft(1, b"hi")], &ctx(1000), &Lin).expect("append");
         let bytes = encode_all(s.records()).expect("encode");
         let rs = decode_all(&bytes).expect("decode");
@@ -397,9 +397,26 @@ mod proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(40)]
-    fn q4_append_only() {
+    #[kani::unwind(14)]
+    fn r2_append14() {
         let s = append(&State::new(), &[draft(1, b"hi")], &ctx(kani::any()), &Lin).expect("append");
         assert!(s.records().len() == 2);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn r3_append34() {
+        let s = append(&State::new(), &[draft(1, b"hi")], &ctx(kani::any()), &Lin).expect("append");
+        assert!(s.records().len() == 2);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn r4_empty34() {
+        let s = State::new();
+        let r = append(&s, &[], &ctx(1), &Lin);
+        assert!(r.is_err());
+        let c = s.clone();
+        assert!(c == s);
     }
 }
