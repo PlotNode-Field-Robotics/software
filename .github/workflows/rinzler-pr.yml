@@ -1,10 +1,17 @@
 # RINZLER for a PR that changes the judge (D-035 B, review-2 J-12.a and P4).
 #
-# Dispatched on main only, by the bot or the owner, for one open PR head:
+# D-171: a diagnostic only. The judge no longer reads its marker (no RINZLER
+# run by day; judge-path PRs need the FLYNN card, and the night run compares
+# main's judge before and after each merge, rinzler.yml). It stays so the
+# owner can test a judge change before signing, and so a later decision can
+# bring the per-PR rule back (`xtask zoo-diff` without --night).
+#
+# Dispatched on main only, by the owner, for one open PR head:
 #   gh workflow run rinzler-pr.yml --ref main -f pr_sha=<PR head sha>
 # It runs the zoo (main's zoo/) twice and writes the artifact
-# `rinzler-pr-marker` that the judge's zoo-diff needs for a PR that changes
-# judge paths (crates/flynn/src/rinzler.rs, .github/actions/judge-guard).
+# `rinzler-pr-marker` (what `xtask zoo-diff` without --night checks;
+# crates/flynn/src/rinzler.rs). It waits in RINZLER's one shared queue
+# (concurrency group `rinzler-queue`, D-171), behind any night run.
 #
 # Jobs:
 #   validate  (trusted) pr_sha is a full sha and the head of an open PR into
@@ -63,9 +70,11 @@ defaults:
   run:
     shell: bash # -eo pipefail
 
+# D-171: RINZLER's one shared queue (rinzler.yml has the details).
 concurrency:
-  group: rinzler-pr-${{ inputs.pr_sha }}
-  cancel-in-progress: true
+  group: rinzler-queue
+  cancel-in-progress: false
+  queue: max
 
 jobs:
   validate:

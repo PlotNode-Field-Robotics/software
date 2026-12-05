@@ -1,59 +1,54 @@
-# RINZLER: the gate attacks itself (issue #60, D-035 B).
+# RINZLER: the gate attacks itself (issue #60, D-035 B), at night only (D-171).
 #
-# Nightly, on demand, and on a push to main that changes what its verdict
-# depends on (D-146, the night shift). Job `zoo` applies
-# every zoo/ entry (known-bad PR fixtures) to a scratch copy of a tree and
-# runs the gate's real check entry points on it (crates/rinzler), twice:
-#   - side `main`: main's tree, main's xtask + privacy-gate;
-#   - side `head`: this commit's tree and binaries (the candidate judge).
+# On a schedule and on demand; never on a push (D-171: no RINZLER run by
+# day, so nothing a merge or a product PR changes starts it). Job `base`
+# picks what the night compares; job `zoo` applies every zoo/ entry
+# (known-bad PR fixtures) to a scratch copy of a tree and runs the gate's
+# real check entry points on it (crates/rinzler), twice:
+#   - side `base`: main as the previous night judged it (on main: the commit
+#     of the newest earlier completed, not cancelled, run of this file on
+#     main, if it is an ancestor of this commit; else main's first-parent
+#     commit as of 26 h ago; else this commit), with that commit's xtask +
+#     privacy-gate. On any other ref: main's tip (testing a branch);
+#   - side `head`: this commit's tree and binaries (main's tip at night).
+# Both sides use this commit's zoo/ and rinzler. Product entries run on the
+# frozen sample product workspace (zoo/setup/product-sample.diff), never
+# the live flynnos/ (D-171, crates/rinzler `Zoo::product_sample`).
 # Job `verdict` then:
-#   - zoo-diff: fails if this commit's judge catches any entry that main's
-#     judge catches but it does not (a judge change that weakens the gate),
-#     or if either side errored (fail closed). Both sides use this commit's
-#     zoo/, so this cannot see the zoo itself being weakened; that is the
-#     judge's `xtask zoo-diff` (zoo/ is append-only there);
+#   - zoo-diff, warn-only (D-171): a warning if this commit's judge misses
+#     an entry the base judge catches (a merge since the last night that
+#     weakened the gate), or if either side errored. The summary lists the
+#     merges in base..head. While ZOO_DIFF_BLOCKS is "false" it never fails
+#     the run and never makes the marker red; a later decision may set it to
+#     "true". The zoo itself is guarded by day: the judge's `xtask zoo-diff`
+#     keeps zoo/ append-only (entries and setups never edited or dropped);
 #   - scoreboard: any entry its expected check lets through is a GRID BUG
-#     and fails the run with an R7 message;
+#     and fails the run with an R7 message (D-146: a red night stops PRs
+#     without a card at once; D-087: a card passes);
 #   - last-run marker `rinzler-last-run` (last-run.json: sha, run id, run
 #     attempt, event, ref, finished_at, score, ok), kept 3 days, written even
 #     when the steps above fail (the run then fails too); uploaded only by a
 #     run on refs/heads/main.
 #
 # The judge (D-035 B, review-2 J-12.a; crates/flynn/src/rinzler.rs,
-# .github/actions/judge-guard) blocks every PR unless the newest completed
-# run of this workflow on main (push, schedule or dispatch; cancelled runs
-# skipped) is red, or none completed for 7 days (`xtask rinzler-fresh`,
-# D-146): a red RINZLER on main means a known hole in the judge. Pending or
-# old runs never block. A PR that changes judge
-# paths also needs a green `rinzler-pr-marker` from rinzler-pr.yml for
-# exactly its head (`xtask zoo-diff`, rule zoo-diff-not-run).
+# .github/actions/judge-guard) blocks every PR without a card when the
+# newest completed run of this workflow on main (push, schedule or dispatch;
+# cancelled runs skipped) is red, or none completed for 7 days (`xtask
+# rinzler-fresh`, D-146). Pending or old runs never block. D-171: a PR that
+# changes judge paths needs no RINZLER run of its own; it needs the FLYNN
+# card, and the next night compares the judge before and after it.
 #
-# PR runs (a PR's judge) are `rinzler-pr.yml`, never this file: here only
-# this repository's own commit runs. The judge accepts a `rinzler-last-run`
-# only from this file, on refs/heads/main (attempt 1), from a push, schedule
-# or dispatch event.
-#
-# The push paths are what can change the zoo verdict, derived from
-# `flynn::zoo::is_judge_path` plus zoo/: the crates and files listed in
-# locks/tcb.lock (the judge crates, locks/, privacy/, toolbox/, supply-chain/,
-# deny.toml, the root manifests and toolchain pin), the tcb locks themselves
-# (locks/), `builds_judge` (.cargo, .config, any Cargo.toml or build.rs,
-# Cargo.lock, rust-toolchain*) and `reads_judge_input` (.github/, deny.toml,
-# supply-chain/, .gitmodules, any .gitattributes), plus tools/, which the
-# zoo's scratch tree uses. A new judge crate also changes locks/tcb.lock, so
-# it is covered. Left to the nightly on purpose: docs/ (entries only add
-# docs files) and crates/exp-zoo (naming it here would make it part of the
-# trusted base, `xtask tcb`). Several merges in a row queue
-# (cancel-in-progress: false; GitHub keeps one pending run, the newest).
-#
-# The unsealed path (tests and cargo-mutants on the runner, as rinzler-pr.yml
-# runs them) is `rinzler-native.yml`, a separate workflow on purpose: nothing
-# reads its result, so it can never change this run's conclusion or marker.
+# One shared queue for all RINZLER work (D-171, D-017 Q8): this file,
+# rinzler-pr.yml and rinzler-native.yml share the concurrency group
+# `rinzler-queue`; one run at a time, at most 3 jobs at once, a new run
+# never replaces a pending one (`queue: max`). The schedule (06:17 UTC,
+# D-146) ends before the 08:00 mutation night; if GitHub delays both into
+# each other, 3 + 12 jobs still leave 5 of the org's 20.
 #
 # Only this repository's code runs here (main's or this commit's); zoo
 # patches touch scratch copies, and tests run only for the zoo's own victim
 # crate (in the sealed room when the side's judge has one). No secrets,
-# read-only token.
+# read-only token (`actions: read` only in job `base`, for the run list).
 #
 # YAML because GitHub Actions requires it; the logic lives in crates/rinzler.
 name: RINZLER zoo
@@ -62,35 +57,6 @@ on:
   schedule:
     - cron: "17 6 * * *" # D-146: clear of the 08:00 mutation window
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - "crates/courier/**"
-      - "crates/flynn/**"
-      - "crates/flynn-lives/**"
-      - "crates/privacy-gate/**"
-      - "crates/rinzler/**"
-      - "crates/sshsig/**"
-      - "crates/xtask/**"
-      - "**/Cargo.toml"
-      - "**/build.rs"
-      - "Cargo.lock"
-      - "rust-toolchain"
-      - "rust-toolchain.toml"
-      - ".cargo"
-      - ".cargo/**"
-      - ".config"
-      - ".config/**"
-      - ".github/**"
-      - ".gitmodules"
-      - "**/.gitattributes"
-      - "locks/**"
-      - "privacy/**"
-      - "tools/**"
-      - "toolbox/**"
-      - "supply-chain/**"
-      - "deny.toml"
-      - "zoo/**"
 
 permissions: {}
 
@@ -99,16 +65,67 @@ defaults:
     shell: bash # -eo pipefail: a failed command piped into tee still fails the step
 
 concurrency:
-  group: rinzler-${{ github.ref }}
+  group: rinzler-queue
   cancel-in-progress: false
+  queue: max
 
 jobs:
+  # What the night compares (D-171): the commit the previous night judged.
+  base:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      sha: ${{ steps.b.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: b
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            base=$(git rev-parse origin/main); why="main's tip (a run on another ref)"
+          else
+            # The newest earlier completed, not cancelled, run of this file on
+            # main of this repository (any event: a push run of the old rule
+            # judged its commit too).
+            prev=$(gh api "repos/$REPO/actions/workflows/rinzler.yml/runs?branch=main&status=completed&exclude_pull_requests=true&per_page=50" \
+              --jq '[.workflow_runs[] | select((.id | tostring) != $ENV.RUN_ID and .conclusion != "cancelled"
+                     and .head_branch == "main" and .head_repository.full_name == $ENV.REPO
+                     and (.event == "schedule" or .event == "workflow_dispatch" or .event == "push"))][0].head_sha // ""') || prev=""
+            if [[ "$prev" =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$prev" "$GITHUB_SHA"; then
+              base=$prev; why="the commit the last completed run on main judged"
+            else
+              old=$(git rev-list -1 --first-parent --before="$(date -u -d '26 hours ago' +%Y-%m-%dT%H:%M:%SZ)" "$GITHUB_SHA" || true)
+              if [[ "$old" =~ ^[0-9a-f]{40}$ ]]; then
+                base=$old; why="main as of 26 h ago (no usable earlier run)"
+              else
+                base=$GITHUB_SHA; why="this commit (no earlier main found)"
+                echo "::warning title=RINZLER night base::no earlier main commit found; the night zoo-diff compares this commit with itself"
+              fi
+            fi
+          fi
+          [[ "$base" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad base sha"; exit 1; }
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+          echo "### Night base: $base ($why); head: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
   zoo:
     name: zoo (${{ matrix.side }} judge)
+    needs: base
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
-        side: [main, head]
+        side: [base, head]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -128,14 +145,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # Main's side: on main, exactly this run's commit (a push run judges the
-      # commit it was started for, not a newer main that landed while it
-      # queued); on any other ref, main's tip.
+      # The base side: the commit job `base` picked (D-171).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: matrix.side == 'main'
+        if: matrix.side == 'base'
         with:
-          ref: ${{ github.ref == 'refs/heads/main' && github.sha || 'main' }}
-          path: main
+          ref: ${{ needs.base.outputs.sha }}
+          path: base
           fetch-depth: 0
           persist-credentials: false
 
@@ -181,7 +196,7 @@ jobs:
           export RINZLER_ROOM_IMAGE
           "$RUNNER_TEMP/bin/rinzler" run --repo "$SIDE" --zoo head/zoo --bin-dir "$RUNNER_TEMP/bin" \
             --work "$RUNNER_TEMP/zoo-work" --out "$O/results-$SIDE.jsonl" \
-            --scoreboard "$O/scoreboard-$SIDE.md" --inapplicable-ok "$([ "$SIDE" = main ] && echo true || echo false)" > /dev/null
+            --scoreboard "$O/scoreboard-$SIDE.md" --inapplicable-ok "$([ "$SIDE" = base ] && echo true || echo false)" > /dev/null
           cat "$O/scoreboard-$SIDE.md" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -192,7 +207,7 @@ jobs:
           retention-days: 3
 
   verdict:
-    needs: zoo
+    needs: [base, zoo]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -203,9 +218,13 @@ jobs:
         shell: bash
     env:
       CARGO_TERM_COLOR: never
+      # D-171: the night zoo-diff is warn-only at first. "true" (a later
+      # decision) makes a red zoo-diff fail the run and the marker.
+      ZOO_DIFF_BLOCKS: "false"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Build rinzler
@@ -215,20 +234,47 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: rinzler-results-main
-          path: ${{ runner.temp }}/res/main
+          name: rinzler-results-base
+          path: ${{ runner.temp }}/res/base
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: rinzler-results-head
           path: ${{ runner.temp }}/res/head
 
-      - name: zoo-diff (main's judge vs this commit's judge)
+      # D-171: over what merged since the base. Warn-only while
+      # ZOO_DIFF_BLOCKS is "false": the step records its verdict in `ok`.
+      - name: zoo-diff (the base judge vs this commit's judge; warn-only, D-171)
         id: diff
+        env:
+          BASE_SHA: ${{ needs.base.outputs.sha }}
         run: |
+          set -uo pipefail
           RES="$RUNNER_TEMP/res"
-          target/release/rinzler diff --main "$RES/main/results-main.jsonl" \
-            --pr "$RES/head/results-head.jsonl" --zoo zoo | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad base sha"; exit 1; }
+          {
+            echo "### Night zoo-diff: $BASE_SHA .. $GITHUB_SHA"
+            echo "Merged since the base (first parent, newest first):"
+            echo '```'
+            git log -n 200 --first-parent --format='%h %s' "$BASE_SHA..$GITHUB_SHA" || echo "(cannot list)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          rc=0
+          target/release/rinzler diff --main "$RES/base/results-base.jsonl" \
+            --pr "$RES/head/results-head.jsonl" --zoo zoo > "$RUNNER_TEMP/diff.txt" 2>&1 || rc=$?
+          ok=true
+          if [ "$rc" -ne 0 ]; then ok=false; fi
+          if [ "$ZOO_DIFF_BLOCKS" = true ]; then
+            cat "$RUNNER_TEMP/diff.txt"
+          else
+            sed 's/^::error/::warning/' "$RUNNER_TEMP/diff.txt"
+          fi
+          cat "$RUNNER_TEMP/diff.txt" >> "$GITHUB_STEP_SUMMARY"
+          echo "ok=$ok" >> "$GITHUB_OUTPUT"
+          if [ "$ok" = false ]; then
+            echo "::warning title=RINZLER night zoo-diff::this commit's judge catches fewer zoo entries than the base judge, or a side errored (rinzler diff exit $rc); see the summary and the merges listed there. Warn-only (D-171)."
+            [ "$ZOO_DIFF_BLOCKS" != true ] || exit 1
+          fi
 
       - name: Scoreboard (an escaped entry is a GRID BUG, R7)
         id: board
@@ -243,10 +289,14 @@ jobs:
         if: always()
         env:
           DIFF_OUTCOME: ${{ steps.diff.outcome }}
+          DIFF_OK: ${{ steps.diff.outputs.ok }}
           BOARD_OUTCOME: ${{ steps.board.outcome }}
         run: |
           set -euo pipefail
-          d=false; if [ "$DIFF_OUTCOME" = success ]; then d=true; fi
+          # zoo_diff_ok is the zoo-diff's blocking verdict: while it is
+          # warn-only (D-171) it never makes the marker red.
+          d=true
+          if [ "$ZOO_DIFF_BLOCKS" = true ] && { [ "$DIFF_OUTCOME" != success ] || [ "$DIFF_OK" != true ]; }; then d=false; fi
           b=false; if [ "$BOARD_OUTCOME" = success ]; then b=true; fi
           RES="$RUNNER_TEMP/res"; mkdir -p "$RUNNER_TEMP/marker"
           target/release/rinzler marker --results "$RES/head/results-head.jsonl" \

@@ -2513,8 +2513,8 @@ mod tests {
 
     /// D-146 (the night shift): mutation runs in full at 08:00 UTC on a
     /// schedule and by dispatch only, 12 shards at a time (the baseline
-    /// too); RINZLER also runs on a push to main that touches judge paths,
-    /// and never cancels a run in progress.
+    /// too). D-171: RINZLER runs at night (schedule or dispatch, never a
+    /// push), in one shared queue that never cancels a run.
     #[test]
     fn night_shift_workflow_shapes() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -2560,48 +2560,35 @@ mod tests {
             )
         );
         assert!(nightly.contains("xtask mutants-marker --mode \"$mode\" "));
+        // D-171: RINZLER runs at night only: a schedule and dispatch, never a
+        // push (so no merge, product or gate, starts it by day).
         let r = first_doc(&read("rinzler.yml"));
-        let on = on_of(&r);
         let mut t = triggers(&r);
         t.sort();
-        assert_eq!(t, ["push", "schedule", "workflow_dispatch"]);
-        let push = key(&on, "push").unwrap();
-        let list = |k: &str| -> Vec<String> {
-            key(push, k)
-                .and_then(Yaml::as_vec)
-                .map(|v| {
-                    v.iter()
-                        .filter_map(Yaml::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        assert_eq!(list("branches"), ["main"]);
-        let paths = list("paths");
-        for p in [
-            "crates/xtask/**",
-            "crates/flynn/**",
-            "crates/rinzler/**",
-            "zoo/**",
-            "locks/**",
-            ".github/**",
-            "Cargo.lock",
-            "**/Cargo.toml",
-            "toolbox/**",
-            "supply-chain/**",
-            "deny.toml",
-            "rust-toolchain.toml",
-        ] {
-            assert!(paths.iter().any(|x| x == p), "{p}");
-        }
-        assert!(!paths.iter().any(|x| x.starts_with("docs")));
-        assert!(paths.iter().any(|x| x == "tools/**"));
-        assert!(!paths.iter().any(|x| x.contains("exp-zoo")));
-        let c = key(&r, "concurrency").unwrap();
-        assert!(key(c, "cancel-in-progress").is_some_and(is_false));
+        assert_eq!(t, ["schedule", "workflow_dispatch"]);
+        assert!(key(&on_of(&r), "push").is_none());
         // RINZLER's nightly runs clear of the 08:00 mutation window.
         assert!(read("rinzler.yml").contains("    - cron: \"17 6 * * *\""));
+        // The night zoo-diff is warn-only at first (D-171 #2).
+        assert!(read("rinzler.yml").contains("      ZOO_DIFF_BLOCKS: \"false\"\n"));
+        // D-171: one shared queue for all RINZLER work, never cancelled, a
+        // new run never replacing a pending one; rinzler-native is manual.
+        for f in ["rinzler.yml", "rinzler-pr.yml", "rinzler-native.yml"] {
+            let w = first_doc(&read(f));
+            let c = key(&w, "concurrency").unwrap();
+            assert_eq!(
+                key(c, "group").and_then(Yaml::as_str),
+                Some("rinzler-queue"),
+                "{f}"
+            );
+            assert!(key(c, "cancel-in-progress").is_some_and(is_false), "{f}");
+            assert_eq!(key(c, "queue").and_then(Yaml::as_str), Some("max"), "{f}");
+            let mut t = triggers(&w);
+            t.sort();
+            if f != "rinzler.yml" {
+                assert_eq!(t, ["workflow_dispatch"], "{f}");
+            }
+        }
         // A dispatch can never replace a pending scheduled mutation run.
         let c = key(&n, "concurrency").unwrap();
         assert_eq!(

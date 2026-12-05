@@ -913,8 +913,9 @@ on main `rinzler.yml` once, and `mutants-nightly.yml` once with
 green anchor exists a default dispatch also runs full, but only a marker
 that says `mode: full` counts). Under the night shift (D-146) a completed
 run of each, red or green, ends the dead-man block; a red mutation run is
-red night 1 of 3. A PR that changes judge paths also needs a new `rinzler-pr.yml`
-dispatch for its head (format 2).
+red night 1 of 3. (Until D-171, a PR that changed judge paths also needed
+a new `rinzler-pr.yml` dispatch for its head; since D-171 the judge reads no
+per-PR marker.)
 
 **Before the first full night** (S4): the first night has no anchor, so it
 is a full run judged against `locks/mutants-missed.lock` and
@@ -1161,10 +1162,16 @@ escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge'
   verdict in the same job) passes, with a warning on the summary, so the
   robot cannot lock itself shut. Lock keys and markers are never trusted on
   their own say-so.
-- `xtask zoo-diff`: the zoo is append-only (a PR that drops or edits an
-  entry or setup is blocked), new entries match stable rule ids
-  (`expect_rule`; old entries keep `expect_message`, D-037), and a PR that
-  changes judge paths needs a
+- `xtask zoo-diff --night` (the judge's mode since D-171): the zoo is
+  append-only (a PR that drops or edits an entry or setup is blocked), new
+  entries match stable rule ids (`expect_rule`; old entries keep
+  `expect_message`, D-037), and a PR that changes judge paths passes with
+  "behavioural zoo-diff runs at night": no RINZLER run by day; it needs the
+  FLYNN card (it is protected), and the next night compares main's judge
+  before and after it (see "RINZLER at night (D-171)" below). The card's
+  BEHAVIOUR line says the same. Before D-171 (and still `xtask zoo-diff`
+  without `--night`, kept for a later decision), a PR that changes judge
+  paths needed a
   `rinzler-pr-marker` for exactly its head that passes the same checks, from
   `rinzler-pr.yml`, run on a main commit whose `zoo/` is identical to main's
   `zoo/` now (review F9: a marker made before main gained entries never ran
@@ -1227,9 +1234,8 @@ escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge'
   sandbox, so a hostile judge change can still claim catches it would not
   make (a sandbox contains code, it cannot make it honest). The zoo-diff is
   therefore evidence, not proof, for judge changes; those also need a FLYNN
-  card, and a run of the merged judge on main re-checks every entry: on
-  the merge itself when it touches judge paths (push trigger), else that
-  night.
+  card, and a run of the merged judge on main re-checks every entry that
+  night (D-171: no run on the merge itself).
 
   Residual (entry isolation): every entry of one RINZLER run shares one
   runner (or, for the PR side, one sandbox container). rinzler kills each
@@ -1245,6 +1251,34 @@ escapes (scoreboard, R7). Each run writes a marker (`last-run.json`). The judge'
   cargo-mutants on the runner, as rinzler-pr.yml's PR side runs them) is
   shown by `rinzler-native.yml`, information only; entries that attack
   cargo-mutants from inside its own run escape there by design.
+
+  RINZLER at night (D-171; it changes D-127's run on judge-path merges
+  and the per-PR zoo-diff gate of D-122/D-126):
+  - No RINZLER run by day. `rinzler.yml` runs on its schedule (06:17 UTC,
+    before the 08:00 mutation night) and on dispatch; never on a push.
+    `rinzler-native.yml` is dispatch-only. `rinzler-pr.yml` is a diagnostic
+    the judge no longer reads. A gate PR merges once judged and carded.
+  - The night compares what merged: side `base` is the commit the newest
+    earlier completed, not cancelled, run of `rinzler.yml` on main judged
+    (an ancestor of the tip; else main's first-parent commit as of 26 h
+    ago; else the tip), side `head` is main's tip. Both run the tip's zoo
+    with the tip's rinzler; the base side may find newer entries
+    inapplicable. The summary lists the merges in between.
+  - The zoo-diff is warn-only at first (`ZOO_DIFF_BLOCKS: "false"`): a red
+    diff is a warning and a summary entry, never a red run or a red marker.
+    A later decision may make it block. The scoreboard still decides: an
+    entry the tip's judge lets through (or a runner error) makes the night
+    red, which stops PRs without a card at once (D-146); a card passes it
+    (D-087). A judge weakened by day shows up there.
+  - One shared queue: all three RINZLER workflows use the concurrency group
+    `rinzler-queue` (`cancel-in-progress: false`, `queue: max`), so one
+    RINZLER run at a time (at most 3 jobs, under the ~10 cap of D-017 Q8)
+    and a dispatch never replaces a pending night.
+  - Product zoo entries run on the frozen sample product workspace
+    (`zoo/setup/product-sample.diff`): before an entry whose patch names
+    `flynnos/`, rinzler removes the scratch copy's `flynnos/` and applies
+    the sample in the setup commit. Main's live `flynnos/` never reaches an
+    entry, so a product PR (no card, D-147) cannot turn RINZLER red.
 
   The night shift (D-146; it replaces D-144, which is withdrawn, and the
   blocking part of D-127): slow checks run after merge and at night, and a
