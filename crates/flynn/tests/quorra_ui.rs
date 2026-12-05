@@ -10,9 +10,9 @@ use flynn::approval::answer::{self, NOTE_MAX, note_sha256};
 use flynn::approval::phrase::code_phrase;
 use flynn::approval::{Envelope, Kind};
 use flynn::quorra::ui::{
-    CORPUS_FILE, FORMAT, Keys, Loaded, Mode, NOTES_FORMAT, Outcome, PAYLOAD_TAG, Rules, SIGN_WORD,
-    Session, SignAs, WIDTH, clip, default_corpus, default_notes_dir, letter, notes_file,
-    notes_path, parse_keys, payload_hash, pick, run,
+    CORPUS_FILE, FORMAT, Keys, Loaded, Mode, NOTES_FORMAT, Note, Outcome, PAYLOAD_TAG, Rules,
+    SESSION_MAX_SECS, SIGN_WORD, Session, SignAs, WIDTH, clip, default_corpus, default_notes_dir,
+    letter, notes_file, notes_path, parse_keys, payload_hash, pick, run, session_fresh,
 };
 use std::io::Cursor;
 
@@ -21,7 +21,7 @@ const CORPUS: &str = include_str!("fixtures/quorra/round-corpus.json");
 const T0: i64 = 1_796_119_200; // 2026-12-01T10:00:00Z
 const LINE: &str = "Only when the new permission is smaller.";
 const CARD1: &str = "REQ-T-0101.s1";
-const CARD2: &str = "REQ-T-0102.p486b8a4523";
+const CARD2: &str = "REQ-T-0102.p3a61a4ba04";
 
 fn nonce() -> String {
     "5a".repeat(16)
@@ -40,8 +40,13 @@ fn sign_as() -> SignAs {
 fn loaded() -> Loaded {
     Loaded::parse(ROUND, CORPUS, &Rules::RECOMMENDED).unwrap()
 }
+/// The salt every test note gets (the real source is random).
+const SALT: &str = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
+fn test_salt() -> Result<String, String> {
+    Ok(SALT.to_string())
+}
 fn session() -> Session {
-    Session::new(loaded(), Rules::RECOMMENDED, sign_as())
+    Session::new(loaded(), Rules::RECOMMENDED, sign_as()).with_salt_source(test_salt)
 }
 fn session_with(rules: Rules) -> Session {
     Session::new(
@@ -49,6 +54,14 @@ fn session_with(rules: Rules) -> Session {
         rules,
         sign_as(),
     )
+    .with_salt_source(test_salt)
+}
+fn note(card: &str, line: &str) -> Note {
+    Note {
+        card: card.into(),
+        salt: SALT.into(),
+        line: line.into(),
+    }
 }
 fn feed(s: &mut Session, lines: &[&str]) {
     for l in lines {
@@ -86,11 +99,11 @@ CARD 1 of 2
    A) needs-key
    B) no-approval
    N) neither
- probe      sha256:c6138a54984bfc71a974bdfee8bdf0f94b6dc6239b987ba0db279ad05457a1bb
+ probe      sha256:df55dd2e5523f30761232a4161c09e2cb5c36b3278ec01e8b4ac06bd03e312b7
  your answer: -
 --------------------------------------------------------------------------------
 CARD 2 of 2
- QUORRA QUESTION REQ-T-0102.p486b8a4523  (dispute)
+ QUORRA QUESTION REQ-T-0102.p3a61a4ba04  (dispute)
  rule       A failed update rolls back to the last good version.
  start      power=on
  commands   1. update  2. fail
@@ -100,13 +113,13 @@ CARD 2 of 2
    B) roll-back
    C) stop
    N) neither
- probe      sha256:486b8a45232d6d0ccc549425428d7547e6decb5e2003326c74e28d9c23a932e4
+ probe      sha256:3a61a4ba046a377c789dd5b826494cb9edbe417ca954797e8666d5e7169ca99d
  your answer: -
 --------------------------------------------------------------------------------
 BATCH A  1 requirement(s), zero disagreements measured: [x] accepted  (:a lists)
 BATCH B  2 design detail(s), accepted unless you veto: type numbers  (:b lists)
-   1 [x] REQ-T-0202 rev 1  Lists on the owner screen are numbered from one.
-   2 [x] REQ-T-0203 rev 1  A refused line leaves every earlier choice as...
+   1 [x] REQ-T-0202 accept rev 1  Lists on the owner screen are numbered from one.
+   2 [x] REQ-T-0203 accept rev 1  A refused line leaves every earlier choice as...
 --------------------------------------------------------------------------------
  cards answered 0/2   neither 0   Batch B not accepted 0   approvals 3
  type: one letter per card in order (e.g. AB), numbers for Batch B
@@ -123,21 +136,21 @@ created      2026-12-01T10:00:00Z
 expires      2026-12-01T11:00:00Z
 nonce        5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a
 ANSWERS      2
-  REQ-T-0101.s1: needs-key  (situation sha256:c6138a54984bfc71a974bdfee8bdf0f94b6dc6239b987ba0db279ad05457a1bb)
-  REQ-T-0102.p486b8a4523: neither  (situation sha256:486b8a45232d6d0ccc549425428d7547e6decb5e2003326c74e28d9c23a932e4)
-    note sha256:f95f8354e3a54603a15f4f32866bb07acd6c38a3d56c470ee5ed9f48e282a9d1  (your line is kept on this Mac)
+  REQ-T-0101.s1: needs-key  (situation sha256:df55dd2e5523f30761232a4161c09e2cb5c36b3278ec01e8b4ac06bd03e312b7)
+  REQ-T-0102.p3a61a4ba04: neither  (situation sha256:3a61a4ba046a377c789dd5b826494cb9edbe417ca954797e8666d5e7169ca99d)
+    note sha256:66636f82076ac726d007e3712074abb11ce9390b92dbfc347f16e1e30c7ba8bb  (your line is kept on this Mac)
 APPROVES     2 (accepted as one list)
   REQ-T-0201 accept rev 1  content baa824342fc964aa19362d81d69aa0121a5befc6d81e9d8cb1268b1547686815
   REQ-T-0202 accept rev 1  content a309178d24d5dda8d7d3f95419a4c630b70fe4e1f28a01e8fced60d28cb07b9b
-digest       sha256:01492c2dede2d7b6ac5a61a69e4625b7fb1a9d3179f0b1d95e0269bedb5e1464
-CODE PHRASE  blur duty easy
+digest       sha256:80d13ad0dc7f89667d70d6ea23d9186c7ff4809255521caf7bf323529479ca3b
+CODE PHRASE  borrow hockey stomach
 --------------------------------------------------------------------------------
 Your lines (kept on this Mac for LORA; only their fingerprints are signed):
-  REQ-T-0102.p486b8a4523: Only when the new permission is smaller.
+  REQ-T-0102.p3a61a4ba04: Only when the new permission is smaller.
 Type sign and Enter to sign with Touch ID.   Enter alone = back   :q = quit
 "#;
 
-const NOTE_SCREEN: &str = r#"CARD 2 of 2  REQ-T-0102.p486b8a4523: you chose neither.
+const NOTE_SCREEN: &str = r#"CARD 2 of 2  REQ-T-0102.p3a61a4ba04: you chose neither.
 Type one line saying what you mean (200 plain characters at most).
 Only a fingerprint of it is signed; the line stays on this Mac.
 :back = choose again
@@ -145,8 +158,8 @@ Only a fingerprint of it is signed; the line stays on this Mac.
 
 const LIST_B: &str = r#"BATCH B (veto list): 2 item(s)
 --------------------------------------------------------------------------------
-   1 [x] REQ-T-0202 rev 1  Lists on the owner screen are numbered from one.
-   2 [ ] REQ-T-0203 rev 1  A refused line leaves every earlier choice as...
+   1 [x] REQ-T-0202 accept rev 1  Lists on the owner screen are numbered from one.
+   2 [ ] REQ-T-0203 accept rev 1  A refused line leaves every earlier choice as...
 --------------------------------------------------------------------------------
 Enter = back
 "#;
@@ -304,9 +317,10 @@ fn a_round_file_is_checked_field_by_field() {
             v["cards"] = serde_json::json!([]);
             v["approves"] = serde_json::json!([]);
         }),
-        ("kind must be dispute or spot-check", |v| {
-            v["cards"][0]["kind"] = "other".into()
-        }),
+        (
+            "kind must be dispute (spot checks were dropped, D-172 #4)",
+            |v| v["cards"][0]["kind"] = "other".into(),
+        ),
         ("its requirement is not in the corpus", |v| {
             v["cards"][0]["req"] = "REQ-T-0109".into()
         }),
@@ -410,10 +424,21 @@ fn a_round_file_is_checked_field_by_field() {
             .unwrap_err()
             .starts_with("not a quorra-round/1 file")
     );
-    // Spot-check cards load too, and say so.
+    // Spot checks were dropped (D-172 #4): such a card is refused, not shown.
     let mut v = value();
     v["cards"][0]["kind"] = "spot-check".into();
-    assert!(reload(&v).round.cards[0].text.contains("(spot check)"));
+    assert_eq!(
+        refused(&v),
+        format!("card {CARD1}: kind must be dispute (spot checks were dropped, D-172 #4)")
+    );
+    // And no card of the fixture says "spot check".
+    assert!(
+        !loaded()
+            .round
+            .cards
+            .iter()
+            .any(|c| c.text.contains("spot check"))
+    );
 }
 
 #[test]
@@ -506,7 +531,7 @@ fn list_a_screen_and_back() {
     assert_eq!(
         s.screen(),
         format!(
-            "BATCH A (accepted as one list): 1 item(s)\n{r}\n   1 [x] REQ-T-0201 rev 1  The gate refuses a change to a protected path...\n{r}\nEnter = back\n",
+            "BATCH A (accepted as one list): 1 item(s)\n{r}\n   1 [x] REQ-T-0201 accept rev 1  The gate refuses a change to a protected path...\n{r}\nEnter = back\n",
             r = "-".repeat(WIDTH)
         )
     );
@@ -522,8 +547,8 @@ fn main_screen_lines_follow_the_choices() {
     let t = s.screen();
     assert!(t.contains(" your answer: B no-approval\n"), "{t}");
     assert!(t.contains(" your answer: A retry\n"), "{t}");
-    assert!(t.contains("   1 [ ] REQ-T-0202 rev 1"), "{t}");
-    assert!(t.contains("   2 [x] REQ-T-0203 rev 1"), "{t}");
+    assert!(t.contains("   1 [ ] REQ-T-0202 accept rev 1"), "{t}");
+    assert!(t.contains("   2 [x] REQ-T-0203 accept rev 1"), "{t}");
     assert!(
         t.contains(" cards answered 2/2   neither 0   Batch B not accepted 1   approvals 2\n"),
         "{t}"
@@ -534,7 +559,7 @@ fn main_screen_lines_follow_the_choices() {
         ..Rules::RECOMMENDED
     };
     let t = session_with(one).screen();
-    assert!(t.contains("   1 [x] REQ-T-0202 rev 1"), "{t}");
+    assert!(t.contains("   1 [x] REQ-T-0202 accept rev 1"), "{t}");
     assert!(!t.contains("   2 [x]"), "{t}");
     assert!(t.contains("   ... 1 more (:b)\n"), "{t}");
     assert!(!MAIN0.contains("more (:b)"));
@@ -653,24 +678,27 @@ fn neither_asks_for_one_line_and_keeps_it_off_the_envelope() {
     assert_eq!(s.mode(), Mode::Main);
     assert_eq!(
         s.notes(),
-        [
-            (CARD1.to_string(), "first line".to_string()),
-            (CARD2.to_string(), "second line".to_string())
-        ]
+        [note(CARD1, "first line"), note(CARD2, "second line")]
     );
     // Retyping N keeps the line; another letter drops it.
     feed(&mut s, &["NA"]);
-    assert_eq!(s.notes(), [(CARD1.to_string(), "first line".to_string())]);
+    assert_eq!(s.notes(), [note(CARD1, "first line")]);
     let e = s.build().unwrap();
     let t = e.to_canonical();
     assert!(!t.contains("first line"), "{t}");
     let a = e.what.answers.clone().unwrap();
     assert_eq!(
         a[0].note_sha256.as_deref(),
-        Some(note_sha256(&nonce(), CARD1, "first line").as_str())
+        Some(note_sha256(&nonce(), CARD1, SALT, "first line").as_str())
     );
     assert_eq!(a[1].note_sha256, None);
-    assert!(answer::note_matches(&e, CARD1, "first line"));
+    assert!(answer::note_matches(&e, CARD1, SALT, "first line"));
+    assert!(!answer::note_matches(
+        &e,
+        CARD1,
+        &"d4".repeat(32),
+        "first line"
+    ));
 }
 
 #[test]
@@ -815,7 +843,7 @@ fn what_is_shown_is_what_is_signed() {
     // Golden digest of the signed bytes.
     assert_eq!(
         answer::envelope_digest(canon.as_bytes()),
-        "127589ef487de752ddb627cb081850cfa82c56b5d02589d0a51440395a2541a0"
+        "10c6136082c4218059f99bdc4fe8c8ec6cec622738f7bd82cd56b2901b6f605b"
     );
     assert!(!canon.contains(LINE));
     // Another choice is another text: going back and changing a letter
@@ -843,7 +871,7 @@ fn the_driver_moves_lines_until_sign() {
         panic!("expected a signature request");
     };
     assert_eq!(Some(e.as_ref()), s.outcome());
-    assert_eq!(notes, [(CARD2.to_string(), LINE.to_string())]);
+    assert_eq!(notes, [note(CARD2, LINE)]);
     let shown = String::from_utf8(out).unwrap();
     assert!(shown.starts_with(&format!("\n{MAIN0}> ")), "{shown}");
     assert!(shown.contains(&format!("\n{REVIEW}> ")), "{shown}");
@@ -902,12 +930,12 @@ fn the_notes_file_holds_the_lines_and_their_hashes() {
     assert_eq!(
         notes_file(e, &s.notes()),
         format!(
-            "{NOTES_FORMAT}\nenvelope {d}\nnonce {n}\n\ncard {CARD2}\nnote-sha256 sha256:f95f8354e3a54603a15f4f32866bb07acd6c38a3d56c470ee5ed9f48e282a9d1\nline {LINE}\n",
+            "{NOTES_FORMAT}\nenvelope {d}\nnonce {n}\n\ncard {CARD2}\nsalt {SALT}\nnote-sha256 sha256:66636f82076ac726d007e3712074abb11ce9390b92dbfc347f16e1e30c7ba8bb\nline {LINE}\n",
             n = nonce()
         )
     );
     assert_eq!(notes_file(e, &[]), "");
-    assert_eq!(NOTES_FORMAT, "quorra-notes/1");
+    assert_eq!(NOTES_FORMAT, "quorra-notes/2");
     assert_eq!(
         notes_path(std::path::Path::new("/n"), "ab"),
         std::path::PathBuf::from("/n/ab.notes")
@@ -925,4 +953,109 @@ fn clip_cuts_with_dots() {
     assert_eq!(clip("abcdef", 6), "abcdef");
     assert_eq!(clip("abcdefg", 6), "abc...");
     assert_eq!(clip("abcdefg", 2), "...");
+}
+
+// ----------------------------------------------------- salts, spot checks, age
+
+/// The real salt source is the OS RNG: each note gets its own 32 random
+/// bytes, the hash in the envelope is made with them, and the salt appears
+/// only in the notes list (never in the signed bytes).
+#[test]
+fn each_note_gets_its_own_random_secret_salt() {
+    let mut s = Session::new(loaded(), Rules::RECOMMENDED, sign_as());
+    feed(&mut s, &["NN", "same line", "same line"]);
+    let n = s.notes();
+    assert_eq!(n.len(), 2);
+    for x in &n {
+        assert!(answer::is_salt(&x.salt), "{}", x.salt);
+        assert_eq!(x.line, "same line");
+    }
+    assert_ne!(n[0].salt, n[1].salt);
+    // Changing card 1 drops only its note; card 2 keeps its line and salt.
+    feed(&mut s, &["AN"]);
+    assert_eq!(s.notes().len(), 1);
+    assert_eq!(s.notes()[0].card, CARD2);
+    assert_eq!(
+        s.notes()[0].salt,
+        n[1].salt,
+        "an unchanged note keeps its salt"
+    );
+    // Changing card 2 and typing the line again makes a new salt.
+    feed(&mut s, &["AB", "AN", "same line"]);
+    assert_eq!(s.notes()[0].line, "same line");
+    assert_ne!(s.notes()[0].salt, n[1].salt);
+    assert_ne!(s.notes()[0].salt, n[0].salt);
+    let e = s.build().unwrap();
+    let canon = e.to_canonical();
+    for x in s.notes() {
+        assert!(!canon.contains(&x.salt), "the salt is never signed");
+        assert!(answer::note_matches(&e, &x.card, &x.salt, &x.line));
+    }
+    // Same line, same nonce and card, another salt: another hash.
+    let h = |salt: &str| note_sha256(&nonce(), CARD2, salt, "same line");
+    assert_ne!(h(&n[0].salt), h(&n[1].salt));
+}
+
+#[test]
+fn a_bad_salt_from_the_random_source_refuses_the_line() {
+    fn short() -> Result<String, String> {
+        Ok("abc".into())
+    }
+    fn broken() -> Result<String, String> {
+        Err("no randomness".into())
+    }
+    for (f, want) in [
+        (
+            short as fn() -> Result<String, String>,
+            "the random source gave a bad note salt",
+        ),
+        (broken, "no randomness"),
+    ] {
+        let mut s = Session::new(loaded(), Rules::RECOMMENDED, sign_as()).with_salt_source(f);
+        feed(&mut s, &["AN"]);
+        assert_eq!(s.apply("a line").unwrap_err(), want);
+        assert_eq!(s.mode(), Mode::Note(1), "the line is not kept");
+        assert!(s.notes().is_empty());
+    }
+}
+
+#[test]
+fn the_notes_file_keeps_the_salt_beside_the_line() {
+    let mut s = session();
+    feed(&mut s, &["AN", LINE, "", SIGN_WORD]);
+    let t = notes_file(s.outcome().unwrap(), &s.notes());
+    assert!(t.contains(&format!("\nsalt {SALT}\n")));
+    assert!(!s.outcome().unwrap().to_canonical().contains(SALT));
+}
+
+#[test]
+fn a_session_must_be_recent_to_sign() {
+    assert_eq!(SESSION_MAX_SECS, 1800);
+    assert_eq!(session_fresh(T0, T0), Ok(()));
+    assert_eq!(session_fresh(T0, T0 + SESSION_MAX_SECS), Ok(()));
+    let e = session_fresh(T0, T0 + SESSION_MAX_SECS + 1).unwrap_err();
+    assert_eq!(
+        e,
+        "this session is older than 30 minutes; start again so the signed time is recent"
+    );
+    // A clock that stepped back is not "old".
+    assert_eq!(session_fresh(T0, T0 - 5), Ok(()));
+}
+
+#[test]
+fn list_rows_show_the_operation() {
+    let l = loaded();
+    assert_eq!(l.batch_a[0].op, "accept");
+    let mut v = value();
+    let old = v["approves"][1]["approval"].as_str().unwrap().to_string();
+    // A reject row (payload hash unchanged: only the op in the id differs).
+    v["approves"][1]["approval"] = old.replace(":accept:", ":reject:").into();
+    let r = reload(&v);
+    assert_eq!(r.batch_b[0].op, "reject");
+    let mut s = Session::new(r, Rules::RECOMMENDED, sign_as());
+    s.apply(":b").unwrap();
+    assert!(
+        s.screen()
+            .contains("   1 [x] REQ-T-0202 reject rev 1  Lists")
+    );
 }

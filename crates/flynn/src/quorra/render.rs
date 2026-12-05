@@ -1,8 +1,9 @@
 //! Question cards in BITS probe shape, and the text the owner reads.
 //!
 //! A card's situation is a canonical probe text ([`probe_text`],
-//! [`PROBE_FORMAT`]): the requirement id, the scenario (id and text hash) if
-//! there is one, then start state, commands and faults. Its SHA-256 is the
+//! [`PROBE_FORMAT`]): the requirement id, the hash of the rule text the owner
+//! reads, the scenario (id and text hash) if there is one, then start state,
+//! commands and faults. So the signature pins the rule's wording too. Its SHA-256 is the
 //! `situation` of the answer in the signed `kind answer` envelope, and the
 //! same text replays later against CLU (stage 3/4). The card text
 //! ([`Card::text`]) is drawn only from the validated corpus: the readings are
@@ -13,7 +14,7 @@ use super::{Corpus, NEITHER, Probe, Req, Scenario};
 use crate::util::{sha256_hex, sha256_tag};
 
 /// The probe text format name.
-pub const PROBE_FORMAT: &str = "bits-probe/1";
+pub const PROBE_FORMAT: &str = "bits-probe/2";
 
 /// Why the card is asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,9 +42,14 @@ pub struct Card {
     pub text: String,
 }
 
-/// The canonical probe text of a situation.
-pub fn probe_text(req: &str, scenario: Option<&Scenario>, p: &Probe) -> String {
-    let mut s = format!("{PROBE_FORMAT}\nreq {req}\n");
+/// The canonical probe text of a situation. `rule` is the exact rule text
+/// the card shows; its SHA-256 is a line of the text, so the signed
+/// situation covers the wording the owner saw.
+pub fn probe_text(req: &str, rule: &str, scenario: Option<&Scenario>, p: &Probe) -> String {
+    let mut s = format!(
+        "{PROBE_FORMAT}\nreq {req}\nrule-sha256 {}\n",
+        sha256_hex(rule.as_bytes())
+    );
     if let Some(sc) = scenario {
         s.push_str(&format!(
             "scenario {}\nscenario-sha256 {}\n",
@@ -75,7 +81,7 @@ pub fn card(
     mut outcomes: Vec<String>,
     kind: CardKind,
 ) -> Card {
-    let probe_text = probe_text(&q.id, scenario, p);
+    let probe_text = probe_text(&q.id, &q.text, scenario, p);
     let situation = sha256_tag(probe_text.as_bytes());
     let id = match scenario {
         Some(sc) => format!("{}.{}", q.id, sc.id),

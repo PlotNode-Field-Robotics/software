@@ -16,8 +16,10 @@
 //!   (escape codes, tabs) are refused.
 //!
 //! A "neither" answer asks for one typed line. Only its salted hash
-//! ([`answer::note_sha256`]) goes into the envelope; the line itself goes to
-//! a local file for LORA ([`notes_file`]) and never into the repository.
+//! ([`answer::note_sha256`]) goes into the envelope. The salt is 32 random
+//! bytes made for that one line; it and the line go only to a local file for
+//! LORA ([`notes_file`]), never into the repository, so the public hash
+//! cannot be used to test guesses at the line.
 //!
 //! The choices in [`Rules`] are the plan's recommended answers, pending the
 //! owner's OK; each is one field so a different answer is a one-line change.
@@ -44,9 +46,13 @@ pub const WIDTH: usize = 80;
 /// Longest text shown on one list row.
 pub const ROW_TEXT_MAX: usize = 48;
 /// The notes file format name (LORA's copy of the typed lines).
-pub const NOTES_FORMAT: &str = "quorra-notes/1";
+pub const NOTES_FORMAT: &str = "quorra-notes/2";
 /// The corpus file name beside a round file ([`default_corpus`]).
 pub const CORPUS_FILE: &str = "corpus.json";
+/// The oldest a session may be when it is signed, in seconds: the envelope's
+/// `created` is the time the session started, so a screen left open longer
+/// is refused ([`session_fresh`]) and the owner starts again.
+pub const SESSION_MAX_SECS: i64 = 1800;
 /// What the owner types on the review screen to sign.
 pub const SIGN_WORD: &str = "sign";
 
@@ -115,6 +121,8 @@ struct FileApproval {
 pub struct Row {
     pub approval: String,
     pub id: String,
+    /// The operation (`accept`, `reject`, ...), shown on the list rows.
+    pub op: String,
     pub rev: String,
     /// The first line of the record's text (or of its payload), clipped.
     pub text: String,
@@ -188,13 +196,13 @@ fn check_card(f: &FileCard, corpus: &Corpus) -> Result<Card, String> {
                 .ok_or(format!("card {id}: its scenario is not in the corpus"))?,
         ),
     };
-    let kind = match f.kind.as_str() {
-        "dispute" => CardKind::Dispute,
-        "spot-check" => CardKind::SpotCheck,
-        _ => return Err(format!("card {id}: kind must be dispute or spot-check")),
-    };
+    if f.kind != "dispute" {
+        return Err(format!(
+            "card {id}: kind must be dispute (spot checks were dropped, D-172 #4)"
+        ));
+    }
     let probe = sc.map_or(&f.probe, |s| &s.probe);
-    let c = render::card(q, sc, probe, f.outcomes.clone(), kind);
+    let c = render::card(q, sc, probe, f.outcomes.clone(), CardKind::Dispute);
     if c.id != f.id || c.situation != f.situation {
         return Err(format!(
             "card {id}: the corpus text does not hash to the situation in the round file; refusing"
@@ -247,6 +255,7 @@ fn check_approval(f: &FileApproval) -> Result<(Row, bool), String> {
         Row {
             approval: f.approval.clone(),
             id: p[0].into(),
+            op: p[1].into(),
             rev: p[2].into(),
             text: clip(first.trim(), ROW_TEXT_MAX),
         },
@@ -331,6 +340,27 @@ impl Loaded {
     }
 }
 
+/// One typed "neither" line with the secret salt its hash was made with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub card: String,
+    /// 64 hex, random, made for this line only ([`answer::is_salt`]).
+    pub salt: String,
+    pub line: String,
+}
+
+/// Refuse a session that started more than [`SESSION_MAX_SECS`] before
+/// `now` (the envelope's `created` is its start).
+pub fn session_fresh(created: i64, now: i64) -> Result<(), String> {
+    if now.saturating_sub(created) > SESSION_MAX_SECS {
+        return Err(format!(
+            "this session is older than {} minutes; start again so the signed time is recent",
+            SESSION_MAX_SECS / 60
+        ));
+    }
+    Ok(())
+}
+
 /// What the envelope is signed as: the parts the screen cannot choose.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignAs {
@@ -372,8 +402,10 @@ pub struct Session {
     mode: Mode,
     /// Per card: the index of the chosen answer in `card.choices`.
     picks: Vec<Option<usize>>,
-    /// Per card: the typed "neither" line.
-    notes: Vec<Option<String>>,
+    /// Per card: the typed "neither" line and the salt made for it.
+    notes: Vec<Option<(String, String)>>,
+    /// Where note salts come from ([`crate::util::random_salt`]).
+    salt_src: fn() -> Result<String, String>,
     /// Per Batch B row: toggled away from the default.
     toggled: Vec<bool>,
     message: Option<String>,
@@ -458,10 +490,17 @@ impl Session {
             mode: Mode::Main,
             picks: vec![None; n],
             notes: vec![None; n],
+            salt_src: crate::util::random_salt,
             toggled: vec![false; b],
             message: None,
             envelope: None,
         }
+    }
+
+    /// The same session with another source of note salts (tests).
+    pub fn with_salt_source(mut self, f: fn() -> Result<String, String>) -> Session {
+        self.salt_src = f;
+        self
     }
 
     pub fn mode(&self) -> Mode {
@@ -497,14 +536,20 @@ impl Session {
             .collect()
     }
 
-    /// The typed "neither" lines, by card id.
-    pub fn notes(&self) -> Vec<(String, String)> {
+    /// The typed "neither" lines with their salts, in card order.
+    pub fn notes(&self) -> Vec<Note> {
         self.loaded
             .round
             .cards
             .iter()
             .zip(&self.notes)
-            .filter_map(|(c, n)| n.clone().map(|n| (c.id.clone(), n)))
+            .filter_map(|(c, n)| {
+                n.clone().map(|(line, salt)| Note {
+                    card: c.id.clone(),
+                    salt,
+                    line,
+                })
+            })
             .collect()
     }
 
@@ -520,10 +565,14 @@ impl Session {
             }
         }
         let mut answers = round::answers(&self.loaded.round, &choices)?;
-        let notes: BTreeMap<String, String> = self.notes().into_iter().collect();
+        let notes: BTreeMap<String, Note> = self
+            .notes()
+            .into_iter()
+            .map(|n| (n.card.clone(), n))
+            .collect();
         for a in &mut answers {
             if let Some(n) = notes.get(&a.card) {
-                a.note_sha256 = Some(note_sha256(&self.sign_as.nonce, &a.card, n));
+                a.note_sha256 = Some(note_sha256(&self.sign_as.nonce, &a.card, &n.salt, &n.line));
             }
         }
         let approves = round::after_veto(&self.loaded.round, &self.vetoed())?;
@@ -651,7 +700,11 @@ impl Session {
                 answer::NOTE_MAX
             ));
         }
-        self.notes[i] = Some(t.to_string());
+        let salt = (self.salt_src)()?;
+        if !answer::is_salt(&salt) {
+            return Err("the random source gave a bad note salt".into());
+        }
+        self.notes[i] = Some((t.to_string(), salt));
         self.mode = match self.pending_note() {
             Some(j) => Mode::Note(j),
             None => Mode::Main,
@@ -692,7 +745,7 @@ impl Session {
                     letter(p, c.choices.len()),
                     c.choices[p]
                 );
-                if let Some(n) = &self.notes[i] {
+                if let Some((n, _)) = &self.notes[i] {
                     l.push_str(&format!(" your line:   {n}\n"));
                 }
                 l
@@ -780,8 +833,8 @@ impl Session {
             s.push_str(
                 "Your lines (kept on this Mac for LORA; only their fingerprints are signed):\n",
             );
-            for (card, n) in notes {
-                s.push_str(&format!("  {card}: {n}\n"));
+            for n in notes {
+                s.push_str(&format!("  {}: {}\n", n.card, n.line));
             }
         }
         s.push_str(&format!(
@@ -793,7 +846,14 @@ impl Session {
 
 fn row_line(i: usize, r: &Row, accepted: bool) -> String {
     let mark = if accepted { 'x' } else { ' ' };
-    format!("{:>4} [{mark}] {} rev {}  {}\n", i + 1, r.id, r.rev, r.text)
+    format!(
+        "{:>4} [{mark}] {} {} rev {}  {}\n",
+        i + 1,
+        r.id,
+        r.op,
+        r.rev,
+        r.text
+    )
 }
 
 fn list_screen(title: &str, rows: &[Row], accepted: impl Fn(usize) -> bool) -> String {
@@ -811,7 +871,7 @@ fn list_screen(title: &str, rows: &[Row], accepted: impl Fn(usize) -> bool) -> S
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     /// Sign this envelope; save these lines for LORA after signing.
-    Sign(Box<Envelope>, Vec<(String, String)>),
+    Sign(Box<Envelope>, Vec<Note>),
     Quit,
 }
 
@@ -846,19 +906,23 @@ pub fn run(
     }
 }
 
-/// LORA's copy of the typed lines for envelope `e`: each with its card and
-/// note hash, so LORA can show the line was the one signed. Empty when no
-/// line was typed. Written only on the Mac, never into the repository.
-pub fn notes_file(e: &Envelope, notes: &[(String, String)]) -> String {
+/// LORA's copy of the typed lines for envelope `e`: each with its card, its
+/// secret salt and its note hash, so LORA can show the line was the one
+/// signed. The salt lives only here. Empty when no line was typed. Written
+/// only on the Mac (owner-only), never into the repository.
+pub fn notes_file(e: &Envelope, notes: &[Note]) -> String {
     if notes.is_empty() {
         return String::new();
     }
     let digest = answer::envelope_digest(e.to_canonical().as_bytes());
     let mut s = format!("{NOTES_FORMAT}\nenvelope {digest}\nnonce {}\n", e.nonce);
-    for (card, line) in notes {
+    for n in notes {
         s.push_str(&format!(
-            "\ncard {card}\nnote-sha256 {}\nline {line}\n",
-            note_sha256(&e.nonce, card, line)
+            "\ncard {}\nsalt {}\nnote-sha256 {}\nline {}\n",
+            n.card,
+            n.salt,
+            note_sha256(&e.nonce, &n.card, &n.salt, &n.line),
+            n.line
         ));
     }
     s

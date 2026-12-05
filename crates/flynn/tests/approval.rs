@@ -2472,25 +2472,32 @@ CODE PHRASE  {phrase}
 }
 
 const NOTE: &str = "Only when the new one is smaller.";
+/// A note salt: 32 bytes, 64 hex.
+const SALT: &str = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4";
+const SALT2: &str = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5";
 
 /// A round whose second answer is "neither" with a typed line.
 fn noted_env() -> Envelope {
     let mut q2 = answer("Q-2", 'b', "neither");
-    q2.note_sha256 = Some(answer::note_sha256(N1, "Q-2", NOTE));
+    q2.note_sha256 = Some(answer::note_sha256(N1, "Q-2", SALT, NOTE));
     let answers = vec![answer("Q-1", 'a', "yes"), q2];
     Envelope::new(answer_draft(answers, approvals()), T0, 3600, N1.into()).unwrap()
 }
 
 #[test]
 fn answer_note_field_is_salted_canonical_and_optional() {
-    // Golden: sha256 of `quorra-note/1 LF nonce LF card LF line LF`,
+    // Golden: sha256 of `quorra-note/2 LF nonce LF card LF salt LF line LF`,
     // computed independently.
-    let note = "sha256:cdfcbebd403fda6a5bdbf4719c65cce5f394b7df8370af3cd146c9b011f506f2";
-    assert_eq!(answer::note_sha256(N1, "Q-2", NOTE), note);
+    let note = "sha256:0a01c2fa3af3b426509435a973aaaf4fec048861e465b1c9399a7596a1e5d741";
+    assert_eq!(answer::note_sha256(N1, "Q-2", SALT, NOTE), note);
     // Salted: another nonce, card or line gives another hash.
-    assert_ne!(answer::note_sha256(N2, "Q-2", NOTE), note);
-    assert_ne!(answer::note_sha256(N1, "Q-1", NOTE), note);
-    assert_ne!(answer::note_sha256(N1, "Q-2", "Only when"), note);
+    assert_ne!(answer::note_sha256(N2, "Q-2", SALT, NOTE), note);
+    assert_ne!(answer::note_sha256(N1, "Q-1", SALT, NOTE), note);
+    assert_ne!(answer::note_sha256(N1, "Q-2", SALT, "Only when"), note);
+    // The secret salt is part of the hash: the public nonce, card and line
+    // alone do not give it.
+    assert_ne!(answer::note_sha256(N1, "Q-2", SALT2, NOTE), note);
+    assert_eq!(answer::NOTE_FORMAT, "quorra-note/2");
     let e = noted_env();
     let t = e.to_canonical();
     assert!(
@@ -2504,7 +2511,7 @@ fn answer_note_field_is_salted_canonical_and_optional() {
     // Golden digest of the subject with the note, computed independently.
     assert_eq!(
         e.what.digest,
-        "sha256:6ab74e82268498b6a44560cc95bae2bbd32c8fcc170229be1f8500afdc4eed81"
+        "sha256:7df213d9fe6ad822e2b1c7932dabd35dfce2ab75afe7f3eedf0ad309d905f0cd"
     );
     // An envelope without notes is byte for byte what it was.
     let old = answer_env(N1).to_canonical();
@@ -2524,21 +2531,32 @@ fn answer_note_field_is_salted_canonical_and_optional() {
         "envelope is not in canonical form"
     );
     // The line matches only its own card and envelope.
-    assert!(answer::note_matches(&e, "Q-2", NOTE));
+    assert!(answer::note_matches(&e, "Q-2", SALT, NOTE));
     assert!(!answer::note_matches(
         &e,
         "Q-2",
+        SALT,
         "Only when the new one is bigger."
     ));
-    assert!(!answer::note_matches(&e, "Q-1", NOTE));
-    assert!(!answer::note_matches(&e, "Q-9", NOTE));
-    assert!(!answer::note_matches(&answer_env(N1), "Q-2", NOTE));
+    assert!(!answer::note_matches(&e, "Q-1", SALT, NOTE));
+    assert!(!answer::note_matches(&e, "Q-9", SALT, NOTE));
+    assert!(!answer::note_matches(&answer_env(N1), "Q-2", SALT, NOTE));
+    // The right line with the wrong salt, or a malformed one, does not match.
+    assert!(!answer::note_matches(&e, "Q-2", SALT2, NOTE));
+    assert!(!answer::note_matches(&e, "Q-2", "", NOTE));
+    assert!(!answer::note_matches(&e, "Q-2", &SALT[..63], NOTE));
+    // Salts are 64 lowercase hex.
+    assert!(answer::is_salt(SALT));
+    assert!(!answer::is_salt(&SALT[..63]));
+    assert!(!answer::is_salt(&format!("{SALT}0")));
+    assert!(!answer::is_salt(&SALT.to_uppercase()));
+    assert!(!answer::is_salt(&format!("g{}", &SALT[1..])));
 }
 
 #[test]
 fn answer_note_only_on_neither_and_only_a_hash() {
     let mut yes = answer("Q-1", 'a', "yes");
-    yes.note_sha256 = Some(answer::note_sha256(N1, "Q-1", NOTE));
+    yes.note_sha256 = Some(answer::note_sha256(N1, "Q-1", SALT, NOTE));
     assert_eq!(
         answer::validate(&[yes], &approvals()).unwrap_err(),
         "bad answer for card \"Q-1\""
@@ -2549,7 +2567,7 @@ fn answer_note_only_on_neither_and_only_a_hash() {
         answer::validate(&[raw.clone()], &approvals()).unwrap_err(),
         "bad answer for card \"Q-1\""
     );
-    raw.note_sha256 = Some(answer::note_sha256(N1, "Q-1", NOTE));
+    raw.note_sha256 = Some(answer::note_sha256(N1, "Q-1", SALT, NOTE));
     assert_eq!(answer::validate(&[raw], &approvals()), Ok(()));
     assert_eq!(answer::NOTE_CHOICE, "neither");
     // A note line: 1 to 200 printable ASCII characters, not blank.
@@ -2569,7 +2587,7 @@ fn answer_card_text_shows_the_note_hash_under_its_answer() {
         "  Q-1: yes  (situation sha256:{a})\n  Q-2: neither  (situation sha256:{b})\n    note {note}  (your line is kept on this Mac)\nAPPROVES     2",
         a = "a".repeat(64),
         b = "b".repeat(64),
-        note = answer::note_sha256(N1, "Q-2", NOTE),
+        note = answer::note_sha256(N1, "Q-2", SALT, NOTE),
     );
     assert!(text.contains(&want), "{text}");
     assert_eq!(text.matches("note ").count(), 1);
