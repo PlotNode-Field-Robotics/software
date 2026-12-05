@@ -59,22 +59,35 @@ mod proofs {
         Header, Seal, State, BASE_LEN, BASIS_LEN, FLAG_CLAMPED, SEAL_LEN,
     };
 
-    /// A digest that changes whenever any one byte of the input changes:
-    /// byte `i` is multiplied by an odd number (invertible mod 256) and added
-    /// into lane `i % 32`. Not collision resistant. Only for these proofs.
+    /// A digest that changes whenever any one byte of the input changes. The
+    /// input is read in 8-byte words (the last word of each part is padded
+    /// with zeros); word `j` is multiplied by an odd number (invertible mod
+    /// 2^64) and added into lane `j % 4` of four 64-bit lanes. A single changed
+    /// byte changes one word, so it changes one lane by a non-zero amount.
+    /// Words, not bytes, so that no loop runs more than 19 times for a
+    /// payload of up to 152 bytes: the harnesses' unwind bound stays small
+    /// (Kani's cost is dominated by the unwind bound, not by the digest).
+    /// Not collision resistant. Only for these proofs.
     struct Lin;
 
     impl Digest for Lin {
         fn digest(&self, parts: &[&[u8]]) -> [u8; 32] {
-            let mut out = [0u8; 32];
-            let mut i: usize = 0;
+            let mut lanes = [0u64; 4];
+            let mut j: u64 = 0;
             for part in parts {
-                for &b in part.iter() {
-                    let w = ((i as u8) << 1) | 1;
-                    let lane = i % 32;
-                    out[lane] = out[lane].wrapping_add(b.wrapping_mul(w));
-                    i += 1;
+                for chunk in part.chunks(8) {
+                    let mut w = [0u8; 8];
+                    w[..chunk.len()].copy_from_slice(chunk);
+                    let weight = (j << 1) | 1;
+                    let lane = (j % 4) as usize;
+                    lanes[lane] =
+                        lanes[lane].wrapping_add(u64::from_le_bytes(w).wrapping_mul(weight));
+                    j += 1;
                 }
+            }
+            let mut out = [0u8; 32];
+            for (k, l) in lanes.iter().enumerate() {
+                out[k * 8..k * 8 + 8].copy_from_slice(&l.to_le_bytes());
             }
             out
         }
@@ -268,7 +281,7 @@ mod proofs {
     // assertions stay on, so a too-low bound fails the proof instead of
     // passing it.
     #[kani::proof]
-    #[kani::unwind(170)]
+    #[kani::unwind(40)]
     fn chain_tamper_detected() {
         let s = append(&State::new(), &[draft(1, b"hi")], &ctx(1000), &Lin).expect("append");
         let head = s.head();
@@ -295,7 +308,7 @@ mod proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(170)]
+    #[kani::unwind(60)]
     fn append_leaves_input_alone() {
         let base = append(&State::new(), &[draft(1, b"hi")], &ctx(1000), &Lin).expect("append");
         let before = base.clone();
@@ -321,8 +334,14 @@ mod proofs {
         };
         if let Ok(new) = append(&base, core::slice::from_ref(&d), &c, &Lin) {
             kani::cover!(c.t_src < 1000, "an accepted draft whose time is clamped");
-            kani::cover!(c.t_src >= 1000, "an accepted draft whose time is not clamped");
-            kani::cover!(d.label > c.ceiling, "an accepted draft whose label is lowered");
+            kani::cover!(
+                c.t_src >= 1000,
+                "an accepted draft whose time is not clamped"
+            );
+            kani::cover!(
+                d.label > c.ceiling,
+                "an accepted draft whose label is lowered"
+            );
             kani::cover!(d.basis.is_some(), "an accepted draft with a basis");
             let (old, now) = (before.records(), new.records());
             assert!(now.len() == old.len() + 2);
@@ -347,7 +366,7 @@ mod proofs {
     // k = 1..=4 batches (up to 8 records), each with a symbolic time and a
     // symbolic one-byte payload, on one stream (sver counts up).
     #[kani::proof]
-    #[kani::unwind(170)]
+    #[kani::unwind(60)]
     fn replay_reproduces_append() {
         let k: u32 = kani::any();
         kani::assume(k >= 1 && k <= 4);
@@ -369,7 +388,7 @@ mod proofs {
 
     // ---- EXPERIMENT (temporary) ----
     #[kani::proof]
-    #[kani::unwind(110)]
+    #[kani::unwind(40)]
     fn q1_clean() {
         let s = append(&State::new(), &[draft(1, b"hi")], &ctx(1000), &Lin).expect("append");
         let bytes = encode_all(s.records()).expect("encode");
@@ -378,37 +397,7 @@ mod proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(110)]
-    fn q2_decode_only() {
-        let s = append(&State::new(), &[draft(1, b"hi")], &ctx(1000), &Lin).expect("append");
-        let mut bytes = encode_all(s.records()).expect("encode");
-        let m: u8 = kani::any();
-        kani::assume(m != 0);
-        bytes[200] ^= m;
-        let _ = decode_all(&bytes);
-    }
-
-    #[kani::proof]
-    #[kani::unwind(110)]
-    fn q3_tamper200() {
-        let s = append(&State::new(), &[draft(1, b"hi")], &ctx(1000), &Lin).expect("append");
-        let head = s.head();
-        let mut bytes = encode_all(s.records()).expect("encode");
-        let m: u8 = kani::any();
-        kani::assume(m != 0);
-        bytes[200] ^= m;
-        let ok = match decode_all(&bytes) {
-            Err(_) => true,
-            Ok(rs) => match verify_chain(&rs, &Lin) {
-                Err(_) => true,
-                Ok(h) => h != head,
-            },
-        };
-        assert!(ok);
-    }
-
-    #[kani::proof]
-    #[kani::unwind(170)]
+    #[kani::unwind(40)]
     fn q4_append_only() {
         let s = append(&State::new(), &[draft(1, b"hi")], &ctx(kani::any()), &Lin).expect("append");
         assert!(s.records().len() == 2);
