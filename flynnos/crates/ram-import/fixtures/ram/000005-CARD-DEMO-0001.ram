@@ -1,0 +1,16 @@
+v: 1
+seq: 5
+kind: 3
+sv: 1
+sver: 1
+prev: 675ae92d0628f5d1a20a95041c202ab538626d81175d517a3a746a5c41341983
+phash: 4bdde46ab2b9f253e4d771c97a1f47df3bbf9018c1fc222a7fc5042fc43fab23
+
+id: CARD-DEMO-0001
+op: propose
+rev: 1
+envelope: 4f3e0e5166270c49aabdbaaf206756bf2a5bec69ecf16715f6e155f32b3f5c78
+approves: IDEA-DEMO-0001:accept:2:388543725697e88bef94bdf5fbd6878dcd3cb7848e4505d4abf0152fb9248ce9 REG-DEMO-0001:accept:1:73d08f06582fa5ec0fb9d6946971b48ffa87220e4cc85db0806e72c11d9a9ae2 REQ-DEMO-0001:accept:1:81ae4d50c7d428a75bed458ca4868ba16349663dad578f563d37c7a8720b7d63
+text-sha256: ab4635a3ff37a24a313d5c6fa1a5ecf0e4c14f9cf060a9bd327d5dabdd98632a
+
+A fixture card: one approval for three accepts.

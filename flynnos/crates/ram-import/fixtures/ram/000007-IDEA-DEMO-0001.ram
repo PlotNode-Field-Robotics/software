@@ -1,0 +1,12 @@
+v: 1
+seq: 7
+kind: 1
+sv: 1
+sver: 3
+prev: 738be3be073330cc17ce86b292b65f646b88b6e14f3f0b3be41a2c8b6ec53dc3
+phash: 388543725697e88bef94bdf5fbd6878dcd3cb7848e4505d4abf0152fb9248ce9
+
+id: IDEA-DEMO-0001
+op: accept
+rev: 2
+card: CARD-DEMO-0001

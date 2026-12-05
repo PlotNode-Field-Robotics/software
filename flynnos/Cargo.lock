@@ -29,5 +29,14 @@ name = "lora"
 version = "0.1.0"
 
 [[package]]
+name = "ram-import"
+version = "0.1.0"
+dependencies = [
+ "disc",
+ "disc-sha256",
+ "disc-store-file",
+]
+
+[[package]]
 name = "trail"
 version = "0.1.0"

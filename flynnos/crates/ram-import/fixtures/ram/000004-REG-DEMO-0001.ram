@@ -1,0 +1,16 @@
+v: 1
+seq: 4
+kind: 5
+sv: 1
+sver: 1
+prev: 76bd704224eb314fa4096faed83a6e8c22544bd53ffa106dbf1d7c164c86dbeb
+phash: 05f6f020d2108218a08d56d3377af6e9ab07d22344f4a65b43edb704b9ac42c8
+
+id: REG-DEMO-0001
+op: propose
+rev: 1
+source: D-001
+test: crates/demo/src/lib.rs::tests::registered
+text-sha256: 77d327ecd603af4039659b5e4f5eec37d9707870ff90deb6dcacd128efa2f6cb
+
+A fixture register entry.

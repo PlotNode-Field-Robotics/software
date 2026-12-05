@@ -1,0 +1,12 @@
+v: 1
+seq: 8
+kind: 5
+sv: 1
+sver: 2
+prev: f37579be8aeaff3633230ae0452b61c144922a83cb72332227fa8278bb0ec679
+phash: 73d08f06582fa5ec0fb9d6946971b48ffa87220e4cc85db0806e72c11d9a9ae2
+
+id: REG-DEMO-0001
+op: accept
+rev: 1
+card: CARD-DEMO-0001
