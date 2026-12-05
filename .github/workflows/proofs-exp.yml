@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        h: [r1_clean34, r2_append14, r3_append34, r4_empty34]
+        h: [append_from_empty, chain_tamper_detected, append_leaves_input_alone, replay_reproduces_append]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,7 +27,7 @@ jobs:
           printf '[package]\nname = "disc-kani"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\ndisc = { path = "%s/flynnos/crates/disc" }\n[workspace]\n' "$GITHUB_WORKSPACE" > "$pkg/Cargo.toml"
           cd "$pkg" && cargo generate-lockfile
           s=$(date +%s)
-          timeout 900 cargo kani --harness "proofs::${{ matrix.h }}" --exact < /dev/null > log.txt 2>&1 || true
+          timeout 1400 cargo kani --harness "proofs::${{ matrix.h }}" --exact < /dev/null > log.txt 2>&1 || true
           e=$(date +%s)
           { echo "${{ matrix.h }} $((e-s)) s"; grep -E '^VERIFICATION|Status: (FAIL|UNSAT|UNREACH)|Failed Checks|unwinding' log.txt | sort | uniq -c | head; } | tee "$GITHUB_STEP_SUMMARY"
           echo "RESULT ${{ matrix.h }} $((e-s)) $(grep -E '^VERIFICATION' log.txt | tail -1)"
